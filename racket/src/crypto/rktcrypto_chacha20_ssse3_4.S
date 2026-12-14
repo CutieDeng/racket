@@ -1858,4 +1858,1898 @@ rktcrypto_chacha20_blocks_ssse3_4:
         .size   rktcrypto_chacha20_blocks_ssse3_4, .-rktcrypto_chacha20_blocks_ssse3_4
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+chacha20_ssse3_4_rol16:
+        .byte 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+chacha20_ssse3_4_rol8:
+        .byte 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+chacha20_ssse3_4_idx:
+        .long 0, 1, 2, 3
+        .text
+
+        .def    rktcrypto_chacha20_blocks_ssse3_4
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_chacha20_blocks_ssse3_4
+        .p2align 5
+rktcrypto_chacha20_blocks_ssse3_4:
+        .seh_proc rktcrypto_chacha20_blocks_ssse3_4
+        sub     rsp, 488
+        .seh_stackalloc 488
+        movaps  xmmword ptr [rsp + 320], xmm6
+        .seh_savexmm xmm6, 320
+        movaps  xmmword ptr [rsp + 336], xmm7
+        .seh_savexmm xmm7, 336
+        movaps  xmmword ptr [rsp + 352], xmm8
+        .seh_savexmm xmm8, 352
+        movaps  xmmword ptr [rsp + 368], xmm9
+        .seh_savexmm xmm9, 368
+        movaps  xmmword ptr [rsp + 384], xmm10
+        .seh_savexmm xmm10, 384
+        movaps  xmmword ptr [rsp + 400], xmm11
+        .seh_savexmm xmm11, 400
+        movaps  xmmword ptr [rsp + 416], xmm12
+        .seh_savexmm xmm12, 416
+        movaps  xmmword ptr [rsp + 432], xmm13
+        .seh_savexmm xmm13, 432
+        movaps  xmmword ptr [rsp + 448], xmm14
+        .seh_savexmm xmm14, 448
+        movaps  xmmword ptr [rsp + 464], xmm15
+        .seh_savexmm xmm15, 464
+        .seh_endprologue
+        test r9, r9
+        jz .Lrktcrypto_chacha20_blocks_ssse3_4_done
+.Lrktcrypto_chacha20_blocks_ssse3_4_unit:
+        movd xmm13, dword ptr [rcx]
+        pshufd xmm13, xmm13, 0x0
+        movd xmm12, dword ptr [rcx + 4]
+        pshufd xmm12, xmm12, 0x0
+        movd xmm11, dword ptr [rcx + 8]
+        pshufd xmm11, xmm11, 0x0
+        movd xmm10, dword ptr [rcx + 12]
+        pshufd xmm10, xmm10, 0x0
+        movd xmm9, dword ptr [rcx + 16]
+        pshufd xmm9, xmm9, 0x0
+        movd xmm8, dword ptr [rcx + 20]
+        pshufd xmm8, xmm8, 0x0
+        movd xmm7, dword ptr [rcx + 24]
+        pshufd xmm7, xmm7, 0x0
+        movd xmm6, dword ptr [rcx + 28]
+        pshufd xmm6, xmm6, 0x0
+        movd xmm5, dword ptr [rcx + 32]
+        pshufd xmm5, xmm5, 0x0
+        movd xmm4, dword ptr [rcx + 36]
+        pshufd xmm4, xmm4, 0x0
+        movd xmm3, dword ptr [rcx + 40]
+        pshufd xmm3, xmm3, 0x0
+        movd xmm2, dword ptr [rcx + 44]
+        pshufd xmm2, xmm2, 0x0
+        movd xmm0, dword ptr [rcx + 48]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm0, xmmword ptr [rip + chacha20_ssse3_4_idx]
+        movdqu xmmword ptr [rsp], xmm0
+        movd xmm0, dword ptr [rcx + 52]
+        pshufd xmm0, xmm0, 0x0
+        movdqu xmmword ptr [rsp + 16], xmm0
+        movd xmm0, dword ptr [rcx + 56]
+        pshufd xmm0, xmm0, 0x0
+        movdqu xmmword ptr [rsp + 32], xmm0
+        movd xmm0, dword ptr [rcx + 60]
+        pshufd xmm0, xmm0, 0x0
+        movdqu xmmword ptr [rsp + 48], xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        movdqu xmm15, xmmword ptr [rsp]
+        movdqu xmm14, xmmword ptr [rsp + 16]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm9, 0x14
+        psrld xmm8, 0x14
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm13, xmm9
+        paddd xmm12, xmm8
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp], xmm15
+        movdqu xmmword ptr [rsp + 16], xmm14
+        pxor xmm9, xmm5
+        pxor xmm8, xmm4
+        movdqa xmm1, xmm9
+        movdqa xmm0, xmm8
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm9, 0x19
+        psrld xmm8, 0x19
+        por xmm9, xmm1
+        por xmm8, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        movdqu xmm15, xmmword ptr [rsp + 32]
+        movdqu xmm14, xmmword ptr [rsp + 48]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm7, 0x14
+        psrld xmm6, 0x14
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm11, xmm7
+        paddd xmm10, xmm6
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 32], xmm15
+        movdqu xmmword ptr [rsp + 48], xmm14
+        pxor xmm7, xmm3
+        pxor xmm6, xmm2
+        movdqa xmm1, xmm7
+        movdqa xmm0, xmm6
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm7, 0x19
+        psrld xmm6, 0x19
+        por xmm7, xmm1
+        por xmm6, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        movdqu xmm15, xmmword ptr [rsp + 48]
+        movdqu xmm14, xmmword ptr [rsp]
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm8, 0x14
+        psrld xmm7, 0x14
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm13, xmm8
+        paddd xmm12, xmm7
+        pxor xmm15, xmm13
+        pxor xmm14, xmm12
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm3, xmm15
+        paddd xmm2, xmm14
+        movdqu xmmword ptr [rsp + 48], xmm15
+        movdqu xmmword ptr [rsp], xmm14
+        pxor xmm8, xmm3
+        pxor xmm7, xmm2
+        movdqa xmm1, xmm8
+        movdqa xmm0, xmm7
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm8, 0x19
+        psrld xmm7, 0x19
+        por xmm8, xmm1
+        por xmm7, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        movdqu xmm15, xmmword ptr [rsp + 16]
+        movdqu xmm14, xmmword ptr [rsp + 32]
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol16]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0xc
+        pslld xmm0, 0xc
+        psrld xmm6, 0x14
+        psrld xmm9, 0x14
+        por xmm6, xmm1
+        por xmm9, xmm0
+        paddd xmm11, xmm6
+        paddd xmm10, xmm9
+        pxor xmm15, xmm11
+        pxor xmm14, xmm10
+        pshufb xmm15, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        pshufb xmm14, xmmword ptr [rip + chacha20_ssse3_4_rol8]
+        paddd xmm5, xmm15
+        paddd xmm4, xmm14
+        movdqu xmmword ptr [rsp + 16], xmm15
+        movdqu xmmword ptr [rsp + 32], xmm14
+        pxor xmm6, xmm5
+        pxor xmm9, xmm4
+        movdqa xmm1, xmm6
+        movdqa xmm0, xmm9
+        pslld xmm1, 0x7
+        pslld xmm0, 0x7
+        psrld xmm6, 0x19
+        psrld xmm9, 0x19
+        por xmm6, xmm1
+        por xmm9, xmm0
+        movd xmm0, dword ptr [rcx]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm13, xmm0
+        movdqu xmmword ptr [rsp + 64], xmm13
+        movd xmm0, dword ptr [rcx + 4]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm12, xmm0
+        movdqu xmmword ptr [rsp + 80], xmm12
+        movd xmm0, dword ptr [rcx + 8]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm11, xmm0
+        movdqu xmmword ptr [rsp + 96], xmm11
+        movd xmm0, dword ptr [rcx + 12]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm10, xmm0
+        movdqu xmmword ptr [rsp + 112], xmm10
+        movd xmm0, dword ptr [rcx + 16]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm9, xmm0
+        movdqu xmmword ptr [rsp + 128], xmm9
+        movd xmm0, dword ptr [rcx + 20]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm8, xmm0
+        movdqu xmmword ptr [rsp + 144], xmm8
+        movd xmm0, dword ptr [rcx + 24]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm7, xmm0
+        movdqu xmmword ptr [rsp + 160], xmm7
+        movd xmm0, dword ptr [rcx + 28]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm6, xmm0
+        movdqu xmmword ptr [rsp + 176], xmm6
+        movd xmm0, dword ptr [rcx + 32]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm5, xmm0
+        movdqu xmmword ptr [rsp + 192], xmm5
+        movd xmm0, dword ptr [rcx + 36]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm4, xmm0
+        movdqu xmmword ptr [rsp + 208], xmm4
+        movd xmm0, dword ptr [rcx + 40]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm3, xmm0
+        movdqu xmmword ptr [rsp + 224], xmm3
+        movd xmm0, dword ptr [rcx + 44]
+        pshufd xmm0, xmm0, 0x0
+        paddd xmm2, xmm0
+        movdqu xmmword ptr [rsp + 240], xmm2
+        movd xmm1, dword ptr [rcx + 48]
+        pshufd xmm1, xmm1, 0x0
+        paddd xmm1, xmmword ptr [rip + chacha20_ssse3_4_idx]
+        movdqu xmm0, xmmword ptr [rsp]
+        paddd xmm1, xmm0
+        movdqu xmmword ptr [rsp + 256], xmm1
+        movd xmm1, dword ptr [rcx + 52]
+        pshufd xmm1, xmm1, 0x0
+        movdqu xmm0, xmmword ptr [rsp + 16]
+        paddd xmm1, xmm0
+        movdqu xmmword ptr [rsp + 272], xmm1
+        movd xmm1, dword ptr [rcx + 56]
+        pshufd xmm1, xmm1, 0x0
+        movdqu xmm0, xmmword ptr [rsp + 32]
+        paddd xmm1, xmm0
+        movdqu xmmword ptr [rsp + 288], xmm1
+        movd xmm1, dword ptr [rcx + 60]
+        pshufd xmm1, xmm1, 0x0
+        movdqu xmm0, xmmword ptr [rsp + 48]
+        paddd xmm1, xmm0
+        movdqu xmmword ptr [rsp + 304], xmm1
+        movdqu xmm5, xmmword ptr [rsp + 64]
+        movdqu xmm0, xmmword ptr [rsp + 80]
+        movdqu xmm4, xmmword ptr [rsp + 96]
+        movdqu xmm1, xmmword ptr [rsp + 112]
+        movdqa xmm3, xmm5
+        punpckldq xmm3, xmm0
+        punpckhdq xmm5, xmm0
+        movdqa xmm0, xmm4
+        punpckldq xmm0, xmm1
+        punpckhdq xmm4, xmm1
+        movdqa xmm2, xmm3
+        punpcklqdq xmm2, xmm0
+        punpckhqdq xmm3, xmm0
+        movdqa xmm1, xmm5
+        punpcklqdq xmm1, xmm4
+        punpckhqdq xmm5, xmm4
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm2, xmm0
+        movdqu xmmword ptr [r8], xmm2
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm3, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm3
+        movdqu xmm0, xmmword ptr [rdx + 128]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 128], xmm1
+        movdqu xmm0, xmmword ptr [rdx + 192]
+        pxor xmm5, xmm0
+        movdqu xmmword ptr [r8 + 192], xmm5
+        movdqu xmm5, xmmword ptr [rsp + 128]
+        movdqu xmm0, xmmword ptr [rsp + 144]
+        movdqu xmm4, xmmword ptr [rsp + 160]
+        movdqu xmm1, xmmword ptr [rsp + 176]
+        movdqa xmm3, xmm5
+        punpckldq xmm3, xmm0
+        punpckhdq xmm5, xmm0
+        movdqa xmm0, xmm4
+        punpckldq xmm0, xmm1
+        punpckhdq xmm4, xmm1
+        movdqa xmm2, xmm3
+        punpcklqdq xmm2, xmm0
+        punpckhqdq xmm3, xmm0
+        movdqa xmm1, xmm5
+        punpcklqdq xmm1, xmm4
+        punpckhqdq xmm5, xmm4
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm2, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm2
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm3, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm3
+        movdqu xmm0, xmmword ptr [rdx + 144]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 144], xmm1
+        movdqu xmm0, xmmword ptr [rdx + 208]
+        pxor xmm5, xmm0
+        movdqu xmmword ptr [r8 + 208], xmm5
+        movdqu xmm5, xmmword ptr [rsp + 192]
+        movdqu xmm0, xmmword ptr [rsp + 208]
+        movdqu xmm4, xmmword ptr [rsp + 224]
+        movdqu xmm1, xmmword ptr [rsp + 240]
+        movdqa xmm3, xmm5
+        punpckldq xmm3, xmm0
+        punpckhdq xmm5, xmm0
+        movdqa xmm0, xmm4
+        punpckldq xmm0, xmm1
+        punpckhdq xmm4, xmm1
+        movdqa xmm2, xmm3
+        punpcklqdq xmm2, xmm0
+        punpckhqdq xmm3, xmm0
+        movdqa xmm1, xmm5
+        punpcklqdq xmm1, xmm4
+        punpckhqdq xmm5, xmm4
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm2, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm2
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm3, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm3
+        movdqu xmm0, xmmword ptr [rdx + 160]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 160], xmm1
+        movdqu xmm0, xmmword ptr [rdx + 224]
+        pxor xmm5, xmm0
+        movdqu xmmword ptr [r8 + 224], xmm5
+        movdqu xmm5, xmmword ptr [rsp + 256]
+        movdqu xmm0, xmmword ptr [rsp + 272]
+        movdqu xmm4, xmmword ptr [rsp + 288]
+        movdqu xmm1, xmmword ptr [rsp + 304]
+        movdqa xmm3, xmm5
+        punpckldq xmm3, xmm0
+        punpckhdq xmm5, xmm0
+        movdqa xmm0, xmm4
+        punpckldq xmm0, xmm1
+        punpckhdq xmm4, xmm1
+        movdqa xmm2, xmm3
+        punpcklqdq xmm2, xmm0
+        punpckhqdq xmm3, xmm0
+        movdqa xmm1, xmm5
+        punpcklqdq xmm1, xmm4
+        punpckhqdq xmm5, xmm4
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm2, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm2
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm3, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm3
+        movdqu xmm0, xmmword ptr [rdx + 176]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 176], xmm1
+        movdqu xmm0, xmmword ptr [rdx + 240]
+        pxor xmm5, xmm0
+        movdqu xmmword ptr [r8 + 240], xmm5
+        add dword ptr [rcx + 48], 0x4
+        add rdx, 0x100
+        add r8, 0x100
+        sub r9, 0x1
+        jnz .Lrktcrypto_chacha20_blocks_ssse3_4_unit
+.Lrktcrypto_chacha20_blocks_ssse3_4_done:
+        movaps  xmm6, xmmword ptr [rsp + 320]
+        movaps  xmm7, xmmword ptr [rsp + 336]
+        movaps  xmm8, xmmword ptr [rsp + 352]
+        movaps  xmm9, xmmword ptr [rsp + 368]
+        movaps  xmm10, xmmword ptr [rsp + 384]
+        movaps  xmm11, xmmword ptr [rsp + 400]
+        movaps  xmm12, xmmword ptr [rsp + 416]
+        movaps  xmm13, xmmword ptr [rsp + 432]
+        movaps  xmm14, xmmword ptr [rsp + 448]
+        movaps  xmm15, xmmword ptr [rsp + 464]
+        add     rsp, 488
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

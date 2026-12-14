@@ -3138,4 +3138,3241 @@ p256_mul3_x86:
         .size   p256_mul3_x86, .-p256_mul3_x86
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+p256_x86_consts:
+        .quad 0xffffffff00000001
+        .quad 0x00000000ffffffff
+        .quad 0
+        .text
+
+        .def    mont_mul_p256_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  mont_mul_p256_x86
+        .p2align 5
+mont_mul_p256_x86:
+        .seh_proc mont_mul_p256_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        .seh_endprologue
+        mov r13, rdx
+        mov rdx, r8
+        mov r12, rdx
+        mov rdx, qword ptr [r13]
+        mulx r9, r14, qword ptr [r12]
+        mulx r8, r10, qword ptr [r12 + 8]
+        mulx rdi, rsi, qword ptr [r12 + 16]
+        mulx rbx, rax, qword ptr [r12 + 24]
+        add r9, r10
+        adc r8, rsi
+        adc rdi, rax
+        adc rbx, 0x0
+        mov r11, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r14
+        adc r8, rdx
+        adc rdi, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [r13 + 8]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [r12]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [r12 + 8]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [r12 + 16]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [r12 + 24]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc rdi, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [r13 + 16]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [r12]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [r12 + 8]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [r12 + 16]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [r12 + 24]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov rdx, qword ptr [r13 + 24]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [r12]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [r12 + 8]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rsi, rax, qword ptr [r12 + 16]
+        adcx r11, rax
+        adox r10, rsi
+        mulx rdx, rax, qword ptr [r12 + 24]
+        adcx r10, rax
+        adox r9, rdx
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rbx, rdi
+        adc r11, rdx
+        adc r10, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rcx], rdi
+        mov qword ptr [rcx + 8], rsi
+        mov qword ptr [rcx + 16], rdx
+        mov qword ptr [rcx + 24], rax
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+        .def    mont_sqr_p256_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  mont_sqr_p256_x86
+        .p2align 5
+mont_sqr_p256_x86:
+        .seh_proc mont_sqr_p256_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        .seh_endprologue
+        mov rsi, rdx
+        mov rdx, qword ptr [rsi]
+        mulx r12, r13, qword ptr [rsi + 8]
+        mulx rdi, r8, qword ptr [rsi + 16]
+        mulx rbx, rax, qword ptr [rsi + 24]
+        add r12, r8
+        adc rdi, rax
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsi + 8]
+        mulx r11, rax, qword ptr [rsi + 24]
+        add rbx, rax
+        adc r11, 0x0
+        mulx rdx, rax, qword ptr [rsi + 16]
+        add rdi, rax
+        adc rbx, rdx
+        adc r11, 0x0
+        mov rdx, qword ptr [rsi + 16]
+        mulx r10, rax, qword ptr [rsi + 24]
+        add r11, rax
+        adc r10, 0x0
+        xor r9, r9
+        add r13, r13
+        adc r12, r12
+        adc rdi, rdi
+        adc rbx, rbx
+        adc r11, r11
+        adc r10, r10
+        adc r9, 0x0
+        mov rdx, qword ptr [rsi]
+        mulx rax, r14, rdx
+        add r13, rax
+        mov rdx, qword ptr [rsi + 8]
+        mulx rdx, rax, rdx
+        adc r12, rax
+        adc rdi, rdx
+        mov rdx, qword ptr [rsi + 16]
+        mulx rdx, rax, rdx
+        adc rbx, rax
+        adc r11, rdx
+        mov rdx, qword ptr [rsi + 24]
+        mulx rdx, rax, rdx
+        adc r10, rax
+        adc r9, rdx
+        mov r8, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r14
+        adc r12, rdx
+        adc rdi, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r13
+        adc rdi, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r12
+        shl r12, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r12
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rbx, rdi
+        adc r11, rdx
+        adc r10, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rcx], rdi
+        mov qword ptr [rcx + 8], rsi
+        mov qword ptr [rcx + 16], rdx
+        mov qword ptr [rcx + 24], rax
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+        .def    mont_mul_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  mont_mul_x86
+        .p2align 5
+mont_mul_x86:
+        .seh_proc mont_mul_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        .seh_endprologue
+        mov r14, rdx
+        mov rdx, r8
+        mov r13, rdx
+        mov rdx, qword ptr [r14]
+        mulx r10, r11, qword ptr [r13]
+        mulx r8, rbx, qword ptr [r13 + 8]
+        mulx rdi, rsi, qword ptr [r13 + 16]
+        mulx r12, rax, qword ptr [r13 + 24]
+        add r10, rbx
+        adc r8, rsi
+        adc rdi, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r11
+        imul rdx, qword ptr [r9 + 32]
+        xor eax, eax
+        mulx rsi, rax, qword ptr [r9]
+        adcx r11, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [r9 + 8]
+        adcx r10, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [r9 + 16]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rdx, rax, qword ptr [r9 + 24]
+        adcx rdi, rax
+        adox r12, rdx
+        adcx r12, qword ptr [rip + p256_x86_consts + 16]
+        adox rbx, qword ptr [rip + p256_x86_consts + 16]
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, qword ptr [r14 + 8]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [r13]
+        adcx r10, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [r13 + 8]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [r13 + 16]
+        adcx rdi, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [r13 + 24]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        imul rdx, qword ptr [r9 + 32]
+        xor eax, eax
+        mulx rsi, rax, qword ptr [r9]
+        adcx r10, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [r9 + 8]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [r9 + 16]
+        adcx rdi, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [r9 + 24]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, qword ptr [r14 + 16]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [r13]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [r13 + 8]
+        adcx rdi, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [r13 + 16]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [r13 + 24]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        imul rdx, qword ptr [r9 + 32]
+        xor eax, eax
+        mulx rsi, rax, qword ptr [r9]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [r9 + 8]
+        adcx rdi, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [r9 + 16]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [r9 + 24]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, qword ptr [r14 + 24]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [r13]
+        adcx rdi, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [r13 + 8]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [r13 + 16]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [r13 + 24]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, rdi
+        imul rdx, qword ptr [r9 + 32]
+        xor eax, eax
+        mulx rsi, rax, qword ptr [r9]
+        adcx rdi, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [r9 + 8]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [r9 + 16]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [r9 + 24]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdi, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub rdi, qword ptr [r9]
+        sbb rsi, qword ptr [r9 + 8]
+        sbb rdx, qword ptr [r9 + 16]
+        sbb rax, qword ptr [r9 + 24]
+        sbb r8, 0x0
+        cmovc rdi, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rcx], rdi
+        mov qword ptr [rcx + 8], rsi
+        mov qword ptr [rcx + 16], rdx
+        mov qword ptr [rcx + 24], rax
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+        .def    jac_double_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  jac_double_x86
+        .p2align 5
+jac_double_x86:
+        .seh_proc jac_double_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        push    r15
+        .seh_pushreg r15
+        sub     rsp, 384
+        .seh_stackalloc 384
+        .seh_endprologue
+        mov r12, rdx
+        mov rdx, qword ptr [r12 + 32]
+        mulx r13, r14, qword ptr [r12 + 40]
+        mulx rdi, rsi, qword ptr [r12 + 48]
+        mulx rbx, rax, qword ptr [r12 + 56]
+        add r13, rsi
+        adc rdi, rax
+        adc rbx, 0x0
+        mov rdx, qword ptr [r12 + 40]
+        mulx r11, rax, qword ptr [r12 + 56]
+        add rbx, rax
+        adc r11, 0x0
+        mulx rdx, rax, qword ptr [r12 + 48]
+        add rdi, rax
+        adc rbx, rdx
+        adc r11, 0x0
+        mov rdx, qword ptr [r12 + 48]
+        mulx r10, rax, qword ptr [r12 + 56]
+        add r11, rax
+        adc r10, 0x0
+        xor r9, r9
+        add r14, r14
+        adc r13, r13
+        adc rdi, rdi
+        adc rbx, rbx
+        adc r11, r11
+        adc r10, r10
+        adc r9, 0x0
+        mov rdx, qword ptr [r12 + 32]
+        mulx rax, r15, rdx
+        add r14, rax
+        mov rdx, qword ptr [r12 + 40]
+        mulx rdx, rax, rdx
+        adc r13, rax
+        adc rdi, rdx
+        mov rdx, qword ptr [r12 + 48]
+        mulx rdx, rax, rdx
+        adc rbx, rax
+        adc r11, rdx
+        mov rdx, qword ptr [r12 + 56]
+        mulx rdx, rax, rdx
+        adc r10, rax
+        adc r9, rdx
+        mov r8, 0x0
+        mov rdx, r15
+        shl r15, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r14, r15
+        adc r13, rdx
+        adc rdi, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r14
+        adc rdi, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r13
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rbx, rdi
+        adc r11, rdx
+        adc r10, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp], rdi
+        mov qword ptr [rsp + 8], rsi
+        mov qword ptr [rsp + 16], rdx
+        mov qword ptr [rsp + 24], rax
+        mov rdx, qword ptr [r12 + 64]
+        mulx r13, r14, qword ptr [r12 + 72]
+        mulx rdi, rsi, qword ptr [r12 + 80]
+        mulx rbx, rax, qword ptr [r12 + 88]
+        add r13, rsi
+        adc rdi, rax
+        adc rbx, 0x0
+        mov rdx, qword ptr [r12 + 72]
+        mulx r11, rax, qword ptr [r12 + 88]
+        add rbx, rax
+        adc r11, 0x0
+        mulx rdx, rax, qword ptr [r12 + 80]
+        add rdi, rax
+        adc rbx, rdx
+        adc r11, 0x0
+        mov rdx, qword ptr [r12 + 80]
+        mulx r10, rax, qword ptr [r12 + 88]
+        add r11, rax
+        adc r10, 0x0
+        xor r9, r9
+        add r14, r14
+        adc r13, r13
+        adc rdi, rdi
+        adc rbx, rbx
+        adc r11, r11
+        adc r10, r10
+        adc r9, 0x0
+        mov rdx, qword ptr [r12 + 64]
+        mulx rax, r15, rdx
+        add r14, rax
+        mov rdx, qword ptr [r12 + 72]
+        mulx rdx, rax, rdx
+        adc r13, rax
+        adc rdi, rdx
+        mov rdx, qword ptr [r12 + 80]
+        mulx rdx, rax, rdx
+        adc rbx, rax
+        adc r11, rdx
+        mov rdx, qword ptr [r12 + 88]
+        mulx rdx, rax, rdx
+        adc r10, rax
+        adc r9, rdx
+        mov r8, 0x0
+        mov rdx, r15
+        shl r15, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r14, r15
+        adc r13, rdx
+        adc rdi, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r14
+        adc rdi, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r13
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rbx, rdi
+        adc r11, rdx
+        adc r10, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 32], rdi
+        mov qword ptr [rsp + 40], rsi
+        mov qword ptr [rsp + 48], rdx
+        mov qword ptr [rsp + 56], rax
+        mov rdx, qword ptr [r12 + 32]
+        mulx r8, r11, qword ptr [r12 + 64]
+        mulx rdi, r9, qword ptr [r12 + 72]
+        mulx r10, rsi, qword ptr [r12 + 80]
+        mulx r13, rax, qword ptr [r12 + 88]
+        add r8, r9
+        adc rdi, rsi
+        adc r10, rax
+        adc r13, 0x0
+        mov rbx, 0x0
+        mov rdx, r11
+        shl r11, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r11
+        adc rdi, rdx
+        adc r10, rax
+        adc r13, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [r12 + 40]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [r12 + 64]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [r12 + 72]
+        adcx rdi, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [r12 + 80]
+        adcx r10, rax
+        adox r13, rsi
+        mulx rdx, rax, qword ptr [r12 + 88]
+        adcx r13, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r8
+        adc r10, rdx
+        adc r13, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [r12 + 48]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [r12 + 64]
+        adcx rdi, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [r12 + 72]
+        adcx r10, rax
+        adox r13, rsi
+        mulx rsi, rax, qword ptr [r12 + 80]
+        adcx r13, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [r12 + 88]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, rdi
+        adc r13, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r9, 0x0
+        mov rdx, qword ptr [r12 + 56]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [r12 + 64]
+        adcx r10, rax
+        adox r13, rsi
+        mulx rsi, rax, qword ptr [r12 + 72]
+        adcx r13, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [r12 + 80]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [r12 + 88]
+        adcx r11, rax
+        adox r9, rdx
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r10
+        adc rbx, rdx
+        adc r11, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, r13
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, r13
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r9
+        mov qword ptr [rsp + 192], rdi
+        mov qword ptr [rsp + 200], rsi
+        mov qword ptr [rsp + 208], rdx
+        mov qword ptr [rsp + 216], rax
+        mov r9, qword ptr [r12]
+        mov r8, qword ptr [r12 + 8]
+        mov rdi, qword ptr [r12 + 16]
+        mov rsi, qword ptr [r12 + 24]
+        sub r9, qword ptr [rsp + 32]
+        sbb r8, qword ptr [rsp + 40]
+        sbb rdi, qword ptr [rsp + 48]
+        sbb rsi, qword ptr [rsp + 56]
+        sbb r10, r10
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r10
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r10
+        add r9, r10
+        adc r8, rdx
+        adc rdi, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 288], r9
+        mov qword ptr [rsp + 296], r8
+        mov qword ptr [rsp + 304], rdi
+        mov qword ptr [rsp + 312], rsi
+        mov rbx, qword ptr [r12]
+        mov r11, qword ptr [r12 + 8]
+        mov r10, qword ptr [r12 + 16]
+        mov r9, qword ptr [r12 + 24]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 32]
+        adc r11, qword ptr [rsp + 40]
+        adc r10, qword ptr [rsp + 48]
+        adc r9, qword ptr [rsp + 56]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 320], rdi
+        mov qword ptr [rsp + 328], rsi
+        mov qword ptr [rsp + 336], rdx
+        mov qword ptr [rsp + 344], rax
+        mov rdx, qword ptr [r12]
+        mulx r9, r13, qword ptr [rsp]
+        mulx r8, r10, qword ptr [rsp + 8]
+        mulx rdi, rsi, qword ptr [rsp + 16]
+        mulx rbx, rax, qword ptr [rsp + 24]
+        add r9, r10
+        adc r8, rsi
+        adc rdi, rax
+        adc rbx, 0x0
+        mov r11, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r13
+        adc r8, rdx
+        adc rdi, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [r12 + 8]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc rdi, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [r12 + 16]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov rdx, qword ptr [r12 + 24]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [rsp]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx r11, rax
+        adox r10, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx r10, rax
+        adox r9, rdx
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rbx, rdi
+        adc r11, rdx
+        adc r10, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 64], rdi
+        mov qword ptr [rsp + 72], rsi
+        mov qword ptr [rsp + 80], rdx
+        mov qword ptr [rsp + 88], rax
+        mov rdx, qword ptr [rsp]
+        mulx r12, r13, qword ptr [rsp + 8]
+        mulx rdi, rsi, qword ptr [rsp + 16]
+        mulx rbx, rax, qword ptr [rsp + 24]
+        add r12, rsi
+        adc rdi, rax
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 8]
+        mulx r11, rax, qword ptr [rsp + 24]
+        add rbx, rax
+        adc r11, 0x0
+        mulx rdx, rax, qword ptr [rsp + 16]
+        add rdi, rax
+        adc rbx, rdx
+        adc r11, 0x0
+        mov rdx, qword ptr [rsp + 16]
+        mulx r10, rax, qword ptr [rsp + 24]
+        add r11, rax
+        adc r10, 0x0
+        xor r9, r9
+        add r13, r13
+        adc r12, r12
+        adc rdi, rdi
+        adc rbx, rbx
+        adc r11, r11
+        adc r10, r10
+        adc r9, 0x0
+        mov rdx, qword ptr [rsp]
+        mulx rax, r14, rdx
+        add r13, rax
+        mov rdx, qword ptr [rsp + 8]
+        mulx rdx, rax, rdx
+        adc r12, rax
+        adc rdi, rdx
+        mov rdx, qword ptr [rsp + 16]
+        mulx rdx, rax, rdx
+        adc rbx, rax
+        adc r11, rdx
+        mov rdx, qword ptr [rsp + 24]
+        mulx rdx, rax, rdx
+        adc r10, rax
+        adc r9, rdx
+        mov r8, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r14
+        adc r12, rdx
+        adc rdi, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r13
+        adc rdi, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r12
+        shl r12, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r12
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rbx, rdi
+        adc r11, rdx
+        adc r10, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 256], rdi
+        mov qword ptr [rsp + 264], rsi
+        mov qword ptr [rsp + 272], rdx
+        mov qword ptr [rsp + 280], rax
+        mov rdx, qword ptr [rsp + 288]
+        mulx r9, r12, qword ptr [rsp + 320]
+        mulx r8, r10, qword ptr [rsp + 328]
+        mulx rdi, rsi, qword ptr [rsp + 336]
+        mulx rbx, rax, qword ptr [rsp + 344]
+        add r9, r10
+        adc r8, rsi
+        adc rdi, rax
+        adc rbx, 0x0
+        mov r11, 0x0
+        mov rdx, r12
+        shl r12, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r12
+        adc r8, rdx
+        adc rdi, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [rsp + 296]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rsp + 320]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 328]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [rsp + 336]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 344]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc rdi, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [rsp + 304]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp + 320]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [rsp + 328]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 336]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 344]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov rdx, qword ptr [rsp + 312]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [rsp + 320]
+        adcx rdi, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 328]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rsi, rax, qword ptr [rsp + 336]
+        adcx r11, rax
+        adox r10, rsi
+        mulx rdx, rax, qword ptr [rsp + 344]
+        adcx r10, rax
+        adox r9, rdx
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rbx, rdi
+        adc r11, rdx
+        adc r10, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 352], rdi
+        mov qword ptr [rsp + 360], rsi
+        mov qword ptr [rsp + 368], rdx
+        mov qword ptr [rsp + 376], rax
+        mov rbx, qword ptr [rsp + 64]
+        mov r11, qword ptr [rsp + 72]
+        mov r10, qword ptr [rsp + 80]
+        mov r9, qword ptr [rsp + 88]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 64]
+        adc r11, qword ptr [rsp + 72]
+        adc r10, qword ptr [rsp + 80]
+        adc r9, qword ptr [rsp + 88]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 64], rdi
+        mov qword ptr [rsp + 72], rsi
+        mov qword ptr [rsp + 80], rdx
+        mov qword ptr [rsp + 88], rax
+        mov rbx, qword ptr [rsp + 64]
+        mov r11, qword ptr [rsp + 72]
+        mov r10, qword ptr [rsp + 80]
+        mov r9, qword ptr [rsp + 88]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 64]
+        adc r11, qword ptr [rsp + 72]
+        adc r10, qword ptr [rsp + 80]
+        adc r9, qword ptr [rsp + 88]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 64], rdi
+        mov qword ptr [rsp + 72], rsi
+        mov qword ptr [rsp + 80], rdx
+        mov qword ptr [rsp + 88], rax
+        mov rbx, qword ptr [rsp + 352]
+        mov r11, qword ptr [rsp + 360]
+        mov r10, qword ptr [rsp + 368]
+        mov r9, qword ptr [rsp + 376]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 352]
+        adc r11, qword ptr [rsp + 360]
+        adc r10, qword ptr [rsp + 368]
+        adc r9, qword ptr [rsp + 376]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 96], rdi
+        mov qword ptr [rsp + 104], rsi
+        mov qword ptr [rsp + 112], rdx
+        mov qword ptr [rsp + 120], rax
+        mov rbx, qword ptr [rsp + 96]
+        mov r11, qword ptr [rsp + 104]
+        mov r10, qword ptr [rsp + 112]
+        mov r9, qword ptr [rsp + 120]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 352]
+        adc r11, qword ptr [rsp + 360]
+        adc r10, qword ptr [rsp + 368]
+        adc r9, qword ptr [rsp + 376]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 96], rdi
+        mov qword ptr [rsp + 104], rsi
+        mov qword ptr [rsp + 112], rdx
+        mov qword ptr [rsp + 120], rax
+        mov rbx, qword ptr [rsp + 256]
+        mov r11, qword ptr [rsp + 264]
+        mov r10, qword ptr [rsp + 272]
+        mov r9, qword ptr [rsp + 280]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 256]
+        adc r11, qword ptr [rsp + 264]
+        adc r10, qword ptr [rsp + 272]
+        adc r9, qword ptr [rsp + 280]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 256], rdi
+        mov qword ptr [rsp + 264], rsi
+        mov qword ptr [rsp + 272], rdx
+        mov qword ptr [rsp + 280], rax
+        mov rbx, qword ptr [rsp + 256]
+        mov r11, qword ptr [rsp + 264]
+        mov r10, qword ptr [rsp + 272]
+        mov r9, qword ptr [rsp + 280]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 256]
+        adc r11, qword ptr [rsp + 264]
+        adc r10, qword ptr [rsp + 272]
+        adc r9, qword ptr [rsp + 280]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 256], rdi
+        mov qword ptr [rsp + 264], rsi
+        mov qword ptr [rsp + 272], rdx
+        mov qword ptr [rsp + 280], rax
+        mov rbx, qword ptr [rsp + 256]
+        mov r11, qword ptr [rsp + 264]
+        mov r10, qword ptr [rsp + 272]
+        mov r9, qword ptr [rsp + 280]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 256]
+        adc r11, qword ptr [rsp + 264]
+        adc r10, qword ptr [rsp + 272]
+        adc r9, qword ptr [rsp + 280]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 256], rdi
+        mov qword ptr [rsp + 264], rsi
+        mov qword ptr [rsp + 272], rdx
+        mov qword ptr [rsp + 280], rax
+        mov rdx, qword ptr [rsp + 96]
+        mulx rdi, r13, qword ptr [rsp + 104]
+        mulx r10, rsi, qword ptr [rsp + 112]
+        mulx r12, rax, qword ptr [rsp + 120]
+        add rdi, rsi
+        adc r10, rax
+        adc r12, 0x0
+        mov rdx, qword ptr [rsp + 104]
+        mulx rbx, rax, qword ptr [rsp + 120]
+        add r12, rax
+        adc rbx, 0x0
+        mulx rdx, rax, qword ptr [rsp + 112]
+        add r10, rax
+        adc r12, rdx
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 112]
+        mulx r11, rax, qword ptr [rsp + 120]
+        add rbx, rax
+        adc r11, 0x0
+        xor r9, r9
+        add r13, r13
+        adc rdi, rdi
+        adc r10, r10
+        adc r12, r12
+        adc rbx, rbx
+        adc r11, r11
+        adc r9, 0x0
+        mov rdx, qword ptr [rsp + 96]
+        mulx rax, r14, rdx
+        add r13, rax
+        mov rdx, qword ptr [rsp + 104]
+        mulx rdx, rax, rdx
+        adc rdi, rax
+        adc r10, rdx
+        mov rdx, qword ptr [rsp + 112]
+        mulx rdx, rax, rdx
+        adc r12, rax
+        adc rbx, rdx
+        mov rdx, qword ptr [rsp + 120]
+        mulx rdx, rax, rdx
+        adc r11, rax
+        adc r9, rdx
+        mov r8, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r14
+        adc rdi, rdx
+        adc r10, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        adc r11, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r13
+        adc r10, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, rdi
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r9, 0x0
+        adc r8, 0x0
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r10
+        adc rbx, rdx
+        adc r11, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r9
+        mov qword ptr [rsp + 128], rdi
+        mov qword ptr [rsp + 136], rsi
+        mov qword ptr [rsp + 144], rdx
+        mov qword ptr [rsp + 152], rax
+        mov r9, qword ptr [rsp + 128]
+        mov r8, qword ptr [rsp + 136]
+        mov rdi, qword ptr [rsp + 144]
+        mov rsi, qword ptr [rsp + 152]
+        sub r9, qword ptr [rsp + 64]
+        sbb r8, qword ptr [rsp + 72]
+        sbb rdi, qword ptr [rsp + 80]
+        sbb rsi, qword ptr [rsp + 88]
+        sbb r10, r10
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r10
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r10
+        add r9, r10
+        adc r8, rdx
+        adc rdi, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 128], r9
+        mov qword ptr [rsp + 136], r8
+        mov qword ptr [rsp + 144], rdi
+        mov qword ptr [rsp + 152], rsi
+        mov r9, qword ptr [rsp + 128]
+        mov r8, qword ptr [rsp + 136]
+        mov rdi, qword ptr [rsp + 144]
+        mov rsi, qword ptr [rsp + 152]
+        sub r9, qword ptr [rsp + 64]
+        sbb r8, qword ptr [rsp + 72]
+        sbb rdi, qword ptr [rsp + 80]
+        sbb rsi, qword ptr [rsp + 88]
+        sbb r10, r10
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r10
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r10
+        add r9, r10
+        adc r8, rdx
+        adc rdi, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 128], r9
+        mov qword ptr [rsp + 136], r8
+        mov qword ptr [rsp + 144], rdi
+        mov qword ptr [rsp + 152], rsi
+        mov r9, qword ptr [rsp + 64]
+        mov r8, qword ptr [rsp + 72]
+        mov rdi, qword ptr [rsp + 80]
+        mov rsi, qword ptr [rsp + 88]
+        sub r9, qword ptr [rsp + 128]
+        sbb r8, qword ptr [rsp + 136]
+        sbb rdi, qword ptr [rsp + 144]
+        sbb rsi, qword ptr [rsp + 152]
+        sbb r10, r10
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r10
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r10
+        add r9, r10
+        adc r8, rdx
+        adc rdi, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 224], r9
+        mov qword ptr [rsp + 232], r8
+        mov qword ptr [rsp + 240], rdi
+        mov qword ptr [rsp + 248], rsi
+        mov rdx, qword ptr [rsp + 96]
+        mulx r8, r11, qword ptr [rsp + 224]
+        mulx rdi, r9, qword ptr [rsp + 232]
+        mulx r10, rsi, qword ptr [rsp + 240]
+        mulx r12, rax, qword ptr [rsp + 248]
+        add r8, r9
+        adc rdi, rsi
+        adc r10, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r11
+        shl r11, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r11
+        adc rdi, rdx
+        adc r10, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 104]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [rsp + 224]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [rsp + 232]
+        adcx rdi, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [rsp + 240]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 248]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r8
+        adc r10, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [rsp + 112]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp + 224]
+        adcx rdi, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [rsp + 232]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 240]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 248]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, rdi
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r9, 0x0
+        mov rdx, qword ptr [rsp + 120]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [rsp + 224]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 232]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 240]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 248]
+        adcx r11, rax
+        adox r9, rdx
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r10
+        adc rbx, rdx
+        adc r11, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r9
+        mov qword ptr [rsp + 224], rdi
+        mov qword ptr [rsp + 232], rsi
+        mov qword ptr [rsp + 240], rdx
+        mov qword ptr [rsp + 248], rax
+        mov r9, qword ptr [rsp + 224]
+        mov r8, qword ptr [rsp + 232]
+        mov rdi, qword ptr [rsp + 240]
+        mov rsi, qword ptr [rsp + 248]
+        sub r9, qword ptr [rsp + 256]
+        sbb r8, qword ptr [rsp + 264]
+        sbb rdi, qword ptr [rsp + 272]
+        sbb rsi, qword ptr [rsp + 280]
+        sbb r10, r10
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r10
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r10
+        add r9, r10
+        adc r8, rdx
+        adc rdi, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 160], r9
+        mov qword ptr [rsp + 168], r8
+        mov qword ptr [rsp + 176], rdi
+        mov qword ptr [rsp + 184], rsi
+        mov rbx, qword ptr [rsp + 192]
+        mov r11, qword ptr [rsp + 200]
+        mov r10, qword ptr [rsp + 208]
+        mov r9, qword ptr [rsp + 216]
+        xor r8, r8
+        add rbx, qword ptr [rsp + 192]
+        adc r11, qword ptr [rsp + 200]
+        adc r10, qword ptr [rsp + 208]
+        adc r9, qword ptr [rsp + 216]
+        adc r8, 0x0
+        mov rdi, rbx
+        mov rsi, r11
+        mov rdx, r10
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, rbx
+        cmovc rsi, r11
+        cmovc rdx, r10
+        cmovc rax, r9
+        mov qword ptr [rsp + 192], rdi
+        mov qword ptr [rsp + 200], rsi
+        mov qword ptr [rsp + 208], rdx
+        mov qword ptr [rsp + 216], rax
+        mov rax, qword ptr [rsp + 128]
+        mov qword ptr [rcx], rax
+        mov rax, qword ptr [rsp + 136]
+        mov qword ptr [rcx + 8], rax
+        mov rax, qword ptr [rsp + 144]
+        mov qword ptr [rcx + 16], rax
+        mov rax, qword ptr [rsp + 152]
+        mov qword ptr [rcx + 24], rax
+        mov rax, qword ptr [rsp + 160]
+        mov qword ptr [rcx + 32], rax
+        mov rax, qword ptr [rsp + 168]
+        mov qword ptr [rcx + 40], rax
+        mov rax, qword ptr [rsp + 176]
+        mov qword ptr [rcx + 48], rax
+        mov rax, qword ptr [rsp + 184]
+        mov qword ptr [rcx + 56], rax
+        mov rax, qword ptr [rsp + 192]
+        mov qword ptr [rcx + 64], rax
+        mov rax, qword ptr [rsp + 200]
+        mov qword ptr [rcx + 72], rax
+        mov rax, qword ptr [rsp + 208]
+        mov qword ptr [rcx + 80], rax
+        mov rax, qword ptr [rsp + 216]
+        mov qword ptr [rcx + 88], rax
+        add     rsp, 384
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+        .def    mixed_add_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  mixed_add_x86
+        .p2align 5
+mixed_add_x86:
+        .seh_proc mixed_add_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rbp
+        .seh_pushreg rbp
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        push    r15
+        .seh_pushreg r15
+        sub     rsp, 392
+        .seh_stackalloc 392
+        .seh_endprologue
+        mov rdi, rdx
+        mov rdx, r8
+        mov r13, rdx
+        mov rdx, qword ptr [rdi + 64]
+        mulx r14, r15, qword ptr [rdi + 72]
+        mulx r8, rsi, qword ptr [rdi + 80]
+        mulx r12, rax, qword ptr [rdi + 88]
+        add r14, rsi
+        adc r8, rax
+        adc r12, 0x0
+        mov rdx, qword ptr [rdi + 72]
+        mulx rbx, rax, qword ptr [rdi + 88]
+        add r12, rax
+        adc rbx, 0x0
+        mulx rdx, rax, qword ptr [rdi + 80]
+        add r8, rax
+        adc r12, rdx
+        adc rbx, 0x0
+        mov rdx, qword ptr [rdi + 80]
+        mulx r11, rax, qword ptr [rdi + 88]
+        add rbx, rax
+        adc r11, 0x0
+        xor r10, r10
+        add r15, r15
+        adc r14, r14
+        adc r8, r8
+        adc r12, r12
+        adc rbx, rbx
+        adc r11, r11
+        adc r10, 0x0
+        mov rdx, qword ptr [rdi + 64]
+        mulx rax, rbp, rdx
+        add r15, rax
+        mov rdx, qword ptr [rdi + 72]
+        mulx rdx, rax, rdx
+        adc r14, rax
+        adc r8, rdx
+        mov rdx, qword ptr [rdi + 80]
+        mulx rdx, rax, rdx
+        adc r12, rax
+        adc rbx, rdx
+        mov rdx, qword ptr [rdi + 88]
+        mulx rdx, rax, rdx
+        adc r11, rax
+        adc r10, rdx
+        mov r9, 0x0
+        mov rdx, rbp
+        shl rbp, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r15, rbp
+        adc r14, rdx
+        adc r8, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r15
+        shl r15, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r14, r15
+        adc r8, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r14
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rsp], r8
+        mov qword ptr [rsp + 8], rsi
+        mov qword ptr [rsp + 16], rdx
+        mov qword ptr [rsp + 24], rax
+        mov rdx, qword ptr [r13 + 32]
+        mulx r10, r14, qword ptr [rdi + 64]
+        mulx r9, r11, qword ptr [rdi + 72]
+        mulx r8, rsi, qword ptr [rdi + 80]
+        mulx r12, rax, qword ptr [rdi + 88]
+        add r10, r11
+        adc r9, rsi
+        adc r8, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, r14
+        adc r9, rdx
+        adc r8, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [r13 + 40]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [rdi + 64]
+        adcx r10, rax
+        adox r9, rsi
+        mulx rsi, rax, qword ptr [rdi + 72]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rdi + 80]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rdi + 88]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r10
+        adc r8, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [r13 + 48]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rdi + 64]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rdi + 72]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rdi + 80]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rdi + 88]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [r13 + 56]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rdi + 64]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rdi + 72]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rdi + 80]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rdi + 88]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rsp + 64], r8
+        mov qword ptr [rsp + 72], rsi
+        mov qword ptr [rsp + 80], rdx
+        mov qword ptr [rsp + 88], rax
+        mov rdx, qword ptr [r13]
+        mulx r10, r14, qword ptr [rsp]
+        mulx r9, r11, qword ptr [rsp + 8]
+        mulx r8, rsi, qword ptr [rsp + 16]
+        mulx r12, rax, qword ptr [rsp + 24]
+        add r10, r11
+        adc r9, rsi
+        adc r8, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, r14
+        adc r9, rdx
+        adc r8, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [r13 + 8]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r10, rax
+        adox r9, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r10
+        adc r8, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [r13 + 16]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [r13 + 24]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rsp + 32], r8
+        mov qword ptr [rsp + 40], rsi
+        mov qword ptr [rsp + 48], rdx
+        mov qword ptr [rsp + 56], rax
+        mov rdx, qword ptr [rsp + 64]
+        mulx r9, rbx, qword ptr [rsp]
+        mulx r8, r10, qword ptr [rsp + 8]
+        mulx r11, rsi, qword ptr [rsp + 16]
+        mulx r13, rax, qword ptr [rsp + 24]
+        add r9, r10
+        adc r8, rsi
+        adc r11, rax
+        adc r13, 0x0
+        mov r12, 0x0
+        mov rdx, rbx
+        shl rbx, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, rbx
+        adc r8, rdx
+        adc r11, rax
+        adc r13, rsi
+        adc r12, 0x0
+        mov rdx, qword ptr [rsp + 72]
+        xor rbx, rbx
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx r8, rax
+        adox r11, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx r11, rax
+        adox r13, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx r13, rax
+        adox r12, rdx
+        adcx r12, qword ptr [rip + p256_x86_consts + 16]
+        adox rbx, qword ptr [rip + p256_x86_consts + 16]
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc r11, rdx
+        adc r13, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 80]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r8, rax
+        adox r11, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx r11, rax
+        adox r13, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx r13, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r11, r8
+        adc r13, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [rsp + 88]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp]
+        adcx r11, rax
+        adox r13, rsi
+        mulx rsi, rax, qword ptr [rsp + 8]
+        adcx r13, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 16]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 24]
+        adcx rbx, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r11
+        shl r11, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r11
+        adc r12, rdx
+        adc rbx, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r13
+        mov rsi, r12
+        mov rdx, rbx
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r13
+        cmovc rsi, r12
+        cmovc rdx, rbx
+        cmovc rax, r10
+        mov qword ptr [rsp + 64], r8
+        mov qword ptr [rsp + 72], rsi
+        mov qword ptr [rsp + 80], rdx
+        mov qword ptr [rsp + 88], rax
+        mov r10, qword ptr [rsp + 32]
+        mov r9, qword ptr [rsp + 40]
+        mov r8, qword ptr [rsp + 48]
+        mov rsi, qword ptr [rsp + 56]
+        sub r10, qword ptr [rdi]
+        sbb r9, qword ptr [rdi + 8]
+        sbb r8, qword ptr [rdi + 16]
+        sbb rsi, qword ptr [rdi + 24]
+        sbb r11, r11
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r11
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r11
+        add r10, r11
+        adc r9, rdx
+        adc r8, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 96], r10
+        mov qword ptr [rsp + 104], r9
+        mov qword ptr [rsp + 112], r8
+        mov qword ptr [rsp + 120], rsi
+        mov r10, qword ptr [rsp + 64]
+        mov r9, qword ptr [rsp + 72]
+        mov r8, qword ptr [rsp + 80]
+        mov rsi, qword ptr [rsp + 88]
+        sub r10, qword ptr [rdi + 32]
+        sbb r9, qword ptr [rdi + 40]
+        sbb r8, qword ptr [rdi + 48]
+        sbb rsi, qword ptr [rdi + 56]
+        sbb r11, r11
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r11
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r11
+        add r10, r11
+        adc r9, rdx
+        adc r8, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 128], r10
+        mov qword ptr [rsp + 136], r9
+        mov qword ptr [rsp + 144], r8
+        mov qword ptr [rsp + 152], rsi
+        mov rax, qword ptr [rsp + 96]
+        or rax, qword ptr [rsp + 104]
+        or rax, qword ptr [rsp + 112]
+        or rax, qword ptr [rsp + 120]
+        jz .Lmixed_add_x86_hzero
+        mov rdx, qword ptr [rsp + 96]
+        mulx r13, r14, qword ptr [rsp + 104]
+        mulx r8, rsi, qword ptr [rsp + 112]
+        mulx r12, rax, qword ptr [rsp + 120]
+        add r13, rsi
+        adc r8, rax
+        adc r12, 0x0
+        mov rdx, qword ptr [rsp + 104]
+        mulx rbx, rax, qword ptr [rsp + 120]
+        add r12, rax
+        adc rbx, 0x0
+        mulx rdx, rax, qword ptr [rsp + 112]
+        add r8, rax
+        adc r12, rdx
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 112]
+        mulx r11, rax, qword ptr [rsp + 120]
+        add rbx, rax
+        adc r11, 0x0
+        xor r10, r10
+        add r14, r14
+        adc r13, r13
+        adc r8, r8
+        adc r12, r12
+        adc rbx, rbx
+        adc r11, r11
+        adc r10, 0x0
+        mov rdx, qword ptr [rsp + 96]
+        mulx rax, r15, rdx
+        add r14, rax
+        mov rdx, qword ptr [rsp + 104]
+        mulx rdx, rax, rdx
+        adc r13, rax
+        adc r8, rdx
+        mov rdx, qword ptr [rsp + 112]
+        mulx rdx, rax, rdx
+        adc r12, rax
+        adc rbx, rdx
+        mov rdx, qword ptr [rsp + 120]
+        mulx rdx, rax, rdx
+        adc r11, rax
+        adc r10, rdx
+        mov r9, 0x0
+        mov rdx, r15
+        shl r15, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r14, r15
+        adc r13, rdx
+        adc r8, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r14
+        adc r8, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r13
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rsp + 160], r8
+        mov qword ptr [rsp + 168], rsi
+        mov qword ptr [rsp + 176], rdx
+        mov qword ptr [rsp + 184], rax
+        mov rdx, qword ptr [rsp + 128]
+        mulx r13, r14, qword ptr [rsp + 136]
+        mulx r8, rsi, qword ptr [rsp + 144]
+        mulx r12, rax, qword ptr [rsp + 152]
+        add r13, rsi
+        adc r8, rax
+        adc r12, 0x0
+        mov rdx, qword ptr [rsp + 136]
+        mulx rbx, rax, qword ptr [rsp + 152]
+        add r12, rax
+        adc rbx, 0x0
+        mulx rdx, rax, qword ptr [rsp + 144]
+        add r8, rax
+        adc r12, rdx
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 144]
+        mulx r11, rax, qword ptr [rsp + 152]
+        add rbx, rax
+        adc r11, 0x0
+        xor r10, r10
+        add r14, r14
+        adc r13, r13
+        adc r8, r8
+        adc r12, r12
+        adc rbx, rbx
+        adc r11, r11
+        adc r10, 0x0
+        mov rdx, qword ptr [rsp + 128]
+        mulx rax, r15, rdx
+        add r14, rax
+        mov rdx, qword ptr [rsp + 136]
+        mulx rdx, rax, rdx
+        adc r13, rax
+        adc r8, rdx
+        mov rdx, qword ptr [rsp + 144]
+        mulx rdx, rax, rdx
+        adc r12, rax
+        adc rbx, rdx
+        mov rdx, qword ptr [rsp + 152]
+        mulx rdx, rax, rdx
+        adc r11, rax
+        adc r10, rdx
+        mov r9, 0x0
+        mov rdx, r15
+        shl r15, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r14, r15
+        adc r13, rdx
+        adc r8, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r14
+        shl r14, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r14
+        adc r8, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r13
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        adc r9, 0x0
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rsp + 320], r8
+        mov qword ptr [rsp + 328], rsi
+        mov qword ptr [rsp + 336], rdx
+        mov qword ptr [rsp + 344], rax
+        mov rdx, qword ptr [rsp + 160]
+        mulx r10, r13, qword ptr [rsp + 96]
+        mulx r9, r11, qword ptr [rsp + 104]
+        mulx r8, rsi, qword ptr [rsp + 112]
+        mulx r12, rax, qword ptr [rsp + 120]
+        add r10, r11
+        adc r9, rsi
+        adc r8, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, r13
+        adc r9, rdx
+        adc r8, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 168]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [rsp + 96]
+        adcx r10, rax
+        adox r9, rsi
+        mulx rsi, rax, qword ptr [rsp + 104]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 112]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 120]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r10
+        adc r8, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [rsp + 176]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rsp + 96]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 104]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 112]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 120]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [rsp + 184]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp + 96]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 104]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 112]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 120]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rsp + 192], r8
+        mov qword ptr [rsp + 200], rsi
+        mov qword ptr [rsp + 208], rdx
+        mov qword ptr [rsp + 216], rax
+        mov rdx, qword ptr [rdi]
+        mulx r9, rbx, qword ptr [rsp + 160]
+        mulx r8, r10, qword ptr [rsp + 168]
+        mulx r11, rsi, qword ptr [rsp + 176]
+        mulx r13, rax, qword ptr [rsp + 184]
+        add r9, r10
+        adc r8, rsi
+        adc r11, rax
+        adc r13, 0x0
+        mov r12, 0x0
+        mov rdx, rbx
+        shl rbx, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, rbx
+        adc r8, rdx
+        adc r11, rax
+        adc r13, rsi
+        adc r12, 0x0
+        mov rdx, qword ptr [rdi + 8]
+        xor rbx, rbx
+        mulx rsi, rax, qword ptr [rsp + 160]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 168]
+        adcx r8, rax
+        adox r11, rsi
+        mulx rsi, rax, qword ptr [rsp + 176]
+        adcx r11, rax
+        adox r13, rsi
+        mulx rdx, rax, qword ptr [rsp + 184]
+        adcx r13, rax
+        adox r12, rdx
+        adcx r12, qword ptr [rip + p256_x86_consts + 16]
+        adox rbx, qword ptr [rip + p256_x86_consts + 16]
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc r11, rdx
+        adc r13, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [rdi + 16]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rsp + 160]
+        adcx r8, rax
+        adox r11, rsi
+        mulx rsi, rax, qword ptr [rsp + 168]
+        adcx r11, rax
+        adox r13, rsi
+        mulx rsi, rax, qword ptr [rsp + 176]
+        adcx r13, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 184]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r11, r8
+        adc r13, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [rdi + 24]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp + 160]
+        adcx r11, rax
+        adox r13, rsi
+        mulx rsi, rax, qword ptr [rsp + 168]
+        adcx r13, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 176]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 184]
+        adcx rbx, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r11
+        shl r11, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r13, r11
+        adc r12, rdx
+        adc rbx, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r13
+        mov rsi, r12
+        mov rdx, rbx
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r13
+        cmovc rsi, r12
+        cmovc rdx, rbx
+        cmovc rax, r10
+        mov qword ptr [rsp + 224], r8
+        mov qword ptr [rsp + 232], rsi
+        mov qword ptr [rsp + 240], rdx
+        mov qword ptr [rsp + 248], rax
+        mov r10, qword ptr [rsp + 320]
+        mov r9, qword ptr [rsp + 328]
+        mov r8, qword ptr [rsp + 336]
+        mov rsi, qword ptr [rsp + 344]
+        sub r10, qword ptr [rsp + 192]
+        sbb r9, qword ptr [rsp + 200]
+        sbb r8, qword ptr [rsp + 208]
+        sbb rsi, qword ptr [rsp + 216]
+        sbb r11, r11
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r11
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r11
+        add r10, r11
+        adc r9, rdx
+        adc r8, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 320], r10
+        mov qword ptr [rsp + 328], r9
+        mov qword ptr [rsp + 336], r8
+        mov qword ptr [rsp + 344], rsi
+        mov r10, qword ptr [rsp + 320]
+        mov r9, qword ptr [rsp + 328]
+        mov r8, qword ptr [rsp + 336]
+        mov rsi, qword ptr [rsp + 344]
+        sub r10, qword ptr [rsp + 224]
+        sbb r9, qword ptr [rsp + 232]
+        sbb r8, qword ptr [rsp + 240]
+        sbb rsi, qword ptr [rsp + 248]
+        sbb r11, r11
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r11
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r11
+        add r10, r11
+        adc r9, rdx
+        adc r8, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 320], r10
+        mov qword ptr [rsp + 328], r9
+        mov qword ptr [rsp + 336], r8
+        mov qword ptr [rsp + 344], rsi
+        mov r10, qword ptr [rsp + 320]
+        mov r9, qword ptr [rsp + 328]
+        mov r8, qword ptr [rsp + 336]
+        mov rsi, qword ptr [rsp + 344]
+        sub r10, qword ptr [rsp + 224]
+        sbb r9, qword ptr [rsp + 232]
+        sbb r8, qword ptr [rsp + 240]
+        sbb rsi, qword ptr [rsp + 248]
+        sbb r11, r11
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r11
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r11
+        add r10, r11
+        adc r9, rdx
+        adc r8, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 320], r10
+        mov qword ptr [rsp + 328], r9
+        mov qword ptr [rsp + 336], r8
+        mov qword ptr [rsp + 344], rsi
+        mov rdx, qword ptr [rdi + 32]
+        mulx r10, r13, qword ptr [rsp + 192]
+        mulx r9, r11, qword ptr [rsp + 200]
+        mulx r8, rsi, qword ptr [rsp + 208]
+        mulx r12, rax, qword ptr [rsp + 216]
+        add r10, r11
+        adc r9, rsi
+        adc r8, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, r13
+        adc r9, rdx
+        adc r8, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [rdi + 40]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [rsp + 192]
+        adcx r10, rax
+        adox r9, rsi
+        mulx rsi, rax, qword ptr [rsp + 200]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 208]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 216]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r10
+        adc r8, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [rdi + 48]
+        xor r10, r10
+        mulx rsi, rax, qword ptr [rsp + 192]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 200]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 208]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 216]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r10, qword ptr [rip + p256_x86_consts + 16]
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r10, 0x0
+        mov rdx, qword ptr [rdi + 56]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp + 192]
+        adcx r8, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 200]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 208]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 216]
+        adcx r11, rax
+        adox r10, rdx
+        adcx r10, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r8
+        adc rbx, rdx
+        adc r11, rax
+        adc r10, rsi
+        adc r9, 0x0
+        mov r8, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r10
+        sub r8, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r9, 0x0
+        cmovc r8, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r10
+        mov qword ptr [rsp + 288], r8
+        mov qword ptr [rsp + 296], rsi
+        mov qword ptr [rsp + 304], rdx
+        mov qword ptr [rsp + 312], rax
+        mov rdx, qword ptr [rdi + 64]
+        mulx r9, r13, qword ptr [rsp + 96]
+        mulx r8, r11, qword ptr [rsp + 104]
+        mulx r10, rsi, qword ptr [rsp + 112]
+        mulx r12, rax, qword ptr [rsp + 120]
+        add r9, r11
+        adc r8, rsi
+        adc r10, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r13
+        shl r13, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r9, r13
+        adc r8, rdx
+        adc r10, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [rdi + 72]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [rsp + 96]
+        adcx r9, rax
+        adox r8, rsi
+        mulx rsi, rax, qword ptr [rsp + 104]
+        adcx r8, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [rsp + 112]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 120]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r9
+        shl r9, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r9
+        adc r10, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [rdi + 80]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp + 96]
+        adcx r8, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [rsp + 104]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 112]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 120]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, r8
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r9, 0x0
+        mov rdx, qword ptr [rdi + 88]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [rsp + 96]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 104]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 112]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 120]
+        adcx r11, rax
+        adox r9, rdx
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r10
+        adc rbx, rdx
+        adc r11, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r9
+        mov qword ptr [rsp + 352], rdi
+        mov qword ptr [rsp + 360], rsi
+        mov qword ptr [rsp + 368], rdx
+        mov qword ptr [rsp + 376], rax
+        mov r9, qword ptr [rsp + 224]
+        mov r8, qword ptr [rsp + 232]
+        mov rdi, qword ptr [rsp + 240]
+        mov rsi, qword ptr [rsp + 248]
+        sub r9, qword ptr [rsp + 320]
+        sbb r8, qword ptr [rsp + 328]
+        sbb rdi, qword ptr [rsp + 336]
+        sbb rsi, qword ptr [rsp + 344]
+        sbb r10, r10
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r10
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r10
+        add r9, r10
+        adc r8, rdx
+        adc rdi, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 256], r9
+        mov qword ptr [rsp + 264], r8
+        mov qword ptr [rsp + 272], rdi
+        mov qword ptr [rsp + 280], rsi
+        mov rdx, qword ptr [rsp + 128]
+        mulx r8, r11, qword ptr [rsp + 256]
+        mulx rdi, r9, qword ptr [rsp + 264]
+        mulx r10, rsi, qword ptr [rsp + 272]
+        mulx r12, rax, qword ptr [rsp + 280]
+        add r8, r9
+        adc rdi, rsi
+        adc r10, rax
+        adc r12, 0x0
+        mov rbx, 0x0
+        mov rdx, r11
+        shl r11, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r8, r11
+        adc rdi, rdx
+        adc r10, rax
+        adc r12, rsi
+        adc rbx, 0x0
+        mov rdx, qword ptr [rsp + 136]
+        xor r11, r11
+        mulx rsi, rax, qword ptr [rsp + 256]
+        adcx r8, rax
+        adox rdi, rsi
+        mulx rsi, rax, qword ptr [rsp + 264]
+        adcx rdi, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [rsp + 272]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rdx, rax, qword ptr [rsp + 280]
+        adcx r12, rax
+        adox rbx, rdx
+        adcx rbx, qword ptr [rip + p256_x86_consts + 16]
+        adox r11, qword ptr [rip + p256_x86_consts + 16]
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r8
+        shl r8, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add rdi, r8
+        adc r10, rdx
+        adc r12, rax
+        adc rbx, rsi
+        adc r11, 0x0
+        mov rdx, qword ptr [rsp + 144]
+        xor r9, r9
+        mulx rsi, rax, qword ptr [rsp + 256]
+        adcx rdi, rax
+        adox r10, rsi
+        mulx rsi, rax, qword ptr [rsp + 264]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 272]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rdx, rax, qword ptr [rsp + 280]
+        adcx rbx, rax
+        adox r11, rdx
+        adcx r11, qword ptr [rip + p256_x86_consts + 16]
+        adox r9, qword ptr [rip + p256_x86_consts + 16]
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, rdi
+        shl rdi, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r10, rdi
+        adc r12, rdx
+        adc rbx, rax
+        adc r11, rsi
+        adc r9, 0x0
+        mov rdx, qword ptr [rsp + 152]
+        xor r8, r8
+        mulx rsi, rax, qword ptr [rsp + 256]
+        adcx r10, rax
+        adox r12, rsi
+        mulx rsi, rax, qword ptr [rsp + 264]
+        adcx r12, rax
+        adox rbx, rsi
+        mulx rsi, rax, qword ptr [rsp + 272]
+        adcx rbx, rax
+        adox r11, rsi
+        mulx rdx, rax, qword ptr [rsp + 280]
+        adcx r11, rax
+        adox r9, rdx
+        adcx r9, qword ptr [rip + p256_x86_consts + 16]
+        adox r8, qword ptr [rip + p256_x86_consts + 16]
+        adcx r8, qword ptr [rip + p256_x86_consts + 16]
+        mov rdx, r10
+        shl r10, 0x20
+        mulx rsi, rax, qword ptr [rip + p256_x86_consts]
+        shr rdx, 0x20
+        add r12, r10
+        adc rbx, rdx
+        adc r11, rax
+        adc r9, rsi
+        adc r8, 0x0
+        mov rdi, r12
+        mov rsi, rbx
+        mov rdx, r11
+        mov rax, r9
+        sub rdi, -0x1
+        sbb rsi, qword ptr [rip + p256_x86_consts + 8]
+        sbb rdx, 0x0
+        sbb rax, qword ptr [rip + p256_x86_consts]
+        sbb r8, 0x0
+        cmovc rdi, r12
+        cmovc rsi, rbx
+        cmovc rdx, r11
+        cmovc rax, r9
+        mov qword ptr [rsp + 256], rdi
+        mov qword ptr [rsp + 264], rsi
+        mov qword ptr [rsp + 272], rdx
+        mov qword ptr [rsp + 280], rax
+        mov r9, qword ptr [rsp + 256]
+        mov r8, qword ptr [rsp + 264]
+        mov rdi, qword ptr [rsp + 272]
+        mov rsi, qword ptr [rsp + 280]
+        sub r9, qword ptr [rsp + 288]
+        sbb r8, qword ptr [rsp + 296]
+        sbb rdi, qword ptr [rsp + 304]
+        sbb rsi, qword ptr [rsp + 312]
+        sbb r10, r10
+        mov rdx, qword ptr [rip + p256_x86_consts + 8]
+        and rdx, r10
+        mov rax, qword ptr [rip + p256_x86_consts]
+        and rax, r10
+        add r9, r10
+        adc r8, rdx
+        adc rdi, 0x0
+        adc rsi, rax
+        mov qword ptr [rsp + 256], r9
+        mov qword ptr [rsp + 264], r8
+        mov qword ptr [rsp + 272], rdi
+        mov qword ptr [rsp + 280], rsi
+        mov rax, qword ptr [rsp + 320]
+        mov qword ptr [rcx], rax
+        mov rax, qword ptr [rsp + 256]
+        mov qword ptr [rcx + 32], rax
+        mov rax, qword ptr [rsp + 352]
+        mov qword ptr [rcx + 64], rax
+        mov rax, qword ptr [rsp + 328]
+        mov qword ptr [rcx + 8], rax
+        mov rax, qword ptr [rsp + 264]
+        mov qword ptr [rcx + 40], rax
+        mov rax, qword ptr [rsp + 360]
+        mov qword ptr [rcx + 72], rax
+        mov rax, qword ptr [rsp + 336]
+        mov qword ptr [rcx + 16], rax
+        mov rax, qword ptr [rsp + 272]
+        mov qword ptr [rcx + 48], rax
+        mov rax, qword ptr [rsp + 368]
+        mov qword ptr [rcx + 80], rax
+        mov rax, qword ptr [rsp + 344]
+        mov qword ptr [rcx + 24], rax
+        mov rax, qword ptr [rsp + 280]
+        mov qword ptr [rcx + 56], rax
+        mov rax, qword ptr [rsp + 376]
+        mov qword ptr [rcx + 88], rax
+        xor eax, eax
+        add     rsp, 392
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbp
+        pop     rbx
+        ret
+.Lmixed_add_x86_hzero:
+        mov rdx, qword ptr [rsp + 128]
+        or rdx, qword ptr [rsp + 136]
+        or rdx, qword ptr [rsp + 144]
+        or rdx, qword ptr [rsp + 152]
+        mov eax, 0x2
+        mov ecx, 0x1
+        test rdx, rdx
+        cmovz eax, ecx
+        add     rsp, 392
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbp
+        pop     rbx
+        ret
+        .seh_endproc
+
+        .def    p256_mul3_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  p256_mul3_x86
+        .p2align 5
+p256_mul3_x86:
+        .seh_proc p256_mul3_x86
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        sub     rsp, 72
+        .seh_stackalloc 72
+        .seh_endprologue
+        mov rdi, r9
+        mov rsi, rcx
+        mov rax, rdx
+        mov rdx, r8
+        lea rcx, [rsp + 32]
+        mov r8, rdx
+        mov rdx, rax
+        call    mont_mul_p256_x86
+        lea rdx, [rsp + 32]
+        mov rcx, rsi
+        mov r8, rdi
+        call    mont_mul_p256_x86
+        add     rsp, 72
+        pop     rsi
+        pop     rdi
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

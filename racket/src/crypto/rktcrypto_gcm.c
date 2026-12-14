@@ -557,7 +557,7 @@ static int gcm_setup(const unsigned char *key, intptr_t keylen, const unsigned c
   return Nr;
 }
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* Fused VAES + VPCLMULQDQ path (rktasm/x86 kernels): GHASH of the aad, then one sweep that
    encrypts or decrypts 256-byte chunks while folding the ciphertext into the GHASH
    accumulator, then the sub-256-byte tails on the CTR and GHASH paths, the lengths block
@@ -648,7 +648,7 @@ static int gcm_seal_rk(const unsigned char rk[240], const uint64_t h[2], const u
 #if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
   gcm_hw(rk, h, nonce, aad + aad_start, aad_len, pt + pt_start, ct, pt_len, 1, ct + pt_len, Nr);
 #else
-# if defined(__x86_64__) && defined(__ELF__)
+# if defined(RKTCRYPTO_X86_KERNELS)
   if (gcm_x86_fused(rk, h, htab, ej0, nonce, aad + aad_start, aad_len, pt + pt_start, ct, pt_len, 1, ct + pt_len, Nr))
     return 1;
 # endif
@@ -693,7 +693,7 @@ static int gcm_open_rk(const unsigned char rk[240], const uint64_t h[2], const u
   }
   return 1;
 #else
-# if defined(__x86_64__) && defined(__ELF__)
+# if defined(RKTCRYPTO_X86_KERNELS)
   if (gcm_x86_fused(rk, h, htab, ej0, nonce, aad + aad_start, aad_len, cbody, out + out_start, ct_len, 0, tag, Nr)) {
     if (!rktcrypto_ct_bytes_equal(tag, 0, cbody + ct_len, 0, 16)) {
       memset(out + out_start, 0, (size_t)ct_len);   /* decrypted before the check: wipe */
@@ -729,7 +729,7 @@ int rktcrypto_aesgcm_expand_key(const unsigned char *key, intptr_t keylen, struc
 {
   k->nr = (uint32_t)gcm_setup(key, keylen, NULL, k->rk, k->h, NULL);
   k->htab_valid = 0;
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if (gcm_x86_fused_ready()) { rktcrypto_gcm_vaes_setup(k->h, k->htab); k->htab_valid = 1; }
 #endif
   return 1;

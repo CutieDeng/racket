@@ -6,7 +6,7 @@
 
 #include "rktcrypto_cipher.h"
 #include <string.h>
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 # include "rktcrypto_cpu.h"
 # include "rktcrypto_x86.h"
 #endif
@@ -39,7 +39,7 @@ void rktcrypto_poly1305_init(rktcrypto_poly1305_ctx_t *ctx, const unsigned char 
 /* Processes complete 16-byte blocks from `m` (nblocks of them). If
    `final` is set, the high bit is not added (the caller has already
    placed the 0x01 byte in the padded final block). */
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* radix 2^26 -> 2^64 (carries normalised first so the sum fits 131 bits) and back; h4 may come
    back up to 2^27, which the radix-2^26 products absorb. */
 void rktcrypto_poly1305_export64(const rktcrypto_poly1305_ctx_t *ctx, uint64_t hr[6])
@@ -65,7 +65,7 @@ void rktcrypto_poly1305_import64(rktcrypto_poly1305_ctx_t *ctx, const uint64_t h
 }
 #endif
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* h = h * r mod 2^130 - 5 in radix 2^64, the same arithmetic as the MULX kernel (r = {r0, r1, s1},
    r clamped so r0, r1 < 2^60 and s1 = r1 + r1>>2 < 2^61; h2 small). Partially reduced result. */
 static void poly_mul130(uint64_t h[3], const uint64_t r[3])
@@ -118,7 +118,7 @@ void rktcrypto_poly1305_ifma_table(const uint64_t r[3], uint64_t tab[80])
 }
 #endif
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* radix-2^26 product a*b (limbs below 2^27), partially reduced, for the AVX2 kernel's table */
 static void poly26_mul(uint32_t o[5], const uint32_t a[5], const uint32_t b[5])
 {
@@ -175,7 +175,7 @@ static void poly1305_blocks(rktcrypto_poly1305_ctx_t *ctx, const unsigned char *
   const uint32_t s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5;
   uint32_t h0 = ctx->h[0], h1 = ctx->h[1], h2 = ctx->h[2], h3 = ctx->h[3], h4 = ctx->h[4];
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   /* the AVX2 tier (no IFMA): four-way radix 2^26 on whole groups of four blocks */
   if (bytes >= 256 && hibit && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX2) && !rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_IFMA)) {
     uint64_t tab[72] __attribute__((aligned(32))), hv[5];

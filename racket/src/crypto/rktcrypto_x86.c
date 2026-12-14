@@ -432,7 +432,7 @@ void rktcrypto_ghash_x86(const uint64_t h[2],
   H   = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)hb), bswap);
   H2  = gcm_gfmul(H, H); H3 = gcm_gfmul(H2, H); H4 = gcm_gfmul(H3, H);
   acc = _mm_setzero_si128();
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   /* VPCLMULQDQ kernel for regions of 256 bytes and more: H^16..H^1 are computed once per
      call (15 multiplications), the kernel takes the 64-byte multiple prefix of the region. */
   { const int use_vpclmul = rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_VPCLMULQDQ) && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX512);
@@ -522,7 +522,7 @@ void rktcrypto_gcm_vaes_setup(const uint64_t h[2], unsigned char htab[1280])
 {
   unsigned char hb[16]; int i;
   for (i = 0; i < 8; i++) { hb[i] = (unsigned char)(h[0] >> (56 - 8*i)); hb[8+i] = (unsigned char)(h[1] >> (56 - 8*i)); }
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   /* the table kernel is AVX-512 + VPCLMULQDQ code; the AES-NI and SSE tiers reach this setup on
      CPUs without either (an unconditional call was an illegal instruction there) */
   if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX512) && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_VPCLMULQDQ)) {
@@ -559,7 +559,7 @@ void rktcrypto_ghash_region_x86(const unsigned char htab[256], unsigned char acc
   const __m128i H4 = _mm_loadu_si128((const __m128i *)(htab + 192));
   __m128i acc, x;
   unsigned char blk[16]; intptr_t i;
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if (len >= 256 && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_VPCLMULQDQ) && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX512)) {
     intptr_t n = len & ~(intptr_t)63;
     rktcrypto_ghash_vpclmul(htab, acc16, data, n);
@@ -662,7 +662,7 @@ void rktcrypto_sha256_block_shani(uint32_t state[8], const unsigned char *data)
 void rktcrypto_aes_ctr_x86(const unsigned char *rk, int Nr, unsigned char ctr[16],
                            const unsigned char *in, unsigned char *out, intptr_t len, int inc32)
 {
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if (len >= 64 && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_VAES) && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX512)) {
     intptr_t head = len & ~(intptr_t)63;
     rktcrypto_aes_ctr_vaes(rk, Nr | (inc32 ? 0x100 : 0), ctr, in, out, head);

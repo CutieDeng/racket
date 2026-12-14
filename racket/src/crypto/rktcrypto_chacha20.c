@@ -7,7 +7,7 @@
 
 #include "rktcrypto_cipher.h"
 #include <string.h>
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 # include "rktcrypto_cpu.h"
 # include "rktcrypto_x86.h"
 #endif
@@ -288,7 +288,7 @@ intptr_t rktcrypto_chacha20poly1305_fused(const unsigned char key[32], const uns
 }
 #endif
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
 /* Fused ChaCha20 + Poly1305 on the rktasm/x86 kernels (the fused kernel absorbs 64 Poly1305
    blocks from `mac` while producing one unit; encryption feeds it the previous unit, decryption
    the current one, see below). Whole 1024-byte units only; returns bytes consumed (0 when the
@@ -370,7 +370,7 @@ void rktcrypto_chacha20_xor(const unsigned char key[32],
   unsigned char block[64];
   chacha20_setup(state, key, nonce, counter);
 
-#if defined(__x86_64__) && defined(__ELF__)
+#if defined(RKTCRYPTO_X86_KERNELS)
   if (len >= 1024 && rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AVX512)) {
     intptr_t units = len / 1024;
     chacha20_units_avx512(state, in, out, units);   /* rktasm/x86 kernels: 32-block pairs, then an odd 16-block unit */

@@ -246,4 +246,275 @@ rktcrypto_aes_ctr_vaes:
         .size   rktcrypto_aes_ctr_vaes, .-rktcrypto_aes_ctr_vaes
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+aes_ctr_vaes_bswap:
+        .byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
+        .text
+
+        .section .rdata,"dr"
+        .p2align 6
+aes_ctr_vaes_inc:
+        .long 0,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0
+        .long 4,0,0,0, 5,0,0,0, 6,0,0,0, 7,0,0,0
+        .long 8,0,0,0, 9,0,0,0, 10,0,0,0, 11,0,0,0
+        .long 12,0,0,0, 13,0,0,0, 14,0,0,0, 15,0,0,0
+        .text
+
+        .section .rdata,"dr"
+        .p2align 6
+aes_ctr_vaes_four:
+        .long 4,0,0,0, 4,0,0,0, 4,0,0,0, 4,0,0,0
+        .text
+
+        .section .rdata,"dr"
+        .p2align 6
+aes_ctr_vaes_sixteen:
+        .long 16,0,0,0, 16,0,0,0, 16,0,0,0, 16,0,0,0
+        .text
+
+        .section .rdata,"dr"
+        .p2align 6
+aes_ctr_vaes_onehi:
+        .quad 0, 1, 0, 1, 0, 1, 0, 1
+        .text
+
+        .def    rktcrypto_aes_ctr_vaes
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_aes_ctr_vaes
+        .p2align 5
+rktcrypto_aes_ctr_vaes:
+        .seh_proc rktcrypto_aes_ctr_vaes
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        sub     rsp, 56
+        .seh_stackalloc 56
+        vmovaps xmmword ptr [rsp + 0], xmm6
+        .seh_savexmm xmm6, 0
+        vmovaps xmmword ptr [rsp + 16], xmm7
+        .seh_savexmm xmm7, 16
+        vmovaps xmmword ptr [rsp + 32], xmm8
+        .seh_savexmm xmm8, 32
+        .seh_endprologue
+        mov r10, qword ptr [rsp + 112]
+        mov rdi, qword ptr [rsp + 120]
+        mov esi, edx
+        and esi, 0xff
+        shr edx, 0x8
+        mov rax, rsi
+        shl rax, 0x4
+        vbroadcasti32x4 zmm5, xmmword ptr [rip + aes_ctr_vaes_bswap]
+        vbroadcasti32x4 zmm4, xmmword ptr [rcx]
+        vbroadcasti32x4 zmm3, xmmword ptr [rcx + rax]
+        vbroadcasti32x4 zmm2, xmmword ptr [r8]
+        vpshufb zmm2, zmm2, zmm5
+        cmp rdi, 0x100
+        jb .Lrktcrypto_aes_ctr_vaes_tail64
+.Lrktcrypto_aes_ctr_vaes_loop256:
+        test edx, edx
+        jz .Lrktcrypto_aes_ctr_vaes_full256
+        vpaddd zmm8, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc]
+        vpaddd zmm7, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc + 64]
+        vpaddd zmm6, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc + 128]
+        vpaddd zmm1, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc + 192]
+        vpaddd zmm2, zmm2, zmmword ptr [rip + aes_ctr_vaes_sixteen]
+        jmp .Lrktcrypto_aes_ctr_vaes_enc256
+.Lrktcrypto_aes_ctr_vaes_full256:
+        vpaddq zmm8, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc]
+        vpcmpuq k1, zmm8, zmm2, 0x1
+        kshiftlb k1, k1, 0x1
+        vpaddq zmm8{k1}, zmm8, zmmword ptr [rip + aes_ctr_vaes_onehi]
+        vpaddq zmm7, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc + 64]
+        vpcmpuq k1, zmm7, zmm2, 0x1
+        kshiftlb k1, k1, 0x1
+        vpaddq zmm7{k1}, zmm7, zmmword ptr [rip + aes_ctr_vaes_onehi]
+        vpaddq zmm6, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc + 128]
+        vpcmpuq k1, zmm6, zmm2, 0x1
+        kshiftlb k1, k1, 0x1
+        vpaddq zmm6{k1}, zmm6, zmmword ptr [rip + aes_ctr_vaes_onehi]
+        vpaddq zmm1, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc + 192]
+        vpcmpuq k1, zmm1, zmm2, 0x1
+        kshiftlb k1, k1, 0x1
+        vpaddq zmm1{k1}, zmm1, zmmword ptr [rip + aes_ctr_vaes_onehi]
+        vpaddq zmm0, zmm2, zmmword ptr [rip + aes_ctr_vaes_sixteen]
+        vpcmpuq k1, zmm0, zmm2, 0x1
+        kshiftlb k1, k1, 0x1
+        vpaddq zmm0{k1}, zmm0, zmmword ptr [rip + aes_ctr_vaes_onehi]
+        vmovdqa64 zmm2, zmm0
+.Lrktcrypto_aes_ctr_vaes_enc256:
+        vpshufb zmm8, zmm8, zmm5
+        vpxorq zmm8, zmm8, zmm4
+        vpshufb zmm7, zmm7, zmm5
+        vpxorq zmm7, zmm7, zmm4
+        vpshufb zmm6, zmm6, zmm5
+        vpxorq zmm6, zmm6, zmm4
+        vpshufb zmm1, zmm1, zmm5
+        vpxorq zmm1, zmm1, zmm4
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 16]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 32]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 48]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 64]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 80]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 96]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 112]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 128]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 144]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        cmp esi, 0xa
+        je .Lrktcrypto_aes_ctr_vaes_last256
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 160]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 176]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        cmp esi, 0xc
+        je .Lrktcrypto_aes_ctr_vaes_last256
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 192]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 208]
+        vaesenc zmm8, zmm8, zmm0
+        vaesenc zmm7, zmm7, zmm0
+        vaesenc zmm6, zmm6, zmm0
+        vaesenc zmm1, zmm1, zmm0
+.Lrktcrypto_aes_ctr_vaes_last256:
+        vaesenclast zmm8, zmm8, zmm3
+        vpxorq zmm8, zmm8, zmmword ptr [r9]
+        vmovdqu64 zmmword ptr [r10], zmm8
+        vaesenclast zmm7, zmm7, zmm3
+        vpxorq zmm7, zmm7, zmmword ptr [r9 + 64]
+        vmovdqu64 zmmword ptr [r10 + 64], zmm7
+        vaesenclast zmm6, zmm6, zmm3
+        vpxorq zmm6, zmm6, zmmword ptr [r9 + 128]
+        vmovdqu64 zmmword ptr [r10 + 128], zmm6
+        vaesenclast zmm1, zmm1, zmm3
+        vpxorq zmm1, zmm1, zmmword ptr [r9 + 192]
+        vmovdqu64 zmmword ptr [r10 + 192], zmm1
+        add r9, 0x100
+        add r10, 0x100
+        sub rdi, 0x100
+        cmp rdi, 0x100
+        jae .Lrktcrypto_aes_ctr_vaes_loop256
+.Lrktcrypto_aes_ctr_vaes_tail64:
+        test rdi, rdi
+        jz .Lrktcrypto_aes_ctr_vaes_done
+        test edx, edx
+        jz .Lrktcrypto_aes_ctr_vaes_full64
+        vpaddd zmm1, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc]
+        vpaddd zmm2, zmm2, zmmword ptr [rip + aes_ctr_vaes_four]
+        jmp .Lrktcrypto_aes_ctr_vaes_enc64
+.Lrktcrypto_aes_ctr_vaes_full64:
+        vpaddq zmm1, zmm2, zmmword ptr [rip + aes_ctr_vaes_inc]
+        vpcmpuq k1, zmm1, zmm2, 0x1
+        kshiftlb k1, k1, 0x1
+        vpaddq zmm1{k1}, zmm1, zmmword ptr [rip + aes_ctr_vaes_onehi]
+        vpaddq zmm0, zmm2, zmmword ptr [rip + aes_ctr_vaes_four]
+        vpcmpuq k1, zmm0, zmm2, 0x1
+        kshiftlb k1, k1, 0x1
+        vpaddq zmm0{k1}, zmm0, zmmword ptr [rip + aes_ctr_vaes_onehi]
+        vmovdqa64 zmm2, zmm0
+.Lrktcrypto_aes_ctr_vaes_enc64:
+        vpshufb zmm1, zmm1, zmm5
+        vpxorq zmm1, zmm1, zmm4
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 16]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 32]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 48]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 64]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 80]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 96]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 112]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 128]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 144]
+        vaesenc zmm1, zmm1, zmm0
+        cmp esi, 0xa
+        je .Lrktcrypto_aes_ctr_vaes_last64
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 160]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 176]
+        vaesenc zmm1, zmm1, zmm0
+        cmp esi, 0xc
+        je .Lrktcrypto_aes_ctr_vaes_last64
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 192]
+        vaesenc zmm1, zmm1, zmm0
+        vbroadcasti32x4 zmm0, xmmword ptr [rcx + 208]
+        vaesenc zmm1, zmm1, zmm0
+.Lrktcrypto_aes_ctr_vaes_last64:
+        vaesenclast zmm1, zmm1, zmm3
+        vpxorq zmm1, zmm1, zmmword ptr [r9]
+        vmovdqu64 zmmword ptr [r10], zmm1
+        add r9, 0x40
+        add r10, 0x40
+        sub rdi, 0x40
+        jmp .Lrktcrypto_aes_ctr_vaes_tail64
+.Lrktcrypto_aes_ctr_vaes_done:
+        vpshufb xmm0, xmm2, xmm5
+        vmovdqu xmmword ptr [r8], xmm0
+        vzeroupper
+        vmovaps xmm6, xmmword ptr [rsp + 0]
+        vmovaps xmm7, xmmword ptr [rsp + 16]
+        vmovaps xmm8, xmmword ptr [rsp + 32]
+        add     rsp, 56
+        pop     rsi
+        pop     rdi
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

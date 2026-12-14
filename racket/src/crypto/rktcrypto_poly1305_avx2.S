@@ -146,4 +146,173 @@ rktcrypto_poly1305_blocks_avx2:
         .size   rktcrypto_poly1305_blocks_avx2, .-rktcrypto_poly1305_blocks_avx2
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 5
+poly1305_avx2_consts:
+        .quad 0x3ffffff, 0x3ffffff, 0x3ffffff, 0x3ffffff
+        .quad 0x1000000, 0x1000000, 0x1000000, 0x1000000
+        .text
+
+        .def    rktcrypto_poly1305_blocks_avx2
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_poly1305_blocks_avx2
+        .p2align 5
+rktcrypto_poly1305_blocks_avx2:
+        .seh_proc rktcrypto_poly1305_blocks_avx2
+        sub     rsp, 88
+        .seh_stackalloc 88
+        vmovaps xmmword ptr [rsp + 0], xmm6
+        .seh_savexmm xmm6, 0
+        vmovaps xmmword ptr [rsp + 16], xmm7
+        .seh_savexmm xmm7, 16
+        vmovaps xmmword ptr [rsp + 32], xmm8
+        .seh_savexmm xmm8, 32
+        vmovaps xmmword ptr [rsp + 48], xmm9
+        .seh_savexmm xmm9, 48
+        vmovaps xmmword ptr [rsp + 64], xmm10
+        .seh_savexmm xmm10, 64
+        .seh_endprologue
+        vmovq xmm7, qword ptr [rcx]
+        vmovq xmm6, qword ptr [rcx + 8]
+        vmovq xmm5, qword ptr [rcx + 16]
+        vmovq xmm3, qword ptr [rcx + 24]
+        vmovq xmm2, qword ptr [rcx + 32]
+        cmp r9, 0x1
+        jne .Lrktcrypto_poly1305_blocks_avx2_grp
+        add rdx, 0x120
+.Lrktcrypto_poly1305_blocks_avx2_grp:
+        vmovdqu ymm4, ymmword ptr [r8]
+        vmovdqu ymm0, ymmword ptr [r8 + 32]
+        vpunpcklqdq ymm1, ymm4, ymm0
+        vpunpckhqdq ymm4, ymm4, ymm0
+        vpand ymm0, ymm1, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm7, ymm7, ymm0
+        vpsrlq ymm0, ymm1, 0x1a
+        vpand ymm0, ymm0, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm6, ymm6, ymm0
+        vpsrlq ymm1, ymm1, 0x34
+        vpsllq ymm0, ymm4, 0xc
+        vpor ymm1, ymm1, ymm0
+        vpand ymm1, ymm1, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm5, ymm5, ymm1
+        vpsrlq ymm0, ymm4, 0xe
+        vpand ymm0, ymm0, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm3, ymm3, ymm0
+        vpsrlq ymm0, ymm4, 0x28
+        vpor ymm0, ymm0, ymmword ptr [rip + poly1305_avx2_consts + 32]
+        vpaddq ymm2, ymm2, ymm0
+        vpmuludq ymm10, ymm7, ymmword ptr [rdx]
+        vpmuludq ymm0, ymm6, ymmword ptr [rdx + 256]
+        vpaddq ymm10, ymm10, ymm0
+        vpmuludq ymm0, ymm5, ymmword ptr [rdx + 224]
+        vpaddq ymm10, ymm10, ymm0
+        vpmuludq ymm0, ymm3, ymmword ptr [rdx + 192]
+        vpaddq ymm10, ymm10, ymm0
+        vpmuludq ymm0, ymm2, ymmword ptr [rdx + 160]
+        vpaddq ymm10, ymm10, ymm0
+        vpmuludq ymm9, ymm7, ymmword ptr [rdx + 32]
+        vpmuludq ymm0, ymm6, ymmword ptr [rdx]
+        vpaddq ymm9, ymm9, ymm0
+        vpmuludq ymm0, ymm5, ymmword ptr [rdx + 256]
+        vpaddq ymm9, ymm9, ymm0
+        vpmuludq ymm0, ymm3, ymmword ptr [rdx + 224]
+        vpaddq ymm9, ymm9, ymm0
+        vpmuludq ymm0, ymm2, ymmword ptr [rdx + 192]
+        vpaddq ymm9, ymm9, ymm0
+        vpmuludq ymm8, ymm7, ymmword ptr [rdx + 64]
+        vpmuludq ymm0, ymm6, ymmword ptr [rdx + 32]
+        vpaddq ymm8, ymm8, ymm0
+        vpmuludq ymm0, ymm5, ymmword ptr [rdx]
+        vpaddq ymm8, ymm8, ymm0
+        vpmuludq ymm0, ymm3, ymmword ptr [rdx + 256]
+        vpaddq ymm8, ymm8, ymm0
+        vpmuludq ymm0, ymm2, ymmword ptr [rdx + 224]
+        vpaddq ymm8, ymm8, ymm0
+        vpmuludq ymm1, ymm7, ymmword ptr [rdx + 96]
+        vpmuludq ymm0, ymm6, ymmword ptr [rdx + 64]
+        vpaddq ymm1, ymm1, ymm0
+        vpmuludq ymm0, ymm5, ymmword ptr [rdx + 32]
+        vpaddq ymm1, ymm1, ymm0
+        vpmuludq ymm0, ymm3, ymmword ptr [rdx]
+        vpaddq ymm1, ymm1, ymm0
+        vpmuludq ymm0, ymm2, ymmword ptr [rdx + 256]
+        vpaddq ymm1, ymm1, ymm0
+        vpmuludq ymm4, ymm7, ymmword ptr [rdx + 128]
+        vpmuludq ymm0, ymm6, ymmword ptr [rdx + 96]
+        vpaddq ymm4, ymm4, ymm0
+        vpmuludq ymm0, ymm5, ymmword ptr [rdx + 64]
+        vpaddq ymm4, ymm4, ymm0
+        vpmuludq ymm0, ymm3, ymmword ptr [rdx + 32]
+        vpaddq ymm4, ymm4, ymm0
+        vpmuludq ymm0, ymm2, ymmword ptr [rdx]
+        vpaddq ymm4, ymm4, ymm0
+        vpsrlq ymm0, ymm10, 0x1a
+        vpand ymm7, ymm10, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm9, ymm9, ymm0
+        vpsrlq ymm0, ymm9, 0x1a
+        vpand ymm6, ymm9, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm8, ymm8, ymm0
+        vpsrlq ymm0, ymm8, 0x1a
+        vpand ymm5, ymm8, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm1, ymm1, ymm0
+        vpsrlq ymm0, ymm1, 0x1a
+        vpand ymm3, ymm1, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm4, ymm4, ymm0
+        vpsrlq ymm1, ymm4, 0x1a
+        vpand ymm2, ymm4, ymmword ptr [rip + poly1305_avx2_consts]
+        vpsllq ymm0, ymm1, 0x2
+        vpaddq ymm1, ymm1, ymm0
+        vpaddq ymm7, ymm7, ymm1
+        vpsrlq ymm0, ymm7, 0x1a
+        vpand ymm7, ymm7, ymmword ptr [rip + poly1305_avx2_consts]
+        vpaddq ymm6, ymm6, ymm0
+        add r8, 0x40
+        sub r9, 0x1
+        jz .Lrktcrypto_poly1305_blocks_avx2_done
+        cmp r9, 0x1
+        jne .Lrktcrypto_poly1305_blocks_avx2_grp
+        add rdx, 0x120
+        jmp .Lrktcrypto_poly1305_blocks_avx2_grp
+.Lrktcrypto_poly1305_blocks_avx2_done:
+        vextracti128 xmm0, ymm7, 0x1
+        vpaddq xmm7, xmm7, xmm0
+        vpshufd xmm0, xmm7, 0x4e
+        vpaddq xmm7, xmm7, xmm0
+        vmovq qword ptr [rcx], xmm7
+        vextracti128 xmm0, ymm6, 0x1
+        vpaddq xmm6, xmm6, xmm0
+        vpshufd xmm0, xmm6, 0x4e
+        vpaddq xmm6, xmm6, xmm0
+        vmovq qword ptr [rcx + 8], xmm6
+        vextracti128 xmm0, ymm5, 0x1
+        vpaddq xmm5, xmm5, xmm0
+        vpshufd xmm0, xmm5, 0x4e
+        vpaddq xmm5, xmm5, xmm0
+        vmovq qword ptr [rcx + 16], xmm5
+        vextracti128 xmm0, ymm3, 0x1
+        vpaddq xmm3, xmm3, xmm0
+        vpshufd xmm0, xmm3, 0x4e
+        vpaddq xmm3, xmm3, xmm0
+        vmovq qword ptr [rcx + 24], xmm3
+        vextracti128 xmm0, ymm2, 0x1
+        vpaddq xmm2, xmm2, xmm0
+        vpshufd xmm0, xmm2, 0x4e
+        vpaddq xmm2, xmm2, xmm0
+        vmovq qword ptr [rcx + 32], xmm2
+        vzeroupper
+        vmovaps xmm6, xmmword ptr [rsp + 0]
+        vmovaps xmm7, xmmword ptr [rsp + 16]
+        vmovaps xmm8, xmmword ptr [rsp + 32]
+        vmovaps xmm9, xmmword ptr [rsp + 48]
+        vmovaps xmm10, xmmword ptr [rsp + 64]
+        add     rsp, 88
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

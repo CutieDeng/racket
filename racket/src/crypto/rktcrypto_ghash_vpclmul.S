@@ -121,4 +121,139 @@ rktcrypto_ghash_vpclmul:
         .size   rktcrypto_ghash_vpclmul, .-rktcrypto_ghash_vpclmul
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+ghash_vpclmul_bswap:
+        .byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
+        .text
+
+        .def    rktcrypto_ghash_vpclmul
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_ghash_vpclmul
+        .p2align 5
+rktcrypto_ghash_vpclmul:
+        .seh_proc rktcrypto_ghash_vpclmul
+        sub     rsp, 40
+        .seh_stackalloc 40
+        vmovaps xmmword ptr [rsp + 0], xmm6
+        .seh_savexmm xmm6, 0
+        vmovaps xmmword ptr [rsp + 16], xmm7
+        .seh_savexmm xmm7, 16
+        .seh_endprologue
+        vbroadcasti32x4 zmm6, xmmword ptr [rip + ghash_vpclmul_bswap]
+        vmovdqu xmm1, xmmword ptr [rdx]
+        cmp r9, 0x100
+        jb .Lrktcrypto_ghash_vpclmul_tail64
+.Lrktcrypto_ghash_vpclmul_loop256:
+        vmovdqu64 zmm0, zmmword ptr [r8]
+        vpshufb zmm0, zmm0, zmm6
+        vmovdqu64 zmm7, zmmword ptr [r8 + 64]
+        vpshufb zmm7, zmm7, zmm6
+        vmovdqu64 zmm3, zmmword ptr [r8 + 128]
+        vpshufb zmm3, zmm3, zmm6
+        vmovdqu64 zmm2, zmmword ptr [r8 + 192]
+        vpshufb zmm2, zmm2, zmm6
+        vpxorq zmm0, zmm0, zmm1
+        vpclmulqdq zmm5, zmm0, zmmword ptr [rcx], 0x0
+        vpclmulqdq zmm4, zmm0, zmmword ptr [rcx], 0x11
+        vpclmulqdq zmm1, zmm0, zmmword ptr [rcx], 0x10
+        vpclmulqdq zmm0, zmm0, zmmword ptr [rcx], 0x1
+        vpxorq zmm1, zmm1, zmm0
+        vpclmulqdq zmm0, zmm7, zmmword ptr [rcx + 64], 0x0
+        vpxorq zmm5, zmm5, zmm0
+        vpclmulqdq zmm0, zmm7, zmmword ptr [rcx + 64], 0x11
+        vpxorq zmm4, zmm4, zmm0
+        vpclmulqdq zmm0, zmm7, zmmword ptr [rcx + 64], 0x10
+        vpxorq zmm1, zmm1, zmm0
+        vpclmulqdq zmm0, zmm7, zmmword ptr [rcx + 64], 0x1
+        vpxorq zmm1, zmm1, zmm0
+        vpclmulqdq zmm0, zmm3, zmmword ptr [rcx + 128], 0x0
+        vpxorq zmm5, zmm5, zmm0
+        vpclmulqdq zmm0, zmm3, zmmword ptr [rcx + 128], 0x11
+        vpxorq zmm4, zmm4, zmm0
+        vpclmulqdq zmm0, zmm3, zmmword ptr [rcx + 128], 0x10
+        vpxorq zmm1, zmm1, zmm0
+        vpclmulqdq zmm0, zmm3, zmmword ptr [rcx + 128], 0x1
+        vpxorq zmm1, zmm1, zmm0
+        vpclmulqdq zmm0, zmm2, zmmword ptr [rcx + 192], 0x0
+        vpxorq zmm5, zmm5, zmm0
+        vpclmulqdq zmm0, zmm2, zmmword ptr [rcx + 192], 0x11
+        vpxorq zmm4, zmm4, zmm0
+        vpclmulqdq zmm0, zmm2, zmmword ptr [rcx + 192], 0x10
+        vpxorq zmm1, zmm1, zmm0
+        vpclmulqdq zmm0, zmm2, zmmword ptr [rcx + 192], 0x1
+        vpxorq zmm1, zmm1, zmm0
+        add r8, 0x100
+        sub r9, 0x100
+        jmp .Lrktcrypto_ghash_vpclmul_fold
+.Lrktcrypto_ghash_vpclmul_tail64:
+        test r9, r9
+        jz .Lrktcrypto_ghash_vpclmul_done
+        vmovdqu64 zmm0, zmmword ptr [r8]
+        vpshufb zmm0, zmm0, zmm6
+        vpxorq zmm0, zmm0, zmm1
+        vpclmulqdq zmm5, zmm0, zmmword ptr [rcx + 192], 0x0
+        vpclmulqdq zmm4, zmm0, zmmword ptr [rcx + 192], 0x11
+        vpclmulqdq zmm1, zmm0, zmmword ptr [rcx + 192], 0x10
+        vpclmulqdq zmm0, zmm0, zmmword ptr [rcx + 192], 0x1
+        vpxorq zmm1, zmm1, zmm0
+        add r8, 0x40
+        sub r9, 0x40
+.Lrktcrypto_ghash_vpclmul_fold:
+        vpslldq zmm0, zmm1, 0x8
+        vpsrldq zmm1, zmm1, 0x8
+        vpxorq zmm5, zmm5, zmm0
+        vpxorq zmm4, zmm4, zmm1
+        vextracti64x4 ymm0, zmm5, 0x1
+        vpxorq ymm5, ymm5, ymm0
+        vextracti32x4 xmm0, ymm5, 0x1
+        vpxorq xmm5, xmm5, xmm0
+        vextracti64x4 ymm0, zmm4, 0x1
+        vpxorq ymm4, ymm4, ymm0
+        vextracti32x4 xmm0, ymm4, 0x1
+        vpxorq xmm4, xmm4, xmm0
+        vpsrld xmm2, xmm5, 0x1f
+        vpsrld xmm1, xmm4, 0x1f
+        vpslld xmm5, xmm5, 0x1
+        vpslld xmm4, xmm4, 0x1
+        vpsrldq xmm0, xmm2, 0xc
+        vpslldq xmm1, xmm1, 0x4
+        vpslldq xmm2, xmm2, 0x4
+        vpor xmm5, xmm5, xmm2
+        vpor xmm4, xmm4, xmm1
+        vpor xmm4, xmm4, xmm0
+        vpslld xmm2, xmm5, 0x1f
+        vpslld xmm1, xmm5, 0x1e
+        vpslld xmm0, xmm5, 0x19
+        vpxor xmm2, xmm2, xmm1
+        vpxor xmm2, xmm2, xmm0
+        vpsrldq xmm3, xmm2, 0x4
+        vpslldq xmm2, xmm2, 0xc
+        vpxor xmm5, xmm5, xmm2
+        vpsrld xmm2, xmm5, 0x1
+        vpsrld xmm1, xmm5, 0x2
+        vpsrld xmm0, xmm5, 0x7
+        vpxor xmm2, xmm2, xmm1
+        vpxor xmm2, xmm2, xmm0
+        vpxor xmm2, xmm2, xmm3
+        vpxor xmm5, xmm5, xmm2
+        vpxor xmm1, xmm4, xmm5
+        cmp r9, 0x100
+        jae .Lrktcrypto_ghash_vpclmul_loop256
+        jmp .Lrktcrypto_ghash_vpclmul_tail64
+.Lrktcrypto_ghash_vpclmul_done:
+        vmovdqu xmmword ptr [rdx], xmm1
+        vzeroupper
+        vmovaps xmm6, xmmword ptr [rsp + 0]
+        vmovaps xmm7, xmmword ptr [rsp + 16]
+        add     rsp, 40
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

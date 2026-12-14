@@ -2407,4 +2407,2453 @@ rktcrypto_gcm_crypt_aesni_sse:
         .size   rktcrypto_gcm_crypt_aesni_sse, .-rktcrypto_gcm_crypt_aesni_sse
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+gcm_aesnisse_bswap:
+        .byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+gcm_aesnisse_inc:
+        .long 0, 0, 0, 0
+        .long 1, 0, 0, 0
+        .long 2, 0, 0, 0
+        .long 3, 0, 0, 0
+        .long 4, 0, 0, 0
+        .long 5, 0, 0, 0
+        .long 6, 0, 0, 0
+        .long 7, 0, 0, 0
+        .text
+
+        .section .rdata,"dr"
+        .p2align 4
+gcm_aesnisse_eight:
+        .long 8, 0, 0, 0
+        .text
+
+        .def    rktcrypto_gcm_crypt_aesni_sse
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_gcm_crypt_aesni_sse
+        .p2align 5
+rktcrypto_gcm_crypt_aesni_sse:
+        .seh_proc rktcrypto_gcm_crypt_aesni_sse
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        sub     rsp, 144
+        .seh_stackalloc 144
+        movaps  xmmword ptr [rsp + 0], xmm6
+        .seh_savexmm xmm6, 0
+        movaps  xmmword ptr [rsp + 16], xmm7
+        .seh_savexmm xmm7, 16
+        movaps  xmmword ptr [rsp + 32], xmm8
+        .seh_savexmm xmm8, 32
+        movaps  xmmword ptr [rsp + 48], xmm9
+        .seh_savexmm xmm9, 48
+        movaps  xmmword ptr [rsp + 64], xmm10
+        .seh_savexmm xmm10, 64
+        movaps  xmmword ptr [rsp + 80], xmm11
+        .seh_savexmm xmm11, 80
+        movaps  xmmword ptr [rsp + 96], xmm12
+        .seh_savexmm xmm12, 96
+        movaps  xmmword ptr [rsp + 112], xmm13
+        .seh_savexmm xmm13, 112
+        movaps  xmmword ptr [rsp + 128], xmm14
+        .seh_savexmm xmm14, 128
+        .seh_endprologue
+        xor eax, eax
+        cmp r9, 0x80
+        jb .Lrktcrypto_gcm_crypt_aesni_sse_done
+        mov rbx, qword ptr [rcx]
+        mov r11, qword ptr [rcx + 8]
+        mov rdi, qword ptr [rcx + 16]
+        mov r10, qword ptr [rcx + 32]
+        mov rsi, qword ptr [rcx + 40]
+        movdqu xmm6, xmmword ptr [rdi]
+        pshufb xmm6, xmmword ptr [rip + gcm_aesnisse_bswap]
+        mov rdi, qword ptr [rcx + 24]
+        movdqu xmm3, xmmword ptr [rdi]
+        test esi, esi
+        jz .Lrktcrypto_gcm_crypt_aesni_sse_dec
+        cmp r10d, 0xa
+        je .Lrktcrypto_gcm_crypt_aesni_sse_e10
+        cmp r10d, 0xc
+        je .Lrktcrypto_gcm_crypt_aesni_sse_e12
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_e14
+.Lrktcrypto_gcm_crypt_aesni_sse_dec:
+        cmp r10d, 0xa
+        je .Lrktcrypto_gcm_crypt_aesni_sse_d10
+        cmp r10d, 0xc
+        je .Lrktcrypto_gcm_crypt_aesni_sse_d12
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_d14
+.Lrktcrypto_gcm_crypt_aesni_sse_e14:
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm5, xmm6
+        paddd xmm5, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm4, xmm6
+        paddd xmm4, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm2, xmm6
+        paddd xmm2, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm5, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm4, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm2, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm5, xmmword ptr [rbx]
+        pxor xmm4, xmmword ptr [rbx]
+        pxor xmm2, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm5, xmmword ptr [rbx + 16]
+        aesenc xmm4, xmmword ptr [rbx + 16]
+        aesenc xmm2, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm5, xmmword ptr [rbx + 32]
+        aesenc xmm4, xmmword ptr [rbx + 32]
+        aesenc xmm2, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm5, xmmword ptr [rbx + 48]
+        aesenc xmm4, xmmword ptr [rbx + 48]
+        aesenc xmm2, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm5, xmmword ptr [rbx + 64]
+        aesenc xmm4, xmmword ptr [rbx + 64]
+        aesenc xmm2, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm5, xmmword ptr [rbx + 80]
+        aesenc xmm4, xmmword ptr [rbx + 80]
+        aesenc xmm2, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm5, xmmword ptr [rbx + 96]
+        aesenc xmm4, xmmword ptr [rbx + 96]
+        aesenc xmm2, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm5, xmmword ptr [rbx + 112]
+        aesenc xmm4, xmmword ptr [rbx + 112]
+        aesenc xmm2, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm5, xmmword ptr [rbx + 128]
+        aesenc xmm4, xmmword ptr [rbx + 128]
+        aesenc xmm2, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm5, xmmword ptr [rbx + 144]
+        aesenc xmm4, xmmword ptr [rbx + 144]
+        aesenc xmm2, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 160]
+        aesenc xmm9, xmmword ptr [rbx + 160]
+        aesenc xmm8, xmmword ptr [rbx + 160]
+        aesenc xmm7, xmmword ptr [rbx + 160]
+        aesenc xmm5, xmmword ptr [rbx + 160]
+        aesenc xmm4, xmmword ptr [rbx + 160]
+        aesenc xmm2, xmmword ptr [rbx + 160]
+        aesenc xmm1, xmmword ptr [rbx + 160]
+        aesenc xmm10, xmmword ptr [rbx + 176]
+        aesenc xmm9, xmmword ptr [rbx + 176]
+        aesenc xmm8, xmmword ptr [rbx + 176]
+        aesenc xmm7, xmmword ptr [rbx + 176]
+        aesenc xmm5, xmmword ptr [rbx + 176]
+        aesenc xmm4, xmmword ptr [rbx + 176]
+        aesenc xmm2, xmmword ptr [rbx + 176]
+        aesenc xmm1, xmmword ptr [rbx + 176]
+        aesenc xmm10, xmmword ptr [rbx + 192]
+        aesenc xmm9, xmmword ptr [rbx + 192]
+        aesenc xmm8, xmmword ptr [rbx + 192]
+        aesenc xmm7, xmmword ptr [rbx + 192]
+        aesenc xmm5, xmmword ptr [rbx + 192]
+        aesenc xmm4, xmmword ptr [rbx + 192]
+        aesenc xmm2, xmmword ptr [rbx + 192]
+        aesenc xmm1, xmmword ptr [rbx + 192]
+        aesenc xmm10, xmmword ptr [rbx + 208]
+        aesenc xmm9, xmmword ptr [rbx + 208]
+        aesenc xmm8, xmmword ptr [rbx + 208]
+        aesenc xmm7, xmmword ptr [rbx + 208]
+        aesenc xmm5, xmmword ptr [rbx + 208]
+        aesenc xmm4, xmmword ptr [rbx + 208]
+        aesenc xmm2, xmmword ptr [rbx + 208]
+        aesenc xmm1, xmmword ptr [rbx + 208]
+        aesenclast xmm10, xmmword ptr [rbx + 224]
+        aesenclast xmm9, xmmword ptr [rbx + 224]
+        aesenclast xmm8, xmmword ptr [rbx + 224]
+        aesenclast xmm7, xmmword ptr [rbx + 224]
+        aesenclast xmm5, xmmword ptr [rbx + 224]
+        aesenclast xmm4, xmmword ptr [rbx + 224]
+        aesenclast xmm2, xmmword ptr [rbx + 224]
+        aesenclast xmm1, xmmword ptr [rbx + 224]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm5, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm5
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm4, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm4
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm2, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm2
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jb .Lrktcrypto_gcm_crypt_aesni_sse_fin_last
+.Lrktcrypto_gcm_crypt_aesni_sse_eloop14:
+        lea rsi, [r8 - 128]
+        movdqu xmm2, xmmword ptr [rsi + 16]
+        pshufb xmm2, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmmword ptr [r11 + 400], 0x0
+        movdqa xmm4, xmm2
+        pclmulqdq xmm4, xmmword ptr [r11 + 400], 0x11
+        movdqa xmm13, xmm6
+        paddd xmm13, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm12, xmm6
+        paddd xmm12, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm11, xmm6
+        paddd xmm11, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pshufd xmm0, xmm2, 0x4e
+        pxor xmm0, xmm2
+        movdqa xmm2, xmm0
+        pclmulqdq xmm2, xmmword ptr [r11 + 912], 0x0
+        movdqu xmm14, xmmword ptr [rsi + 32]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm13, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm12, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm11, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm13, xmmword ptr [rbx]
+        pxor xmm12, xmmword ptr [rbx]
+        pxor xmm11, xmmword ptr [rbx]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x11
+        pxor xmm4, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 16]
+        aesenc xmm12, xmmword ptr [rbx + 16]
+        aesenc xmm11, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 928], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 48]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 32]
+        aesenc xmm12, xmmword ptr [rbx + 32]
+        aesenc xmm11, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        aesenc xmm13, xmmword ptr [rbx + 48]
+        aesenc xmm12, xmmword ptr [rbx + 48]
+        aesenc xmm11, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 944], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 64]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 64]
+        aesenc xmm12, xmmword ptr [rbx + 64]
+        aesenc xmm11, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 80]
+        aesenc xmm12, xmmword ptr [rbx + 80]
+        aesenc xmm11, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        pclmulqdq xmm0, xmmword ptr [r11 + 960], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 80]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 96]
+        aesenc xmm12, xmmword ptr [rbx + 96]
+        aesenc xmm11, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 112]
+        aesenc xmm12, xmmword ptr [rbx + 112]
+        aesenc xmm11, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        pclmulqdq xmm0, xmmword ptr [r11 + 976], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 96]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 128]
+        aesenc xmm12, xmmword ptr [rbx + 128]
+        aesenc xmm11, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 992], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 144]
+        aesenc xmm12, xmmword ptr [rbx + 144]
+        aesenc xmm11, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 112]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 160]
+        aesenc xmm12, xmmword ptr [rbx + 160]
+        aesenc xmm11, xmmword ptr [rbx + 160]
+        aesenc xmm10, xmmword ptr [rbx + 160]
+        aesenc xmm9, xmmword ptr [rbx + 160]
+        aesenc xmm8, xmmword ptr [rbx + 160]
+        aesenc xmm7, xmmword ptr [rbx + 160]
+        aesenc xmm1, xmmword ptr [rbx + 160]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 1008], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 176]
+        aesenc xmm12, xmmword ptr [rbx + 176]
+        aesenc xmm11, xmmword ptr [rbx + 176]
+        aesenc xmm10, xmmword ptr [rbx + 176]
+        aesenc xmm9, xmmword ptr [rbx + 176]
+        aesenc xmm8, xmmword ptr [rbx + 176]
+        aesenc xmm7, xmmword ptr [rbx + 176]
+        aesenc xmm1, xmmword ptr [rbx + 176]
+        movdqu xmm14, xmmword ptr [rsi]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm14, xmm3
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 192]
+        aesenc xmm12, xmmword ptr [rbx + 192]
+        aesenc xmm11, xmmword ptr [rbx + 192]
+        aesenc xmm10, xmmword ptr [rbx + 192]
+        aesenc xmm9, xmmword ptr [rbx + 192]
+        aesenc xmm8, xmmword ptr [rbx + 192]
+        aesenc xmm7, xmmword ptr [rbx + 192]
+        aesenc xmm1, xmmword ptr [rbx + 192]
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 208]
+        aesenc xmm12, xmmword ptr [rbx + 208]
+        aesenc xmm11, xmmword ptr [rbx + 208]
+        aesenc xmm10, xmmword ptr [rbx + 208]
+        aesenc xmm9, xmmword ptr [rbx + 208]
+        aesenc xmm8, xmmword ptr [rbx + 208]
+        aesenc xmm7, xmmword ptr [rbx + 208]
+        aesenc xmm1, xmmword ptr [rbx + 208]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 896], 0x0
+        pxor xmm2, xmm0
+        aesenclast xmm13, xmmword ptr [rbx + 224]
+        aesenclast xmm12, xmmword ptr [rbx + 224]
+        aesenclast xmm11, xmmword ptr [rbx + 224]
+        aesenclast xmm10, xmmword ptr [rbx + 224]
+        aesenclast xmm9, xmmword ptr [rbx + 224]
+        aesenclast xmm8, xmmword ptr [rbx + 224]
+        aesenclast xmm7, xmmword ptr [rbx + 224]
+        aesenclast xmm1, xmmword ptr [rbx + 224]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm13, xmm0
+        movdqu xmmword ptr [r8], xmm13
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm12, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm12
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm11, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm11
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        pxor xmm2, xmm5
+        pxor xmm2, xmm4
+        movdqa xmm1, xmm2
+        pslldq xmm1, 0x8
+        movdqa xmm0, xmm2
+        psrldq xmm0, 0x8
+        pxor xmm5, xmm1
+        pxor xmm4, xmm0
+        movdqa xmm3, xmm5
+        pslld xmm3, 0x1f
+        movdqa xmm1, xmm5
+        pslld xmm1, 0x1e
+        movdqa xmm0, xmm5
+        pslld xmm0, 0x19
+        pxor xmm3, xmm1
+        pxor xmm3, xmm0
+        movdqa xmm2, xmm3
+        psrldq xmm2, 0x4
+        pslldq xmm3, 0xc
+        pxor xmm5, xmm3
+        movdqa xmm1, xmm5
+        psrld xmm1, 0x1
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x2
+        pxor xmm1, xmm0
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x7
+        pxor xmm1, xmm0
+        pxor xmm1, xmm2
+        pxor xmm5, xmm1
+        movdqa xmm3, xmm4
+        pxor xmm3, xmm5
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jae .Lrktcrypto_gcm_crypt_aesni_sse_eloop14
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_fin_last
+.Lrktcrypto_gcm_crypt_aesni_sse_d14:
+        movdqu xmm2, xmmword ptr [rdx + 16]
+        pshufb xmm2, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmmword ptr [r11 + 400], 0x0
+        movdqa xmm4, xmm2
+        pclmulqdq xmm4, xmmword ptr [r11 + 400], 0x11
+        movdqa xmm13, xmm6
+        paddd xmm13, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm12, xmm6
+        paddd xmm12, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm11, xmm6
+        paddd xmm11, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pshufd xmm0, xmm2, 0x4e
+        pxor xmm0, xmm2
+        movdqa xmm2, xmm0
+        pclmulqdq xmm2, xmmword ptr [r11 + 912], 0x0
+        movdqu xmm14, xmmword ptr [rdx + 32]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm13, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm12, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm11, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm13, xmmword ptr [rbx]
+        pxor xmm12, xmmword ptr [rbx]
+        pxor xmm11, xmmword ptr [rbx]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x11
+        pxor xmm4, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 16]
+        aesenc xmm12, xmmword ptr [rbx + 16]
+        aesenc xmm11, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 928], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 48]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 32]
+        aesenc xmm12, xmmword ptr [rbx + 32]
+        aesenc xmm11, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        aesenc xmm13, xmmword ptr [rbx + 48]
+        aesenc xmm12, xmmword ptr [rbx + 48]
+        aesenc xmm11, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 944], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 64]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 64]
+        aesenc xmm12, xmmword ptr [rbx + 64]
+        aesenc xmm11, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 80]
+        aesenc xmm12, xmmword ptr [rbx + 80]
+        aesenc xmm11, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        pclmulqdq xmm0, xmmword ptr [r11 + 960], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 80]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 96]
+        aesenc xmm12, xmmword ptr [rbx + 96]
+        aesenc xmm11, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 112]
+        aesenc xmm12, xmmword ptr [rbx + 112]
+        aesenc xmm11, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        pclmulqdq xmm0, xmmword ptr [r11 + 976], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 96]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 128]
+        aesenc xmm12, xmmword ptr [rbx + 128]
+        aesenc xmm11, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 992], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 144]
+        aesenc xmm12, xmmword ptr [rbx + 144]
+        aesenc xmm11, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 112]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 160]
+        aesenc xmm12, xmmword ptr [rbx + 160]
+        aesenc xmm11, xmmword ptr [rbx + 160]
+        aesenc xmm10, xmmword ptr [rbx + 160]
+        aesenc xmm9, xmmword ptr [rbx + 160]
+        aesenc xmm8, xmmword ptr [rbx + 160]
+        aesenc xmm7, xmmword ptr [rbx + 160]
+        aesenc xmm1, xmmword ptr [rbx + 160]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 1008], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 176]
+        aesenc xmm12, xmmword ptr [rbx + 176]
+        aesenc xmm11, xmmword ptr [rbx + 176]
+        aesenc xmm10, xmmword ptr [rbx + 176]
+        aesenc xmm9, xmmword ptr [rbx + 176]
+        aesenc xmm8, xmmword ptr [rbx + 176]
+        aesenc xmm7, xmmword ptr [rbx + 176]
+        aesenc xmm1, xmmword ptr [rbx + 176]
+        movdqu xmm14, xmmword ptr [rdx]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm14, xmm3
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 192]
+        aesenc xmm12, xmmword ptr [rbx + 192]
+        aesenc xmm11, xmmword ptr [rbx + 192]
+        aesenc xmm10, xmmword ptr [rbx + 192]
+        aesenc xmm9, xmmword ptr [rbx + 192]
+        aesenc xmm8, xmmword ptr [rbx + 192]
+        aesenc xmm7, xmmword ptr [rbx + 192]
+        aesenc xmm1, xmmword ptr [rbx + 192]
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 208]
+        aesenc xmm12, xmmword ptr [rbx + 208]
+        aesenc xmm11, xmmword ptr [rbx + 208]
+        aesenc xmm10, xmmword ptr [rbx + 208]
+        aesenc xmm9, xmmword ptr [rbx + 208]
+        aesenc xmm8, xmmword ptr [rbx + 208]
+        aesenc xmm7, xmmword ptr [rbx + 208]
+        aesenc xmm1, xmmword ptr [rbx + 208]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 896], 0x0
+        pxor xmm2, xmm0
+        aesenclast xmm13, xmmword ptr [rbx + 224]
+        aesenclast xmm12, xmmword ptr [rbx + 224]
+        aesenclast xmm11, xmmword ptr [rbx + 224]
+        aesenclast xmm10, xmmword ptr [rbx + 224]
+        aesenclast xmm9, xmmword ptr [rbx + 224]
+        aesenclast xmm8, xmmword ptr [rbx + 224]
+        aesenclast xmm7, xmmword ptr [rbx + 224]
+        aesenclast xmm1, xmmword ptr [rbx + 224]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm13, xmm0
+        movdqu xmmword ptr [r8], xmm13
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm12, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm12
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm11, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm11
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        pxor xmm2, xmm5
+        pxor xmm2, xmm4
+        movdqa xmm1, xmm2
+        pslldq xmm1, 0x8
+        movdqa xmm0, xmm2
+        psrldq xmm0, 0x8
+        pxor xmm5, xmm1
+        pxor xmm4, xmm0
+        movdqa xmm3, xmm5
+        pslld xmm3, 0x1f
+        movdqa xmm1, xmm5
+        pslld xmm1, 0x1e
+        movdqa xmm0, xmm5
+        pslld xmm0, 0x19
+        pxor xmm3, xmm1
+        pxor xmm3, xmm0
+        movdqa xmm2, xmm3
+        psrldq xmm2, 0x4
+        pslldq xmm3, 0xc
+        pxor xmm5, xmm3
+        movdqa xmm1, xmm5
+        psrld xmm1, 0x1
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x2
+        pxor xmm1, xmm0
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x7
+        pxor xmm1, xmm0
+        pxor xmm1, xmm2
+        pxor xmm5, xmm1
+        movdqa xmm3, xmm4
+        pxor xmm3, xmm5
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jae .Lrktcrypto_gcm_crypt_aesni_sse_d14
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_fin
+.Lrktcrypto_gcm_crypt_aesni_sse_e12:
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm5, xmm6
+        paddd xmm5, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm4, xmm6
+        paddd xmm4, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm2, xmm6
+        paddd xmm2, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm5, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm4, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm2, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm5, xmmword ptr [rbx]
+        pxor xmm4, xmmword ptr [rbx]
+        pxor xmm2, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm5, xmmword ptr [rbx + 16]
+        aesenc xmm4, xmmword ptr [rbx + 16]
+        aesenc xmm2, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm5, xmmword ptr [rbx + 32]
+        aesenc xmm4, xmmword ptr [rbx + 32]
+        aesenc xmm2, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm5, xmmword ptr [rbx + 48]
+        aesenc xmm4, xmmword ptr [rbx + 48]
+        aesenc xmm2, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm5, xmmword ptr [rbx + 64]
+        aesenc xmm4, xmmword ptr [rbx + 64]
+        aesenc xmm2, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm5, xmmword ptr [rbx + 80]
+        aesenc xmm4, xmmword ptr [rbx + 80]
+        aesenc xmm2, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm5, xmmword ptr [rbx + 96]
+        aesenc xmm4, xmmword ptr [rbx + 96]
+        aesenc xmm2, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm5, xmmword ptr [rbx + 112]
+        aesenc xmm4, xmmword ptr [rbx + 112]
+        aesenc xmm2, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm5, xmmword ptr [rbx + 128]
+        aesenc xmm4, xmmword ptr [rbx + 128]
+        aesenc xmm2, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm5, xmmword ptr [rbx + 144]
+        aesenc xmm4, xmmword ptr [rbx + 144]
+        aesenc xmm2, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 160]
+        aesenc xmm9, xmmword ptr [rbx + 160]
+        aesenc xmm8, xmmword ptr [rbx + 160]
+        aesenc xmm7, xmmword ptr [rbx + 160]
+        aesenc xmm5, xmmword ptr [rbx + 160]
+        aesenc xmm4, xmmword ptr [rbx + 160]
+        aesenc xmm2, xmmword ptr [rbx + 160]
+        aesenc xmm1, xmmword ptr [rbx + 160]
+        aesenc xmm10, xmmword ptr [rbx + 176]
+        aesenc xmm9, xmmword ptr [rbx + 176]
+        aesenc xmm8, xmmword ptr [rbx + 176]
+        aesenc xmm7, xmmword ptr [rbx + 176]
+        aesenc xmm5, xmmword ptr [rbx + 176]
+        aesenc xmm4, xmmword ptr [rbx + 176]
+        aesenc xmm2, xmmword ptr [rbx + 176]
+        aesenc xmm1, xmmword ptr [rbx + 176]
+        aesenclast xmm10, xmmword ptr [rbx + 192]
+        aesenclast xmm9, xmmword ptr [rbx + 192]
+        aesenclast xmm8, xmmword ptr [rbx + 192]
+        aesenclast xmm7, xmmword ptr [rbx + 192]
+        aesenclast xmm5, xmmword ptr [rbx + 192]
+        aesenclast xmm4, xmmword ptr [rbx + 192]
+        aesenclast xmm2, xmmword ptr [rbx + 192]
+        aesenclast xmm1, xmmword ptr [rbx + 192]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm5, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm5
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm4, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm4
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm2, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm2
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jb .Lrktcrypto_gcm_crypt_aesni_sse_fin_last
+.Lrktcrypto_gcm_crypt_aesni_sse_eloop12:
+        lea rsi, [r8 - 128]
+        movdqu xmm2, xmmword ptr [rsi + 16]
+        pshufb xmm2, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmmword ptr [r11 + 400], 0x0
+        movdqa xmm4, xmm2
+        pclmulqdq xmm4, xmmword ptr [r11 + 400], 0x11
+        pshufd xmm0, xmm2, 0x4e
+        movdqa xmm13, xmm6
+        paddd xmm13, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm12, xmm6
+        paddd xmm12, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm11, xmm6
+        paddd xmm11, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pxor xmm0, xmm2
+        movdqa xmm2, xmm0
+        pclmulqdq xmm2, xmmword ptr [r11 + 912], 0x0
+        movdqu xmm14, xmmword ptr [rsi + 32]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x0
+        pshufb xmm13, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm12, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm11, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm13, xmmword ptr [rbx]
+        pxor xmm12, xmmword ptr [rbx]
+        pxor xmm11, xmmword ptr [rbx]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 928], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 16]
+        aesenc xmm12, xmmword ptr [rbx + 16]
+        aesenc xmm11, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        movdqu xmm14, xmmword ptr [rsi + 48]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 32]
+        aesenc xmm12, xmmword ptr [rbx + 32]
+        aesenc xmm11, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 944], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 64]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 48]
+        aesenc xmm12, xmmword ptr [rbx + 48]
+        aesenc xmm11, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 64]
+        aesenc xmm12, xmmword ptr [rbx + 64]
+        aesenc xmm11, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        pclmulqdq xmm0, xmmword ptr [r11 + 960], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 80]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 80]
+        aesenc xmm12, xmmword ptr [rbx + 80]
+        aesenc xmm11, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 976], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 96]
+        aesenc xmm13, xmmword ptr [rbx + 96]
+        aesenc xmm12, xmmword ptr [rbx + 96]
+        aesenc xmm11, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        aesenc xmm13, xmmword ptr [rbx + 112]
+        aesenc xmm12, xmmword ptr [rbx + 112]
+        aesenc xmm11, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 992], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 112]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 128]
+        aesenc xmm12, xmmword ptr [rbx + 128]
+        aesenc xmm11, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 1008], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 144]
+        aesenc xmm12, xmmword ptr [rbx + 144]
+        aesenc xmm11, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        movdqu xmm14, xmmword ptr [rsi]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm14, xmm3
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 160]
+        aesenc xmm12, xmmword ptr [rbx + 160]
+        aesenc xmm11, xmmword ptr [rbx + 160]
+        aesenc xmm10, xmmword ptr [rbx + 160]
+        aesenc xmm9, xmmword ptr [rbx + 160]
+        aesenc xmm8, xmmword ptr [rbx + 160]
+        aesenc xmm7, xmmword ptr [rbx + 160]
+        aesenc xmm1, xmmword ptr [rbx + 160]
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 176]
+        aesenc xmm12, xmmword ptr [rbx + 176]
+        aesenc xmm11, xmmword ptr [rbx + 176]
+        aesenc xmm10, xmmword ptr [rbx + 176]
+        aesenc xmm9, xmmword ptr [rbx + 176]
+        aesenc xmm8, xmmword ptr [rbx + 176]
+        aesenc xmm7, xmmword ptr [rbx + 176]
+        aesenc xmm1, xmmword ptr [rbx + 176]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 896], 0x0
+        pxor xmm2, xmm0
+        aesenclast xmm13, xmmword ptr [rbx + 192]
+        aesenclast xmm12, xmmword ptr [rbx + 192]
+        aesenclast xmm11, xmmword ptr [rbx + 192]
+        aesenclast xmm10, xmmword ptr [rbx + 192]
+        aesenclast xmm9, xmmword ptr [rbx + 192]
+        aesenclast xmm8, xmmword ptr [rbx + 192]
+        aesenclast xmm7, xmmword ptr [rbx + 192]
+        aesenclast xmm1, xmmword ptr [rbx + 192]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm13, xmm0
+        movdqu xmmword ptr [r8], xmm13
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm12, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm12
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm11, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm11
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        pxor xmm2, xmm5
+        pxor xmm2, xmm4
+        movdqa xmm1, xmm2
+        pslldq xmm1, 0x8
+        movdqa xmm0, xmm2
+        psrldq xmm0, 0x8
+        pxor xmm5, xmm1
+        pxor xmm4, xmm0
+        movdqa xmm3, xmm5
+        pslld xmm3, 0x1f
+        movdqa xmm1, xmm5
+        pslld xmm1, 0x1e
+        movdqa xmm0, xmm5
+        pslld xmm0, 0x19
+        pxor xmm3, xmm1
+        pxor xmm3, xmm0
+        movdqa xmm2, xmm3
+        psrldq xmm2, 0x4
+        pslldq xmm3, 0xc
+        pxor xmm5, xmm3
+        movdqa xmm1, xmm5
+        psrld xmm1, 0x1
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x2
+        pxor xmm1, xmm0
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x7
+        pxor xmm1, xmm0
+        pxor xmm1, xmm2
+        pxor xmm5, xmm1
+        movdqa xmm3, xmm4
+        pxor xmm3, xmm5
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jae .Lrktcrypto_gcm_crypt_aesni_sse_eloop12
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_fin_last
+.Lrktcrypto_gcm_crypt_aesni_sse_d12:
+        movdqu xmm2, xmmword ptr [rdx + 16]
+        pshufb xmm2, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmmword ptr [r11 + 400], 0x0
+        movdqa xmm4, xmm2
+        pclmulqdq xmm4, xmmword ptr [r11 + 400], 0x11
+        pshufd xmm0, xmm2, 0x4e
+        movdqa xmm13, xmm6
+        paddd xmm13, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm12, xmm6
+        paddd xmm12, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm11, xmm6
+        paddd xmm11, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pxor xmm0, xmm2
+        movdqa xmm2, xmm0
+        pclmulqdq xmm2, xmmword ptr [r11 + 912], 0x0
+        movdqu xmm14, xmmword ptr [rdx + 32]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x0
+        pshufb xmm13, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm12, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm11, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm13, xmmword ptr [rbx]
+        pxor xmm12, xmmword ptr [rbx]
+        pxor xmm11, xmmword ptr [rbx]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 928], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 16]
+        aesenc xmm12, xmmword ptr [rbx + 16]
+        aesenc xmm11, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        movdqu xmm14, xmmword ptr [rdx + 48]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 32]
+        aesenc xmm12, xmmword ptr [rbx + 32]
+        aesenc xmm11, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 944], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 64]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 48]
+        aesenc xmm12, xmmword ptr [rbx + 48]
+        aesenc xmm11, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 64]
+        aesenc xmm12, xmmword ptr [rbx + 64]
+        aesenc xmm11, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        pclmulqdq xmm0, xmmword ptr [r11 + 960], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 80]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 80]
+        aesenc xmm12, xmmword ptr [rbx + 80]
+        aesenc xmm11, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 976], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 96]
+        aesenc xmm13, xmmword ptr [rbx + 96]
+        aesenc xmm12, xmmword ptr [rbx + 96]
+        aesenc xmm11, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        aesenc xmm13, xmmword ptr [rbx + 112]
+        aesenc xmm12, xmmword ptr [rbx + 112]
+        aesenc xmm11, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 992], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 112]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 128]
+        aesenc xmm12, xmmword ptr [rbx + 128]
+        aesenc xmm11, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 1008], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 144]
+        aesenc xmm12, xmmword ptr [rbx + 144]
+        aesenc xmm11, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        movdqu xmm14, xmmword ptr [rdx]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm14, xmm3
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 160]
+        aesenc xmm12, xmmword ptr [rbx + 160]
+        aesenc xmm11, xmmword ptr [rbx + 160]
+        aesenc xmm10, xmmword ptr [rbx + 160]
+        aesenc xmm9, xmmword ptr [rbx + 160]
+        aesenc xmm8, xmmword ptr [rbx + 160]
+        aesenc xmm7, xmmword ptr [rbx + 160]
+        aesenc xmm1, xmmword ptr [rbx + 160]
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 176]
+        aesenc xmm12, xmmword ptr [rbx + 176]
+        aesenc xmm11, xmmword ptr [rbx + 176]
+        aesenc xmm10, xmmword ptr [rbx + 176]
+        aesenc xmm9, xmmword ptr [rbx + 176]
+        aesenc xmm8, xmmword ptr [rbx + 176]
+        aesenc xmm7, xmmword ptr [rbx + 176]
+        aesenc xmm1, xmmword ptr [rbx + 176]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 896], 0x0
+        pxor xmm2, xmm0
+        aesenclast xmm13, xmmword ptr [rbx + 192]
+        aesenclast xmm12, xmmword ptr [rbx + 192]
+        aesenclast xmm11, xmmword ptr [rbx + 192]
+        aesenclast xmm10, xmmword ptr [rbx + 192]
+        aesenclast xmm9, xmmword ptr [rbx + 192]
+        aesenclast xmm8, xmmword ptr [rbx + 192]
+        aesenclast xmm7, xmmword ptr [rbx + 192]
+        aesenclast xmm1, xmmword ptr [rbx + 192]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm13, xmm0
+        movdqu xmmword ptr [r8], xmm13
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm12, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm12
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm11, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm11
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        pxor xmm2, xmm5
+        pxor xmm2, xmm4
+        movdqa xmm1, xmm2
+        pslldq xmm1, 0x8
+        movdqa xmm0, xmm2
+        psrldq xmm0, 0x8
+        pxor xmm5, xmm1
+        pxor xmm4, xmm0
+        movdqa xmm3, xmm5
+        pslld xmm3, 0x1f
+        movdqa xmm1, xmm5
+        pslld xmm1, 0x1e
+        movdqa xmm0, xmm5
+        pslld xmm0, 0x19
+        pxor xmm3, xmm1
+        pxor xmm3, xmm0
+        movdqa xmm2, xmm3
+        psrldq xmm2, 0x4
+        pslldq xmm3, 0xc
+        pxor xmm5, xmm3
+        movdqa xmm1, xmm5
+        psrld xmm1, 0x1
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x2
+        pxor xmm1, xmm0
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x7
+        pxor xmm1, xmm0
+        pxor xmm1, xmm2
+        pxor xmm5, xmm1
+        movdqa xmm3, xmm4
+        pxor xmm3, xmm5
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jae .Lrktcrypto_gcm_crypt_aesni_sse_d12
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_fin
+.Lrktcrypto_gcm_crypt_aesni_sse_e10:
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm5, xmm6
+        paddd xmm5, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm4, xmm6
+        paddd xmm4, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm2, xmm6
+        paddd xmm2, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm5, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm4, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm2, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm5, xmmword ptr [rbx]
+        pxor xmm4, xmmword ptr [rbx]
+        pxor xmm2, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm5, xmmword ptr [rbx + 16]
+        aesenc xmm4, xmmword ptr [rbx + 16]
+        aesenc xmm2, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm5, xmmword ptr [rbx + 32]
+        aesenc xmm4, xmmword ptr [rbx + 32]
+        aesenc xmm2, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm5, xmmword ptr [rbx + 48]
+        aesenc xmm4, xmmword ptr [rbx + 48]
+        aesenc xmm2, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm5, xmmword ptr [rbx + 64]
+        aesenc xmm4, xmmword ptr [rbx + 64]
+        aesenc xmm2, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm5, xmmword ptr [rbx + 80]
+        aesenc xmm4, xmmword ptr [rbx + 80]
+        aesenc xmm2, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm5, xmmword ptr [rbx + 96]
+        aesenc xmm4, xmmword ptr [rbx + 96]
+        aesenc xmm2, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm5, xmmword ptr [rbx + 112]
+        aesenc xmm4, xmmword ptr [rbx + 112]
+        aesenc xmm2, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm5, xmmword ptr [rbx + 128]
+        aesenc xmm4, xmmword ptr [rbx + 128]
+        aesenc xmm2, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm5, xmmword ptr [rbx + 144]
+        aesenc xmm4, xmmword ptr [rbx + 144]
+        aesenc xmm2, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        aesenclast xmm10, xmmword ptr [rbx + 160]
+        aesenclast xmm9, xmmword ptr [rbx + 160]
+        aesenclast xmm8, xmmword ptr [rbx + 160]
+        aesenclast xmm7, xmmword ptr [rbx + 160]
+        aesenclast xmm5, xmmword ptr [rbx + 160]
+        aesenclast xmm4, xmmword ptr [rbx + 160]
+        aesenclast xmm2, xmmword ptr [rbx + 160]
+        aesenclast xmm1, xmmword ptr [rbx + 160]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm5, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm5
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm4, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm4
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm2, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm2
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jb .Lrktcrypto_gcm_crypt_aesni_sse_fin_last
+.Lrktcrypto_gcm_crypt_aesni_sse_eloop10:
+        lea rsi, [r8 - 128]
+        movdqu xmm1, xmmword ptr [rsi + 16]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm5, xmm1
+        pclmulqdq xmm5, xmmword ptr [r11 + 400], 0x0
+        movdqa xmm4, xmm1
+        pclmulqdq xmm4, xmmword ptr [r11 + 400], 0x11
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        movdqa xmm2, xmm0
+        movdqa xmm13, xmm6
+        paddd xmm13, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm12, xmm6
+        paddd xmm12, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm11, xmm6
+        paddd xmm11, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pclmulqdq xmm2, xmmword ptr [r11 + 912], 0x0
+        movdqu xmm14, xmmword ptr [rsi + 32]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x11
+        pxor xmm4, xmm0
+        pshufb xmm13, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm12, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm11, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm13, xmmword ptr [rbx]
+        pxor xmm12, xmmword ptr [rbx]
+        pxor xmm11, xmmword ptr [rbx]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 928], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 48]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 16]
+        aesenc xmm12, xmmword ptr [rbx + 16]
+        aesenc xmm11, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 944], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 64]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        aesenc xmm13, xmmword ptr [rbx + 32]
+        aesenc xmm12, xmmword ptr [rbx + 32]
+        aesenc xmm11, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 960], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 48]
+        aesenc xmm12, xmmword ptr [rbx + 48]
+        aesenc xmm11, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 80]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x11
+        pxor xmm4, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 64]
+        aesenc xmm12, xmmword ptr [rbx + 64]
+        aesenc xmm11, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 976], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 96]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 80]
+        aesenc xmm12, xmmword ptr [rbx + 80]
+        aesenc xmm11, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 992], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rsi + 112]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        aesenc xmm13, xmmword ptr [rbx + 96]
+        aesenc xmm12, xmmword ptr [rbx + 96]
+        aesenc xmm11, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 1008], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 112]
+        aesenc xmm12, xmmword ptr [rbx + 112]
+        aesenc xmm11, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        movdqu xmm14, xmmword ptr [rsi]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm14, xmm3
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 128]
+        aesenc xmm12, xmmword ptr [rbx + 128]
+        aesenc xmm11, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 144]
+        aesenc xmm12, xmmword ptr [rbx + 144]
+        aesenc xmm11, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 896], 0x0
+        pxor xmm2, xmm0
+        aesenclast xmm13, xmmword ptr [rbx + 160]
+        aesenclast xmm12, xmmword ptr [rbx + 160]
+        aesenclast xmm11, xmmword ptr [rbx + 160]
+        aesenclast xmm10, xmmword ptr [rbx + 160]
+        aesenclast xmm9, xmmword ptr [rbx + 160]
+        aesenclast xmm8, xmmword ptr [rbx + 160]
+        aesenclast xmm7, xmmword ptr [rbx + 160]
+        aesenclast xmm1, xmmword ptr [rbx + 160]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm13, xmm0
+        movdqu xmmword ptr [r8], xmm13
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm12, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm12
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm11, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm11
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        pxor xmm2, xmm5
+        pxor xmm2, xmm4
+        movdqa xmm1, xmm2
+        pslldq xmm1, 0x8
+        movdqa xmm0, xmm2
+        psrldq xmm0, 0x8
+        pxor xmm5, xmm1
+        pxor xmm4, xmm0
+        movdqa xmm3, xmm5
+        pslld xmm3, 0x1f
+        movdqa xmm1, xmm5
+        pslld xmm1, 0x1e
+        movdqa xmm0, xmm5
+        pslld xmm0, 0x19
+        pxor xmm3, xmm1
+        pxor xmm3, xmm0
+        movdqa xmm2, xmm3
+        psrldq xmm2, 0x4
+        pslldq xmm3, 0xc
+        pxor xmm5, xmm3
+        movdqa xmm1, xmm5
+        psrld xmm1, 0x1
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x2
+        pxor xmm1, xmm0
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x7
+        pxor xmm1, xmm0
+        pxor xmm1, xmm2
+        pxor xmm5, xmm1
+        movdqa xmm3, xmm4
+        pxor xmm3, xmm5
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jae .Lrktcrypto_gcm_crypt_aesni_sse_eloop10
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_fin_last
+.Lrktcrypto_gcm_crypt_aesni_sse_d10:
+        movdqu xmm1, xmmword ptr [rdx + 16]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm5, xmm1
+        pclmulqdq xmm5, xmmword ptr [r11 + 400], 0x0
+        movdqa xmm4, xmm1
+        pclmulqdq xmm4, xmmword ptr [r11 + 400], 0x11
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        movdqa xmm2, xmm0
+        movdqa xmm13, xmm6
+        paddd xmm13, xmmword ptr [rip + gcm_aesnisse_inc]
+        movdqa xmm12, xmm6
+        paddd xmm12, xmmword ptr [rip + gcm_aesnisse_inc + 16]
+        movdqa xmm11, xmm6
+        paddd xmm11, xmmword ptr [rip + gcm_aesnisse_inc + 32]
+        movdqa xmm10, xmm6
+        paddd xmm10, xmmword ptr [rip + gcm_aesnisse_inc + 48]
+        movdqa xmm9, xmm6
+        paddd xmm9, xmmword ptr [rip + gcm_aesnisse_inc + 64]
+        movdqa xmm8, xmm6
+        paddd xmm8, xmmword ptr [rip + gcm_aesnisse_inc + 80]
+        movdqa xmm7, xmm6
+        paddd xmm7, xmmword ptr [rip + gcm_aesnisse_inc + 96]
+        movdqa xmm1, xmm6
+        paddd xmm1, xmmword ptr [rip + gcm_aesnisse_inc + 112]
+        pclmulqdq xmm2, xmmword ptr [r11 + 912], 0x0
+        movdqu xmm14, xmmword ptr [rdx + 32]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x11
+        pxor xmm4, xmm0
+        pshufb xmm13, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm12, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm11, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm10, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm9, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm8, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm7, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm13, xmmword ptr [rbx]
+        pxor xmm12, xmmword ptr [rbx]
+        pxor xmm11, xmmword ptr [rbx]
+        pxor xmm10, xmmword ptr [rbx]
+        pxor xmm9, xmmword ptr [rbx]
+        pxor xmm8, xmmword ptr [rbx]
+        pxor xmm7, xmmword ptr [rbx]
+        pxor xmm1, xmmword ptr [rbx]
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 928], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 48]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 16]
+        aesenc xmm12, xmmword ptr [rbx + 16]
+        aesenc xmm11, xmmword ptr [rbx + 16]
+        aesenc xmm10, xmmword ptr [rbx + 16]
+        aesenc xmm9, xmmword ptr [rbx + 16]
+        aesenc xmm8, xmmword ptr [rbx + 16]
+        aesenc xmm7, xmmword ptr [rbx + 16]
+        aesenc xmm1, xmmword ptr [rbx + 16]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 944], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 64]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        aesenc xmm13, xmmword ptr [rbx + 32]
+        aesenc xmm12, xmmword ptr [rbx + 32]
+        aesenc xmm11, xmmword ptr [rbx + 32]
+        aesenc xmm10, xmmword ptr [rbx + 32]
+        aesenc xmm9, xmmword ptr [rbx + 32]
+        aesenc xmm8, xmmword ptr [rbx + 32]
+        aesenc xmm7, xmmword ptr [rbx + 32]
+        aesenc xmm1, xmmword ptr [rbx + 32]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 960], 0x0
+        aesenc xmm13, xmmword ptr [rbx + 48]
+        aesenc xmm12, xmmword ptr [rbx + 48]
+        aesenc xmm11, xmmword ptr [rbx + 48]
+        aesenc xmm10, xmmword ptr [rbx + 48]
+        aesenc xmm9, xmmword ptr [rbx + 48]
+        aesenc xmm8, xmmword ptr [rbx + 48]
+        aesenc xmm7, xmmword ptr [rbx + 48]
+        aesenc xmm1, xmmword ptr [rbx + 48]
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 80]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x11
+        pxor xmm4, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 64]
+        aesenc xmm12, xmmword ptr [rbx + 64]
+        aesenc xmm11, xmmword ptr [rbx + 64]
+        aesenc xmm10, xmmword ptr [rbx + 64]
+        aesenc xmm9, xmmword ptr [rbx + 64]
+        aesenc xmm8, xmmword ptr [rbx + 64]
+        aesenc xmm7, xmmword ptr [rbx + 64]
+        aesenc xmm1, xmmword ptr [rbx + 64]
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 976], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 96]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x0
+        pxor xmm5, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 80]
+        aesenc xmm12, xmmword ptr [rbx + 80]
+        aesenc xmm11, xmmword ptr [rbx + 80]
+        aesenc xmm10, xmmword ptr [rbx + 80]
+        aesenc xmm9, xmmword ptr [rbx + 80]
+        aesenc xmm8, xmmword ptr [rbx + 80]
+        aesenc xmm7, xmmword ptr [rbx + 80]
+        aesenc xmm1, xmmword ptr [rbx + 80]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 992], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm14, xmmword ptr [rdx + 112]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        aesenc xmm13, xmmword ptr [rbx + 96]
+        aesenc xmm12, xmmword ptr [rbx + 96]
+        aesenc xmm11, xmmword ptr [rbx + 96]
+        aesenc xmm10, xmmword ptr [rbx + 96]
+        aesenc xmm9, xmmword ptr [rbx + 96]
+        aesenc xmm8, xmmword ptr [rbx + 96]
+        aesenc xmm7, xmmword ptr [rbx + 96]
+        aesenc xmm1, xmmword ptr [rbx + 96]
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 1008], 0x0
+        pxor xmm2, xmm0
+        aesenc xmm13, xmmword ptr [rbx + 112]
+        aesenc xmm12, xmmword ptr [rbx + 112]
+        aesenc xmm11, xmmword ptr [rbx + 112]
+        aesenc xmm10, xmmword ptr [rbx + 112]
+        aesenc xmm9, xmmword ptr [rbx + 112]
+        aesenc xmm8, xmmword ptr [rbx + 112]
+        aesenc xmm7, xmmword ptr [rbx + 112]
+        aesenc xmm1, xmmword ptr [rbx + 112]
+        movdqu xmm14, xmmword ptr [rdx]
+        pshufb xmm14, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm14, xmm3
+        movdqa xmm0, xmm14
+        aesenc xmm13, xmmword ptr [rbx + 128]
+        aesenc xmm12, xmmword ptr [rbx + 128]
+        aesenc xmm11, xmmword ptr [rbx + 128]
+        aesenc xmm10, xmmword ptr [rbx + 128]
+        aesenc xmm9, xmmword ptr [rbx + 128]
+        aesenc xmm8, xmmword ptr [rbx + 128]
+        aesenc xmm7, xmmword ptr [rbx + 128]
+        aesenc xmm1, xmmword ptr [rbx + 128]
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x11
+        aesenc xmm13, xmmword ptr [rbx + 144]
+        aesenc xmm12, xmmword ptr [rbx + 144]
+        aesenc xmm11, xmmword ptr [rbx + 144]
+        aesenc xmm10, xmmword ptr [rbx + 144]
+        aesenc xmm9, xmmword ptr [rbx + 144]
+        aesenc xmm8, xmmword ptr [rbx + 144]
+        aesenc xmm7, xmmword ptr [rbx + 144]
+        aesenc xmm1, xmmword ptr [rbx + 144]
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm14, 0x4e
+        pxor xmm0, xmm14
+        pclmulqdq xmm0, xmmword ptr [r11 + 896], 0x0
+        pxor xmm2, xmm0
+        aesenclast xmm13, xmmword ptr [rbx + 160]
+        aesenclast xmm12, xmmword ptr [rbx + 160]
+        aesenclast xmm11, xmmword ptr [rbx + 160]
+        aesenclast xmm10, xmmword ptr [rbx + 160]
+        aesenclast xmm9, xmmword ptr [rbx + 160]
+        aesenclast xmm8, xmmword ptr [rbx + 160]
+        aesenclast xmm7, xmmword ptr [rbx + 160]
+        aesenclast xmm1, xmmword ptr [rbx + 160]
+        movdqu xmm0, xmmword ptr [rdx]
+        pxor xmm13, xmm0
+        movdqu xmmword ptr [r8], xmm13
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pxor xmm12, xmm0
+        movdqu xmmword ptr [r8 + 16], xmm12
+        movdqu xmm0, xmmword ptr [rdx + 32]
+        pxor xmm11, xmm0
+        movdqu xmmword ptr [r8 + 32], xmm11
+        movdqu xmm0, xmmword ptr [rdx + 48]
+        pxor xmm10, xmm0
+        movdqu xmmword ptr [r8 + 48], xmm10
+        movdqu xmm0, xmmword ptr [rdx + 64]
+        pxor xmm9, xmm0
+        movdqu xmmword ptr [r8 + 64], xmm9
+        movdqu xmm0, xmmword ptr [rdx + 80]
+        pxor xmm8, xmm0
+        movdqu xmmword ptr [r8 + 80], xmm8
+        movdqu xmm0, xmmword ptr [rdx + 96]
+        pxor xmm7, xmm0
+        movdqu xmmword ptr [r8 + 96], xmm7
+        movdqu xmm0, xmmword ptr [rdx + 112]
+        pxor xmm1, xmm0
+        movdqu xmmword ptr [r8 + 112], xmm1
+        pxor xmm2, xmm5
+        pxor xmm2, xmm4
+        movdqa xmm1, xmm2
+        pslldq xmm1, 0x8
+        movdqa xmm0, xmm2
+        psrldq xmm0, 0x8
+        pxor xmm5, xmm1
+        pxor xmm4, xmm0
+        movdqa xmm3, xmm5
+        pslld xmm3, 0x1f
+        movdqa xmm1, xmm5
+        pslld xmm1, 0x1e
+        movdqa xmm0, xmm5
+        pslld xmm0, 0x19
+        pxor xmm3, xmm1
+        pxor xmm3, xmm0
+        movdqa xmm2, xmm3
+        psrldq xmm2, 0x4
+        pslldq xmm3, 0xc
+        pxor xmm5, xmm3
+        movdqa xmm1, xmm5
+        psrld xmm1, 0x1
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x2
+        pxor xmm1, xmm0
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x7
+        pxor xmm1, xmm0
+        pxor xmm1, xmm2
+        pxor xmm5, xmm1
+        movdqa xmm3, xmm4
+        pxor xmm3, xmm5
+        paddd xmm6, xmmword ptr [rip + gcm_aesnisse_eight]
+        add rdx, 0x80
+        add r8, 0x80
+        add rax, 0x80
+        sub r9, 0x80
+        cmp r9, 0x80
+        jae .Lrktcrypto_gcm_crypt_aesni_sse_d10
+        jmp .Lrktcrypto_gcm_crypt_aesni_sse_fin
+.Lrktcrypto_gcm_crypt_aesni_sse_fin_last:
+        lea rdx, [r8 - 128]
+        movdqu xmm0, xmmword ptr [rdx + 16]
+        pshufb xmm0, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm5, xmm0
+        pclmulqdq xmm5, xmmword ptr [r11 + 400], 0x0
+        movdqa xmm4, xmm0
+        pclmulqdq xmm4, xmmword ptr [r11 + 400], 0x11
+        pshufd xmm2, xmm0, 0x4e
+        pxor xmm2, xmm0
+        pclmulqdq xmm2, xmmword ptr [r11 + 912], 0x0
+        movdqu xmm1, xmmword ptr [rdx + 32]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 416], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 928], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm1, xmmword ptr [rdx + 48]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 432], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 944], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm1, xmmword ptr [rdx + 64]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 448], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 960], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm1, xmmword ptr [rdx + 80]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 464], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 976], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm1, xmmword ptr [rdx + 96]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 480], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 992], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm1, xmmword ptr [rdx + 112]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 496], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 1008], 0x0
+        pxor xmm2, xmm0
+        movdqu xmm1, xmmword ptr [rdx]
+        pshufb xmm1, xmmword ptr [rip + gcm_aesnisse_bswap]
+        pxor xmm1, xmm3
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x0
+        pxor xmm5, xmm0
+        movdqa xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 384], 0x11
+        pxor xmm4, xmm0
+        pshufd xmm0, xmm1, 0x4e
+        pxor xmm0, xmm1
+        pclmulqdq xmm0, xmmword ptr [r11 + 896], 0x0
+        pxor xmm2, xmm0
+        pxor xmm2, xmm5
+        pxor xmm2, xmm4
+        movdqa xmm0, xmm2
+        pslldq xmm0, 0x8
+        psrldq xmm2, 0x8
+        pxor xmm5, xmm0
+        pxor xmm4, xmm2
+        movdqa xmm3, xmm5
+        pslld xmm3, 0x1f
+        movdqa xmm1, xmm5
+        pslld xmm1, 0x1e
+        movdqa xmm0, xmm5
+        pslld xmm0, 0x19
+        pxor xmm3, xmm1
+        pxor xmm3, xmm0
+        movdqa xmm2, xmm3
+        psrldq xmm2, 0x4
+        pslldq xmm3, 0xc
+        pxor xmm5, xmm3
+        movdqa xmm1, xmm5
+        psrld xmm1, 0x1
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x2
+        pxor xmm1, xmm0
+        movdqa xmm0, xmm5
+        psrld xmm0, 0x7
+        pxor xmm1, xmm0
+        pxor xmm1, xmm2
+        pxor xmm5, xmm1
+        movdqa xmm3, xmm4
+        pxor xmm3, xmm5
+.Lrktcrypto_gcm_crypt_aesni_sse_fin:
+        movdqu xmmword ptr [rdi], xmm3
+        mov rcx, qword ptr [rcx + 16]
+        pshufb xmm6, xmmword ptr [rip + gcm_aesnisse_bswap]
+        movdqu xmmword ptr [rcx], xmm6
+.Lrktcrypto_gcm_crypt_aesni_sse_done:
+        movaps  xmm6, xmmword ptr [rsp + 0]
+        movaps  xmm7, xmmword ptr [rsp + 16]
+        movaps  xmm8, xmmword ptr [rsp + 32]
+        movaps  xmm9, xmmword ptr [rsp + 48]
+        movaps  xmm10, xmmword ptr [rsp + 64]
+        movaps  xmm11, xmmword ptr [rsp + 80]
+        movaps  xmm12, xmmword ptr [rsp + 96]
+        movaps  xmm13, xmmword ptr [rsp + 112]
+        movaps  xmm14, xmmword ptr [rsp + 128]
+        add     rsp, 144
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

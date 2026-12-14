@@ -70,4 +70,94 @@ rktcrypto_poly1305_blocks_x86:
         .size   rktcrypto_poly1305_blocks_x86, .-rktcrypto_poly1305_blocks_x86
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .def    rktcrypto_poly1305_blocks_x86
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_poly1305_blocks_x86
+        .p2align 5
+rktcrypto_poly1305_blocks_x86:
+        .seh_proc rktcrypto_poly1305_blocks_x86
+        push    rbx
+        .seh_pushreg rbx
+        push    rbp
+        .seh_pushreg rbp
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        push    r15
+        .seh_pushreg r15
+        .seh_endprologue
+        mov rax, rdx
+        mov r13, qword ptr [rsp + 104]
+        mov rdx, r8
+        mov r14, rdx
+        test r9, r9
+        jz .Lrktcrypto_poly1305_blocks_x86_done
+        mov rdx, qword ptr [rcx]
+        mov rbp, qword ptr [rcx + 8]
+        mov r12, qword ptr [rcx + 16]
+        mov rbx, qword ptr [rax]
+        mov r11, qword ptr [rax + 8]
+        mov r10, qword ptr [rax + 16]
+.Lrktcrypto_poly1305_blocks_x86_blk:
+        add rdx, qword ptr [r14]
+        adc rbp, qword ptr [r14 + 8]
+        adc r12, r13
+        mulx r15, r8, rbx
+        mulx rdi, rsi, r11
+        mov rdx, rbp
+        mulx rbp, rax, rbx
+        add rsi, rax
+        adc rdi, rbp
+        mulx rdx, rax, r10
+        add r8, rax
+        adc r15, rdx
+        mov rax, r12
+        imul rax, r10
+        add rsi, rax
+        adc rdi, 0x0
+        imul r12, rbx
+        add r15, rsi
+        adc rdi, r12
+        mov rdx, r8
+        mov rbp, r15
+        mov rax, -0x4
+        and rax, rdi
+        mov r12, rdi
+        shr rdi, 0x2
+        and r12, 0x3
+        add rax, rdi
+        add rdx, rax
+        adc rbp, 0x0
+        adc r12, 0x0
+        add r14, 0x10
+        sub r9, 0x1
+        jnz .Lrktcrypto_poly1305_blocks_x86_blk
+        mov qword ptr [rcx], rdx
+        mov qword ptr [rcx + 8], rbp
+        mov qword ptr [rcx + 16], r12
+.Lrktcrypto_poly1305_blocks_x86_done:
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbp
+        pop     rbx
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */

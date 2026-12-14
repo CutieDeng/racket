@@ -2561,4 +2561,2616 @@ rktcrypto_chacha20poly1305_units_avx2:
         .size   rktcrypto_chacha20poly1305_units_avx2, .-rktcrypto_chacha20poly1305_units_avx2
 
         .section .note.GNU-stack,"",@progbits
-#endif /* defined(__x86_64__) && defined(__ELF__) */
+#elif defined(__x86_64__) && defined(_WIN32)
+        .intel_syntax noprefix
+        .text
+
+        .section .rdata,"dr"
+        .p2align 5
+chacha20poly1305_avx2_rol16:
+        .byte 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13
+        .byte 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13
+        .text
+
+        .section .rdata,"dr"
+        .p2align 5
+chacha20poly1305_avx2_rol8:
+        .byte 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14
+        .byte 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14
+        .text
+
+        .section .rdata,"dr"
+        .p2align 5
+chacha20poly1305_avx2_idx:
+        .long 0, 1, 2, 3, 4, 5, 6, 7
+        .text
+
+        .def    rktcrypto_chacha20poly1305_units_avx2
+        .scl    2
+        .type   32
+        .endef
+        .globl  rktcrypto_chacha20poly1305_units_avx2
+        .p2align 5
+rktcrypto_chacha20poly1305_units_avx2:
+        .seh_proc rktcrypto_chacha20poly1305_units_avx2
+        push    rbx
+        .seh_pushreg rbx
+        push    rdi
+        .seh_pushreg rdi
+        push    rsi
+        .seh_pushreg rsi
+        push    r12
+        .seh_pushreg r12
+        push    r13
+        .seh_pushreg r13
+        push    r14
+        .seh_pushreg r14
+        push    r15
+        .seh_pushreg r15
+        sub     rsp, 1312
+        .seh_stackalloc 1312
+        vmovaps xmmword ptr [rsp + 1152], xmm6
+        .seh_savexmm xmm6, 1152
+        vmovaps xmmword ptr [rsp + 1168], xmm7
+        .seh_savexmm xmm7, 1168
+        vmovaps xmmword ptr [rsp + 1184], xmm8
+        .seh_savexmm xmm8, 1184
+        vmovaps xmmword ptr [rsp + 1200], xmm9
+        .seh_savexmm xmm9, 1200
+        vmovaps xmmword ptr [rsp + 1216], xmm10
+        .seh_savexmm xmm10, 1216
+        vmovaps xmmword ptr [rsp + 1232], xmm11
+        .seh_savexmm xmm11, 1232
+        vmovaps xmmword ptr [rsp + 1248], xmm12
+        .seh_savexmm xmm12, 1248
+        vmovaps xmmword ptr [rsp + 1264], xmm13
+        .seh_savexmm xmm13, 1264
+        vmovaps xmmword ptr [rsp + 1280], xmm14
+        .seh_savexmm xmm14, 1280
+        vmovaps xmmword ptr [rsp + 1296], xmm15
+        .seh_savexmm xmm15, 1296
+        .seh_endprologue
+        mov r12, rdx
+        mov rbx, qword ptr [rsp + 1408]
+        mov r11, qword ptr [rsp + 1416]
+        mov rdx, r8
+        mov r13, rdx
+        test r9, r9
+        jz .Lrktcrypto_chacha20poly1305_units_avx2_done
+        mov rdx, qword ptr [r11]
+        mov r15, qword ptr [r11 + 8]
+        mov r8, qword ptr [r11 + 16]
+        vpbroadcastd ymm0, dword ptr [rcx]
+        vmovdqu ymmword ptr [rsp + 128], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 4]
+        vmovdqu ymmword ptr [rsp + 160], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 8]
+        vmovdqu ymmword ptr [rsp + 192], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 12]
+        vmovdqu ymmword ptr [rsp + 224], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 16]
+        vmovdqu ymmword ptr [rsp + 256], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 20]
+        vmovdqu ymmword ptr [rsp + 288], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 24]
+        vmovdqu ymmword ptr [rsp + 320], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 28]
+        vmovdqu ymmword ptr [rsp + 352], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 32]
+        vmovdqu ymmword ptr [rsp + 384], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 36]
+        vmovdqu ymmword ptr [rsp + 416], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 40]
+        vmovdqu ymmword ptr [rsp + 448], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 44]
+        vmovdqu ymmword ptr [rsp + 480], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 52]
+        vmovdqu ymmword ptr [rsp + 544], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 56]
+        vmovdqu ymmword ptr [rsp + 576], ymm0
+        vpbroadcastd ymm0, dword ptr [rcx + 60]
+        vmovdqu ymmword ptr [rsp + 608], ymm0
+.Lrktcrypto_chacha20poly1305_units_avx2_unit:
+        vpbroadcastd ymm15, dword ptr [rcx + 48]
+        vpaddd ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_idx]
+        vmovdqu ymmword ptr [rsp + 512], ymm15
+        vmovdqu ymm14, ymmword ptr [rsp + 128]
+        vmovdqu ymm13, ymmword ptr [rsp + 160]
+        vmovdqu ymm12, ymmword ptr [rsp + 192]
+        vmovdqu ymm11, ymmword ptr [rsp + 224]
+        vmovdqu ymm10, ymmword ptr [rsp + 256]
+        vmovdqu ymm9, ymmword ptr [rsp + 288]
+        vmovdqu ymm8, ymmword ptr [rsp + 320]
+        vmovdqu ymm7, ymmword ptr [rsp + 352]
+        vmovdqu ymm6, ymmword ptr [rsp + 544]
+        vmovdqu ymm5, ymmword ptr [rsp + 576]
+        vmovdqu ymm4, ymmword ptr [rsp + 608]
+        vmovdqu ymm3, ymmword ptr [rsp + 384]
+        vmovdqu ymm2, ymmword ptr [rsp + 416]
+        vmovdqu ymm0, ymmword ptr [rsp + 448]
+        vmovdqu ymmword ptr [rsp + 64], ymm0
+        vmovdqu ymm0, ymmword ptr [rsp + 480]
+        vmovdqu ymmword ptr [rsp + 96], ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdx, qword ptr [rbx]
+        adc r15, qword ptr [rbx + 8]
+        adc r8, 0x1
+        mulx r14, rdi, qword ptr [r11 + 24]
+        mulx rsi, r10, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r10, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r14, rdx
+        mov rax, r8
+        imul rax, qword ptr [r11 + 40]
+        add r10, rax
+        adc rsi, 0x0
+        imul r8, qword ptr [r11 + 24]
+        add r14, r10
+        adc rsi, r8
+        mov r15, r14
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 16]
+        adc r15, qword ptr [rbx + 24]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 32]
+        adc r15, qword ptr [rbx + 40]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 48]
+        adc r15, qword ptr [rbx + 56]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 64]
+        adc r15, qword ptr [rbx + 72]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 80]
+        adc r15, qword ptr [rbx + 88]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 96]
+        adc r15, qword ptr [rbx + 104]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdi, qword ptr [rbx + 112]
+        adc r15, qword ptr [rbx + 120]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 128]
+        adc r15, qword ptr [rbx + 136]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 144]
+        adc r15, qword ptr [rbx + 152]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdi, qword ptr [rbx + 160]
+        adc r15, qword ptr [rbx + 168]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 176]
+        adc r15, qword ptr [rbx + 184]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 192]
+        adc r15, qword ptr [rbx + 200]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdi, qword ptr [rbx + 208]
+        adc r15, qword ptr [rbx + 216]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 224]
+        adc r15, qword ptr [rbx + 232]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 240]
+        adc r15, qword ptr [rbx + 248]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdi, qword ptr [rbx + 256]
+        adc r15, qword ptr [rbx + 264]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 272]
+        adc r15, qword ptr [rbx + 280]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 288]
+        adc r15, qword ptr [rbx + 296]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 304]
+        adc r15, qword ptr [rbx + 312]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 320]
+        adc r15, qword ptr [rbx + 328]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 336]
+        adc r15, qword ptr [rbx + 344]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 352]
+        adc r15, qword ptr [rbx + 360]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdi, qword ptr [rbx + 368]
+        adc r15, qword ptr [rbx + 376]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 384]
+        adc r15, qword ptr [rbx + 392]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 400]
+        adc r15, qword ptr [rbx + 408]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdi, qword ptr [rbx + 416]
+        adc r15, qword ptr [rbx + 424]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 432]
+        adc r15, qword ptr [rbx + 440]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0xc
+        vpslld ymm0, ymm9, 0xc
+        vpsrld ymm10, ymm10, 0x14
+        vpsrld ymm9, ymm9, 0x14
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vpaddd ymm14, ymm14, ymm10
+        vpaddd ymm13, ymm13, ymm9
+        vpxor ymm15, ymm15, ymm14
+        vpxor ymm6, ymm6, ymm13
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm15
+        vpaddd ymm2, ymm2, ymm6
+        vpxor ymm10, ymm10, ymm3
+        vpxor ymm9, ymm9, ymm2
+        vpslld ymm1, ymm10, 0x7
+        vpslld ymm0, ymm9, 0x7
+        vpsrld ymm10, ymm10, 0x19
+        vpsrld ymm9, ymm9, 0x19
+        vpor ymm10, ymm10, ymm1
+        vpor ymm9, ymm9, ymm0
+        vmovdqu ymmword ptr [rsp], ymm3
+        vmovdqu ymmword ptr [rsp + 32], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp + 64]
+        vmovdqu ymm2, ymmword ptr [rsp + 96]
+        add rdi, qword ptr [rbx + 448]
+        adc r15, qword ptr [rbx + 456]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0xc
+        vpslld ymm0, ymm7, 0xc
+        vpsrld ymm8, ymm8, 0x14
+        vpsrld ymm7, ymm7, 0x14
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        vpaddd ymm12, ymm12, ymm8
+        vpaddd ymm11, ymm11, ymm7
+        vpxor ymm5, ymm5, ymm12
+        vpxor ymm4, ymm4, ymm11
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm5
+        vpaddd ymm2, ymm2, ymm4
+        vpxor ymm8, ymm8, ymm3
+        vpxor ymm7, ymm7, ymm2
+        vpslld ymm1, ymm8, 0x7
+        vpslld ymm0, ymm7, 0x7
+        vpsrld ymm8, ymm8, 0x19
+        vpsrld ymm7, ymm7, 0x19
+        vpor ymm8, ymm8, ymm1
+        vpor ymm7, ymm7, ymm0
+        add rdi, qword ptr [rbx + 464]
+        adc r15, qword ptr [rbx + 472]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0xc
+        vpslld ymm0, ymm8, 0xc
+        vpsrld ymm9, ymm9, 0x14
+        vpsrld ymm8, ymm8, 0x14
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vpaddd ymm14, ymm14, ymm9
+        vpaddd ymm13, ymm13, ymm8
+        vpxor ymm4, ymm4, ymm14
+        vpxor ymm15, ymm15, ymm13
+        vpshufb ymm4, ymm4, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm15, ymm15, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm4
+        vpaddd ymm2, ymm2, ymm15
+        vpxor ymm9, ymm9, ymm3
+        vpxor ymm8, ymm8, ymm2
+        vpslld ymm1, ymm9, 0x7
+        vpslld ymm0, ymm8, 0x7
+        vpsrld ymm9, ymm9, 0x19
+        vpsrld ymm8, ymm8, 0x19
+        vpor ymm9, ymm9, ymm1
+        vpor ymm8, ymm8, ymm0
+        vmovdqu ymmword ptr [rsp + 64], ymm3
+        vmovdqu ymmword ptr [rsp + 96], ymm2
+        vmovdqu ymm3, ymmword ptr [rsp]
+        vmovdqu ymm2, ymmword ptr [rsp + 32]
+        add rdi, qword ptr [rbx + 480]
+        adc r15, qword ptr [rbx + 488]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, rdi, qword ptr [r11 + 24]
+        mulx rsi, r8, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add r8, rax
+        adc rsi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add rdi, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc rsi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, r8
+        adc rsi, r14
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rsi
+        mov r14, rsi
+        shr rsi, 0x2
+        and r14, 0x3
+        add rax, rsi
+        add rdi, rax
+        adc r15, 0x0
+        adc r14, 0x0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol16]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0xc
+        vpslld ymm0, ymm10, 0xc
+        vpsrld ymm7, ymm7, 0x14
+        vpsrld ymm10, ymm10, 0x14
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        vpaddd ymm12, ymm12, ymm7
+        vpaddd ymm11, ymm11, ymm10
+        vpxor ymm6, ymm6, ymm12
+        vpxor ymm5, ymm5, ymm11
+        vpshufb ymm6, ymm6, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpshufb ymm5, ymm5, ymmword ptr [rip + chacha20poly1305_avx2_rol8]
+        vpaddd ymm3, ymm3, ymm6
+        vpaddd ymm2, ymm2, ymm5
+        vpxor ymm7, ymm7, ymm3
+        vpxor ymm10, ymm10, ymm2
+        vpslld ymm1, ymm7, 0x7
+        vpslld ymm0, ymm10, 0x7
+        vpsrld ymm7, ymm7, 0x19
+        vpsrld ymm10, ymm10, 0x19
+        vpor ymm7, ymm7, ymm1
+        vpor ymm10, ymm10, ymm0
+        add rdi, qword ptr [rbx + 496]
+        adc r15, qword ptr [rbx + 504]
+        adc r14, 0x1
+        mov rdx, rdi
+        mulx r10, r8, qword ptr [r11 + 24]
+        mulx rdi, rsi, qword ptr [r11 + 32]
+        mov rdx, r15
+        mulx r15, rax, qword ptr [r11 + 24]
+        add rsi, rax
+        adc rdi, r15
+        mulx rdx, rax, qword ptr [r11 + 40]
+        add r8, rax
+        adc r10, rdx
+        mov rax, r14
+        imul rax, qword ptr [r11 + 40]
+        add rsi, rax
+        adc rdi, 0x0
+        imul r14, qword ptr [r11 + 24]
+        add r10, rsi
+        adc rdi, r14
+        mov rdx, r8
+        mov r15, r10
+        mov rax, -0x4
+        and rax, rdi
+        mov r8, rdi
+        shr rdi, 0x2
+        and r8, 0x3
+        add rax, rdi
+        add rdx, rax
+        adc r15, 0x0
+        adc r8, 0x0
+        vpaddd ymm14, ymm14, ymmword ptr [rsp + 128]
+        vmovdqu ymmword ptr [rsp + 640], ymm14
+        vpaddd ymm13, ymm13, ymmword ptr [rsp + 160]
+        vmovdqu ymmword ptr [rsp + 672], ymm13
+        vpaddd ymm12, ymm12, ymmword ptr [rsp + 192]
+        vmovdqu ymmword ptr [rsp + 704], ymm12
+        vpaddd ymm11, ymm11, ymmword ptr [rsp + 224]
+        vmovdqu ymmword ptr [rsp + 736], ymm11
+        vpaddd ymm10, ymm10, ymmword ptr [rsp + 256]
+        vmovdqu ymmword ptr [rsp + 768], ymm10
+        vpaddd ymm9, ymm9, ymmword ptr [rsp + 288]
+        vmovdqu ymmword ptr [rsp + 800], ymm9
+        vpaddd ymm8, ymm8, ymmword ptr [rsp + 320]
+        vmovdqu ymmword ptr [rsp + 832], ymm8
+        vpaddd ymm7, ymm7, ymmword ptr [rsp + 352]
+        vmovdqu ymmword ptr [rsp + 864], ymm7
+        vpaddd ymm15, ymm15, ymmword ptr [rsp + 512]
+        vmovdqu ymmword ptr [rsp + 1024], ymm15
+        vpaddd ymm6, ymm6, ymmword ptr [rsp + 544]
+        vmovdqu ymmword ptr [rsp + 1056], ymm6
+        vpaddd ymm5, ymm5, ymmword ptr [rsp + 576]
+        vmovdqu ymmword ptr [rsp + 1088], ymm5
+        vpaddd ymm4, ymm4, ymmword ptr [rsp + 608]
+        vmovdqu ymmword ptr [rsp + 1120], ymm4
+        vpaddd ymm3, ymm3, ymmword ptr [rsp + 384]
+        vmovdqu ymmword ptr [rsp + 896], ymm3
+        vpaddd ymm2, ymm2, ymmword ptr [rsp + 416]
+        vmovdqu ymmword ptr [rsp + 928], ymm2
+        vmovdqu ymm0, ymmword ptr [rsp + 64]
+        vpaddd ymm0, ymm0, ymmword ptr [rsp + 448]
+        vmovdqu ymmword ptr [rsp + 960], ymm0
+        vmovdqu ymm0, ymmword ptr [rsp + 96]
+        vpaddd ymm0, ymm0, ymmword ptr [rsp + 480]
+        vmovdqu ymmword ptr [rsp + 992], ymm0
+        vmovdqu ymm2, ymmword ptr [rsp + 640]
+        vmovdqu ymm1, ymmword ptr [rsp + 672]
+        vmovdqu ymm4, ymmword ptr [rsp + 704]
+        vmovdqu ymm0, ymmword ptr [rsp + 736]
+        vpunpckldq ymm3, ymm2, ymm1
+        vpunpckhdq ymm2, ymm2, ymm1
+        vpunpckldq ymm1, ymm4, ymm0
+        vpunpckhdq ymm0, ymm4, ymm0
+        vpunpcklqdq ymm9, ymm3, ymm1
+        vpunpckhqdq ymm8, ymm3, ymm1
+        vpunpcklqdq ymm7, ymm2, ymm0
+        vpunpckhqdq ymm6, ymm2, ymm0
+        vmovdqu ymm4, ymmword ptr [rsp + 768]
+        vmovdqu ymm1, ymmword ptr [rsp + 800]
+        vmovdqu ymm3, ymmword ptr [rsp + 832]
+        vmovdqu ymm0, ymmword ptr [rsp + 864]
+        vpunpckldq ymm2, ymm4, ymm1
+        vpunpckhdq ymm5, ymm4, ymm1
+        vpunpckldq ymm1, ymm3, ymm0
+        vpunpckhdq ymm0, ymm3, ymm0
+        vpunpcklqdq ymm4, ymm2, ymm1
+        vpunpckhqdq ymm3, ymm2, ymm1
+        vpunpcklqdq ymm2, ymm5, ymm0
+        vpunpckhqdq ymm1, ymm5, ymm0
+        vperm2i128 ymm0, ymm9, ymm4, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12]
+        vmovdqu ymmword ptr [r13], ymm0
+        vperm2i128 ymm0, ymm9, ymm4, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 256]
+        vmovdqu ymmword ptr [r13 + 256], ymm0
+        vperm2i128 ymm0, ymm8, ymm3, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 64]
+        vmovdqu ymmword ptr [r13 + 64], ymm0
+        vperm2i128 ymm0, ymm8, ymm3, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 320]
+        vmovdqu ymmword ptr [r13 + 320], ymm0
+        vperm2i128 ymm0, ymm7, ymm2, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 128]
+        vmovdqu ymmword ptr [r13 + 128], ymm0
+        vperm2i128 ymm0, ymm7, ymm2, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 384]
+        vmovdqu ymmword ptr [r13 + 384], ymm0
+        vperm2i128 ymm0, ymm6, ymm1, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 192]
+        vmovdqu ymmword ptr [r13 + 192], ymm0
+        vperm2i128 ymm0, ymm6, ymm1, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 448]
+        vmovdqu ymmword ptr [r13 + 448], ymm0
+        vmovdqu ymm2, ymmword ptr [rsp + 896]
+        vmovdqu ymm1, ymmword ptr [rsp + 928]
+        vmovdqu ymm4, ymmword ptr [rsp + 960]
+        vmovdqu ymm0, ymmword ptr [rsp + 992]
+        vpunpckldq ymm3, ymm2, ymm1
+        vpunpckhdq ymm2, ymm2, ymm1
+        vpunpckldq ymm1, ymm4, ymm0
+        vpunpckhdq ymm0, ymm4, ymm0
+        vpunpcklqdq ymm9, ymm3, ymm1
+        vpunpckhqdq ymm8, ymm3, ymm1
+        vpunpcklqdq ymm7, ymm2, ymm0
+        vpunpckhqdq ymm6, ymm2, ymm0
+        vmovdqu ymm4, ymmword ptr [rsp + 1024]
+        vmovdqu ymm1, ymmword ptr [rsp + 1056]
+        vmovdqu ymm3, ymmword ptr [rsp + 1088]
+        vmovdqu ymm0, ymmword ptr [rsp + 1120]
+        vpunpckldq ymm2, ymm4, ymm1
+        vpunpckhdq ymm5, ymm4, ymm1
+        vpunpckldq ymm1, ymm3, ymm0
+        vpunpckhdq ymm0, ymm3, ymm0
+        vpunpcklqdq ymm4, ymm2, ymm1
+        vpunpckhqdq ymm3, ymm2, ymm1
+        vpunpcklqdq ymm2, ymm5, ymm0
+        vpunpckhqdq ymm1, ymm5, ymm0
+        vperm2i128 ymm0, ymm9, ymm4, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 32]
+        vmovdqu ymmword ptr [r13 + 32], ymm0
+        vperm2i128 ymm0, ymm9, ymm4, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 288]
+        vmovdqu ymmword ptr [r13 + 288], ymm0
+        vperm2i128 ymm0, ymm8, ymm3, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 96]
+        vmovdqu ymmword ptr [r13 + 96], ymm0
+        vperm2i128 ymm0, ymm8, ymm3, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 352]
+        vmovdqu ymmword ptr [r13 + 352], ymm0
+        vperm2i128 ymm0, ymm7, ymm2, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 160]
+        vmovdqu ymmword ptr [r13 + 160], ymm0
+        vperm2i128 ymm0, ymm7, ymm2, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 416]
+        vmovdqu ymmword ptr [r13 + 416], ymm0
+        vperm2i128 ymm0, ymm6, ymm1, 0x20
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 224]
+        vmovdqu ymmword ptr [r13 + 224], ymm0
+        vperm2i128 ymm0, ymm6, ymm1, 0x31
+        vpxor ymm0, ymm0, ymmword ptr [r12 + 480]
+        vmovdqu ymmword ptr [r13 + 480], ymm0
+        add dword ptr [rcx + 48], 0x8
+        add r12, 0x200
+        add r13, 0x200
+        add rbx, 0x200
+        sub r9, 0x1
+        jnz .Lrktcrypto_chacha20poly1305_units_avx2_unit
+        mov qword ptr [r11], rdx
+        mov qword ptr [r11 + 8], r15
+        mov qword ptr [r11 + 16], r8
+.Lrktcrypto_chacha20poly1305_units_avx2_done:
+        vzeroupper
+        vmovaps xmm6, xmmword ptr [rsp + 1152]
+        vmovaps xmm7, xmmword ptr [rsp + 1168]
+        vmovaps xmm8, xmmword ptr [rsp + 1184]
+        vmovaps xmm9, xmmword ptr [rsp + 1200]
+        vmovaps xmm10, xmmword ptr [rsp + 1216]
+        vmovaps xmm11, xmmword ptr [rsp + 1232]
+        vmovaps xmm12, xmmword ptr [rsp + 1248]
+        vmovaps xmm13, xmmword ptr [rsp + 1264]
+        vmovaps xmm14, xmmword ptr [rsp + 1280]
+        vmovaps xmm15, xmmword ptr [rsp + 1296]
+        add     rsp, 1312
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rsi
+        pop     rdi
+        pop     rbx
+        ret
+        .seh_endproc
+
+#endif /* (defined(__x86_64__) && defined(__ELF__)) || (defined(__x86_64__) && defined(_WIN32)) */
