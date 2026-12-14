@@ -55,6 +55,21 @@ jobs:
         if ($LASTEXITCODE -ne 0) { throw "zig cc failed" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "self-test failed" }
+    # The differential tests of the x86 kernels, run against the Win64 branch of each .S.
+    # The summary goes to an annotation: SKIP lines say which ISA the runner lacks.
+    - name: librktcrypto x86 kernels against their C references
+      if: matrix.mode == 'CS'
+      shell: bash
+      run: |
+        cd racket/src/crypto
+        rc=0
+        out=$(CC="zig cc -target x86_64-windows-gnu" GATE_LIBS=-lbcrypt bash asm/x86/regen-x86.sh gate 2>&1) || rc=$?
+        echo "$out"
+        msg=$(echo "$out" | grep '^gate\|FAIL\|error' | cut -c1-130 | head -60)
+        msg=${msg//'%'/'%25'}
+        msg=${msg//$'\r'/}
+        msg=${msg//$'\n'/'%0A'}
+        if [ "$rc" -eq 0 ]; then echo "::notice title=x86 kernel gate::$msg"; else echo "::error title=x86 kernel gate exit $rc::$msg"; exit 1; fi
     - name: Build 3m
       if: matrix.mode == '3m'
       shell: cmd

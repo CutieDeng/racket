@@ -5,7 +5,7 @@
 # Both come from the one .asm source; regen and check cover the whole file, so both variants.
 #   regen-x86.sh regen <kernel>    regenerate rktcrypto_<kernel>_x86.S from asm/x86/<kernel>.asm (Mac or Linux)
 #   regen-x86.sh check [kernel]    regenerate to a temp file and require a byte-identical committed .S
-#   regen-x86.sh gate  [kernel]    x86-64 Linux only: build the C harness against the committed .S,
+#   regen-x86.sh gate  [kernel]    x86-64 Linux (or a Windows shell, see the gate case below): build the C harness against the committed .S,
 #                                  run the differential/KAT, print the BENCH lines (fails on any mismatch).
 #                                  A harness that finds the CPU without the kernel's ISA (it prints
 #                                  "no <ISA>" and exits 2) gives "gate(<kernel>): SKIP", not a failure.
@@ -117,15 +117,22 @@ case "$cmd" in
       rm -f "$tmp"
     done; exit $rc ;;
   gate)
-    case "$(uname -s)-$(uname -m)" in Linux-x86_64) ;; *) echo "gate: needs x86-64 Linux (got $(uname -s)-$(uname -m))"; exit 2 ;; esac
+    # x86-64 Linux runs the ELF branch of each .S; an x86-64 Windows shell (MSYS, MinGW: Git Bash) with
+    # CC="zig cc -target x86_64-windows-gnu" GATE_LIBS=-lbcrypt runs the Win64 branch
+    X=
+    case "$(uname -s)-$(uname -m)" in
+      Linux-x86_64) ;;
+      MINGW*-x86_64|MSYS*-x86_64) X=.exe ;;
+      *) echo "gate: needs x86-64 Linux or an x86-64 Windows shell (got $(uname -s)-$(uname -m))"; exit 2 ;;
+    esac
     rc=0
     IFS=$NL; for row in $(rows "$k"); do IFS=" 	$NL"
       kk=$(echo "$row" | cut -d'|' -f1); out=$(echo "$row" | cut -d'|' -f2)
       h=$(echo "$row" | cut -d'|' -f3); deps=$(echo "$row" | cut -d'|' -f4)
       bin=$(mktemp "${TMPDIR:-/tmp}/rktasm-x86-gate.XXXXXX")
       alls=$(rows | cut -d'|' -f2 | sort -u | tr '\n' ' ')   # two rows may share one .S
-      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin" "$h" $alls $deps ); then
-        hrc=0; "$bin" > "$bin.txt" 2>&1 || hrc=$?
+      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin$X" "$h" $alls $deps ${GATE_LIBS:-} ); then
+        hrc=0; "$bin$X" > "$bin.txt" 2>&1 || hrc=$?
         # exit 2 + "no <ISA>": the harnesses' CPU-feature check (test_*_x86.c), not a result
         if [ "$hrc" -eq 0 ]; then
           echo "gate($kk): PASS  $(grep -c '^BENCH' "$bin.txt") BENCH line(s)"; grep '^BENCH\|mismatches' "$bin.txt" | sed 's/^/  /'
@@ -133,7 +140,7 @@ case "$cmd" in
           echo "gate($kk): SKIP  CPU: $(grep -m1 '^no ' "$bin.txt")"
         else echo "gate($kk): FAIL  exit $hrc"; sed 's/^/  /' "$bin.txt" | tail -8; rc=1; fi
       else echo "gate($kk): FAIL  build"; rc=1; fi
-      rm -f "$bin" "$bin.txt"
+      rm -f "$bin" "$bin.txt" ${X:+"$bin$X"}
     done; exit $rc ;;
   gate-win64)
     case "$(uname -s)-$(uname -m)" in Linux-x86_64) ;; *) echo "gate-win64: needs x86-64 Linux (got $(uname -s)-$(uname -m))"; exit 2 ;; esac
