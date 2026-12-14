@@ -86,25 +86,78 @@ jobs:
       run: |
         call racket\raco.exe pkg install --auto --no-docs racket-test unstable-flonum-lib net-test
     # Temporary, with the push trigger of this branch: job logs cannot be read without a
-    # login, annotations can. Runs the tests that use librktcrypto and puts the end of the
-    # output of a failing one in an annotation.
-    - name: Diagnose tests that use librktcrypto
+    # login, annotations can. Each step runs one test that uses librktcrypto, with a time
+    # limit, and puts the end of the output of a failing one in an annotation.
+    - name: Diagnose tests/net/url
       if: matrix.mode == 'CS'
       continue-on-error: true
+      timeout-minutes: 8
       shell: pwsh
       run: |
-        $tests = @("tests/net/url", "tests/net/url-port", "tests/openssl/basic", "tests/openssl/https")
-        foreach ($t in $tests) {
-          $log = Join-Path $env:RUNNER_TEMP "diag.log"
-          cmd /c "racket\raco.exe test -l $t > `"$log`" 2>&1"
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $lines = Get-Content $log | Select-Object -Last 70
-            $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
-            Write-Output "::error title=$t exit $code::$text"
-          } else {
-            Write-Output "::notice title=$t::passed"
-          }
+        $t = "tests/net/url"
+        $log = Join-Path $env:RUNNER_TEMP "diag.log"
+        cmd /c "racket\raco.exe test --timeout 300 -l $t > `"$log`" 2>&1"
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+          $lines = Get-Content $log | Select-Object -Last 70
+          $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+          Write-Output "::error title=$t exit $code::$text"
+        } else {
+          Write-Output "::notice title=$t::passed"
+        }
+        exit 0
+    - name: Diagnose tests/net/url-port
+      if: matrix.mode == 'CS'
+      continue-on-error: true
+      timeout-minutes: 8
+      shell: pwsh
+      run: |
+        $t = "tests/net/url-port"
+        $log = Join-Path $env:RUNNER_TEMP "diag.log"
+        cmd /c "racket\raco.exe test --timeout 300 -l $t > `"$log`" 2>&1"
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+          $lines = Get-Content $log | Select-Object -Last 70
+          $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+          Write-Output "::error title=$t exit $code::$text"
+        } else {
+          Write-Output "::notice title=$t::passed"
+        }
+        exit 0
+    - name: Diagnose tests/openssl/basic
+      if: matrix.mode == 'CS'
+      continue-on-error: true
+      timeout-minutes: 8
+      shell: pwsh
+      run: |
+        $t = "tests/openssl/basic"
+        $log = Join-Path $env:RUNNER_TEMP "diag.log"
+        cmd /c "racket\raco.exe test --timeout 300 -l $t > `"$log`" 2>&1"
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+          $lines = Get-Content $log | Select-Object -Last 70
+          $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+          Write-Output "::error title=$t exit $code::$text"
+        } else {
+          Write-Output "::notice title=$t::passed"
+        }
+        exit 0
+    - name: Diagnose tests/openssl/https
+      if: matrix.mode == 'CS'
+      continue-on-error: true
+      timeout-minutes: 8
+      shell: pwsh
+      run: |
+        $t = "tests/openssl/https"
+        $log = Join-Path $env:RUNNER_TEMP "diag.log"
+        cmd /c "racket\raco.exe test --timeout 300 -l $t > `"$log`" 2>&1"
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+          $lines = Get-Content $log | Select-Object -Last 70
+          $text = ($lines -join "`n") -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+          Write-Output "::error title=$t exit $code::$text"
+        } else {
+          Write-Output "::notice title=$t::passed"
         }
         exit 0
     - name: Run tests/racket/test
