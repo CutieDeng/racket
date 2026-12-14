@@ -11,7 +11,24 @@
 (provide-targets targets-at)
 
 (define (targets-at at-dir [vars (hash)])
-  (define config (config-file->hash (at-dir "Makefile") vars))
+  (define config0 (config-file->hash (at-dir "Makefile") vars))
+
+  ;; librktcrypto (racket/src/crypto) backs the crypto-* kernel
+  ;; primitives in "src/crypto.c". Its C sources need a 128-bit integer
+  ;; type and its kernels are GNU-syntax assembly, which `cl` does not
+  ;; handle. With the MSVC toolchain the library is built when `zig` is
+  ;; found (see `rktcrypto-windows-zig` in "../lib.zuo"), for x86_64
+  ;; only; otherwise a Windows build leaves the library out, and the
+  ;; primitives raise. RACKET_USE_RKTCRYPTO tells "src/crypto.c" that
+  ;; a Windows build has the library.
+  (define rktcrypto-zig
+    (and (eq? 'windows (hash-ref (runtime-env) 'toolchain-type))
+         (rktcrypto-windows-zig config0
+                                (let ([mach (hash-ref config0 'MACH "")])
+                                  (if (equal? mach "ta6nt") "x86_64" mach)))))
+  (define config (if rktcrypto-zig
+                     (config-merge config0 'CPPFLAGS "-DRACKET_USE_RKTCRYPTO")
+                     config0))
   (define (lookup k) (hash-ref config k #f))
 
   (define 3m-default? (not (equal? (lookup 'CGC_INSTALLED) "")))
@@ -83,13 +100,11 @@
   (define rktrandom-dir (at-dir "rktrandom"))
   (define librktrandom.a (setup-rktrandom (at-source "../random") rktrandom-dir config))
 
-  ;; librktcrypto (racket/src/crypto) backs the crypto-* kernel
-  ;; primitives in "src/crypto.c"; as in the CS build it is not part of
-  ;; Windows builds, where those primitives raise
-  (define rktcrypto? (not windows?))
+  ;; whether librktcrypto is part of the build: see `rktcrypto-zig` above
+  (define rktcrypto? (or (not windows?) (and rktcrypto-zig #t)))
   (define rktcrypto-dir (at-dir "rktcrypto"))
   (define librktcrypto.a (and rktcrypto?
-                              (setup-rktcrypto (at-source "../crypto") rktcrypto-dir config)))
+                              (setup-rktcrypto (at-source "../crypto") rktcrypto-dir config rktcrypto-zig)))
   (define crypto-libs (if rktcrypto? (list librktcrypto.a) '()))
 
   (define version (racket-version))
@@ -445,8 +460,10 @@
      ;; and we don't work on BC enough for it to matter anymore:
      jit-headers))
 
-  (define windows-libs '("WS2_32.lib" "Shell32.lib" "User32.lib" "Winmm.lib"
-                                      "RpCrt4.lib" "Ole32.lib" "Advapi32.lib"))
+  ;; Bcrypt.lib: BCryptGenRandom, the entropy source of librktcrypto
+  (define windows-libs (append '("WS2_32.lib" "Shell32.lib" "User32.lib" "Winmm.lib"
+                                              "RpCrt4.lib" "Ole32.lib" "Advapi32.lib")
+                               (if rktcrypto? '("Bcrypt.lib") '())))
   (define MemoryModule.o (at-dir (.c->.o "MemoryModule.c")))
 
   (define machine-link-str (and msvc?
@@ -939,6 +956,18 @@
                                                 (if msvc?
                                                     (build-shell "/LD /DLL /MT"
                                                                  machine-link-flags
+                                                                 ;; The `openssl` collection finds librktcrypto's
+                                                                 ;; functions with `(ffi-lib #f)`, which on Windows
+                                                                 ;; looks at the exports of the loaded modules. The
+                                                                 ;; objects carry export directives (see
+                                                                 ;; "../crypto/build.zuo"); /WHOLEARCHIVE makes the
+                                                                 ;; linker read every one of them. This follows
+                                                                 ;; "/link" of `machine-link-flags`.
+                                                                 (if rktcrypto?
+                                                                     (string->shell
+                                                                      (~a "/WHOLEARCHIVE:"
+                                                                          (target->path librktcrypto.a)))
+                                                                     "")
                                                                  ;; compiler automatically adds this:
                                                                  #;
                                                                  (string->shell (~a "/IMPLIB:" libracket.def)))
