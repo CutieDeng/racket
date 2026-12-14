@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - master
-      - v9.3-dev-rktcrypto-win
   pull_request:
 
 permissions:
