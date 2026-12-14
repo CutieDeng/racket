@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - v9.3-dev-rktcrypto-winarm
   pull_request:
 
 permissions:
@@ -15,12 +16,30 @@ jobs:
 # These jobs build each Racket component separately and tests on the component start as soon as each
 # component finishes building.
   buildtest-win:
-    runs-on: windows-2022
+    name: buildtest-win (${{ matrix.mode }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
 
+    # vcmode: the argument of msvcprep.bat. arch: the architecture in the names of the
+    # zig archive and of the zig target. zigsha: the sha256 of that zig archive.
     strategy:
       fail-fast: false
       matrix:
-        mode: ['3m', 'CS']
+        include:
+          - mode: '3m'
+            arch: x86_64
+            os: windows-2022
+            vcmode: x86_amd64
+            zigsha: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+          - mode: 'CS'
+            arch: x86_64
+            os: windows-2022
+            vcmode: x86_amd64
+            zigsha: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+          - mode: 'CS'
+            arch: aarch64
+            os: windows-11-arm
+            vcmode: arm64
+            zigsha: 4789895bdb1e312a2ea73b2a7c0a0cc8d2ab62ba6976e834a7c54cf443377c15
     
     # According to
     # https://help.github.com/en/actions/automating-your-workflow-with-github-actions/software-installed-on-github-hosted-runners#windows-server-2019
@@ -35,13 +54,14 @@ jobs:
       shell: pwsh
       run: |
         $ver = "0.17.1"
-        $sha = "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
+        $sha = "${{ matrix.zigsha }}"
+        $arch = "${{ matrix.arch }}"
         $zip = Join-Path $env:RUNNER_TEMP "zig.zip"
-        Invoke-WebRequest -Uri "https://ziglang.org/download/$ver/zig-x86_64-windows-$ver.zip" -OutFile $zip
+        Invoke-WebRequest -Uri "https://ziglang.org/download/$ver/zig-$arch-windows-$ver.zip" -OutFile $zip
         $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
         if ($got -ne $sha) { throw "zig archive checksum mismatch: $got" }
         Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP "zig")
-        $dir = Join-Path $env:RUNNER_TEMP "zig\zig-x86_64-windows-$ver"
+        $dir = Join-Path $env:RUNNER_TEMP "zig\zig-$arch-windows-$ver"
         & (Join-Path $dir "zig.exe") version
         Add-Content -Path $env:GITHUB_PATH -Value $dir
     - name: librktcrypto self-test built by zig alone
@@ -50,14 +70,14 @@ jobs:
         Set-Location racket\src\crypto
         $src = Get-ChildItem -Name -Include rktcrypto_*.c, rktcrypto_*.S -Path .\*
         $exe = Join-Path $env:RUNNER_TEMP "rktcrypto_selftest.exe"
-        zig cc -target x86_64-windows-msvc -O3 -fno-sanitize=undefined -fno-stack-protector -I. -o $exe asm\tests\test_selftest_core.c $src -lbcrypt
+        zig cc -target ${{ matrix.arch }}-windows-msvc -O3 -fno-sanitize=undefined -fno-stack-protector -I. -o $exe asm\tests\test_selftest_core.c $src -lbcrypt
         if ($LASTEXITCODE -ne 0) { throw "zig cc failed" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "self-test failed" }
     # The differential tests of the x86 kernels, run against the Win64 branch of each .S.
     # The summary goes to an annotation: SKIP lines say which ISA the runner lacks.
     - name: librktcrypto x86 kernels against their C references
-      if: matrix.mode == 'CS'
+      if: matrix.mode == 'CS' && matrix.arch == 'x86_64'
       shell: bash
       run: |
         cd racket/src/crypto
@@ -69,17 +89,32 @@ jobs:
         msg=${msg//$'\r'/}
         msg=${msg//$'\n'/'%0A'}
         if [ "$rc" -eq 0 ]; then echo "::notice title=x86 kernel gate::$msg"; else echo "::error title=x86 kernel gate exit $rc::$msg"; exit 1; fi
+    # The same for the AArch64 kernels: the branch of each .S that is not the Apple one,
+    # which Windows shares with ELF (asm/regen.sh, portable_symbols).
+    - name: librktcrypto AArch64 kernels against their C references
+      if: matrix.arch == 'aarch64'
+      shell: bash
+      run: |
+        cd racket/src/crypto
+        rc=0
+        out=$(ELF_NATIVE=1 ELF_CC="zig cc -target aarch64-windows-gnu" ELF_MARCH_FLAG=-mcpu=generic ELF_LIBS=-lbcrypt ELF_EXE=.exe ELF_BINDIR=$(mktemp -d) bash asm/regen.sh gate-elf 2>&1) || rc=$?
+        echo "$out"
+        msg=$(echo "$out" | grep 'gate-elf\|FAIL\|error' | cut -c1-130 | head -60)
+        msg=${msg//'%'/'%25'}
+        msg=${msg//$'\r'/}
+        msg=${msg//$'\n'/'%0A'}
+        if [ "$rc" -eq 0 ]; then echo "::notice title=AArch64 kernel gate::$msg"; else echo "::error title=AArch64 kernel gate exit $rc::$msg"; exit 1; fi
     - name: Build 3m
       if: matrix.mode == '3m'
       shell: cmd
       run: |
-        call racket\src\worksp\msvcprep.bat x86_amd64
+        call racket\src\worksp\msvcprep.bat ${{ matrix.vcmode }}
         nmake bc-base RACKETBC_SUFFIX=
     - name: Build CS
       if: matrix.mode == 'CS'
       shell: cmd
       run: |
-        call racket\src\worksp\msvcprep.bat x86_amd64
+        call racket\src\worksp\msvcprep.bat ${{ matrix.vcmode }}
         nmake cs-base RACKETCS_SUFFIX=
     - name: Check reported racket version
       shell: cmd
@@ -102,7 +137,7 @@ jobs:
       timeout-minutes: 60
       shell: cmd
       run: |
-        call .\racket\src\worksp\msvcprep.bat x86_amd64
+        call .\racket\src\worksp\msvcprep.bat ${{ matrix.vcmode }}
         racket\raco.exe test -l tests/racket/test
     - name: Run tests/racket/contract/all
       shell: cmd
