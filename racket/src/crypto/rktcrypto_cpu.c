@@ -1,7 +1,8 @@
 /* Runtime CPU feature detection for the rktcrypto dispatch layer.
 
    x86: CPUID leaves 1 and 7. ARM: the OS feature interface --
-   sysctlbyname on macOS, getauxval(AT_HWCAP) on Linux. The result is
+   sysctlbyname on macOS, getauxval(AT_HWCAP) on Linux,
+   IsProcessorFeaturePresent on Windows. The result is
    cached in a static word; the benign race on first use is harmless
    because every thread computes the same value. */
 
@@ -99,6 +100,33 @@ static unsigned rktcrypto_cpu_detect(void)
 #  else
   (void)hwcap2;
 #  endif
+  return f;
+}
+# elif defined(_WIN32)
+/* Windows reports AES, PMULL, SHA-1 and SHA-256 with one feature number
+   (the ARMv8 cryptography extension as a whole); SHA-3 and SHA-512 have
+   their own, which older SDK headers do not name and older systems answer
+   with "not present". The numbers are those of winnt.h. */
+#  include <windows.h>
+#  ifndef PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE
+#   define PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE 30
+#  endif
+#  ifndef PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE
+#   define PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE 64
+#  endif
+#  ifndef PF_ARM_SHA512_INSTRUCTIONS_AVAILABLE
+#   define PF_ARM_SHA512_INSTRUCTIONS_AVAILABLE 65
+#  endif
+static unsigned rktcrypto_cpu_detect(void)
+{
+  unsigned f = 0;
+  if (IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE))
+    f |= RKTCRYPTO_CPU_ARM_AES | RKTCRYPTO_CPU_ARM_PMULL
+         | RKTCRYPTO_CPU_ARM_SHA1 | RKTCRYPTO_CPU_ARM_SHA2;
+  if (IsProcessorFeaturePresent(PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE))
+    f |= RKTCRYPTO_CPU_ARM_SHA3;
+  if (IsProcessorFeaturePresent(PF_ARM_SHA512_INSTRUCTIONS_AVAILABLE))
+    f |= RKTCRYPTO_CPU_ARM_SHA512;
   return f;
 }
 # else
