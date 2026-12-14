@@ -23,14 +23,19 @@
 (load-in-sandbox "compare.rktl")
 (load-in-sandbox "omap.rktl")
 (load-in-sandbox "swisstable.rktl")
-(load-in-sandbox "crypto.rktl")
-(load-in-sandbox "crypto-digest.rktl")
-(load-in-sandbox "crypto-aead.rktl")
-(load-in-sandbox "crypto-kdf.rktl")
-(load-in-sandbox "crypto-mac.rktl")
-(load-in-sandbox "crypto-kex.rktl")
-(load-in-sandbox "crypto-sign.rktl")
-(load-in-sandbox "crypto-kem.rktl")
+;; Windows builds do not include librktcrypto, and `racket/crypto`
+;; cannot be loaded without it (secretbox.rkt computes its sizes when
+;; the module is instantiated), so these files run only where the
+;; primitives are available.
+(when ((dynamic-require 'racket/private/crypto-core 'crypto-primitives-available?))
+  (load-in-sandbox "crypto.rktl")
+  (load-in-sandbox "crypto-digest.rktl")
+  (load-in-sandbox "crypto-aead.rktl")
+  (load-in-sandbox "crypto-kdf.rktl")
+  (load-in-sandbox "crypto-mac.rktl")
+  (load-in-sandbox "crypto-kex.rktl")
+  (load-in-sandbox "crypto-sign.rktl")
+  (load-in-sandbox "crypto-kem.rktl"))
 (load-in-sandbox "fasl.rktl")
 
 (load-in-sandbox "async-channel.rktl")
