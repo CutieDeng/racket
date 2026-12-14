@@ -17,6 +17,11 @@
                        vars)))
   (define (lookup key) (hash-ref config key #f))
 
+  ;; With the MSVC toolchain the sources are compiled by `zig cc`
+  ;; (see `rktcrypto-windows-zig` in "../lib.zuo"); `cl` cannot compile them.
+  (define zig-exe (and msvc? (lookup 'RKTCRYPTO_ZIG_EXE)))
+  (define zig-triple (and msvc? (lookup 'RKTCRYPTO_ZIG_TRIPLE)))
+
   (define lto (or (lookup 'LTO) (if msvc? "obj" "o")))
   (define lta (or (lookup 'LTA) (if msvc? "lib" "a")))
 
@@ -169,10 +174,21 @@
                              ;; crypto hot loops (hardware-intrinsic block ciphers,
                              ;; hashes, bignum/EC field arithmetic) want -O3, like
                              ;; OpenSSL's own C build; the tree default is -O2.
-                             (let ([copt (hash-set config 'CFLAGS
-                                                   (~a (hash-ref config 'CFLAGS "") " -O3"))])
-                               (c-compile obj src (config-include copt
-                                                                  (at-source ".")))))]))
+                             (if zig-exe
+                                 ;; no sanitizer and no stack protector: their
+                                 ;; runtime is not among the libraries that
+                                 ;; `link` is given
+                                 (shell/wait
+                                  (build-shell (string->shell zig-exe)
+                                               "cc" "-target" (string->shell zig-triple)
+                                               "-O3" "-fno-sanitize=undefined" "-fno-stack-protector"
+                                               (string->shell (~a "-I" (at-source ".")))
+                                               "-c" (string->shell src)
+                                               "-o" (string->shell obj)))
+                                 (let ([copt (hash-set config 'CFLAGS
+                                                       (~a (hash-ref config 'CFLAGS "") " -O3"))])
+                                   (c-compile obj src (config-include copt
+                                                                      (at-source "."))))))]))
             src-names
             objs)
 

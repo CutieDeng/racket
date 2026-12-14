@@ -32,6 +32,7 @@
 
          setup-rktio
          setup-rktcrypto
+         rktcrypto-windows-zig
          setup-rkttls
          setup-rktrandom
          setup-boot
@@ -348,16 +349,53 @@
 
 ;; Unlike rktio, the rktcrypto library is plain C99 with no configure
 ;; step, so its `targets-at` can be used directly on all platforms.
-(define (setup-rktcrypto crypto-src-dir crypto-dir config)
+;; `zig` is #f or the result of `rktcrypto-windows-zig`: with the MSVC
+;; toolchain the library is compiled by `zig cc` instead of `cl`.
+(define (setup-rktcrypto crypto-src-dir crypto-dir config [zig #f])
   (define msvc? (eq? 'windows (hash-ref (runtime-env) 'toolchain-type)))
   (mkdir-p crypto-dir)
   (define crypto-targets
     ((dynamic-require (build-path crypto-src-dir "build.zuo")
                       'targets-at)
      (make-at-dir crypto-dir)
-     config))
+     (if zig
+         (hash-set (hash-set config 'RKTCRYPTO_ZIG_EXE (car zig))
+                   'RKTCRYPTO_ZIG_TRIPLE (cadr zig))
+         config)))
   (find-target (~a "librktcrypto." (if msvc? "lib" (hash-ref config 'LTA "a")))
                crypto-targets))
+
+;; librktcrypto needs a C compiler with a 128-bit integer type and an
+;; assembler for GNU-syntax ".S" files, which `cl` is not. With the MSVC
+;; toolchain it is compiled by `zig cc` when there is one; otherwise the
+;; build goes on without the library, as it did before.
+;;   RKTCRYPTO_ZIG         (build variable or environment variable):
+;;                         "no" to build without librktcrypto, a path to
+;;                         use that zig, unset or "" to look for `zig`
+;;                         in PATH
+;;   RKTCRYPTO_ZIG_TARGET  the target triple for `zig cc`; the default is
+;;                         "x86_64-windows-msvc" for `arch` "x86_64" and
+;;                         none for any other, which leaves the library out
+;; Returns #f or (list zig-path target-triple).
+(define (rktcrypto-windows-zig config arch)
+  (define (setting key)
+    (let ([v (hash-ref config key "")])
+      (if (equal? v "")
+          (let ([p (assoc (symbol->string key) (hash-ref (runtime-env) 'env))])
+            (if p (cdr p) ""))
+          v)))
+  (define zig-setting (setting 'RKTCRYPTO_ZIG))
+  (define triple-setting (setting 'RKTCRYPTO_ZIG_TARGET))
+  (define triple (cond
+                   [(not (equal? triple-setting "")) triple-setting]
+                   [(equal? arch "x86_64") "x86_64-windows-msvc"]
+                   [else #f]))
+  (define zig (cond
+                [(equal? zig-setting "no") #f]
+                [(equal? zig-setting "") (or (find-executable-path "zig")
+                                             (find-executable-path "zig.exe"))]
+                [else zig-setting]))
+  (and zig triple (list zig triple)))
 
 ;; Like rktcrypto: plain C, no configure step; links against librktcrypto.
 (define (setup-rkttls tls-src-dir tls-dir config)

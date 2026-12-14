@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - v9.3-dev-rktcrypto-win
   pull_request:
 
 permissions:
@@ -29,6 +30,31 @@ jobs:
     #   Location: C:\Program Files (x86)\Microsoft Visual Studio\2019\Enterprise
     steps:
     - uses: actions/checkout@v7
+    # librktcrypto is compiled by `zig cc` on Windows (racket/src/lib.zuo,
+    # rktcrypto-windows-zig); without zig in PATH the build leaves it out
+    - name: Install zig
+      shell: pwsh
+      run: |
+        $ver = "0.17.1"
+        $sha = "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
+        $zip = Join-Path $env:RUNNER_TEMP "zig.zip"
+        Invoke-WebRequest -Uri "https://ziglang.org/download/$ver/zig-x86_64-windows-$ver.zip" -OutFile $zip
+        $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+        if ($got -ne $sha) { throw "zig archive checksum mismatch: $got" }
+        Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP "zig")
+        $dir = Join-Path $env:RUNNER_TEMP "zig\zig-x86_64-windows-$ver"
+        & (Join-Path $dir "zig.exe") version
+        Add-Content -Path $env:GITHUB_PATH -Value $dir
+    - name: librktcrypto self-test built by zig alone
+      shell: pwsh
+      run: |
+        Set-Location racket\src\crypto
+        $src = Get-ChildItem -Name -Include rktcrypto_*.c, rktcrypto_*.S -Path .\*
+        $exe = Join-Path $env:RUNNER_TEMP "rktcrypto_selftest.exe"
+        zig cc -target x86_64-windows-msvc -O3 -fno-sanitize=undefined -fno-stack-protector -I. -o $exe asm\tests\test_selftest_core.c $src -lbcrypt
+        if ($LASTEXITCODE -ne 0) { throw "zig cc failed" }
+        & $exe
+        if ($LASTEXITCODE -ne 0) { throw "self-test failed" }
     - name: Build 3m
       if: matrix.mode == '3m'
       shell: cmd
@@ -45,6 +71,11 @@ jobs:
       shell: cmd
       run: |
         call racket\racket.exe --version
+    - name: Check that librktcrypto is linked in
+      if: matrix.mode == 'CS'
+      shell: cmd
+      run: |
+        racket\racket.exe -l racket/base -e "(unless ((dynamic-require 'racket/private/crypto-core 'crypto-primitives-available?)) (error 'ci \"librktcrypto is missing\"))" -e "(require racket/crypto)" -e "(unless (equal? (subbytes (digest-bytes 'sha256 #\"abc\") 0 4) (bytes #xba #x78 #x16 #xbf)) (error 'ci \"wrong SHA-256\"))" -e "(displayln 'rktcrypto-ok)"
     - name: Install catalog
       shell: cmd
       run: |

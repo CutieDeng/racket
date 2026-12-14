@@ -140,19 +140,25 @@
   (define librktio.a (list-ref librktio.a+rktio_config.h 0))
   (define rktio_config.h (list-ref librktio.a+rktio_config.h 1))
 
-  ;; librktcrypto is not part of Windows builds (its C sources need a
-  ;; 128-bit integer type and other non-MSVC compiler features); the io
-  ;; layer detects the missing entries and the TLS/crypto surface reports
+  ;; librktcrypto's C sources need a 128-bit integer type and other
+  ;; compiler features that `cl` does not have. With the MSVC toolchain
+  ;; it is built when `zig` is found (see `rktcrypto-windows-zig`), for
+  ;; x86_64 only; other Windows builds go without it: the io layer
+  ;; detects the missing entries and the TLS/crypto surface reports
   ;; itself unavailable, with net/http-client falling back to win32-ssl.
-  (define rktcrypto? (not windows?))
+  (define rktcrypto-zig (and windows? msvc?
+                             (rktcrypto-windows-zig config
+                                                    (if (glob-match? "*a6nt" m) "x86_64" m))))
+  (define rktcrypto? (or (not windows?) (and rktcrypto-zig #t)))
   (define rktcrypto-dir (at-dir "rktcrypto"))
   (define librktcrypto.a (and rktcrypto?
-                              (setup-rktcrypto (at-source "../../crypto") rktcrypto-dir config)))
+                              (setup-rktcrypto (at-source "../../crypto") rktcrypto-dir config rktcrypto-zig)))
 
   ;; librkttls (TLS 1.3 on librktcrypto, racket/src/rkttls) is built
-  ;; wherever librktcrypto is; boot.c registers its entry points so that
+  ;; wherever librktcrypto is, except on Windows (it needs POSIX sockets
+  ;; and pthreads); boot.c registers its entry points so that
   ;; `(ffi-lib #f)` finds them (collects/openssl/private/rkttls-ffi.rkt).
-  (define rkttls? rktcrypto?)
+  (define rkttls? (and rktcrypto? (not windows?)))
   (define rkttls-dir (at-dir "rkttls"))
   (define librkttls.a (and rkttls?
                            (setup-rkttls (at-source "../../rkttls") rkttls-dir config)))
@@ -261,8 +267,11 @@
   (define embed+boot-deps (list petite-v.boot scheme-v.boot racket-v.boot
                                 (at-source "embed-boot.rkt")))
   
-  (define windows-libs '("WS2_32.lib" "Shell32.lib" "User32.lib" "Winmm.lib"
-                                      "RpCrt4.lib" "Ole32.lib" "Advapi32.lib"))
+  ;; Bcrypt.lib: BCryptGenRandom, the entropy source of librktcrypto
+  (define windows-libs (append
+                        '("WS2_32.lib" "Shell32.lib" "User32.lib" "Winmm.lib"
+                          "RpCrt4.lib" "Ole32.lib" "Advapi32.lib")
+                        (if rktcrypto? '("Bcrypt.lib") '())))
 
   (define racket.manifest (at-source "../../worksp/racket/racket.manifest"))
   (define gracket.manifest (at-source "../../worksp/gracket/gracket.manifest"))
@@ -715,6 +724,12 @@
                               (let* ([config (if pbchunk?
                                                  (config-merge config 'CPPFLAGS "-DPBCHUNK_REGISTER")
                                                  config)]
+                                     [config (if rktcrypto?
+                                                 config
+                                                 (config-merge config 'CPPFLAGS "-DRACKET_NO_RKTCRYPTO"))]
+                                     [config (if rkttls?
+                                                 config
+                                                 (config-merge config 'CPPFLAGS "-DRACKET_NO_RKTTLS"))]
                                      [config (config-include config
                                                              (at-dir CS m "boot" m)
                                                              (at-source "../../rktio")
