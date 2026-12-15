@@ -421,6 +421,44 @@ static Scheme_Object *crypto_digest_oneshot_bang(int argc, Scheme_Object **argv)
   return scheme_void;
 }
 
+/* (crypto-blake3-init! mode ctx param): keyed mode with the 32-byte
+   key `param`, or derive-key mode with the context string `param` */
+static Scheme_Object *crypto_blake3_init_bang(int argc, Scheme_Object **argv)
+{
+  const char *who = "crypto-blake3-init!";
+  int mode = 0, r;
+  unsigned char *ctx, *param;
+  intptr_t ctx_len, param_len;
+
+  /* the length is compared as well: a symbol can hold a NUL character,
+     where `strcmp` stops */
+  if (SCHEME_SYMBOLP(argv[0]) && !SCHEME_SYM_WEIRDP(argv[0])) {
+    if ((SCHEME_SYM_LEN(argv[0]) == 5) && !strcmp(SCHEME_SYM_VAL(argv[0]), "keyed"))
+      mode = RKTCRYPTO_BLAKE3_MODE_KEYED;
+    else if ((SCHEME_SYM_LEN(argv[0]) == 10) && !strcmp(SCHEME_SYM_VAL(argv[0]), "derive-key"))
+      mode = RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY;
+  }
+  if (!mode) {
+    scheme_wrong_contract(who, "(or/c 'keyed 'derive-key)", 0, argc, argv);
+    return NULL;
+  }
+  ctx = checked_ctx(who, argc, argv, 1, RKTCRYPTO_BLAKE3);
+  ctx_len = SCHEME_BYTE_STRLEN_VAL(argv[1]);
+  check_bytes(who, argc, argv, 2);
+  param_len = SCHEME_BYTE_STRLEN_VAL(argv[2]);
+  if ((mode == RKTCRYPTO_BLAKE3_MODE_KEYED) && (param_len != 32)) {
+    scheme_contract_error(who, "key is not 32 bytes long",
+                          "key length", 1, scheme_make_integer_value(param_len),
+                          NULL);
+    return NULL;
+  }
+  param = bytes_ptr(argv[2]);
+  r = rktcrypto_blake3_init(ctx, ctx_len, mode, param, 0, param_len);
+  if (r != 1)
+    fail_op(who, "digest operation failed");
+  return scheme_void;
+}
+
 /* ---------- AEAD ---------- */
 
 static int aead_alg_id(const char *who, int argc, Scheme_Object **argv, int pos)
@@ -1041,8 +1079,9 @@ END_XFORM_SKIP;
 #endif
 
 /* registered after every other kernel primitive, so the positions of
-   the existing primitives in compiled code do not move; the 36
-   procedures raise EXPECTED_PRIM_COUNT in "schminc.h" by 36 */
+   the existing primitives in compiled code do not move; the 37
+   procedures raise EXPECTED_PRIM_COUNT in "schminc.h" by 37. A new
+   one goes at the end of the list for the same reason */
 void scheme_init_crypto(Scheme_Startup_Env *env)
 {
 #ifdef RKTCRYPTO_UNAVAILABLE
@@ -1088,4 +1127,5 @@ void scheme_init_crypto(Scheme_Startup_Env *env)
   CRYPTO_PRIM2("crypto-mldsa65-keypair", crypto_mldsa65_keypair, 0, 0, 2, 2);
   CRYPTO_PRIM("crypto-mldsa65-sign", crypto_mldsa65_sign, 2, 2);
   CRYPTO_PRIM("crypto-mldsa65-verify", crypto_mldsa65_verify, 3, 3);
+  CRYPTO_PRIM("crypto-blake3-init!", crypto_blake3_init_bang, 3, 3);
 }

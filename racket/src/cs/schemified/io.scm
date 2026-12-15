@@ -36,6 +36,7 @@
                 (1/crypto-aead-seal! crypto-aead-seal!)
                 (1/crypto-aead-tag-size crypto-aead-tag-size)
                 (1/crypto-argon2id crypto-argon2id)
+                (crypto-blake3-init! crypto-blake3-init!)
                 (1/crypto-bytes-clear! crypto-bytes-clear!)
                 (1/crypto-bytes=? crypto-bytes=?)
                 (1/crypto-digest-block-size crypto-digest-block-size)
@@ -35781,6 +35782,8 @@
 (define RKTCRYPTO_SM_1952 17)
 (define RKTCRYPTO_MD_2026 18)
 (define RKTCRYPTO_WHIRLPOOL 19)
+(define RKTCRYPTO_BLAKE3_MODE_KEYED 1)
+(define RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY 2)
 (define RKTCRYPTO_AEAD_CHACHA20_POLY_1878 1)
 (define RKTCRYPTO_AEAD_XCHACHA20_POLY_2901 2)
 (define RKTCRYPTO_AEAD_AES256_GCM 3)
@@ -35810,6 +35813,8 @@
   (hash-ref rktcrypto-table 'rktcrypto_digest_final))
 (define rktcrypto_digest_oneshot
   (hash-ref rktcrypto-table 'rktcrypto_digest_oneshot))
+(define rktcrypto_blake3_init
+  (hash-ref rktcrypto-table 'rktcrypto_blake3_init))
 (define rktcrypto_aead_key_size
   (hash-ref rktcrypto-table 'rktcrypto_aead_key_size))
 (define rktcrypto_aead_expanded_key_size
@@ -36061,6 +36066,44 @@
       ((alg_0 ctx_0) (crypto-digest-init!_0 alg_0 ctx_0 0))
       ((alg_0 ctx_0 outlen7_0)
        (crypto-digest-init!_0 alg_0 ctx_0 outlen7_0))))))
+(define crypto-blake3-init!
+  (lambda (mode_0 ctx_0 param_0)
+    (let ((mode-id_0
+           (if (eq? mode_0 'keyed)
+             1
+             (if (eq? mode_0 'derive-key)
+               2
+               (raise-argument-error
+                'crypto-blake3-init!
+                "(or/c 'keyed 'derive-key)"
+                mode_0)))))
+      (begin
+        (check-ctx 'crypto-blake3-init! ctx_0 13)
+        (if (bytes? param_0)
+          (void)
+          (raise-argument-error 'crypto-blake3-init! "bytes?" param_0))
+        (if (if (eq? mode_0 'keyed)
+              (not (eqv? 32 (unsafe-bytes-length param_0)))
+              #f)
+          (raise-arguments-error
+           'crypto-blake3-init!
+           "key is not 32 bytes long"
+           "key length"
+           (unsafe-bytes-length param_0))
+          (void))
+        (if (eqv?
+             1
+             (|#%app|
+              rktcrypto_blake3_init
+              ctx_0
+              (unsafe-bytes-length ctx_0)
+              mode-id_0
+              param_0
+              0
+              (unsafe-bytes-length param_0)))
+          (void)
+          (fail-digest 'crypto-blake3-init!))
+        (void)))))
 (define 1/crypto-digest-update!
   (let ((crypto-digest-update!_0
          (|#%name|

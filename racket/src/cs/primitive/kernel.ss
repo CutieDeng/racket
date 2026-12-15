@@ -366,6 +366,7 @@
   [crypto-ed25519-public-key (known-procedure/single-valued 2)]
   [crypto-ed25519-sign (known-procedure/single-valued 4)]
   [crypto-ed25519-verify (known-procedure/single-valued 8)]
+  [crypto-blake3-init! (known-procedure/single-valued 8)]
   [crypto-digest-ctx-size (known-procedure/single-valued 2)]
   [crypto-digest-final! (known-procedure/single-valued 56)]
   [crypto-digest-init! (known-procedure/single-valued 12)]
