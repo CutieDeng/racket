@@ -11,6 +11,7 @@ Sforeign_symbol("rktcrypto_digest_init", (void *)rktcrypto_digest_init);
 Sforeign_symbol("rktcrypto_digest_update", (void *)rktcrypto_digest_update);
 Sforeign_symbol("rktcrypto_digest_final", (void *)rktcrypto_digest_final);
 Sforeign_symbol("rktcrypto_digest_oneshot", (void *)rktcrypto_digest_oneshot);
+Sforeign_symbol("rktcrypto_blake3_init", (void *)rktcrypto_blake3_init);
 Sforeign_symbol("rktcrypto_aead_key_size", (void *)rktcrypto_aead_key_size);
 Sforeign_symbol("rktcrypto_aead_expanded_key_size", (void *)rktcrypto_aead_expanded_key_size);
 Sforeign_symbol("rktcrypto_aead_expand_key", (void *)rktcrypto_aead_expand_key);

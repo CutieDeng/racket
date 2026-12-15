@@ -118,7 +118,8 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_digest_is_xof(int alg);
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_digest_init(int alg, unsigned char *ctx, intptr_t ctx_len, intptr_t outlen);
 /* Initialize `ctx` for `alg`. `outlen` sets the output length for
    BLAKE2b and the default for SHAKE; ignored for fixed-size hashes.
-   Returns 1 on success, 0 on bad algorithm/size. */
+   BLAKE3 starts in hash mode; rktcrypto_blake3_init starts its keyed
+   and derive-key modes. Returns 1 on success, 0 on bad algorithm/size. */
 
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_digest_update(int alg, unsigned char *ctx, intptr_t ctx_len,
                                                    const unsigned char *data, intptr_t start, intptr_t end);
@@ -134,6 +135,20 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_digest_oneshot(int alg,
                                                     const unsigned char *data, intptr_t start, intptr_t end,
                                                     unsigned char *out, intptr_t out_start, intptr_t out_len);
 /* One-shot init/update/final. Returns 1 on success, 0 on bad arguments. */
+
+#define RKTCRYPTO_BLAKE3_MODE_KEYED       1
+#define RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY  2
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_blake3_init(unsigned char *ctx, intptr_t ctx_len, int mode,
+                                                 const unsigned char *param, intptr_t start, intptr_t end);
+/* Initialize `ctx` as a BLAKE3 digest context in `mode`. For KEYED,
+   param[start,end) is the key and must be exactly 32 bytes. For
+   DERIVE_KEY, param[start,end) is the context string; the context is
+   then ready to absorb key material. The result is a context for
+   rktcrypto_digest_update and rktcrypto_digest_final with the
+   algorithm RKTCRYPTO_BLAKE3. Returns 1, or 0 on an unknown mode, a
+   key that is not 32 bytes, end < start, or a ctx_len that is too
+   small. */
 
 /*************************************************/
 /* Authenticated encryption (AEAD)               */
