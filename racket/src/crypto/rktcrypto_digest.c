@@ -23,6 +23,9 @@ union digest_ctx {
   rktcrypto_whirlpool_ctx_t whirlpool;
 };
 
+/* callers hold a context in an array of RKTCRYPTO_DIGEST_CTX_MAXSIZE bytes */
+typedef char rktcrypto_digest_ctx_fits[(sizeof(union digest_ctx) <= RKTCRYPTO_DIGEST_CTX_MAXSIZE) ? 1 : -1];
+
 /* Family selector plus fixed parameters for each algorithm id. */
 enum family { F_SHA256, F_SHA512, F_KECCAK, F_BLAKE2B, F_BLAKE3, F_SHA1, F_MD5,
               F_MD4, F_RMD160, F_SM3, F_WHIRLPOOL, F_NONE };
@@ -93,13 +96,47 @@ static int ctx_valid(const struct alg_info *a, const union digest_ctx *u, int ab
          and it must be checked as well as its number of set bits: the stack has
          RKTCRYPTO_BLAKE3_MAX_DEPTH + 1 entries, and a count such as 0xFFFFFFFFFFFFFC00
          has 54 set bits now and 56 three chunks later. One update adds fewer than 2^53
-         chunks, so the count stays below 2^55 and the stack within its 55 entries. */
-      return u->blake3.block_len <= 64
+         chunks, so the count stays below 2^55 and the stack within its 55 entries.
+         The mode flag is no index; the check rejects a damaged context and keeps
+         DERIVE_KEY_CONTEXT, which only rktcrypto_blake3_context_key uses, out. */
+      return (u->blake3.flags == 0
+              || u->blake3.flags == RKTCRYPTO_BLAKE3_KEYED_HASH
+              || u->blake3.flags == RKTCRYPTO_BLAKE3_DERIVE_KEY_MATERIAL)
+             && u->blake3.block_len <= 64
              && (intptr_t)u->blake3.blocks_compressed * 64 + u->blake3.block_len <= 1024
              && (u->blake3.chunk_counter >> RKTCRYPTO_BLAKE3_MAX_DEPTH) == 0
              && u->blake3.cv_stack_len <= RKTCRYPTO_BLAKE3_MAX_DEPTH
              && u->blake3.cv_stack_len == popcount64(u->blake3.chunk_counter);
     default: return 0;
+  }
+}
+
+/* In the keyed and derive-key modes of BLAKE3 the local copy of a context holds the
+   key words, or buffered key material and state derived from it, so it is cleared on
+   the way out. The stack below is scrubbed as well. */
+/* Overwrites the part of the stack that the core functions just used. The message
+   words and the state of the compression function are not cleared there, and the
+   compiler also saves registers that hold such words into frames of its own
+   choosing. This function is called where the core function was called, so its frame
+   covers the same addresses. The size is an estimate, not a bound that the language
+   gives: on arm64 macOS the words found without the scrub were 600 to 830 bytes
+   below the caller's frame. It is called through a volatile pointer so that it is
+   not inlined into its caller's frame. */
+#define BLAKE3_STACK_SCRUB_SIZE 2048
+
+static void scrub_stack(void)
+{
+  unsigned char dead[BLAKE3_STACK_SCRUB_SIZE];
+  rktcrypto_secure_clear(dead, 0, (intptr_t)sizeof(dead));
+}
+
+static void (*volatile scrub_stack_ptr)(void) = scrub_stack;
+
+static void clear_keyed(const struct alg_info *a, union digest_ctx *u)
+{
+  if (a->family == F_BLAKE3 && u->blake3.flags != 0) {
+    rktcrypto_secure_clear((unsigned char *)u, 0, (intptr_t)sizeof(*u));
+    scrub_stack_ptr();
   }
 }
 
@@ -184,13 +221,14 @@ int rktcrypto_digest_update(int alg, unsigned char *ctx, intptr_t ctx_len,
   union digest_ctx u;
   struct alg_info a = info_for(alg);
   intptr_t len = end - start;
+  int r = 0;
 
   if (a.family == F_NONE) return 0;
   if (ctx_len < (intptr_t)sizeof(union digest_ctx)) return 0;
   if (len < 0) return 0;
   memcpy(&u, ctx, sizeof(u));
-  if (!ctx_valid(&a, &u, 1)) return 0;
-  if (len == 0) return 1;
+  if (!ctx_valid(&a, &u, 1)) goto done;
+  if (len == 0) { r = 1; goto done; }
   switch (a.family) {
     case F_SHA256:  rktcrypto_sha256_core_update(&u.sha256, data + start, len); break;
     case F_SHA512:  rktcrypto_sha512_core_update(&u.sha512, data + start, len); break;
@@ -203,10 +241,13 @@ int rktcrypto_digest_update(int alg, unsigned char *ctx, intptr_t ctx_len,
     case F_RMD160:  rktcrypto_rmd160_core_update(&u.rmd160, data + start, len); break;
     case F_SM3:     rktcrypto_sm3_core_update(&u.sm3, data + start, len); break;
     case F_WHIRLPOOL: rktcrypto_whirlpool_core_update(&u.whirlpool, data + start, len); break;
-    default: return 0;
+    default: goto done;
   }
   memcpy(ctx, &u, sizeof(u));
-  return 1;
+  r = 1;
+ done:
+  clear_keyed(&a, &u);
+  return r;
 }
 
 int rktcrypto_digest_final(int alg, unsigned char *ctx, intptr_t ctx_len,
@@ -214,14 +255,15 @@ int rktcrypto_digest_final(int alg, unsigned char *ctx, intptr_t ctx_len,
 {
   union digest_ctx u;
   struct alg_info a = info_for(alg);
+  int r = 0;
 
   if (a.family == F_NONE) return 0;
   if (ctx_len < (intptr_t)sizeof(union digest_ctx)) return 0;
   if (out_len < 0) return 0;
   if (!a.is_xof && out_len != a.digest_size) return 0;
   memcpy(&u, ctx, sizeof(u));
-  if (!ctx_valid(&a, &u, 0)) return 0;
-  if (a.is_xof && out_len == 0) return 1;
+  if (!ctx_valid(&a, &u, 0)) goto done;
+  if (a.is_xof && out_len == 0) { r = 1; goto done; }
   switch (a.family) {
     case F_SHA256:  rktcrypto_sha256_core_final(&u.sha256, out + out_start, out_len); break;
     case F_SHA512:  rktcrypto_sha512_core_final(&u.sha512, out + out_start, out_len); break;
@@ -234,9 +276,46 @@ int rktcrypto_digest_final(int alg, unsigned char *ctx, intptr_t ctx_len,
     case F_RMD160:  rktcrypto_rmd160_core_final(&u.rmd160, out + out_start, out_len); break;
     case F_SM3:     rktcrypto_sm3_core_final(&u.sm3, out + out_start, out_len); break;
     case F_WHIRLPOOL: rktcrypto_whirlpool_core_final(&u.whirlpool, out + out_start, out_len); break;
-    default: return 0;
+    default: goto done;
   }
   memcpy(ctx, &u, sizeof(u));
+  r = 1;
+ done:
+  clear_keyed(&a, &u);
+  return r;
+}
+
+int rktcrypto_blake3_init(unsigned char *ctx, intptr_t ctx_len, int mode,
+                          const unsigned char *param, intptr_t start, intptr_t end)
+{
+  union digest_ctx u;
+  uint32_t kw[8];
+  intptr_t len = end - start;
+  uint32_t flags;
+  int i;
+
+  if (ctx_len < (intptr_t)sizeof(union digest_ctx)) return 0;
+  if (len < 0) return 0;
+
+  if (mode == RKTCRYPTO_BLAKE3_MODE_KEYED) {
+    const unsigned char *k = param + start;
+    if (len != 32) return 0;
+    for (i = 0; i < 8; i++)
+      kw[i] = ((uint32_t)k[4*i]) | ((uint32_t)k[4*i+1] << 8)
+            | ((uint32_t)k[4*i+2] << 16) | ((uint32_t)k[4*i+3] << 24);
+    flags = RKTCRYPTO_BLAKE3_KEYED_HASH;
+  } else if (mode == RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY) {
+    rktcrypto_blake3_context_key(param + start, len, kw);
+    flags = RKTCRYPTO_BLAKE3_DERIVE_KEY_MATERIAL;
+  } else
+    return 0;
+
+  memset(&u, 0, sizeof(u));
+  rktcrypto_blake3_core_init_mode(&u.blake3, kw, flags);
+  memcpy(ctx, &u, sizeof(u));
+  rktcrypto_secure_clear((unsigned char *)&u, 0, (intptr_t)sizeof(u));
+  rktcrypto_secure_clear((unsigned char *)kw, 0, (intptr_t)sizeof(kw));
+  scrub_stack_ptr();
   return 1;
 }
 

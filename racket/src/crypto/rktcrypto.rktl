@@ -20,6 +20,8 @@
 (define-constant RKTCRYPTO_MD4 18)
 (define-constant RKTCRYPTO_WHIRLPOOL 19)
 (define-constant RKTCRYPTO_DIGEST_CTX_MAXSIZE 2048)
+(define-constant RKTCRYPTO_BLAKE3_MODE_KEYED 1)
+(define-constant RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY 2)
 (define-constant RKTCRYPTO_AEAD_CHACHA20_POLY1305 1)
 (define-constant RKTCRYPTO_AEAD_XCHACHA20_POLY1305 2)
 (define-constant RKTCRYPTO_AEAD_AES256_GCM 3)
@@ -96,6 +98,16 @@
   ((*ref unsigned-8) out)
   (intptr_t out_start)
   (intptr_t out_len)))
+(define-function
+ ()
+ int
+ rktcrypto_blake3_init
+ (((*ref unsigned-8) ctx)
+  (intptr_t ctx_len)
+  (int mode)
+  ((*ref unsigned-8) param)
+  (intptr_t start)
+  (intptr_t end)))
 (define-function () intptr_t rktcrypto_aead_key_size ((int alg)))
 (define-function () intptr_t rktcrypto_aead_expanded_key_size ((int alg)))
 (define-function

@@ -11,6 +11,7 @@ rktcrypto_digest_init
 rktcrypto_digest_update
 rktcrypto_digest_final
 rktcrypto_digest_oneshot
+rktcrypto_blake3_init
 rktcrypto_aead_key_size
 rktcrypto_aead_expanded_key_size
 rktcrypto_aead_expand_key

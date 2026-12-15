@@ -119,7 +119,10 @@ Digest algorithms are named by symbol. The supported algorithms are
 @racket['shake256], @racket['blake2b], and @racket['blake3]. The SHAKE
 algorithms are @deftech{extendable-output functions} (@deftech{XOFs}): they have
 no fixed output size, so a length must be supplied. BLAKE3 is also an
-XOF but has a 32-byte default, so a length is optional for it.
+XOF but has a 32-byte default, so a length is optional for it. The
+functions of this module use BLAKE3 in its hash mode; its keyed mode is
+@racket[blake3-mac-bytes] and its key derivation mode is
+@racket[blake3-derive-key].
 
 @defthing[digest-algorithm/c flat-contract?]{
 A contract for the digest algorithm symbols listed above.}
@@ -227,6 +230,91 @@ message; copying mid-stream forks the MAC of a shared prefix.}
 @defproc[(hmac-final! [h hmac?]) bytes?]{
 Finalizes @racket[h] and returns the MAC.}
 
+@deftogether[(
+@defthing[blake3-key/c flat-contract?]
+@defthing[blake3-mac-length/c flat-contract?]
+)]{
+Contracts for the key and the tag length of a BLAKE3 MAC: a byte string
+of exactly 32 bytes, and an exact integer that is at least 16.
+
+@history[#:added "9.3.37"]}
+
+@defproc[(blake3-mac-bytes [key blake3-key/c] [data bytes?]
+                           [#:start start exact-nonnegative-integer? 0]
+                           [#:end end exact-nonnegative-integer? (bytes-length data)]
+                           [#:length length blake3-mac-length/c 32])
+         bytes?]{
+
+Computes the MAC of @racket[data] under @racket[key] with the keyed mode
+of BLAKE3 and returns @racket[length] bytes. To verify a received MAC,
+compare with @racket[crypto-bytes=?].
+
+The key must be exactly 32 bytes; a key of another length is not hashed
+to that size, because the result would differ from every other BLAKE3
+implementation. Derive a 32-byte key from other key material with
+@racket[blake3-derive-key] or @racket[hkdf].
+
+A shorter result is a prefix of a longer one: the first 16 bytes of the
+32-byte MAC of a message are its 16-byte MAC. A protocol must therefore
+fix the tag length; a verifier that accepts whatever length it receives
+accepts a truncated tag. The lower bound of 16 bytes keeps the
+probability of a forged tag at or below 2@superscript{-128}.
+
+Compared to @racket[hmac-bytes] with @racket['sha256], the keyed mode
+adds no compressions to those of the plain hash, where HMAC adds three;
+it accepts only 32-byte keys, where HMAC accepts a key of any length;
+and its output length is selectable. Neither is subject to length
+extension.
+
+@history[#:added "9.3.37"]}
+
+@defproc[(make-blake3-mac [key blake3-key/c]) blake3-mac?]{
+Creates an incremental BLAKE3 MAC context.
+
+Unlike an HMAC context, which keeps only digest states derived from the
+key, the context holds @racket[key] itself until
+@racket[blake3-mac-final!] clears it: the key takes part in every
+compression of the hash tree. A context that is dropped without being
+finalized is not cleared, and finalizing a context does not clear the
+copies that @racket[blake3-mac-copy] made of it. The clearing is that of
+@racket[crypto-bytes-clear!], with the same limits: a copy that the
+garbage collector made of the context while it was in use is out of its
+reach.
+
+@history[#:added "9.3.37"]}
+
+@defproc[(blake3-mac-copy [m blake3-mac?]) blake3-mac?]{
+Returns an independent copy of @racket[m], like @racket[hmac-copy]. The
+copy holds another copy of the key. A copy of a finalized context is
+itself finalized.
+
+@history[#:added "9.3.37"]}
+
+@defproc[(blake3-mac? [v any/c]) boolean?]{Recognizes BLAKE3 MAC contexts.
+
+@history[#:added "9.3.37"]}
+
+@defproc[(blake3-mac-update! [m blake3-mac?] [data bytes?]
+                             [#:start start exact-nonnegative-integer? 0]
+                             [#:end end exact-nonnegative-integer? (bytes-length data)])
+         void?]{Absorbs @racket[data] into @racket[m].
+
+@history[#:added "9.3.37"]}
+
+@defproc[(blake3-mac-final! [m blake3-mac?]
+                            [#:length length blake3-mac-length/c 32])
+         bytes?]{
+Finalizes @racket[m] and returns @racket[length] bytes of the MAC. The
+context is then cleared and cannot be used again; that is also the case
+when the computation of the MAC itself fails or is interrupted by a
+break. An argument that is rejected, or a @racket[length] for which no
+byte string can be allocated, leaves @racket[m] as it was.
+
+When several threads finalize the same context, one of them gets the MAC
+and the others get an exception.
+
+@history[#:added "9.3.37"]}
+
 @; ------------------------------------------------------------------------
 
 @section{Key Exchange}
@@ -333,6 +421,36 @@ context @racket[info]. Equivalent to @racket[hkdf-extract] followed by
 @defproc[(hkdf-expand [alg kdf-hash/c] [prk bytes?] [length exact-positive-integer?] [#:info info bytes? #""]) bytes?]
 )]{
 The two HKDF stages separately, when finer control is needed.}
+
+@defproc[(blake3-derive-key [context (or/c string? bytes?)]
+                            [key-material bytes?]
+                            [#:length length exact-positive-integer? 32])
+         bytes?]{
+
+Derives @racket[length] bytes from @racket[key-material] with the key
+derivation mode of BLAKE3. A @racket[context] that is a string is
+encoded as UTF-8.
+
+The @racket[context] names the purpose of the derived key and separates
+it from every other use of the same key material. It should be
+hardcoded in the program, globally unique and specific to the
+application; the format that the BLAKE3 authors recommend is the
+application name, the time at which the string was written and the
+purpose, as in @racket["example.com 2019-12-25 16:18:03 session tokens v1"].
+Values that vary at run time, such as a user identifier or a salt,
+belong in @racket[key-material] and not in @racket[context]. A byte
+string is accepted for protocols that define their context as bytes;
+the same rule applies to it.
+
+The @racket[key-material] is cryptographic key material of any length.
+It must not be a password: BLAKE3 is fast by design, so use
+@racket[argon2id] to turn a password into a key first.
+
+A shorter result is a prefix of a longer one, so the length does not
+separate two keys. Derive keys for different purposes with different
+contexts.
+
+@history[#:added "9.3.37"]}
 
 @defproc[(pbkdf2 [alg kdf-hash/c] [password bytes?] [salt bytes?]
                  [#:iterations iterations exact-positive-integer?]

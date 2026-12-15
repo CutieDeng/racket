@@ -11,7 +11,12 @@
          "digest.rkt"
          "mac.rkt"
          (prefix-in u: "util.rkt")
-         (only-in '#%kernel crypto-argon2id))
+         (only-in '#%kernel
+                  crypto-argon2id
+                  crypto-blake3-init!
+                  crypto-digest-ctx-size
+                  crypto-digest-update!
+                  crypto-digest-final!))
 
 (define (kdf-hash? v)
   (and (memq v (digest-algorithms)) (not (digest-xof? v)) #t))
@@ -84,8 +89,30 @@
                   #:ad [ad #""])
   (crypto-argon2id password salt secret ad iterations memory parallelism length))
 
+;; The derive-key mode of BLAKE3: the context string selects the key
+;; words, and the key material is the input. A string context is
+;; encoded as UTF-8, as the specification says for a context that is
+;; not ASCII.
+(define (blake3-derive-key context key-material #:length [length 32])
+  (define context-bytes (if (string? context)
+                            (string->bytes/utf-8 context)
+                            context))
+  ;; allocated first, so that a length that cannot be allocated fails
+  ;; before the key material is hashed
+  (define out (make-bytes length))
+  (u:call-with-secret-bytes
+   (crypto-digest-ctx-size 'blake3)
+   (lambda (ctx)
+     (crypto-blake3-init! 'derive-key ctx context-bytes)
+     (crypto-digest-update! 'blake3 ctx key-material 0 (bytes-length key-material))
+     (crypto-digest-final! 'blake3 ctx out 0 length)
+     out)))
+
 (provide kdf-hash/c
          (contract-out
+          [blake3-derive-key (->* ((or/c string? bytes?) bytes?)
+                                  (#:length exact-positive-integer?)
+                                  bytes?)]
           [argon2id (->* (bytes? bytes?)
                          (#:iterations exact-positive-integer?
                           #:memory exact-positive-integer?

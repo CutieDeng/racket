@@ -188,6 +188,39 @@ static void test_digest(void) {
             "blake3 final with chunk count %llx and %d stack entries: expected %d", (unsigned long long)cases[i].count, cases[i].len, cases[i].ok);
     }
     free(data); }
+  /* the keyed and derive-key contexts of BLAKE3 */
+  { static const unsigned char key[33] = "whats the Elvish word for friend"; static const int modes[] = {RKTCRYPTO_BLAKE3_MODE_KEYED, RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY};
+    static const uint32_t badflags[] = {RKTCRYPTO_BLAKE3_DERIVE_KEY_CONTEXT, 0x80, 0x30, 0x50, 0xffffffffu};
+    unsigned char ctx[RKTCRYPTO_DIGEST_CTX_MAXSIZE], out[32], *data = malloc(2000); rktcrypto_blake3_ctx_t b;
+    intptr_t cs = rktcrypto_digest_ctx_size(RKTCRYPTO_BLAKE3); size_t m, v, i;
+    memset(data, 7, 2000);
+    for (m = 0; m < 2; m++) {
+      /* one word of a live context overwritten: returns, whatever it returns */
+      for (off = 0; off + 8 <= cs; off += 8)
+        for (v = 0; v < sizeof vals / sizeof vals[0]; v++) {
+          rktcrypto_blake3_init(ctx, cs, modes[m], key, 0, 32); rktcrypto_digest_update(RKTCRYPTO_BLAKE3, ctx, cs, data, 0, 3);
+          memcpy(ctx + off, &vals[v], 8);
+          if (rktcrypto_digest_update(RKTCRYPTO_BLAKE3, ctx, cs, data, 0, 2000)) rktcrypto_digest_final(RKTCRYPTO_BLAKE3, ctx, cs, out, 0, 32);
+        }
+      /* a mode flag that no context has */
+      for (i = 0; i < sizeof badflags / sizeof badflags[0]; i++) {
+        CHECK(rktcrypto_blake3_init(ctx, cs, modes[m], key, 0, 32) == 1, "blake3 init in mode %d refused", modes[m]);
+        memcpy(&b, ctx, sizeof b); b.flags = badflags[i]; memcpy(ctx, &b, sizeof b);
+        CHECK(rktcrypto_digest_update(RKTCRYPTO_BLAKE3, ctx, cs, data, 0, 2000) == 0, "blake3 update with the mode flag %x accepted", (unsigned)badflags[i]);
+        CHECK(rktcrypto_digest_final(RKTCRYPTO_BLAKE3, ctx, cs, out, 0, 32) == 0, "blake3 final with the mode flag %x accepted", (unsigned)badflags[i]);
+      }
+    }
+    /* arguments of rktcrypto_blake3_init */
+    CHECK(rktcrypto_blake3_init(ctx, cs, RKTCRYPTO_BLAKE3_MODE_KEYED, key, 0, 0) == 0, "blake3 keyed init with an empty key accepted");
+    CHECK(rktcrypto_blake3_init(ctx, cs, RKTCRYPTO_BLAKE3_MODE_KEYED, key, 0, 31) == 0, "blake3 keyed init with a 31-byte key accepted");
+    CHECK(rktcrypto_blake3_init(ctx, cs, RKTCRYPTO_BLAKE3_MODE_KEYED, key, 0, 33) == 0, "blake3 keyed init with a 33-byte key accepted");
+    CHECK(rktcrypto_blake3_init(ctx, cs, RKTCRYPTO_BLAKE3_MODE_KEYED, key, 1, 33) == 1, "blake3 keyed init with a key at an offset refused");
+    CHECK(rktcrypto_blake3_init(ctx, cs, 0, key, 0, 32) == 0, "blake3 init with mode 0 accepted");
+    CHECK(rktcrypto_blake3_init(ctx, cs, 3, key, 0, 32) == 0, "blake3 init with mode 3 accepted");
+    CHECK(rktcrypto_blake3_init(ctx, cs - 1, RKTCRYPTO_BLAKE3_MODE_KEYED, key, 0, 32) == 0, "blake3 init with a short context accepted");
+    CHECK(rktcrypto_blake3_init(ctx, cs, RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY, key, 8, 4) == 0, "blake3 init with end before start accepted");
+    CHECK(rktcrypto_blake3_init(ctx, cs, RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY, key, 0, 0) == 1, "blake3 derive-key init with an empty context string refused");
+    free(data); }
 }
 static void test_argon2(void) {
   unsigned char out[32];

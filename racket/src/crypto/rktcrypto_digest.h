@@ -196,8 +196,16 @@ void rktcrypto_blake2b_core_final(rktcrypto_blake2b_ctx_t *ctx,
 
 #define RKTCRYPTO_BLAKE3_MAX_DEPTH 54
 
+/* Mode flags, as the specification numbers them. A context holds 0
+   (hash mode), KEYED_HASH or DERIVE_KEY_MATERIAL; DERIVE_KEY_CONTEXT
+   is used only while rktcrypto_blake3_context_key runs. */
+#define RKTCRYPTO_BLAKE3_KEYED_HASH          (1u << 4)
+#define RKTCRYPTO_BLAKE3_DERIVE_KEY_CONTEXT  (1u << 5)
+#define RKTCRYPTO_BLAKE3_DERIVE_KEY_MATERIAL (1u << 6)
+
 typedef struct rktcrypto_blake3_ctx_t {
-  uint32_t key[8];
+  uint32_t key[8];                /* key words: the IV, the key, or the context key */
+  uint32_t flags;                 /* mode flag that every compression gets */
   /* chunk state */
   uint32_t cv[8];
   unsigned char block[64];
@@ -210,6 +218,13 @@ typedef struct rktcrypto_blake3_ctx_t {
 } rktcrypto_blake3_ctx_t;
 
 void rktcrypto_blake3_core_init(rktcrypto_blake3_ctx_t *ctx);
+/* Hash mode: the key words are the IV and there is no mode flag. */
+void rktcrypto_blake3_core_init_mode(rktcrypto_blake3_ctx_t *ctx,
+                                     const uint32_t key[8], uint32_t flags);
+/* `key` holds the key words and `flags` is the mode flag. */
+void rktcrypto_blake3_context_key(const unsigned char *s, intptr_t len, uint32_t out[8]);
+/* The key words of derive-key mode for the context string s[0,len):
+   its DERIVE_KEY_CONTEXT hash, 32 bytes read as little-endian words. */
 void rktcrypto_blake3_core_update(rktcrypto_blake3_ctx_t *ctx,
                                   const unsigned char *data, intptr_t len);
 void rktcrypto_blake3_core_final(rktcrypto_blake3_ctx_t *ctx,

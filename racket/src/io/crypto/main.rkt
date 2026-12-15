@@ -15,6 +15,7 @@
          crypto-digest-update!
          crypto-digest-final!
          crypto-digest-oneshot!
+         crypto-blake3-init!
          crypto-aead-key-size
          crypto-aead-nonce-size
          crypto-aead-tag-size
@@ -154,6 +155,27 @@
   (check-ctx who ctx id)
   (check who exact-nonnegative-integer? outlen)
   (unless (eqv? 1 (rktcrypto_digest_init id ctx (bytes-length ctx) outlen))
+    (fail-digest who))
+  (void))
+
+;; Initializes `ctx` as a BLAKE3 context in keyed mode, where `param`
+;; is the 32-byte key, or in derive-key mode, where `param` is the
+;; context string and the key material is the input. The result is a
+;; context for `crypto-digest-update!` and `crypto-digest-final!` with
+;; the algorithm 'blake3.
+(define/who (crypto-blake3-init! mode ctx param)
+  (define mode-id
+    (case mode
+      [(keyed) RKTCRYPTO_BLAKE3_MODE_KEYED]
+      [(derive-key) RKTCRYPTO_BLAKE3_MODE_DERIVE_KEY]
+      [else (raise-argument-error who "(or/c 'keyed 'derive-key)" mode)]))
+  (check-ctx who ctx RKTCRYPTO_BLAKE3)
+  (check who bytes? param)
+  (when (and (eq? mode 'keyed)
+             (not (eqv? 32 (bytes-length param))))
+    (raise-arguments-error who "key is not 32 bytes long"
+                           "key length" (bytes-length param)))
+  (unless (eqv? 1 (rktcrypto_blake3_init ctx (bytes-length ctx) mode-id param 0 (bytes-length param)))
     (fail-digest who))
   (void))
 
