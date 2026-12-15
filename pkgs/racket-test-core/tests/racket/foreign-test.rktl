@@ -909,9 +909,14 @@
   (test 7 (lambda () errno-from-thread)))
 
 (when (eq? (system-type) 'windows)
-  ;; Use functions from msvcrt.dll that are documented to affect errno.
+  ;; Use functions from the C runtime that `#:save-errno 'posix` reads:
+  ;; msvcrt.dll, except that Racket CS on AArch64 reads the errno of
+  ;; ucrtbase.dll (see `init-errno!` in "rumble/foreign.ss").
   ;; (See note in /racket/src/foreign/foreign.rktc about Windows.)
-  (define msvcrt (ffi-lib "msvcrt.dll"))
+  (define msvcrt (ffi-lib (if (and (eq? 'chez-scheme (system-type 'vm))
+                                   (eq? 'aarch64 (system-type 'arch)))
+                              "ucrtbase.dll"
+                              "msvcrt.dll")))
   (define ENOENT 2)
   (define ERANGE 34)
   (define _getcwd   ;; sets errno = ERANGE if path longer than buffer
