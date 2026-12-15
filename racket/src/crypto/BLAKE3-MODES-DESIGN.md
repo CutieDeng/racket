@@ -211,8 +211,9 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_blake3_init(unsigned char *ctx, intptr_t ct
 - **清除覆盖不到的位置，如实说明：**
   - 核心函数自己栈帧里的副本：`compress` 的 `s[]`、`parent_cv` 的 `block`/`full`、`core_final` 的 `root_cv`/`root_block`/`words`/`blk`。
   - 方案：`core_final` 在 `ctx->flags != 0` 时，于返回前清除 `root_cv`、`root_block`、`words`、`blk`。
-    这只是一个分支，hash 模式不受影响。`compress` 和 `parent_cv` 位于热路径，不清除。
-    是否继续扩大清除范围，见待决 D4。
+    这只是一个分支，hash 模式不受影响。
+  - 以上是初版范围。D4 改定后，密钥模式下调用方的局部数组也清除，`compress` 的局部变量由分发层的
+    `scrub_stack` 覆盖，做法和实测见 §9 的“D4 实施”。
 - **派生文件需要手工修改，不整体重新生成：**
   - `rktcrypto.rktl`（该文件是选择性维护的）：
     - 加两个常量，仿照 22 行 `RKTCRYPTO_DIGEST_CTX_MAXSIZE` 的写法：
@@ -497,7 +498,7 @@ BC 还需要确认启动时原语计数检查通过。
 | D1 | `blake3-derive-key` 的 context 接受 `string?`，还是 `(or/c string? bytes?)` | **已定（2026-12-15）：两种都接受。**Rust 参考实现只接受 `&str`；C 参考实现另有 `_raw` 版本接受字节串；也有协议规定 context 为字节串 |
 | D2 | 是否提供流式 derive-key（`make-blake3-derive-key` + update + final） | **已定：先不提供。**key material 通常很短，有需求时再加，C 层已经支持 |
 | D3 | 是否增加一次性 C 入口，减少短消息 MAC 的上下文拷贝 | **已定：先不加。**§6.4 测出 64 字节 MAC 慢于 HMAC-SHA256 时再加 |
-| D4 | 清除范围是否扩大到 `compress`/`parent_cv` 的栈局部变量，以及其他算法族的本地 union（HMAC 中间状态也由密钥导出） | **已定：本次只做 §3.2 所列范围。**全面清除会影响所有摘要的短消息开销，另立事项，先测量再定。**实现复审后需重新确认：**derive-key 模式下残留的是 key material 明文字（实测见 §9），不只是导出状态 |
+| D4 | 清除范围是否扩大到 `compress`/`parent_cv` 的栈局部变量，以及其他算法族的本地 union（HMAC 中间状态也由密钥导出） | **已定：本次只做 §3.2 所列范围。**全面清除会影响所有摘要的短消息开销，另立事项，先测量再定。**2026-12-15 改定：密钥模式下清除**（用户在实现复审后决定；做法和实测见 §9）。其他算法族的本地 union 仍不在范围内 |
 | D5 | 差分对照工具：`brew install b3sum`，还是只用官方向量 | **已定：安装 `b3sum`**，只作测试期工具，不进仓库。安装在 P5 开始时执行 |
 | D6 | MAC 输出长度下限：取 16 字节，还是不设下限只在文档中提示 | **已定：设 16 字节下限** |
 
@@ -567,10 +568,38 @@ Rust crate `blake3` 的 `derive_key` 文档和 C 实现的 README，两处都只
     复审方把 `rktcrypto_blake3.c` 和 `rktcrypto_digest.c` 本身用 ASan+UBSan 编译后跑了该测试和
     300000 次变异模糊测试，无报告。
   - `#:length` 没有上限（§3.4 的决定）。输出缓冲现在在处理输入之前分配，过大的长度在读输入之前失败。
-- **待决（见 D4）：** derive-key 模式下，`compress` 的局部变量 `m`/`pm` 装的是 key material 本身。
-  复审方用栈扫描探针确认：40 字节 key material 在 final 之后，死栈上找到 10 个字中的 4 个；
-  200 字节 update 之后找到 50 个字中的 8 个。keyed 模式在本机构建上没有找到密钥字。
-  D4 原先的表述是“由密钥导出的状态”，对 derive-key 模式不准确；代码注释已改为如实描述，清除范围未扩大。
+- **D4 已处理（用户 2026-12-15 决定清除，见下一段）。** derive-key 模式下，`compress` 的局部变量 `m`/`pm`
+  装的是 key material 本身。复审方用栈扫描探针确认：40 字节 key material 在 final 之后，死栈上找到 10 个字中的 4 个；
+  200 字节 update 之后找到 50 个字中的 8 个。D4 原先的表述是“由密钥导出的状态”，对 derive-key 模式不准确。
+
+2026-12-15 D4 实施：密钥模式（`KEYED_HASH`、`DERIVE_KEY_MATERIAL`）下清除栈上残留，hash 模式和 derive-key
+第一段（对 context 字符串做 hash）不清。
+
+- **做法：**
+  - 核心里 `compress` 的调用方（chunk 函数、`parent_cv`、`push_cv`、`core_update`、`core_final`）在返回前
+    清除各自装过链值或父节点块的局部数组。
+  - `compress` 本身不改。它的 `m`/`pm`/`s` 以及编译器自行保存到栈上的寄存器，由分发层的 `scrub_stack` 覆盖：
+    `rktcrypto_digest_update`、`rktcrypto_digest_final`、`rktcrypto_blake3_init` 在密钥模式下返回前，
+    经 volatile 函数指针调用一个带 2048 字节局部数组的函数并清零，它的栈帧与刚返回的核心函数重叠。
+  - 2048 是估计值，不是语言保证的界。arm64 macOS 上未清除时残留字位于调用方栈帧之下 600–830 字节。
+    其他平台和编译器的栈深没有测量。
+- **否决的两种做法（都有实测）：**
+  - 在 `compress` 里按 flags 判断后清除 `m`/`pm`/`s`：hash 模式 1 MiB 吞吐 CS −8.04%、BC −8.09%，超出红线。
+  - 生成两份 `compress`（hash 模式用不含清除的那份）：CS −29.78%、BC −30.20%。
+    原因已确认：`round_fn` 有两个调用点后编译器不再内联它，目标文件里多出独立的 `_round_fn` 符号。
+    把 `round_fn` 改成宏之后 C 级微基准仍比基线低约 10%（1032 对 1153 MB/s），原因未查。
+- **残留探针（复审方的两个探针，链接重建后的库）：** key material 字、密钥字、根压缩内部状态字、chunk 链值字，
+  命中全部为 0。只加数组清除、不加 `scrub_stack` 时，根压缩内部状态 16 个字中仍找到 4 个（寄存器保存所致）。
+- **正确性：** 官方向量 3780 项检查 0 失败（普通构建和 ASan+UBSan 构建各一遍）；hash 模式 4231 行输出与基线
+  逐字节相同；8 个变异体全部使自检返回 0；两种 VM 的 4 个 `.rktl` 通过；b3sum 差分 CS 2000 组、BC 2000 组 0 不一致。
+- **吞吐（hash 模式 1 MiB，改后/基线 a3111cd272）：**
+  - C 级微基准（`-O3`，7 次取最大）：1149 对 1155 MB/s，−0.5%。
+  - VM 级交错 15 轮：CS −1.30%，BC −0.38%；交错 31 轮：CS −0.69%（1143.4 对 1151.3），BC −0.35%（1136.9 对 1140.9）。
+  - 中位数三次测量都在 ±2% 以内。但两次 VM 级测量的（最大−最小）/中位数为 2.2%–7.0%，超过 §6.4 规程的 2%
+    （测量期间 load average 5–23），按规程这一项记为“未确证”，不是“通过”。31 轮的四分位距/中位数为 0.29%–2.01%。
+  - `blake3-mac-bytes`（CS）：64 字节 807–813 ns，1 KB 1621–1632 ns；D4 之前是 756–757 ns 和 1551–1555 ns，
+    即密钥模式每次调用多约 55–75 ns。HMAC-SHA256 同条件为 1358–1373 ns 和 1699–1710 ns，MAC 仍不慢于 HMAC。
+
 
 2026-12-15 第一轮：一个独立 subagent 对照 v9.3-dev 源码和 BLAKE3 规范复审了初稿，发现 1 个错误、8 个缺口和若干细节问题，均已修正：
 

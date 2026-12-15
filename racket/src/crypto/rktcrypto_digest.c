@@ -113,11 +113,31 @@ static int ctx_valid(const struct alg_info *a, const union digest_ctx *u, int ab
 
 /* In the keyed and derive-key modes of BLAKE3 the local copy of a context holds the
    key words, or buffered key material and state derived from it, so it is cleared on
-   the way out. This covers the copy made here, not the locals of the core functions. */
+   the way out. The stack below is scrubbed as well. */
+/* Overwrites the part of the stack that the core functions just used. The message
+   words and the state of the compression function are not cleared there, and the
+   compiler also saves registers that hold such words into frames of its own
+   choosing. This function is called where the core function was called, so its frame
+   covers the same addresses. The size is an estimate, not a bound that the language
+   gives: on arm64 macOS the words found without the scrub were 600 to 830 bytes
+   below the caller's frame. It is called through a volatile pointer so that it is
+   not inlined into its caller's frame. */
+#define BLAKE3_STACK_SCRUB_SIZE 2048
+
+static void scrub_stack(void)
+{
+  unsigned char dead[BLAKE3_STACK_SCRUB_SIZE];
+  rktcrypto_secure_clear(dead, 0, (intptr_t)sizeof(dead));
+}
+
+static void (*volatile scrub_stack_ptr)(void) = scrub_stack;
+
 static void clear_keyed(const struct alg_info *a, union digest_ctx *u)
 {
-  if (a->family == F_BLAKE3 && u->blake3.flags != 0)
+  if (a->family == F_BLAKE3 && u->blake3.flags != 0) {
     rktcrypto_secure_clear((unsigned char *)u, 0, (intptr_t)sizeof(*u));
+    scrub_stack_ptr();
+  }
 }
 
 intptr_t rktcrypto_digest_ctx_size(int alg)
@@ -295,6 +315,7 @@ int rktcrypto_blake3_init(unsigned char *ctx, intptr_t ctx_len, int mode,
   memcpy(ctx, &u, sizeof(u));
   rktcrypto_secure_clear((unsigned char *)&u, 0, (intptr_t)sizeof(u));
   rktcrypto_secure_clear((unsigned char *)kw, 0, (intptr_t)sizeof(kw));
+  scrub_stack_ptr();
   return 1;
 }
 

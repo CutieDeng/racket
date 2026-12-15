@@ -55,6 +55,27 @@ static void round_fn(uint32_t *s, const uint32_t *m)
   g(s, 3, 4,  9, 14, m[14], m[15]);
 }
 
+/* The modes in which the input and the chaining values are secret: the
+   key of the keyed mode takes part in every compression, and the input
+   of the second stage of the derive-key mode is the key material. In
+   these modes the functions below clear the local arrays that held
+   chaining values or parent blocks before they return. Hash mode and
+   the first stage of derive-key, which hashes the context string, skip
+   the clearing.
+
+   `compress` itself is left as it is, in every mode. Clearing its `m`
+   and `s` there cost hash mode 8 percent of its throughput at 1 MiB
+   with a test of the flags in one copy of the function, and more with
+   a second copy for the secret modes, because the round function was
+   then no longer inlined. Its locals, and the registers that the
+   compiler saves on its own, are overwritten by the caller in
+   rktcrypto_digest.c instead, which scrubs the dead stack after each
+   call in these modes. */
+#define BLAKE3_SECRET_MODES (RKTCRYPTO_BLAKE3_KEYED_HASH | RKTCRYPTO_BLAKE3_DERIVE_KEY_MATERIAL)
+
+/* only for local arrays: uses `sizeof` of the argument */
+#define WIPE(a) rktcrypto_secure_clear((unsigned char *)(a), 0, (intptr_t)sizeof(a))
+
 /* Full compression; writes all 16 output words (the XOF uses the high
    8, the chaining path uses the low 8). */
 static void compress(const uint32_t cv[8], const unsigned char block[64],
@@ -135,6 +156,7 @@ static void chunk_compress_full_block(rktcrypto_blake3_ctx_t *ctx)
   ctx->blocks_compressed++;
   ctx->block_len = 0;
   memset(ctx->block, 0, 64);
+  if (ctx->flags & BLAKE3_SECRET_MODES) WIPE(out);
 }
 
 /* Compress the retained block with CHUNK_END to produce this chunk's
@@ -147,6 +169,7 @@ static void chunk_output_cv(const rktcrypto_blake3_ctx_t *ctx, uint32_t cv_out[8
   compress(ctx->cv, ctx->block, ctx->block_len, ctx->chunk_counter,
            start | BLAKE3_CHUNK_END | ctx->flags, out);
   for (i = 0; i < 8; i++) cv_out[i] = out[i];
+  if (ctx->flags & BLAKE3_SECRET_MODES) WIPE(out);
 }
 
 /* Feed up to a chunk's worth of data, compressing only full,
@@ -185,16 +208,19 @@ static void parent_cv(const uint32_t *left_right /* 16 words */,
   }
   compress(key, block, 64, 0, BLAKE3_PARENT | flags, full);
   for (i = 0; i < 8; i++) out[i] = full[i];
+  if (flags & BLAKE3_SECRET_MODES) {
+    WIPE(block);
+    WIPE(full);
+  }
 }
 
 static void push_cv(rktcrypto_blake3_ctx_t *ctx, const uint32_t cv[8], uint64_t total_chunks)
 {
   /* Merge as many pending CVs as there are trailing zero bits in the
      completed-chunk count. */
-  uint32_t merged[8];
+  uint32_t merged[8], lr[16];
   memcpy(merged, cv, 8 * sizeof(uint32_t));
   while ((total_chunks & 1) == 0) {
-    uint32_t lr[16];
     memcpy(lr, &ctx->cv_stack[(ctx->cv_stack_len - 1) * 8], 8 * sizeof(uint32_t));
     memcpy(lr + 8, merged, 8 * sizeof(uint32_t));
     ctx->cv_stack_len--;
@@ -203,16 +229,24 @@ static void push_cv(rktcrypto_blake3_ctx_t *ctx, const uint32_t cv[8], uint64_t 
   }
   memcpy(&ctx->cv_stack[ctx->cv_stack_len * 8], merged, 8 * sizeof(uint32_t));
   ctx->cv_stack_len++;
+  /* `lr` is cleared whether or not the loop wrote it */
+  if (ctx->flags & BLAKE3_SECRET_MODES) {
+    WIPE(merged);
+    WIPE(lr);
+  }
 }
 
 void rktcrypto_blake3_core_update(rktcrypto_blake3_ctx_t *ctx,
                                   const unsigned char *data, intptr_t len)
 {
+  uint32_t cv[8];
+  int cv_used = 0;
+
   while (len > 0) {
     /* If the current chunk is full (1024 bytes) and more data follows,
        finish it to a CV and start the next chunk. */
     if (chunk_len(ctx) == 1024) {
-      uint32_t cv[8];
+      cv_used = 1;
       chunk_output_cv(ctx, cv);
       push_cv(ctx, cv, ctx->chunk_counter + 1);
       chunk_reset(ctx, ctx->chunk_counter + 1);
@@ -225,6 +259,7 @@ void rktcrypto_blake3_core_update(rktcrypto_blake3_ctx_t *ctx,
       len -= take;
     }
   }
+  if (cv_used && (ctx->flags & BLAKE3_SECRET_MODES)) WIPE(cv);
 }
 
 void rktcrypto_blake3_core_final(rktcrypto_blake3_ctx_t *ctx,
@@ -250,6 +285,7 @@ void rktcrypto_blake3_core_final(rktcrypto_blake3_ctx_t *ctx,
     /* Finish the current chunk to a CV, then merge down the stack. */
     uint32_t cur[8];
     uint32_t out16[16];
+    uint32_t lr[16];
     compress(ctx->cv, ctx->block, ctx->block_len, ctx->chunk_counter,
              chunk_start_flag(ctx) | BLAKE3_CHUNK_END | ctx->flags, out16);
     memcpy(cur, out16, 8 * sizeof(uint32_t));
@@ -258,7 +294,6 @@ void rktcrypto_blake3_core_final(rktcrypto_blake3_ctx_t *ctx,
     {
       int sp = ctx->cv_stack_len;
       while (sp > 1) {
-        uint32_t lr[16];
         memcpy(lr, &ctx->cv_stack[(sp - 1) * 8], 8 * sizeof(uint32_t));
         memcpy(lr + 8, cur, 8 * sizeof(uint32_t));
         parent_cv(lr, ctx->key, ctx->flags, cur);
@@ -277,6 +312,11 @@ void rktcrypto_blake3_core_final(rktcrypto_blake3_ctx_t *ctx,
       memcpy(root_cv, ctx->key, 8 * sizeof(uint32_t));
       root_block_len = 64;
       root_flags = BLAKE3_PARENT | ctx->flags;
+    }
+    if (ctx->flags & BLAKE3_SECRET_MODES) {
+      WIPE(cur);
+      WIPE(out16);
+      WIPE(lr);
     }
   }
 
@@ -304,15 +344,12 @@ void rktcrypto_blake3_core_final(rktcrypto_blake3_ctx_t *ctx,
       obc++;
     }
     /* in the keyed and derive-key modes these hold the key words or
-       state derived from the key material. The locals of `compress`,
-       `parent_cv`, `push_cv` and the chunk functions are not cleared:
-       after a call the dead stack can still hold message words, which
-       in derive-key mode are the key material itself */
+       state derived from the key material; see BLAKE3_SECRET_MODES */
     if (ctx->flags != 0) {
-      rktcrypto_secure_clear((unsigned char *)root_cv, 0, (intptr_t)sizeof(root_cv));
-      rktcrypto_secure_clear(root_block, 0, (intptr_t)sizeof(root_block));
-      rktcrypto_secure_clear((unsigned char *)words, 0, (intptr_t)sizeof(words));
-      rktcrypto_secure_clear(blk, 0, (intptr_t)sizeof(blk));
+      WIPE(root_cv);
+      WIPE(root_block);
+      WIPE(words);
+      WIPE(blk);
     }
   }
 }
