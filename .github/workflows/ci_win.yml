@@ -133,19 +133,7 @@ jobs:
       shell: cmd
       run: |
         call %VCPREP%
-        nmake cs-base RACKETCS_SUFFIX= > build.log 2>&1
-        set rc=%ERRORLEVEL%
-        type build.log
-        exit /b %rc%
-    # Temporary, while the AArch64 job is being brought up: the end of the build output as an
-    # annotation, which can be read without access to the job log.
-    - name: Report a failed build
-      if: failure() && matrix.mode == 'CS'
-      shell: pwsh
-      run: |
-        if (Test-Path build.log) { $t = @(Get-Content build.log -Tail 24 | ForEach-Object { if ($_.Length -gt 160) { $_.Substring(0,160) } else { $_ } }) } else { $t = @("no build.log") }
-        $m = ($t -join "%0A").Replace("`r","")
-        Write-Output "::error title=build output tail::$m"
+        nmake cs-base RACKETCS_SUFFIX=
     - name: Check reported racket version
       shell: cmd
       run: |
@@ -168,20 +156,7 @@ jobs:
       shell: cmd
       run: |
         call %VCPREP%
-        racket\raco.exe test -l tests/racket/test > test.log 2>&1
-        set rc=%ERRORLEVEL%
-        type test.log
-        exit /b %rc%
-    # Temporary, as the step above: what failed in tests/racket/test, as an annotation.
-    - name: Report failed core tests
-      if: failure()
-      shell: pwsh
-      run: |
-        if (!(Test-Path test.log)) { exit 0 }
-        $hit = @(Select-String -Path test.log -Pattern 'BUT EXPECTED|^Section|ERROR|rror:|exception|Errors were|raco test:' | Select-Object -Last 26 | ForEach-Object { $_.Line })
-        $t = @($hit + @("--- tail ---") + @(Get-Content test.log -Tail 8)) | ForEach-Object { if ($_.Length -gt 150) { $_.Substring(0,150) } else { $_ } }
-        $m = ($t -join "%0A").Replace("`r","")
-        Write-Output "::error title=core tests::$m"
+        racket\raco.exe test -l tests/racket/test
     - name: Run tests/racket/contract/all
       shell: cmd
       run: racket\racket.exe -l tests/racket/contract/all
