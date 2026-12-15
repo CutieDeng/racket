@@ -4,8 +4,8 @@
    rktcrypto_legacy.c, which on aarch64 routes to the very asm under test.
 
    Kernels (aarch64/Apple, see rktcrypto_legacy.c:79-80 and 222-223):
-     void md5_blocks_asm (uint32_t *st, const unsigned char *p, long nblk);
-     void sha1_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
+     void md5_blocks_asm (uint32_t *st, const unsigned char *p, intptr_t nblk);
+     void sha1_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
    st is updated in place across all nblk 64-byte blocks (MD5: 4 words,
    SHA-1: 5 words). nblk must be >= 1 (library caller guarantees this).
 
@@ -19,10 +19,10 @@
 #include <stdint.h>
 #include <mach/mach_time.h>
 
-extern void md5_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
-extern void sha1_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
+extern void md5_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
+extern void sha1_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
 
-typedef void (*blocks_fn)(uint32_t *, const unsigned char *, long);
+typedef void (*blocks_fn)(uint32_t *, const unsigned char *, intptr_t);
 
 /* ---------------- xorshift PRNG (as in mont_mul_test.c) ---------------- */
 static uint64_t st64 = 0x9e3779b97f4a7c15ULL;
@@ -49,7 +49,7 @@ static const int MD5S[64] = {
   6,10,15,21, 6,10,15,21, 6,10,15,21, 6,10,15,21
 };
 
-static void md5_ref(uint32_t st[4], const unsigned char *p, long nblk)
+static void md5_ref(uint32_t st[4], const unsigned char *p, intptr_t nblk)
 {
   while (nblk-- > 0) {
     uint32_t m[16], a, b, c, d;
@@ -76,7 +76,7 @@ static void md5_ref(uint32_t st[4], const unsigned char *p, long nblk)
 
 /* ---------------- SHA-1 reference compression (FIPS 180-4) ---------------- */
 
-static void sha1_ref(uint32_t st[5], const unsigned char *p, long nblk)
+static void sha1_ref(uint32_t st[5], const unsigned char *p, intptr_t nblk)
 {
   while (nblk-- > 0) {
     uint32_t w[80], a, b, c, d, e;
@@ -132,7 +132,7 @@ static int abi_guard(blocks_fn fn, uint32_t *state, int nwords)
 #define NRAND 200000
 #define MAXBLK 8
 
-typedef void (*ref_fn)(uint32_t *, const unsigned char *, long);
+typedef void (*ref_fn)(uint32_t *, const unsigned char *, intptr_t);
 
 static int diff(const char *name, blocks_fn asm_fn, ref_fn ref, int nwords,
                 const uint32_t *iv)
@@ -142,7 +142,7 @@ static int diff(const char *name, blocks_fn asm_fn, ref_fn ref, int nwords,
   size_t i;
   for (t = 0; t < NRAND; t++) {
     uint32_t s1[5], s2[5];
-    long nblk = 1 + (long)(xs() % MAXBLK);
+    intptr_t nblk = 1 + (intptr_t)(xs() % MAXBLK);
     unsigned char *p = buf + (xs() & 7);   /* vary data alignment 0..7 */
     int w;
     for (w = 0; w < nwords; w++) s1[w] = (uint32_t)xs();

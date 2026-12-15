@@ -374,7 +374,8 @@
 ;;                         use that zig, unset or "" to look for `zig`
 ;;                         in PATH
 ;;   RKTCRYPTO_ZIG_TARGET  the target triple for `zig cc`; the default is
-;;                         "x86_64-windows-msvc" for `arch` "x86_64" and
+;;                         "x86_64-windows-msvc" for `arch` "x86_64",
+;;                         "aarch64-windows-msvc" for `arch` "aarch64", and
 ;;                         none for any other, which leaves the library out
 ;; Returns #f or (list zig-path target-triple).
 (define (rktcrypto-windows-zig config arch)
@@ -389,6 +390,7 @@
   (define triple (cond
                    [(not (equal? triple-setting "")) triple-setting]
                    [(equal? arch "x86_64") "x86_64-windows-msvc"]
+                   [(equal? arch "aarch64") "aarch64-windows-msvc"]
                    [else #f]))
   (define zig (cond
                 [(equal? zig-setting "no") #f]

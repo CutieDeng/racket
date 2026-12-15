@@ -85,7 +85,7 @@ static void sha1_compress(rktcrypto_sha1_ctx_t *ctx, const unsigned char *p, int
      identical to this C, but transcribing OpenSSL's exact instruction placement
      recovers the ~7% that clang's scheduling of the intrinsics left on the table
      (0.93 -> 1.00x). State stays register-resident across all nblk blocks. */
-  void sha1_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
+  void sha1_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
   sha1_blocks_asm(ctx->h, p, nblk);
 #else
   uint32x4_t ABCD, ABCD0, MSG0, MSG1, MSG2, MSG3, T0, T1;
@@ -236,7 +236,7 @@ void rktcrypto_md5_core_update(rktcrypto_md5_ctx_t *ctx,
 #if defined(__aarch64__)
     /* asmp kernel (asm/md5_blocks.asm): OpenSSL-schedule MD5 with asmp register
        allocation; state stays register-resident across all blocks. 0.92 -> 1.00x. */
-    void md5_blocks_asm(uint32_t *st, const unsigned char *p, long nblk);
+    void md5_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
     md5_blocks_asm(ctx->h, data, (long)nb);
 #else
     intptr_t i; for (i = 0; i < nb; i++) md5_block(ctx, data + (i << 6));

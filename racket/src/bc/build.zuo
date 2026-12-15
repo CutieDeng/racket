@@ -18,14 +18,17 @@
   ;; type and its kernels are GNU-syntax assembly, which `cl` does not
   ;; handle. With the MSVC toolchain the library is built when `zig` is
   ;; found (see `rktcrypto-windows-zig` in "../lib.zuo"), for x86_64
-  ;; only; otherwise a Windows build leaves the library out, and the
+  ;; and AArch64; otherwise a Windows build leaves the library out, and the
   ;; primitives raise. RACKET_USE_RKTCRYPTO tells "src/crypto.c" that
   ;; a Windows build has the library.
   (define rktcrypto-zig
     (and (eq? 'windows (hash-ref (runtime-env) 'toolchain-type))
          (rktcrypto-windows-zig config0
                                 (let ([mach (hash-ref config0 'MACH "")])
-                                  (if (equal? mach "ta6nt") "x86_64" mach)))))
+                                  (cond
+                                    [(equal? mach "ta6nt") "x86_64"]
+                                    [(equal? mach "tarm64nt") "aarch64"]
+                                    [else mach])))))
   (define config (if rktcrypto-zig
                      (config-merge config0 'CPPFLAGS "-DRACKET_USE_RKTCRYPTO")
                      config0))

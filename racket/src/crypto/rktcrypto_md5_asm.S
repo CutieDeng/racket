@@ -678,7 +678,14 @@ Lmd5_blocks_asm$loop:
 
 .globl md5_blocks_asm
 .p2align 2
+# if defined(__ELF__)
 .type md5_blocks_asm, %function
+# elif defined(_WIN32)
+.def md5_blocks_asm
+.scl 2
+.type 32
+.endef
+# endif
 md5_blocks_asm:
 .Lmd5_blocks_asm$entry:
     stp x29, x30, [sp, #-96]!
@@ -1324,6 +1331,8 @@ md5_blocks_asm:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
+# if defined(__ELF__)
 .size md5_blocks_asm, .-md5_blocks_asm
+# endif
 # endif
 #endif

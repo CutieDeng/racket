@@ -127,7 +127,14 @@ Lmont_cios_asm$done:
 
 .globl mont_cios_asm
 .p2align 2
+# if defined(__ELF__)
 .type mont_cios_asm, %function
+# elif defined(_WIN32)
+.def mont_cios_asm
+.scl 2
+.type 32
+.endef
+# endif
 mont_cios_asm:
 .Lmont_cios_asm$entry:
     stp x29, x30, [sp, #-16]!
@@ -222,6 +229,8 @@ mont_cios_asm:
 .Lmont_cios_asm$done:
     ldp x29, x30, [sp], #16
     ret
+# if defined(__ELF__)
 .size mont_cios_asm, .-mont_cios_asm
+# endif
 # endif
 #endif

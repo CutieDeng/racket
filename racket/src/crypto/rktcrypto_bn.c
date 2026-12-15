@@ -59,6 +59,21 @@ static inline uint64_t bn_div128_64(uint64_t hi,uint64_t lo,uint64_t d,uint64_t*
   uint64_t q,r;
   __asm__("divq %[d]" : "=a"(q), "=d"(r) : "a"(lo), "d"(hi), [d]"rm"(d) : "cc");
   *rem=r; return q;
+#elif defined(_WIN32)
+  /* No 128-bit division, for the reason above (AArch64 has no instruction for it):
+     schoolbook division in base 2^32 with a normalized divisor, two quotient digits,
+     each estimated from the top digit of the divisor and corrected at most twice
+     (Knuth 4.3.1 D for a two-digit divisor). */
+  uint64_t b=(uint64_t)1<<32,un1,un0,vn1,vn0,q1,q0,un32,un21,un10,rhat; int s=0;
+  while(!((d<<s)>>63)) s++;
+  d<<=s; vn1=d>>32; vn0=d&0xFFFFFFFFu;
+  un32=s?((hi<<s)|(lo>>(64-s))):hi; un10=lo<<s; un1=un10>>32; un0=un10&0xFFFFFFFFu;
+  q1=un32/vn1; rhat=un32-q1*vn1;
+  while(q1>=b||q1*vn0>b*rhat+un1){ q1--; rhat+=vn1; if(rhat>=b)break; }
+  un21=un32*b+un1-q1*d;
+  q0=un21/vn1; rhat=un21-q0*vn1;
+  while(q0>=b||q0*vn0>b*rhat+un0){ q0--; rhat+=vn1; if(rhat>=b)break; }
+  *rem=(un21*b+un0-q0*d)>>s; return q1*b+q0;
 #else
   u128 num=((u128)hi<<64)|lo;
   *rem=(uint64_t)(num%d); return (uint64_t)(num/d);

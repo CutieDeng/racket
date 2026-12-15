@@ -153,7 +153,14 @@ Lsha1_blocks_asm$loop:
 
 .globl sha1_blocks_asm
 .p2align 2
+# if defined(__ELF__)
 .type sha1_blocks_asm, %function
+# elif defined(_WIN32)
+.def sha1_blocks_asm
+.scl 2
+.type 32
+.endef
+# endif
 sha1_blocks_asm:
 .Lsha1_blocks_asm$entry:
     movz w3, #31129
@@ -276,6 +283,8 @@ sha1_blocks_asm:
     st1 { v5.4s }, [x0]
     str s22, [x0, #16]
     ret
+# if defined(__ELF__)
 .size sha1_blocks_asm, .-sha1_blocks_asm
+# endif
 # endif
 #endif

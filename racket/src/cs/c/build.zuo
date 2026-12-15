@@ -143,12 +143,15 @@
   ;; librktcrypto's C sources need a 128-bit integer type and other
   ;; compiler features that `cl` does not have. With the MSVC toolchain
   ;; it is built when `zig` is found (see `rktcrypto-windows-zig`), for
-  ;; x86_64 only; other Windows builds go without it: the io layer
+  ;; x86_64 and AArch64; other Windows builds go without it: the io layer
   ;; detects the missing entries and the TLS/crypto surface reports
   ;; itself unavailable, with net/http-client falling back to win32-ssl.
   (define rktcrypto-zig (and windows? msvc?
                              (rktcrypto-windows-zig config
-                                                    (if (glob-match? "*a6nt" m) "x86_64" m))))
+                                                    (cond
+                                                      [(glob-match? "*a6nt" m) "x86_64"]
+                                                      [(glob-match? "*arm64nt" m) "aarch64"]
+                                                      [else m]))))
   (define rktcrypto? (or (not windows?) (and rktcrypto-zig #t)))
   (define rktcrypto-dir (at-dir "rktcrypto"))
   (define librktcrypto.a (and rktcrypto?

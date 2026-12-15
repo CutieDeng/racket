@@ -3361,7 +3361,14 @@ Lbn_mul_mont_op16$entry:
 
 .globl bn_mul_mont_op16
 .p2align 2
+# if defined(__ELF__)
 .type bn_mul_mont_op16, %function
+# elif defined(_WIN32)
+.def bn_mul_mont_op16
+.scl 2
+.type 32
+.endef
+# endif
 bn_mul_mont_op16:
 .Lbn_mul_mont_op16$entry:
     stp x29, x30, [sp, #-96]!
@@ -6693,6 +6700,8 @@ bn_mul_mont_op16:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
+# if defined(__ELF__)
 .size bn_mul_mont_op16, .-bn_mul_mont_op16
+# endif
 # endif
 #endif
