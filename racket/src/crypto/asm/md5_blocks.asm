@@ -639,7 +639,7 @@ loop:
   stp	w.c, w.d, [x.st, #8]    ; Store MD5 states C,D
   stp	w.a, w.b, [x.st]    ; Store MD5 states A,B
   add	x.data, x.data, #64    ; Increment data pointer
-  subs	w.num, w.num, #1    ; Decrement block counter
+  subs	x.num, x.num, #1    ; Decrement block counter (64-bit: num is an intptr_t)
   b.ne	loop
   .restore all
   ret

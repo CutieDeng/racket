@@ -8,6 +8,8 @@
      void sha1_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
    st is updated in place across all nblk 64-byte blocks (MD5: 4 words,
    SHA-1: 5 words). nblk must be >= 1 (library caller guarantees this).
+   nblk is a full 64-bit count; wide_count() checks that MD5 does not
+   read only its low 32 bits.
 
    Build (from racket/src/crypto):
      cc -O2 -o /tmp/test_md5_sha1 asm/tests/test_md5_sha1.c \
@@ -222,6 +224,71 @@ static int vector_abc(void)
   return fails;
 }
 
+/* ---------------- 64-bit block count ---------------- */
+
+/* A count of 2^32+1 blocks has low 32 bits 1. Processing it in full would
+   read 256 GiB, so the input is 2 blocks followed by an inaccessible page:
+   a kernel that reads the whole count faults on the third block, and one
+   that reads only the low 32 bits processes 1 block and returns. The state
+   after the fault must equal the reference state after 2 blocks, which
+   places the fault at the third block. Not on
+   Windows (no mmap or signals there); its instruction text is the same as
+   the ELF one, which gate-elf runs this on. */
+#if defined(_WIN32)
+static int wide_count(void)
+{
+  printf("wide block count md5_blocks_asm: SKIP (Windows)\n");
+  return 0;
+}
+#else
+#include <setjmp.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static sigjmp_buf wide_env;
+static void wide_fault(int sig) { (void)sig; siglongjmp(wide_env, 1); }
+
+static int wide_count(void)
+{
+  long pg = sysconf(_SC_PAGESIZE);
+  unsigned char *m, *blk;
+  uint32_t st[4] = {0x67452301u,0xefcdab89u,0x98badcfeu,0x10325476u};
+  uint32_t ref[4] = {0x67452301u,0xefcdab89u,0x98badcfeu,0x10325476u};
+  int ok;
+  struct sigaction sa, old_segv, old_bus;
+  volatile int faulted = 0;
+
+  m = mmap(NULL, 2 * (size_t)pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (m == MAP_FAILED || mprotect(m + pg, (size_t)pg, PROT_NONE) != 0) {
+    printf("wide block count md5_blocks_asm: FAIL (cannot set up guard page)\n");
+    return 1;
+  }
+  blk = m + pg - 128;           /* 2 readable blocks, then the guard page */
+  memset(blk, 0x61, 128);
+  md5_ref(ref, blk, 2);
+
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = wide_fault;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGSEGV, &sa, &old_segv);
+  sigaction(SIGBUS, &sa, &old_bus);   /* macOS may report the guard page as SIGBUS */
+  if (sigsetjmp(wide_env, 1) == 0)
+    md5_blocks_asm(st, blk, ((intptr_t)1 << 32) + 1);
+  else
+    faulted = 1;
+  sigaction(SIGSEGV, &old_segv, NULL);
+  sigaction(SIGBUS, &old_bus, NULL);
+  munmap(m, 2 * (size_t)pg);
+
+  ok = faulted && memcmp(st, ref, sizeof ref) == 0;
+  printf("wide block count md5_blocks_asm (2^32+1 reads past 2 blocks): %s\n",
+         ok ? "PASS" : !faulted ? "FAIL (count read as 32 bits)"
+                     : "FAIL (fault before the third block)");
+  return ok ? 0 : 1;
+}
+#endif
+
 /* ---------------- performance ---------------- */
 
 #define BENCH_CALL_BLOCKS 4
@@ -263,6 +330,7 @@ int main(void)
   fails += diff("md5_blocks_asm",  md5_blocks_asm,  md5_ref,  4, md5_iv);
   fails += diff("sha1_blocks_asm", sha1_blocks_asm, sha1_ref, 5, sha1_iv);
   fails += vector_abc();
+  fails += wide_count();
 
   memcpy(gs, md5_iv, sizeof md5_iv);
   abi_md5 = abi_guard(md5_blocks_asm, gs, 4);
