@@ -8,7 +8,7 @@
    algorithm roles (pure SSA rename, instruction schedule byte-for-byte, gated
    0/200000 differential) — this .asm has been the canonical source ever since.
    Source: asm/md5_blocks.asm
-   rktasm 0d08901f47: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
+   rktasm 15beeda0d2: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
    Regenerate: asm/regen.sh regen md5   (gates: asm/tests/ diff + BASELINE.md ±2%)
    AArch64 dual-branch: __APPLE__ = Apple/Mach-O body (--gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes),
    else = ELF/GNU body (same instructions, ELF symbol syntax). */
@@ -658,7 +658,7 @@ Lmd5_blocks_asm$loop:
     stp w8, w7, [x0, #8]    ; Store MD5 states C,D
     stp w6, w5, [x0]    ; Store MD5 states A,B
     add x1, x1, #64    ; Increment data pointer
-    subs w2, w2, #1    ; Decrement block counter
+    subs x2, x2, #1    ; Decrement block counter (64-bit: num is an intptr_t)
     b.ne Lmd5_blocks_asm$loop
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
@@ -1322,7 +1322,7 @@ md5_blocks_asm:
     stp w8, w7, [x0, #8]    // Store MD5 states C,D
     stp w6, w5, [x0]    // Store MD5 states A,B
     add x1, x1, #64    // Increment data pointer
-    subs w2, w2, #1    // Decrement block counter
+    subs x2, x2, #1    // Decrement block counter (64-bit: num is an intptr_t)
     b.ne .Lmd5_blocks_asm$loop
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
