@@ -163,7 +163,7 @@ static int diff(const char *name, blocks_fn asm_fn, ref_fn ref, int nwords,
     ref(s1, p, nblk);
     asm_fn(s2, p, nblk);
     if (memcmp(s1, s2, 4*(size_t)nwords) != 0) {
-      if (++fails <= 3) printf("  %s MISMATCH t=%d nblk=%ld\n", name, t, nblk);
+      if (++fails <= 3) printf("  %s MISMATCH t=%d nblk=%lld\n", name, t, (long long)nblk);
     }
   }
   printf("%s vs C ref: %d/%d mismatches\n", name, fails, NRAND);
