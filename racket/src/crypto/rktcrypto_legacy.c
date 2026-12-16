@@ -237,7 +237,7 @@ void rktcrypto_md5_core_update(rktcrypto_md5_ctx_t *ctx,
     /* asmp kernel (asm/md5_blocks.asm): OpenSSL-schedule MD5 with asmp register
        allocation; state stays register-resident across all blocks. 0.92 -> 1.00x. */
     void md5_blocks_asm(uint32_t *st, const unsigned char *p, intptr_t nblk);
-    md5_blocks_asm(ctx->h, data, (long)nb);
+    md5_blocks_asm(ctx->h, data, nb);
 #else
     intptr_t i; for (i = 0; i < nb; i++) md5_block(ctx, data + (i << 6));
 #endif
