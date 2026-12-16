@@ -23,7 +23,7 @@
 
 .function bn_sqr_mont_8w (context bn_sqr_ctx) export
 entry:
-  mov	x.num,x.n0	// num (words)
+  mov	w.num,w.n0	// num (words): 32-bit int, so bits 63:32 of x4 are unspecified (AAPCS64); w write zero-extends
   mov	x.n0,x.apend	// n0p
   mov	x.apend,x.tp	// np
   .save all

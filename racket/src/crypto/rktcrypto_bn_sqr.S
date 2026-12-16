@@ -19,7 +19,7 @@
      --keep-comments --allow-sp-writes asm/bn_sqr.asm
    Gate: asm/tests/test_bn.c diff_sqr num=8/16/32 = 0 mismatches + ABI guard.
    Source: asm/bn_sqr.asm
-   rktasm a7e9658014: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
+   rktasm b694a70cfb: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
    Regenerate: asm/regen.sh regen bn_sqr   (gates: asm/tests/ diff + BASELINE.md ±2%)
    AArch64 dual-branch: __APPLE__ = Apple/Mach-O body (--gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes),
    else = ELF/GNU body (same instructions, ELF symbol syntax). */
@@ -35,7 +35,7 @@
 .p2align 4
 _bn_sqr_mont_8w:
 Lbn_sqr_mont_8w$entry:
-    mov x5, x4    ; num (words)
+    mov w5, w4    ; num (words): 32-bit int, so bits 63:32 of x4 are unspecified (AAPCS64); w write zero-extends
     mov x4, x3    ; n0p
     mov x3, x2    ; np
     stp x29, x30, [sp, #-128]!
@@ -694,7 +694,7 @@ Lbn_sqr_mont_8w$Lzero:
 # endif
 bn_sqr_mont_8w:
 .Lbn_sqr_mont_8w$entry:
-    mov x5, x4    // num (words)
+    mov w5, w4    // num (words): 32-bit int, so bits 63:32 of x4 are unspecified (AAPCS64); w write zero-extends
     mov x4, x3    // n0p
     mov x3, x2    // np
     stp x29, x30, [sp, #-128]!
