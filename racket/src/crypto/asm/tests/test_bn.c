@@ -124,6 +124,55 @@ static int diff_sqr(int k, const char *name){
   return fails;
 }
 
+/* ---------------- num is a 32-bit int ----------------
+   The prototype passes num as int, so under AAPCS64 (and the Windows ARM64
+   ABI) bits 63:32 of x4 are unspecified: the kernel must use only w4. Call it
+   through a prototype whose fifth argument is 64 bits wide, with junk in the
+   high half, and compare against an ordinary call. A kernel that reads all of
+   x4 sizes its stack buffer from the junk and faults on the first store; the
+   fault is caught on an alternate signal stack and reported as FAIL. */
+typedef void (*sqr_wide_fn)(uint64_t*, const uint64_t*, const uint64_t*, const uint64_t*, uint64_t);
+#if !defined(_WIN32)
+#include <signal.h>
+#include <setjmp.h>
+static sigjmp_buf hi_env;
+static void hi_fault(int sig){ (void)sig; siglongjmp(hi_env, 1); }
+#endif
+static int high_bits_num(int k){
+  BN M; uint64_t a[32], r1[32], r2[32], n0;
+  sqr_wide_fn wide = (sqr_wide_fn)bn_sqr_mont_8w;
+  volatile int faulted = 0;
+  int ok;
+  gen_modulus(&M, k); gen_below(a, &M, k); n0 = bn_mont_n0(&M);
+  bn_sqr_mont_8w(r1, a, M.d, &n0, k);
+  memset(r2, 0, sizeof r2);
+#if defined(_WIN32)
+  /* no sigaltstack: a kernel that reads x4 crashes the process, which the
+     gate also reports as a failure */
+  wide(r2, a, M.d, &n0, 0xdeadbeef00000000ULL | (uint64_t)k);
+#else
+  {
+    static char altstk[64*1024];
+    stack_t ss, oss; struct sigaction sa, osegv, obus;
+    ss.ss_sp = altstk; ss.ss_size = sizeof altstk; ss.ss_flags = 0;
+    sigaltstack(&ss, &oss);
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = hi_fault; sa.sa_flags = SA_ONSTACK; sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &osegv); sigaction(SIGBUS, &sa, &obus);
+    if(sigsetjmp(hi_env, 1) == 0)
+      wide(r2, a, M.d, &n0, 0xdeadbeef00000000ULL | (uint64_t)k);
+    else
+      faulted = 1;
+    sigaction(SIGSEGV, &osegv, 0); sigaction(SIGBUS, &obus, 0);
+    sigaltstack(&oss, 0);
+  }
+#endif
+  ok = !faulted && memcmp(r1, r2, (size_t)k*8) == 0;
+  printf("bn_sqr_mont_8w num with junk in bits 63:32 (k=%d): %s\n", k,
+         ok ? "PASS" : faulted ? "FAIL (kernel read all of x4: fault)" : "FAIL (kernel read all of x4: wrong result)");
+  return !ok;
+}
+
 /* ---------------- ABI clobber guards ----------------
    Same pattern as asm/mont_mul_test.c: pin sentinels in the callee-saved GPRs
    x19-x28, call the kernel, verify they survive. */
@@ -208,6 +257,8 @@ int main(void){
   /* extra coverage at the sizes the library actually routes to the kernel */
   fails += diff_sqr(16, "bn_sqr_mont_8w");
   fails += diff_sqr(32, "bn_sqr_mont_8w");
+  fails += high_bits_num(16);
+  fails += high_bits_num(32);
 
   /* ABI clobber guards */
   abi = abi_guard_mul(bn_mul_mont_op16, 16);
