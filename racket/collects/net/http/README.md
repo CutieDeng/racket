@@ -89,9 +89,11 @@
 (http1-conn-take-output! c)                 ; -> 待发送的字节
 (http1-conn-next-deadline c)                ; -> 下一个超时时刻；到时调用 http1-conn-timeout!
 
-;; L0：编解码
-(http1-parse-request-head buf start end limits)  ; -> (values head consumed)、'need-more 或 http-parse-error
-(http1-write-response-head out-bytes status headers)
+;; L0：编解码（H1 已实现，见下面「H1 的实现」）
+(http1-parse-request-head buf start end limits)  ; -> (values head consumed)；不完整时 (values #f 0)；违规抛 exn:fail:http
+(http1-write-response-head! byte-buf status headers)
+(define p (make-http1-parser 'request limits))   ; 增量解析器，'response 用于客户端
+(http1-parser-feed! p buf start end)             ; -> (values 事件列表 已用字节数)
 
 ;; WebSocket（在处理函数里调用）
 (define ws (websocket-accept req #:config ws-cfg))  ; 校验握手，回 101，接管连接
@@ -125,6 +127,48 @@
 (http-server-stop! srv #:grace 5)
 ```
 
+### H1 的实现（2026-12-17）
+
+文件：
+
+| 模块 | 文件 | 内容 |
+|---|---|---|
+| `message` | `syntax.rkt` | 字符类（256 字节查表）、token、字段值、OWS、逗号列表、十进制和十六进制数、quoted-string、ASCII 大小写 |
+| | `headers.rkt` | 首部表：不可变，保序，按小写键查找，同名多值；构造和更新时检查名字是 token、值里没有 CR、LF、NUL 等控制字符 |
+| | `message.rkt` | `http-request-head`、`http-response-head`；请求目标的四种形式；路径和查询；`Connection` 与持久连接；`Expect`；`Upgrade`；`Host`；`Content-Type` |
+| | `date.rkt` | HTTP-date：秒数转 IMF-fixdate；三种格式解析回秒数 |
+| | `status.rkt` | 状态码的原因短语；某个方法和状态的响应有没有内容 |
+| `wire` | `error.rkt` | `exn:fail:http`：`status` 是关闭前要回的状态码，`kind` 是原因符号 |
+| | `limits.rkt` | `http-limits`、`make-http-limits`、`default-http-limits`（§5 中尺寸和数量的部分） |
+| | `buffer.rkt` | 可增长、可复用的字节缓冲，写出函数往里追加 |
+| | `framing.rkt` | 判定消息体边界（RFC 9112 §6.3） |
+| | `parser.rkt` | 增量解析器（请求和响应两种角色）；L0 的 `http1-parse-request-head`、`http1-parse-response-head` |
+| | `writer.rkt` | 起始行、字段段、chunk、最后一个 chunk 和 trailer |
+
+解析器的行为：
+- 每次 `feed` 在两个位置返回：一是有内容的消息读完头之后，调用方可以先看头、按请求调整消息体上限、决定是否回 100；二是消息结束之后，后面 pipelining 的请求或 Upgrade 之后的字节留给调用方。
+- 头部不完整时，只把最后一个不完整的行复制到连接自己的缓冲里，完整的行直接从调用方的缓冲解析。
+- Content-Length 超过上限时，在读完头之后的下一次 `feed` 报 413，不等内容到达。
+- 出错后解析器保持失败状态，之后每次调用都抛同一个异常。
+
+在 RFC 9112 允许接收方自选的地方，一律取严格的做法（两个解析器对同一条消息理解不同就是请求走私，§11.2）：
+
+| 情况 | 处理 | 依据 |
+|---|---|---|
+| 行尾只有 LF，或行内有单独的 CR | 400 | §2.2 |
+| 请求行各部分之间不是恰好一个 SP | 400 | §3 |
+| 字段名和冒号之间有空白 | 400 | §5.1 |
+| obs-fold | 请求：400；响应：换成一个 SP | §5.2 |
+| 字段值里有控制字符（HTAB 除外） | 400 | §5.5 |
+| 同时有 Transfer-Encoding 和 Content-Length | 400 | §6.1 允许拒绝 |
+| HTTP/1.0 请求带 Transfer-Encoding | 400 | §6.1 |
+| chunked 不是最后一个编码，或出现不止一次 | 400 | §6.3、§7 |
+| chunked 以外的传输编码 | 501 | §6.1 |
+| 多个 Content-Length 值不同 | 400；值相同时当作一个值 | RFC 9110 §8.6 |
+| HTTP/1.1 请求没有 Host，或有多个 Host | 400 | §3.2 |
+| 请求行前的空行 | 跳过，总字节数受请求行上限约束 | §2.2 |
+| HTTP/1.x（x>1） | 当作 1.1；主版本不是 1：505 | RFC 9110 §2.5 |
+
 ## 2. 先决条件（C）
 
 1. 无。v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。
@@ -154,7 +198,7 @@
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | H0 | 本 README；`feat/net-http` 分支 | 用户确认范围和 §6 的决定（2026-12-17 完成） |
-| H1 | `wire`、`message` 的 util | 单元测试、逐点切分测试、走私用例 |
+| H1 | `wire`、`message` 的 util | 单元测试、逐点切分测试、走私用例（2026-12-17 完成：`message-test.rkt` 15 项、`wire-test.rkt` 29 项，其中走私和畸形请求用例 54 个；20 个注入错误全部测出） |
 | H2 | `conn` 的 util | 引擎对引擎测试 |
 | H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试 |
 | H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收 |
