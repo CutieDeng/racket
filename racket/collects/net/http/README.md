@@ -195,6 +195,29 @@
 - 应用正在处理请求时不计时；写超时由连接驱动负责。
 - 100 Continue 只在调用方调用 `http1-conn-continue!` 时发出（一般是处理函数第一次读消息体时）。
 
+### H4 的实现（2026-12-17）
+
+文件：
+- `transport/util/interface.rkt`：`http-transport`（端口、`close`、`abandon`、对端地址、TLS 信息）、`http-pending-connection`（`start` 在连接线程里执行，TLS 握手在这里做）、`http-listener`（`accept-evt`、`close`、`port`）。
+- `transport/component/tcp.rkt`：`make-tcp-http-listener`。输出端口不缓冲。正常关闭先关写端，再读掉对端还在发的数据（最多 1 s、256 KiB）后关读端，避免带着未读输入关闭 socket 触发 RST、对端丢掉还没读的响应（RFC 9112 §9.6）。
+- `transport/component/rkttls.rkt`：`make-rkttls-http-listener`，握手超时 10 s；`tls` 信息含 `alpn`、`cipher`、`group`、`resumed?`。
+- `server/util/config.rkt`、`message.rkt`、`stats.rkt`：`http-server-config`、`http-clock`；`http-request`、`http-response`（内容为 bytes、字符串、输入端口、`(send) -> any` 过程或 `#f`）、`http-upgrade`；`http-stats`。
+- `server/component/clock.rkt`：单调时钟；Date 按秒缓存。
+- `server/component/server.rkt`：接受循环和连接驱动；`http-serve-connection`（L2，在当前线程里服务一对端口）。
+
+接受循环：
+- 同时连接数达到 `connections` 时停止接受，连接结束后继续；同一地址超过 `connections-per-address` 的连接在接受时关闭，计入 `rejected`。
+- 每个连接一个 custodian，端口、TLS 线程和处理函数建的东西都归它，连接结束时整体关闭。
+
+连接驱动：
+- 处理函数在连接线程里执行。请求内容是一个输入端口：没有数据时返回一个事件（自定义端口不能阻塞），事件就绪时读传输层、喂给引擎；第一次读时按需发 100 Continue。处理函数不读内容就回答时，引擎回 `Connection: close`。
+- 处理函数抛 `exn:fail:http` 用其状态码回答，其他异常和非响应返回值回 500，记日志（缺省 logger 主题 `'http-server`）。
+- 写用 `write-bytes-avail-evt`，每次等待不超过写超时（30 s）；超时放弃连接，计入 `write-timeout`。
+- 后面已有 pipelined 请求时，响应留在输出缓冲里，和后面的一起写（缓冲小于 64 KiB）。
+- Upgrade：写出 101 之后把传输层和已读未用的字节交给 `http-upgrade` 的过程。
+
+停止：`http-server-stop!` 停止接受、关闭监听，空闲连接立即关闭，正在处理的请求回答后带 `Connection: close` 关闭；宽限期（缺省 5 s）后关闭剩下的连接。
+
 ## 2. 先决条件（C）
 
 1. 无。v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。
@@ -227,7 +250,7 @@
 | H1 | `wire`、`message` 的 util | 单元测试、逐点切分测试、走私用例（2026-12-17 完成：`message-test.rkt` 15 项、`wire-test.rkt` 29 项，其中走私和畸形请求用例 54 个；20 个注入错误全部测出） |
 | H2 | `conn` 的 util | 引擎对引擎测试（2026-12-17 完成：`conn-test.rkt` 22 项，含 300 轮随机切分；18 个注入错误全部测出） |
 | H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试 |
-| H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收 |
+| H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交：`server-test.rkt` 12 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；注入错误只跑了 14 个中的 3 个，测出 2 个，漏掉 TCP 关闭前的 linger，其余 11 个未跑） |
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工 |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求 |
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告 |
