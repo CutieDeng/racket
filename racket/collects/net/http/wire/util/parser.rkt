@@ -1,6 +1,7 @@
 #lang racket/base
 ;; Incremental HTTP/1.1 message parser (RFC 9112), for requests (a server) or responses (a client).
-;; Feed it bytes as they arrive, in pieces of any size; it returns events and how many bytes it used.
+;; Feed it bytes as they arrive, in pieces of any size; it returns events and the index after the
+;; bytes it used.
 ;;
 ;; Events:
 ;;  - an http-request-head or http-response-head;
@@ -47,6 +48,7 @@
          http1-parser-set-body-limit!
          http1-parser-set-request-method!
          http1-parser-idle?
+         http1-parser-phase
          http1-parser-switched?
          http1-parse-request-head
          http1-parse-response-head)
@@ -103,6 +105,15 @@
 (define (http1-parser-idle? p)
   (and (eq? (http1-parser-state p) 'start) (fx= 0 (byte-buffer-length (http1-parser-pending p)))))
 
+;; 'idle (between messages, nothing buffered), 'head (inside a start line or header section),
+;; 'body (inside content, chunk framing or trailers), 'switched or 'failed
+(define (http1-parser-phase p)
+  (case (http1-parser-state p)
+    [(start) (if (http1-parser-idle? p) 'idle 'head)]
+    [(fields) 'head]
+    [(length chunk-size chunk-data chunk-end trailers close) 'body]
+    [else (http1-parser-state p)]))
+
 (define (http1-parser-switched? p) (eq? (http1-parser-state p) 'switched))
 
 (define (fail! p e)
@@ -110,7 +121,7 @@
   (set-http1-parser-error! p e)
   (raise e))
 
-;; (values events consumed)
+;; (values events next): next is the index in bs after the bytes used
 (define (http1-parser-feed! p bs [start 0] [end (bytes-length bs)])
   (when (eq? (http1-parser-state p) 'failed) (raise (http1-parser-error p)))
   (with-handlers ([exn:fail:http? (lambda (e) (fail! p e))])

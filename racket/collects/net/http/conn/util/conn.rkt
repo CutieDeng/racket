@@ -1,0 +1,457 @@
+#lang racket/base
+;; The HTTP/1.1 server connection engine (RFC 9112 §9, RFC 9110 §7.8, §10.1.1). No I/O: the caller
+;; passes in received bytes and the current time, takes out the bytes to send, and asks when the
+;; next timeout falls due. One engine per connection; a connection driver (component) or an
+;; application's own event loop runs it.
+;;
+;; Input. http1-conn-receive! parses what it can and returns events and the index after the bytes it
+;; used. The
+;; caller keeps the rest and offers it again after it has answered a request: the engine stops
+;; reading at a message boundary when
+;;  - the requests received and not yet answered reach the pipeline limit;
+;;  - the last request does not keep the connection (Connection: close, HTTP/1.0 without
+;;    keep-alive);
+;;  - the last request may switch protocols (Upgrade in HTTP/1.1, or CONNECT): the bytes after it
+;;    belong to the new protocol if the answer is 101 (or 2xx to CONNECT), so they stay with the
+;;    caller until the answer is given;
+;;  - shutdown was asked for.
+;; http1-conn-reading? says whether offering bytes now can make progress.
+;;
+;; Events: http-conn-request (a head; framing 0, a length or 'chunked), http-conn-body,
+;; http-conn-request-end, http-conn-body-error (that request's content failed: over its bound,
+;; malformed chunks, timeout, input ended; the connection closes after its response) and
+;; http-conn-error (a malformed or timed-out head: the engine itself answers with the status after
+;; the earlier responses and closes; status #f closes without an answer).
+;;
+;; Output. Responses go in request order: respond to the oldest unanswered request (its id is
+;; http1-conn-current-request). http1-conn-respond! writes the head and chooses the framing: the
+;; caller's #:body or #:length gives Content-Length; otherwise chunked for an HTTP/1.1 request and
+;; content until close for HTTP/1.0. The caller must not set Content-Length or Transfer-Encoding
+;; itself. No content goes out for HEAD, 1xx, 204 and 304 (data given is dropped). Then
+;; http1-conn-send-body! and http1-conn-finish! (not needed after #:body). A 101 (or 2xx to CONNECT)
+;; ends HTTP on the connection: state 'upgraded, and the caller's unused bytes belong to the new
+;; protocol.
+;;
+;; The connection closes after a response when the request did not keep it, the caller set
+;; Connection: close, the content runs until close, the request's content was not all received when
+;; the response started (the rest is not read and discarded), or it is the last response after
+;; input ended, failed or shutdown. Those responses carry Connection: close. After
+;; http1-conn-take-output! in state 'closing the state is 'closed: write what was taken, then close.
+;;
+;; Time is a real number of milliseconds from any monotonic origin. Expect: 100-continue is answered
+;; only when the caller calls http1-conn-continue! (typically when the handler first reads the
+;; content); while it waits, the content's idle timeout does not run.
+
+(require racket/fixnum
+         "../../message/util/headers.rkt"
+         "../../message/util/message.rkt"
+         "../../message/util/status.rkt"
+         "../../wire/util/error.rkt"
+         "../../wire/util/limits.rkt"
+         "../../wire/util/buffer.rkt"
+         "../../wire/util/parser.rkt"
+         "../../wire/util/writer.rkt"
+         "config.rkt")
+
+(provide (struct-out http-conn-request)
+         (struct-out http-conn-body)
+         (struct-out http-conn-request-end)
+         (struct-out http-conn-body-error)
+         (struct-out http-conn-error)
+         make-http1-server-conn
+         http1-server-conn?
+         http1-conn-receive!
+         http1-conn-eof!
+         http1-conn-timeout!
+         http1-conn-next-deadline
+         http1-conn-reading?
+         http1-conn-current-request
+         http1-conn-pending-requests
+         http1-conn-continue!
+         http1-conn-informational!
+         http1-conn-respond!
+         http1-conn-send-body!
+         http1-conn-finish!
+         http1-conn-take-output!
+         http1-conn-output-pending?
+         http1-conn-state
+         http1-conn-shutdown!)
+
+;; ---- events
+
+(struct http-conn-request (id head framing) #:transparent)
+(struct http-conn-body (id bytes) #:transparent)
+(struct http-conn-request-end (id trailers) #:transparent)
+(struct http-conn-body-error (id status kind message) #:transparent)
+(struct http-conn-error (status kind message) #:transparent)
+
+;; ---- state
+
+;; switch?: the response may switch protocols, so parsing waits for it
+(struct req (id head keep-alive? switch? expect-continue?
+                [body-done? #:mutable] [continue-sent? #:mutable]))
+
+(struct http1-server-conn
+  (config parser out
+   [state #:mutable]          ; 'open, 'closing (send the output, then close), 'closed, 'upgraded
+   [queue #:mutable]          ; unanswered requests, oldest first
+   [next-id #:mutable]
+   [in-body #:mutable]        ; the request whose content is being parsed, or #f
+   [input #:mutable]          ; 'open, 'eof (peer ended its output), 'dead (error or timeout)
+   [pending-error #:mutable]  ; #f, or the status the engine answers with once the queue is empty
+   [draining? #:mutable]
+   [resp #:mutable]           ; framing of the response in progress: #f (none), 'none, 'length, 'chunked, 'close
+   [resp-remaining #:mutable]
+   [resp-close? #:mutable]
+   [head-start #:mutable]     ; ms: when the head being received started
+   [body-activity #:mutable]  ; ms: last content byte
+   [idle-since #:mutable]     ; ms when the connection last became idle, or 'pending (set at the next deadline query)
+   [fresh? #:mutable]))       ; no request yet: the idle timeout is the header timeout
+
+(define (make-http1-server-conn [config default-http-conn-config] [now 0])
+  (unless (http-conn-config? config) (raise-argument-error 'make-http1-server-conn "http-conn-config?" config))
+  (http1-server-conn config (make-http1-parser 'request (http-conn-config-limits config)) (make-byte-buffer 1024)
+                     'open '() 0 #f 'open #f #f #f 0 #f #f now now #t))
+
+(define (http1-conn-state c) (http1-server-conn-state c))
+(define (http1-conn-pending-requests c) (length (http1-server-conn-queue c)))
+
+(define (http1-conn-current-request c)
+  (define q (http1-server-conn-queue c))
+  (and (pair? q) (eq? (http1-server-conn-state c) 'open) (req-id (car q))))
+
+(define (limits c) (http-conn-config-limits (http1-server-conn-config c)))
+(define (timeouts c) (http-conn-config-timeouts (http1-server-conn-config c)))
+(define (parser c) (http1-server-conn-parser c))
+(define (out c) (http1-server-conn-out c))
+
+;; ---- input
+
+;; whether a new request may start being read
+(define (boundary-open? c)
+  (define q (http1-server-conn-queue c))
+  (and (not (http1-server-conn-draining? c))
+       (< (length q) (http-limits-pipeline (limits c)))
+       (or (null? q)
+           (let ([last (car (reverse q))]) (and (req-keep-alive? last) (not (req-switch? last)))))))
+
+(define (http1-conn-reading? c)
+  (and (eq? (http1-server-conn-state c) 'open)
+       (eq? (http1-server-conn-input c) 'open)
+       (case (http1-parser-phase (parser c))
+         [(head body) #t]
+         [(idle) (boundary-open? c)]
+         [else #f])))
+
+;; (values events next): next is the index in buf after the bytes used
+(define (http1-conn-receive! c buf start end now)
+  (let loop ([i start] [events '()])
+    (cond
+      [(or (fx= i end) (not (http1-conn-reading? c))) (values (reverse events) i)]
+      [else
+       (define p (parser c))
+       (when (eq? (http1-parser-phase p) 'idle) (set-http1-server-conn-head-start! c now))
+       (define-values (pevs next failure)
+         (with-handlers ([exn:fail:http? (λ (e) (values '() end e))])
+           (define-values (evs next) (http1-parser-feed! p buf i end))
+           (values evs next #f)))
+       (define-values (events* stop?) (absorb c pevs events now))
+       (cond
+         [failure (values (reverse (append (input-failed! c failure) events*)) end)]
+         [(or stop? (and (fx= next i) (null? pevs))) (values (reverse events*) next)]
+         [else (loop next events*)])])))
+
+;; parser events -> engine events (prepended to events, newest first); stop? after a head refused
+(define (absorb c pevs events now)
+  (let loop ([pevs pevs] [events events])
+    (cond
+      [(null? pevs) (values events #f)]
+      [else
+       (define e (car pevs))
+       (cond
+         [(http-request-head? e)
+          (define r (new-request! c e now))
+          (if r
+              (loop (cdr pevs) (cons (http-conn-request (req-id r) e (http1-parser-framing (parser c))) events))
+              (values (cons (fail-head! c 413 'body-too-large "Content-Length past the content bound") events) #t))]
+         [(http-body-data? e)
+          (set-http1-server-conn-body-activity! c now)
+          (loop (cdr pevs) (cons (http-conn-body (req-id (http1-server-conn-in-body c)) (http-body-data-bytes e)) events))]
+         [else
+          (define r (http1-server-conn-in-body c))
+          (set-req-body-done?! r #t)
+          (set-http1-server-conn-in-body! c #f)
+          (loop (cdr pevs) (cons (http-conn-request-end (req-id r) (http-message-end-trailers e)) events))])])))
+
+;; the request for a head, queued; #f when its Content-Length is past its bound
+(define (new-request! c head now)
+  (define p (parser c))
+  (define framing (http1-parser-framing p))
+  (define bound-proc (http-conn-config-body-limit (http1-server-conn-config c)))
+  (define bound (if bound-proc (bound-proc head) (http-limits-body (limits c))))
+  (http1-parser-set-body-limit! p bound)
+  (cond
+    [(and (exact-integer? framing) (> framing bound)) #f]
+    [else
+     (define id (http1-server-conn-next-id c))
+     (define r (req id head (http-keep-alive? head)
+                    (or (bytes=? (http-request-head-method head) #"CONNECT")
+                        (and (eq? (http-request-head-version head) 'http/1.1)
+                             (pair? (http-upgrade-protocols (http-request-head-headers head)))))
+                    (http-expect-continue? head) #f #f))
+     (set-http1-server-conn-next-id! c (add1 id))
+     (set-http1-server-conn-fresh?! c #f)
+     (set-http1-server-conn-queue! c (append (http1-server-conn-queue c) (list r)))
+     (set-http1-server-conn-in-body! c r)
+     (set-http1-server-conn-head-start! c #f)
+     (set-http1-server-conn-body-activity! c now)
+     r]))
+
+;; a parser error: in content it fails that request's content, otherwise the head
+(define (input-failed! c e)
+  (define r (http1-server-conn-in-body c))
+  (cond
+    [r (set-http1-server-conn-input! c 'dead)
+       (set-http1-server-conn-in-body! c #f)
+       (list (http-conn-body-error (req-id r) (exn:fail:http-status e) (exn:fail:http-kind e) (exn-message e)))]
+    [else (list (fail-head! c (exn:fail:http-status e) (exn:fail:http-kind e) (exn-message e)))]))
+
+;; no more input; the engine answers with status (or just closes, for #f) after the queue empties
+(define (fail-head! c status kind message)
+  (set-http1-server-conn-input! c 'dead)
+  (set-http1-server-conn-pending-error! c status)
+  (settle! c)
+  (http-conn-error status kind message))
+
+;; End of input from the peer: events for a request cut short. Responses still owed go out, then the
+;; connection closes.
+(define (http1-conn-eof! c now)
+  (cond
+    [(not (and (eq? (http1-server-conn-state c) 'open) (eq? (http1-server-conn-input c) 'open))) '()]
+    [else
+     (define phase (http1-parser-phase (parser c)))
+     (define r (http1-server-conn-in-body c))
+     (set-http1-server-conn-input! c 'eof)
+     (set-http1-server-conn-in-body! c #f)
+     (begin0
+       (cond
+         [r (list (http-conn-body-error (req-id r) 400 'incomplete "input ended inside request content"))]
+         [(eq? phase 'head) (list (http-conn-error #f 'incomplete "input ended inside a request head"))]
+         [else '()])
+       (settle! c))]))
+
+;; ---- time
+
+;; (values deadline kind) with kind 'header, 'body or 'idle; (values #f #f) when no timeout runs
+(define (deadline c now)
+  (define t (timeouts c))
+  (define (ms s) (* 1000 s))
+  (cond
+    [(not (and (eq? (http1-server-conn-state c) 'open) (eq? (http1-server-conn-input c) 'open))) (values #f #f)]
+    [else
+     (case (http1-parser-phase (parser c))
+       [(head) (values (+ (http1-server-conn-head-start c) (ms (http-timeouts-header t))) 'header)]
+       [(body)
+        (define r (http1-server-conn-in-body c))
+        (if (and (req-expect-continue? r) (not (req-continue-sent? r)))
+            (values #f #f)
+            (values (+ (http1-server-conn-body-activity c) (ms (http-timeouts-body-idle t))) 'body))]
+       [(idle)
+        (cond
+          [(and (null? (http1-server-conn-queue c)) (not (http1-server-conn-resp c)))
+           (when (eq? (http1-server-conn-idle-since c) 'pending) (set-http1-server-conn-idle-since! c now))
+           (values (+ (http1-server-conn-idle-since c)
+                      (ms (if (http1-server-conn-fresh? c) (http-timeouts-header t) (http-timeouts-keep-alive t))))
+                   'idle)]
+          [else (values #f #f)])]
+       [else (values #f #f)])]))
+
+;; ms, or #f; now: the time the idle timer starts from if the connection just became idle
+(define (http1-conn-next-deadline c now)
+  (define-values (d kind) (deadline c now))
+  d)
+
+;; events for a timeout that is due at now
+(define (http1-conn-timeout! c now)
+  (define-values (d kind) (deadline c now))
+  (cond
+    [(or (not d) (< now d)) '()]
+    [else
+     (case kind
+       [(header) (list (fail-head! c 408 'header-timeout "request head not complete in time"))]
+       [(body)
+        (define r (http1-server-conn-in-body c))
+        (set-http1-server-conn-input! c 'dead)
+        (set-http1-server-conn-in-body! c #f)
+        (list (http-conn-body-error (req-id r) 408 'body-timeout "request content stalled"))]
+       [(idle) (list (fail-head! c #f 'idle-timeout "connection idle"))])]))
+
+;; ---- output
+
+(define (current-req c id who)
+  (unless (eq? (http1-server-conn-state c) 'open)
+    (raise-arguments-error who "connection is not open" "state" (http1-server-conn-state c)))
+  (define q (http1-server-conn-queue c))
+  (unless (and (pair? q) (eqv? (req-id (car q)) id))
+    (raise-arguments-error who "not the oldest unanswered request" "id" id
+                           "oldest" (if (pair? q) (req-id (car q)) 'none)))
+  (car q))
+
+;; 100 Continue for request id if it expects it, has no response yet and its content is not all
+;; here; #t when written
+(define (http1-conn-continue! c id)
+  (define r (current-req c id 'http1-conn-continue!))
+  (cond
+    [(and (req-expect-continue? r) (not (req-continue-sent? r)) (not (req-body-done? r))
+          (not (http1-server-conn-resp c)))
+     (set-req-continue-sent?! r #t)
+     (byte-buffer-add! (out c) #"HTTP/1.1 100 Continue\r\n\r\n")
+     #t]
+    [else #f]))
+
+;; an informational response (102-199 except 101) before the final one; not sent to HTTP/1.0
+;; requests (RFC 9110 §15.2); #t when written
+(define (http1-conn-informational! c id status headers)
+  (define r (current-req c id 'http1-conn-informational!))
+  (unless (and (exact-integer? status) (<= 100 status 199) (not (= status 101)))
+    (raise-argument-error 'http1-conn-informational! "status in 100-199 other than 101" status))
+  (when (http1-server-conn-resp c)
+    (raise-arguments-error 'http1-conn-informational! "the final response has started" "id" id))
+  (cond
+    [(eq? (http-request-head-version (req-head r)) 'http/1.0) #f]
+    [else
+     (when (= status 100) (set-req-continue-sent?! r #t))
+     (http1-write-response-head! (out c) status headers)
+     #t]))
+
+(define (http1-conn-respond! c id status headers #:reason [reason #f] #:date [date #f]
+                             #:length [len #f] #:body [body #f])
+  (define who 'http1-conn-respond!)
+  (define r (current-req c id who))
+  (when (http1-server-conn-resp c) (raise-arguments-error who "a response has already started" "id" id))
+  (unless (and (exact-integer? status) (or (= status 101) (<= 200 status 999)))
+    (raise-argument-error who "status 101 or in 200-999" status))
+  (unless (or (not len) (exact-nonnegative-integer? len)) (raise-argument-error who "(or/c #f exact-nonnegative-integer?)" len))
+  (unless (or (not body) (bytes? body)) (raise-argument-error who "(or/c #f bytes?)" body))
+  (when (and body len (not (= len (bytes-length body))))
+    (raise-arguments-error who "#:length differs from the length of #:body" "length" len "body" (bytes-length body)))
+  (define h (if (http-headers? headers) headers (make-http-headers headers)))
+  (when (or (http-headers-has? h #"content-length") (http-headers-has? h #"transfer-encoding"))
+    (raise-arguments-error who "the engine sets Content-Length and Transfer-Encoding; use #:length or #:body"))
+  (define head (req-head r))
+  (define method (http-request-head-method head))
+  (define switch? (or (= status 101) (and (bytes=? method #"CONNECT") (<= 200 status 299))))
+  (when (and switch? (not (req-switch? r)))
+    (raise-arguments-error who "101 to a request without Upgrade" "id" id))
+  (when (and switch? (not (req-body-done? r)))
+    (raise-arguments-error who "switching protocols before the request content is all received" "id" id))
+  (define content-length (if body (bytes-length body) len))
+  (define framing (cond
+                    [(or switch? (not (http-status-has-body? method status))) 'none]
+                    [content-length 'length]
+                    [(eq? (http-request-head-version head) 'http/1.1) 'chunked]
+                    [else 'close]))
+  (define q (http1-server-conn-queue c))
+  (define close?
+    (and (not switch?)
+         (or (not (req-keep-alive? r))
+             (and (member #"close" (http-connection-tokens h)) #t)
+             (eq? framing 'close)
+             (not (req-body-done? r))
+             (and (null? (cdr q))
+                  (not (http1-server-conn-pending-error c))
+                  (or (not (eq? (http1-server-conn-input c) 'open)) (http1-server-conn-draining? c))))))
+  (define added
+    (append
+     (if (and date (not (http-headers-has? h #"date"))) (list (http-field #"date" #"Date" date)) '())
+     (case framing
+       [(length) (list (http-field #"content-length" #"Content-Length" (string->bytes/latin-1 (number->string content-length))))]
+       [(chunked) (list (http-field #"transfer-encoding" #"Transfer-Encoding" #"chunked"))]
+       [(none) (if (and content-length (or (bytes=? method #"HEAD") (= status 304)))
+                   (list (http-field #"content-length" #"Content-Length" (string->bytes/latin-1 (number->string content-length))))
+                   '())]
+       [else '()])
+     (cond
+       [(and close? (not (member #"close" (http-connection-tokens h))))
+        (list (http-field #"connection" #"Connection" #"close"))]
+       [(and (not close?) (not switch?) (eq? (http-request-head-version head) 'http/1.0))
+        (list (http-field #"connection" #"Connection" #"keep-alive"))]
+       [else '()])))
+  (http1-write-response-head! (out c) status (http-headers-append h (fields->http-headers added)) #:reason reason)
+  (cond
+    [switch?
+     (set-http1-server-conn-queue! c (cdr q))
+     (set-http1-server-conn-state! c 'upgraded)]
+    [else
+     (set-http1-server-conn-resp! c framing)
+     (set-http1-server-conn-resp-remaining! c content-length)
+     (set-http1-server-conn-resp-close?! c close?)
+     (when body
+       (http1-conn-send-body! c body)
+       (http1-conn-finish! c))]))
+
+(define (check-resp c who)
+  (unless (and (eq? (http1-server-conn-state c) 'open) (http1-server-conn-resp c))
+    (raise-arguments-error who "no response in progress")))
+
+(define (http1-conn-send-body! c bs [start 0] [end (bytes-length bs)])
+  (check-resp c 'http1-conn-send-body!)
+  (define n (- end start))
+  (case (http1-server-conn-resp c)
+    [(none) (void)]
+    [(length)
+     (define left (http1-server-conn-resp-remaining c))
+     (when (> n left)
+       (raise-arguments-error 'http1-conn-send-body! "content past its Content-Length" "remaining" left "given" n))
+     (byte-buffer-add! (out c) bs start end)
+     (set-http1-server-conn-resp-remaining! c (- left n))]
+    [(chunked) (http1-write-chunk! (out c) bs start end)]
+    [(close) (byte-buffer-add! (out c) bs start end)]))
+
+;; end of the response; trailers are sent only with chunked framing
+(define (http1-conn-finish! c [trailers empty-http-headers])
+  (check-resp c 'http1-conn-finish!)
+  (case (http1-server-conn-resp c)
+    [(length)
+     (unless (= 0 (http1-server-conn-resp-remaining c))
+       (raise-arguments-error 'http1-conn-finish! "content shorter than its Content-Length"
+                              "missing" (http1-server-conn-resp-remaining c)))]
+    [(chunked) (http1-write-last-chunk! (out c) trailers)]
+    [else (void)])
+  (set-http1-server-conn-resp! c #f)
+  (set-http1-server-conn-queue! c (cdr (http1-server-conn-queue c)))
+  (cond
+    [(http1-server-conn-resp-close? c)
+     (set-http1-server-conn-input! c 'dead)
+     (set-http1-server-conn-state! c 'closing)]
+    [else (settle! c)]))
+
+;; when nothing is owed: answer a pending error, close if input is over, or start the idle timer
+(define (settle! c)
+  (when (and (eq? (http1-server-conn-state c) 'open)
+             (null? (http1-server-conn-queue c))
+             (not (http1-server-conn-resp c)))
+    (define status (http1-server-conn-pending-error c))
+    (cond
+      [status
+       (http1-write-response-head! (out c) status '((#"Connection" . #"close") (#"Content-Length" . #"0")))
+       (set-http1-server-conn-state! c 'closing)]
+      [(or (not (eq? (http1-server-conn-input c) 'open)) (http1-server-conn-draining? c))
+       (set-http1-server-conn-state! c 'closing)]
+      [else (set-http1-server-conn-idle-since! c 'pending)])))
+
+;; the bytes to send, and the output emptied; after this a 'closing connection is 'closed
+(define (http1-conn-take-output! c)
+  (begin0 (byte-buffer-take! (out c))
+          (when (eq? (http1-server-conn-state c) 'closing) (set-http1-server-conn-state! c 'closed))))
+
+(define (http1-conn-output-pending? c) (fx> (byte-buffer-length (out c)) 0))
+
+;; Graceful stop: no new request is read; the requests already received are answered, then the
+;; connection closes (at once when it is idle).
+(define (http1-conn-shutdown! c)
+  (set-http1-server-conn-draining?! c #t)
+  (when (and (eq? (http1-server-conn-state c) 'open)
+             (memq (http1-parser-phase (parser c)) '(idle head)))
+    (set-http1-server-conn-input! c 'dead))
+  (settle! c))

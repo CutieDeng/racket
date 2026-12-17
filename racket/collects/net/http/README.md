@@ -81,13 +81,14 @@
 ;; L2：在任意一对端口上服务（测试、管道、以后的 QUIC 流）
 (http-serve-connection in out handler #:config cfg #:clock clk)
 
-;; L1：连接引擎，不做 I/O，可以嵌进应用自己的事件循环
-(define c (make-http1-server-conn cfg))
-(http1-conn-receive! c buf start end now)   ; -> 事件列表：request-head / body-data / request-end / protocol-error
-(http1-conn-respond! c head)                ; 交给引擎一个响应头
+;; L1：连接引擎，不做 I/O，可以嵌进应用自己的事件循环（H2 已实现，见「H2 的实现」）
+(define c (make-http1-server-conn cfg now))
+(http1-conn-receive! c buf start end now)   ; -> (values 事件列表 next)；事件：request / body / request-end / body-error / error
+(http1-conn-respond! c id 200 headers #:body #"ok")  ; 或 #:length n，或都不给（HTTP/1.1 用 chunked）
 (http1-conn-send-body! c bytes start end)   ; 交给引擎一段响应体
+(http1-conn-finish! c trailers)             ; 响应结束
 (http1-conn-take-output! c)                 ; -> 待发送的字节
-(http1-conn-next-deadline c)                ; -> 下一个超时时刻；到时调用 http1-conn-timeout!
+(http1-conn-next-deadline c now)            ; -> 下一个超时时刻（毫秒）；到时调用 http1-conn-timeout!
 
 ;; L0：编解码（H1 已实现，见下面「H1 的实现」）
 (http1-parse-request-head buf start end limits)  ; -> (values head consumed)；不完整时 (values #f 0)；违规抛 exn:fail:http
@@ -169,6 +170,31 @@
 | 请求行前的空行 | 跳过，总字节数受请求行上限约束 | §2.2 |
 | HTTP/1.x（x>1） | 当作 1.1；主版本不是 1：505 | RFC 9110 §2.5 |
 
+### H2 的实现（2026-12-17）
+
+文件：`conn/util/config.rkt`（`http-timeouts`、`http-conn-config`，含按请求决定消息体上限的过程）；`conn/util/conn.rkt`（引擎）。
+
+输入：
+- `receive!` 返回事件和 `next`（buf 里已用字节之后的位置）；没用的字节留在调用方，等回答了请求之后再交给引擎。
+- 在消息边界停止读取的情况：未回答的请求数达到 pipelining 上限；最后一个请求不保持连接；最后一个请求可能切换协议（HTTP/1.1 的 Upgrade，或 CONNECT），这时后面的字节要等回答：101（或对 CONNECT 的 2xx）就属于新协议，否则继续按 HTTP 解析；已要求优雅停止。
+- 请求头出错或超时（`http-conn-error`）：引擎在前面的响应都发出之后自己回答该状态码并关闭；状态为 `#f` 时不回答直接关闭（空闲超时、头没收完输入就结束）。
+- Content-Length 超过该请求的上限：在把请求交给应用之前回 413。
+- 消息体出错（`http-conn-body-error`：超上限、chunk 格式错、空闲超时、输入结束）：交给应用处理，这个请求的响应之后关闭连接。与错误同一次 `feed` 解析出的消息体不再交出。
+
+输出：
+- 响应按请求顺序，只能回答最早的未回答请求（`id`），否则抛合同错误。
+- 引擎决定 framing，调用方不得自己设 Content-Length 或 Transfer-Encoding：`#:body` 或 `#:length` 用 Content-Length；否则 HTTP/1.1 请求用 chunked，HTTP/1.0 发到关闭为止。HEAD、1xx、204、304 不发内容，给的数据丢弃；HEAD 和 304 给了长度时写 Content-Length。
+- 下列情况响应带 `Connection: close`，发完关闭：请求不保持连接；调用方设了 close；内容发到关闭为止；响应开始时请求的消息体没收完（剩余部分不读也不丢弃）；输入已结束、出错或正在优雅停止时的最后一个响应。HTTP/1.0 保持连接时带 `Connection: keep-alive`。
+- `take-output!` 之后，`'closing` 变成 `'closed`：把取出的字节写完就关闭。
+
+时间（毫秒，调用方传入）：
+- 新连接没有收到任何字节：按读首部超时（10 s）关闭，不回答。
+- 收到头的第一个字节起：读首部超时，到时回 408。
+- 读消息体：每收到一个字节重新计时（30 s），到时请求的消息体失败（408）。请求带 `Expect: 100-continue` 且还没发 100 时不计时。
+- 所有请求都已回答且没有缓冲的输入：keep-alive 空闲超时（60 s），到时直接关闭。
+- 应用正在处理请求时不计时；写超时由连接驱动负责。
+- 100 Continue 只在调用方调用 `http1-conn-continue!` 时发出（一般是处理函数第一次读消息体时）。
+
 ## 2. 先决条件（C）
 
 1. 无。v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。
@@ -199,7 +225,7 @@
 |---|---|---|
 | H0 | 本 README；`feat/net-http` 分支 | 用户确认范围和 §6 的决定（2026-12-17 完成） |
 | H1 | `wire`、`message` 的 util | 单元测试、逐点切分测试、走私用例（2026-12-17 完成：`message-test.rkt` 15 项、`wire-test.rkt` 29 项，其中走私和畸形请求用例 54 个；20 个注入错误全部测出） |
-| H2 | `conn` 的 util | 引擎对引擎测试 |
+| H2 | `conn` 的 util | 引擎对引擎测试（2026-12-17 完成：`conn-test.rkt` 22 项，含 300 轮随机切分；18 个注入错误全部测出） |
 | H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试 |
 | H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收 |
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工 |
