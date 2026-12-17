@@ -1,0 +1,222 @@
+# net/http：HTTP/1.1 与 WebSocket 服务端
+
+2026-12-17 起草。分支 `feat/net-http`，从 v9.3-dev（`8728632262`，9.3.38）拉出；功能完整之后再合入 v9.3-dev，与 `feat/rkttls-quic` 的做法相同。
+
+第一个使用方是 teamchat Hub：一个房间、消息、投递服务，作为驱动层应用使用本库。
+
+设计原则（用户 2026-12-17 定）：灵活、可配置、通用、高性能、提供多层级接口。
+
+## 0. 范围（用户 2026-12-17 定）
+
+做：
+
+| 方面 | 内容 | 依据 |
+|---|---|---|
+| HTTP/1.1 服务端 | 消息语法和消息体边界判定；keep-alive、pipelining、`Expect: 100-continue`、Upgrade | RFC 9110、RFC 9112 |
+| 编解码 | 解析和生成两个方向都做，请求和响应都覆盖。客户端和以后的 HTTP/2 都能复用 | — |
+| WebSocket 服务端 | 握手、帧、掩码、分片、控制帧、关闭握手、UTF-8 校验 | RFC 6455 |
+| 传输 | 明文 TCP（`racket/tcp`）；TLS（`openssl/rkttls`）；任意一对 Racket 端口 | — |
+| 对端可驱动的状态 | 每一项都有上限并且可以配置，全部列在 §5 | — |
+| 可选模块 | 路由（方法加路径模式匹配）；静态文件（MIME、ETag、Last-Modified、Range） | — |
+
+不做：
+- HTTP/2：排在 v1 之后；
+- HTTP/3：等 net/quic 有了 HTTP/3 层；
+- 客户端；
+- permessage-deflate（RFC 7692）。
+
+## 1. 结构（标准三层设计，与 net/quic 相同）
+
+库只有两层，组装在应用里完成：
+
+| 层 | 是什么 | 本库里 |
+|---|---|---|
+| util（计算层） | 纯数据和纯函数：不碰文件、进程、网络、线程、时钟、随机数、FFI、日志；没有模块级的可变状态；不读环境变量。函数内部可以有局部可变状态：每个连接的状态结构由函数创建，经参数传递 | 编解码、首部表、连接引擎、WebSocket 引擎、路由匹配 |
+| component（组件层） | 有状态、有生命周期、和外界打交道：TCP、TLS、线程、计时、时钟、文件 | 传输层、监听循环和连接驱动、WebSocket 连接、静态文件 |
+| driver（驱动层） | 组装组件，驱动生命周期；只存在于应用中 | 本库没有；由应用和测试自己组装 |
+
+**接口**：调用方需要的一组操作，在 util 里声明成一个由过程组成的结构。组件导出构造函数，返回这个结构；使用方把它当作显式参数接收。规则：
+- 没有全局注册表；
+- 组件之间不互相 require，只通过接口值协作；
+- util 不 require 组件；
+- 配置是显式的结构，缺省值以常量导出。
+
+模块：
+
+| 模块 | util | component |
+|---|---|---|
+| `wire` | HTTP/1.1 的起始行、字段行、字段值语法、chunked 编解码、trailer；判定消息体边界（Content-Length 与 Transfer-Encoding 的优先级，以及防请求走私，RFC 9112 §6）；增量解析器（喂入字节，产出事件）和生成器 | — |
+| `message` | 请求、响应、首部的数据类型。首部表：保持顺序，按名字查找时不区分大小写，支持多值。常用首部的解析：`Content-Type`、`Connection` 的 token、`Host`、`Upgrade` | — |
+| `conn` | HTTP/1.1 服务端连接引擎，不做 I/O。状态包括读首部、读消息体、等待处理函数、写响应、协议升级、关闭。负责：keep-alive 和 pipelining 队列、100-continue、Upgrade 交接；超时只做判定（当前时间作为参数传入）；上限检查 | — |
+| `ws` | 握手校验与 `Sec-WebSocket-Accept`（`racket/base` 的 `sha1-bytes` 加 base64）、帧编解码、掩码、分片重组、控制帧、关闭码、增量 UTF-8 校验；WebSocket 连接引擎，不做 I/O | — |
+| `transport` | 接口 `http-transport`：读入到缓冲、写出、关闭写端、放弃连接、对端地址、TLS 信息；接口 `http-listener`：accept、关闭 | `tcp`：基于 `racket/tcp`。`rkttls`：基于 `rkttls-server-context` 和 `rkttls-wrap-server`。`rkttls-engine`（H7）：通过 §2 的 C2 直接驱动 TLS |
+| `server` | 配置结构、处理函数协议、统计数据的结构 | 监听循环：总连接数上限、每个来源地址的上限、优雅停止、每个连接一个 custodian。连接驱动：一个连接一条线程，把 `conn` 引擎接到 transport 上。`serve-connection`：在任意一对端口上服务 |
+| `websocket` | — | WebSocket 连接：发送队列、接收用的 evt、ping 保活、关闭握手的超时。它从 `server` 的升级回调拿到 transport 接口值，不直接 require `server` |
+| `route`（可选） | 方法加路径模式匹配：静态段、参数段、通配 | — |
+| `static`（可选） | MIME 表、ETag 和 Last-Modified 比较、Range 解析 | 读文件并发送 |
+
+**机器检查**：`structure-test`（在测试目录里）检查以下几点，做法与 `tests/net/quic/structure-test.rkt` 相同：
+- `net/http` 目录里只有 `README.md` 和模块目录，模块目录里只有 `util/` 和 `component/`；
+- util 是纯函数（按完全展开后的代码，看引用到的绑定来判断）；
+- util 不 require 组件；
+- 组件之间不互相 require；
+- 库内没有驱动层；
+- util 和组件都不读环境变量。
+
+### 应用接口（草案；各层都可以单独使用）
+
+```racket
+;; L3：应用（驱动层）负责组装
+(define srv
+  (make-http-server
+   (http-server-config #:limits default-http-limits #:timeouts default-http-timeouts)
+   #:listener (make-tcp-http-listener #:host "0.0.0.0" #:port 8080)
+   ;; TLS：(make-rkttls-http-listener (rkttls-server-context "chain.pem" "key.pem") #:port 8443)
+   #:clock (make-system-http-clock)
+   #:handler (lambda (req) (http-response 200 '((#"content-type" . #"text/plain")) #"ok"))))
+(http-server-start! srv)
+(http-server-stats srv)                ; 连接数、请求数、各类错误的计数
+(http-server-stop! srv #:grace 5)      ; 停止接受新连接，等进行中的请求结束，最多等 5 秒
+
+;; L2：在任意一对端口上服务（测试、管道、以后的 QUIC 流）
+(http-serve-connection in out handler #:config cfg #:clock clk)
+
+;; L1：连接引擎，不做 I/O，可以嵌进应用自己的事件循环
+(define c (make-http1-server-conn cfg))
+(http1-conn-receive! c buf start end now)   ; -> 事件列表：request-head / body-data / request-end / protocol-error
+(http1-conn-respond! c head)                ; 交给引擎一个响应头
+(http1-conn-send-body! c bytes start end)   ; 交给引擎一段响应体
+(http1-conn-take-output! c)                 ; -> 待发送的字节
+(http1-conn-next-deadline c)                ; -> 下一个超时时刻；到时调用 http1-conn-timeout!
+
+;; L0：编解码
+(http1-parse-request-head buf start end limits)  ; -> (values head consumed)、'need-more 或 http-parse-error
+(http1-write-response-head out-bytes status headers)
+
+;; WebSocket（在处理函数里调用）
+(define ws (websocket-accept req #:config ws-cfg))  ; 校验握手，回 101，接管连接
+(websocket-send! ws "text")                          ; 字符串发文本帧，bytes 发二进制帧
+(sync (websocket-receive-evt ws))                    ; -> 一条消息、关闭或错误
+(websocket-close! ws 1000 #"bye")
+```
+
+**处理函数协议**：
+- 参数是请求对象，消息体通过端口或读取过程取得。
+- 返回值三选一：
+  - 一个响应：消息体可以是 bytes、字符串、端口，或一个受流控约束的生产过程；
+  - `(http-upgrade proc)`：交出连接，WebSocket 走这条路；
+  - 抛出异常：回 500，并通过日志接口记录。
+- 同一个连接上 pipelining 的请求按顺序处理（HTTP/1.1 要求响应按请求顺序返回）。
+
+**便利入口 `net/http-server.rkt`**（用户 2026-12-17 定）：
+- 位置：在 `net/http` 目录之外，路径是 `racket/collects/net/http-server.rkt`，与现有的 `net/http-client.rkt` 并列，随 Racket 核心发行。
+- 作用：它是一个驱动层模块，用缺省组件组装好常见用法（明文或 TLS 监听、缺省配置、系统时钟、可选的路由和 WebSocket 升级），一个调用就能启动服务器。
+- 约束：
+  - 它只组装 `net/http` 导出的接口，不加新的协议逻辑；
+  - 需要定制的应用直接使用 L0 到 L3；
+  - `structure-test` 只检查 `net/http` 目录，不检查这个文件。
+
+```racket
+(require net/http-server)
+(define srv (http-serve #:port 8443 #:tls (rkttls-server-context "chain.pem" "key.pem")
+                        #:routes (list (route 'GET "/v1/me" me-handler))
+                        #:websocket (list (cons "/v1/link" link-handler))
+                        #:limits default-http-limits))
+(http-server-stop! srv #:grace 5)
+```
+
+## 2. 先决条件（C）
+
+1. 无。v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。
+2. 在 openssl 集合里公开 rkttls 服务端的 engine 接口（用户 2026-12-17 同意，放在 H7 做）。
+   - 背景：`rkttls-wrap-server` 每个连接用三条线程（reader、writer、sender）加 pipe（`openssl/rkttls.rkt` 文件头注释）。推断 TLS 连接的开销明显高于明文连接，H7 先实测确认。
+   - 做法：C 侧的 engine 模式已经实现（`racket/src/rkttls/INTERFACE-REQUIREMENTS.md` R1），目前只在 `rkttls.rkt` 内部使用。公开之后，`transport` 的 `rkttls-engine` 组件就能在连接线程里直接驱动 TLS，省掉 pipe 和另外两条线程。
+   - 这会改变 openssl 集合的公开 API。
+
+## 3. 测试
+
+测试位置：`pkgs/net-test/tests/net/http/`。运行方式与 quic 相同：通过 `PLTCOLLECTS` 从源码加载集合。
+
+- **util 单元测试**：
+  - RFC 9112 和 RFC 9110 的示例；字段值语法；chunked。
+  - 请求走私类用例：同时有 Content-Length 和 Transfer-Encoding；重复的 Content-Length；Transfer-Encoding 的最后一项不是 chunked；obs-fold；单独的 CR 或 LF；首部名与冒号之间有空白。
+  - RFC 6455：握手 key `dGhlIHNhbXBsZSBub25jZQ==` 对应 `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`（§1.3）；§5.7 的帧示例。
+- **增量解析**：每个用例在每一个切分点切开、分段喂入，结果与整段喂入相同；另外用固定种子做随机切分。
+- **引擎对引擎（不经网络）**：用 `wire` 的生成器扮演客户端，与 `conn` 引擎对跑，覆盖 keep-alive、pipelining、100-continue、Upgrade、各类超时和 §5 的每一项上限。WebSocket 引擎也做同样的对跑。
+- **回环**：TCP 和 rkttls 各跑一遍。互通对象：curl、Node 的 `http` 客户端、`ab`。
+- **WebSocket 互通**：Node 客户端；Autobahn|Testsuite fuzzingclient（docker），跳过压缩用例 12.x 和 13.x。
+- **注入错误**：每个阶段记录注入了多少个错误、测出了多少个。
+- **`structure-test`**。
+- **Linux**：在 lan-11 上跑。
+
+## 4. 阶段
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| H0 | 本 README；`feat/net-http` 分支 | 用户确认范围和 §6 的决定（2026-12-17 完成） |
+| H1 | `wire`、`message` 的 util | 单元测试、逐点切分测试、走私用例 |
+| H2 | `conn` 的 util | 引擎对引擎测试 |
+| H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试 |
+| H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收 |
+| H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工 |
+| H6 | `route`、`static` | 单元测试；Range 和条件请求 |
+| H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告 |
+| H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入 |
+
+规模推断（按行数，参照 net/quic 各阶段）：
+
+| 阶段 | 库代码 | 测试 |
+|---|---|---|
+| H1 | 约 900 | 约 700 |
+| H2 | 约 900 | 约 700 |
+| H3 | 约 700 | 约 500 |
+| H4 | 约 800 | 约 500 |
+| H5 | 约 550（含便利入口约 150） | 约 400 |
+| H6 | 约 500 | 约 300 |
+| H7 | 约 400，不含 C2 | — |
+| H8 | — | 约 200 |
+
+## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
+
+| 项 | 缺省值 | 超出时 |
+|---|---|---|
+| 请求行长度 | 8 KiB | 414，关闭连接 |
+| 单个字段行长度 | 8 KiB | 431，关闭连接 |
+| 首部总字节数（含 trailer） | 64 KiB | 431，关闭连接 |
+| 字段数 | 100 | 431，关闭连接 |
+| 请求体（Content-Length 或 chunked 累计） | 10 MiB，处理函数可以按请求调整 | 413，关闭连接 |
+| chunk-size 行长度 | 1 KiB（chunk 扩展忽略） | 400，关闭连接 |
+| pipelining 中待处理的请求数 | 16 | 停止读取，直到队列变短 |
+| 读首部超时（从首字节或上一个响应结束时算） | 10 s | 408，关闭连接 |
+| 读消息体的空闲超时 | 30 s | 408，关闭连接 |
+| keep-alive 空闲超时 | 60 s | 直接关闭 |
+| 写超时（对端不读） | 30 s | 放弃连接 |
+| 总连接数；每个来源地址的连接数 | 10000；256 | 总数满了就暂停 accept；单个地址满了，新连接直接关闭 |
+| WebSocket 单帧大小；单条消息大小；分片数 | 1 MiB；16 MiB；1024 | 关闭码 1009 |
+| WebSocket 控制帧 | ≤125 字节，不分片（RFC 6455 §5.5） | 关闭码 1002 |
+| WebSocket ping 间隔；多久收不到 pong 断开；关闭握手超时 | 30 s；90 s；5 s | 关闭连接 |
+
+## 6. 决定（用户 2026-12-17）
+
+| 事项 | 决定 |
+|---|---|
+| 库外便利模块 | 加：`racket/collects/net/http-server.rkt`，随 Racket 核心发行（§1） |
+| permessage-deflate | 不进 v1 |
+| HTTP/2 | 排在 v1 之后 |
+| 性能目标 | 明文 keep-alive 的每秒请求数不低于同一台机器上 Node `http` 的 50%；10000 个空闲 WebSocket 连接下服务器正常工作，并记录 RSS |
+| 压测工具 | 不装 `wrk`；用 `ab` 和一个用 Go 写的压测程序（放在测试目录），对照组是同一台机器上的 Go `net/http` 和 Node `http` |
+| C2（公开 rkttls 的 engine 接口） | 同意，在 H7 做 |
+| 文档 | 只写本 README（与 net/quic 相同） |
+
+## 7. 性能设计
+
+1. 每个连接只分配一块读缓冲，解析结果是缓冲内的偏移。首部名转成小写 bytes，首部值在用到时才解码。
+2. 起始行和首部的扫描用 fixnum 循环，不用 `regexp-match`。
+3. 响应头写进一块重复使用的缓冲，连同不大的消息体只调用一次 `write-bytes`，每批结束时 flush 一次（pipelining 时多个响应合并写出）。
+4. `Date` 头每秒生成一次。时钟是接口值，util 仍是纯函数。
+5. 明文连接：一个连接一条线程，直接读写 TCP 端口，中间不经过 pipe。
+6. TLS 连接：H4 先用 rkttls 端口，H7 改用 C2 的 engine 直驱。
+7. 测量：
+   - 机器：macOS arm64 和 lan-11 Linux；
+   - 场景：明文和 TLS；keep-alive 和短连接；响应体 0 B、1 KiB、64 KiB；WebSocket 回显；
+   - 指标：每秒请求数、p50 和 p99 延迟、CPU、每 1000 个空闲连接的 RSS。
