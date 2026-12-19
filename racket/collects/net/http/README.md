@@ -124,7 +124,9 @@
 ```racket
 (require net/http-server)
 (define srv (http-serve #:port 8443 #:tls (rkttls-server-context "chain.pem" "key.pem")
-                        #:handler handler                          ; 缺省回 404；H6 加 #:routes
+                        #:routes (list (route 'GET "/v1/me" me)    ; (me req params)
+                                       (route 'GET "/assets/*path" (make-static-handler "public")))
+                        #:handler handler                          ; 路由都不匹配时；缺省回 404
                         #:websocket (list (cons "/v1/link" link))  ; (link req ws)
                         #:limits default-http-limits))
 (http-server-stop! srv #:grace 5)
@@ -296,6 +298,31 @@ Autobahn|Testsuite（`pkgs/net-test/tests/net/http/autobahn/`）：
 - NON-STRICT 的 7 个用例都是先发一条合法消息、再发一个违规帧，并且两者在同一次读入里。引擎读到违规帧立即失败连接（§7.1.7），这时应用线程还没回显前一条消息（报告里 `received` 为空）。Autobahn 把这种结果列为可接受。
 - INFORMATIONAL：7.1.6 是 Close 先于 256 KiB 消息的回显处理完；7.13.x 是关闭码 5000 和 65536，协议没有规定行为。
 
+### H6 的实现（2026-12-20）
+
+文件：
+- `route/util/route.rkt`：`route`、`make-router`、`router-match`、`router->handler`、`http-path-segments`。
+- `static/util/static.rkt`：`default-mime-types`、`mime-type-for`、`static-etag`、`parse-entity-tags`、`parse-byte-ranges`、`make-static-plan`。
+- `static/component/static.rkt`：`make-static-handler`。
+- `net/http-server.rkt`：`http-serve` 增加 `#:routes`，并导出 `route`、`make-router`、`router->handler`、`make-static-handler`。
+- 测试：`route-test.rkt` 5 项，`static-test.rkt` 9 项（静态文件部分经 TCP，客户端是 Racket 自带的 `net/http-client`）。
+
+路由：
+- 模式由 `/` 分段：字面段按百分号解码后比较；`:name` 匹配一段；`*name` 只能在最后，匹配剩下的一段或多段（`/f/*p` 匹配 `/f/`，p 为 `""`；不匹配 `/f`），按 `/` 连起来。`/a` 和 `/a/` 不同。
+- 处理函数是 `(req params)`，params 是符号到字符串（解码后的 UTF-8）的不可变 hasheq。
+- 优先级：每一层先字面段、再 `:` 段、最后 `*` 段，深度优先，走不通会回退。在所有匹配路径的路由里，取第一个接受该方法的；没有 HEAD 路由时 HEAD 用 GET 路由。
+- 路径有路由匹配但方法不对：405，`Allow` 列出方法（有 GET 时加上 HEAD）。没有路由匹配：交给 not-found 处理函数（缺省 404；`http-serve` 里是 `#:handler`）。百分号转义不合法或参数不是 UTF-8：400。
+
+静态文件：
+- 判定顺序按 RFC 9110 §13.2.2：If-Match（强比较），没有它时才看 If-Unmodified-Since，不满足 412；If-None-Match（弱比较），GET/HEAD 得 304，没有它时才看 If-Modified-Since；然后只有 GET 处理 Range，带 If-Range 时要求强 ETag 相等或日期与 Last-Modified 相等。解析不了的 If-Match / If-None-Match 当作没有任何匹配，但仍然让对应的日期字段失效。
+- Range：一个可满足的范围得 206 和 `Content-Range`；全部不可满足得 416 和 `bytes */size`；多个范围或解析不了时回整个文件 200（RFC 9110 §14.2 允许忽略 Range，不做 multipart/byteranges）。
+- ETag 是强校验值，由修改时间和大小组成（与 nginx 相同）。
+- 路径段：空段（最后一段除外）、`.`、`..`、以 `.` 开头（除非 `#:dotfiles? #t`）、含 NUL 或 `/`（Windows 上还有 `\` 和 `:`）的，一律 404；解析符号链接之后不在根目录下的文件也是 404，除非 `#:outside-links? #t`。
+- 目录：请求路径不以 `/` 结尾时 301 到加 `/` 的路径（保留查询串）；以 `/` 结尾时按 `#:index`（缺省 `index.html`）找文件，找不到 404，不列目录。
+- 发送：内容是一个限长的文件输入端口，服务器读完后关闭；文件在取属性和读取之间变了大小时，服务器的 Content-Length 检查结束连接。
+
+对前面阶段的改动（H4，缺陷修复）：`(http-response 304 '() #f)` 原来发出 `Content-Length: 0`。RFC 9110 §8.6 只允许 304 带与 200 响应相同的长度，0 会让缓存更新出错误的长度。现在 body 为 `#f` 且响应不带内容（HEAD、304、204）时，只在给了 `#:length` 时发 Content-Length；HEAD 的静态文件响应用它给出文件长度。
+
 ## 2. 先决条件（C）
 
 1. 无。v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。
@@ -330,7 +357,7 @@ Autobahn|Testsuite（`pkgs/net-test/tests/net/http/autobahn/`）：
 | H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试（2026-12-19 完成：`ws-test.rkt` 13 项，含 3000 个随机字节序列与 Racket 解码器比对；`ws-conn-test.rkt` 16 项，含 25 种违规各按整段和逐字节喂入、300 轮随机切分；28 个注入错误全部测出） |
 | H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交，2026-12-19 补测试：`server-test.rkt` 14 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；14 个注入错误全部测出，其中 linger 和 pipelining 合并写出两项是补了测试之后才测出的。测试里的读有 5 s 时限、外部程序有 60 s 时限；注入 #13（内容结束时不返回 eof）让几个外部程序各自等满 60 s，整轮超过注入脚本的 240 s 上限被结束，结束前已有 3 处失败，计为测出） |
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工（2026-12-20 完成：`websocket-test.rkt` 22 项，`interop-test.rkt` 增加 Node WebSocket 客户端 ws、wss 2 项；22 个注入错误全部测出，其中客户端先关 TCP、写超时不放弃连接两项是补了测试之后才测出的；Autobahn 301 个用例 OK 291、NON-STRICT 7、INFORMATIONAL 3、FAILED 0，见「H5 的实现」） |
-| H6 | `route`、`static` | 单元测试；Range 和条件请求 |
+| H6 | `route`、`static` | 单元测试；Range 和条件请求（2026-12-20 完成：`route-test.rkt` 5 项、`static-test.rkt` 9 项；32 个注入错误全部测出，其中 `..` 段检查一项是补了测试之后才测出的：点文件检查、解析后路径检查和 Racket 的 `bytes->path-element` 各自也会拦住 `..`，测试改为关掉前两项再检查，见「H6 的实现」） |
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告 |
 | H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入 |
 

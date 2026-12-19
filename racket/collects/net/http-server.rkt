@@ -5,14 +5,16 @@
 ;; themselves from the modules under net/http.
 ;;
 ;;   (define srv (http-serve #:port 8080
-;;                           #:handler (lambda (req) (http-response 200 '() "ok"))
+;;                           #:routes (list (route 'GET "/v1/rooms/:id" room)
+;;                                          (route 'GET "/assets/*path" (make-static-handler "public")))
 ;;                           #:websocket (list (cons "/chat" (lambda (req ws) ...)))))
 ;;   (http-server-stop! srv #:grace 5)
 ;;
 ;; Requests whose path is a #:websocket key go to websocket-upgrade, whose procedure gets the request
 ;; and the websocket; a request there that is not a WebSocket handshake gets 426 or 400. Others go to
-;; #:handler (404 by default). A handler that checks the request first (authentication, Origin,
-;; subprotocol) calls websocket-upgrade itself.
+;; the #:routes (route/util: 405 for a path with no route for its method, 400 for a bad path), and
+;; what no route matches to #:handler (404 by default). A handler that checks the request first
+;; (authentication, Origin, subprotocol) calls websocket-upgrade itself.
 
 (require racket/lazy-require
          "http/wire/util/error.rkt"
@@ -26,6 +28,8 @@
          "http/server/component/server.rkt"
          "http/transport/component/tcp.rkt"
          "http/ws/util/config.rkt"
+         "http/route/util/route.rkt"
+         "http/static/component/static.rkt"
          "http/websocket/component/websocket.rkt")
 
 ;; openssl is loaded only for a TLS server
@@ -59,6 +63,11 @@
          http-response
          http-upgrade
          (struct-out exn:fail:http)
+         ;; routing and files
+         route
+         make-router
+         router->handler
+         make-static-handler
          ;; WebSocket
          websocket-upgrade
          websocket?
@@ -79,9 +88,11 @@
   (http-response 404 '((#"Content-Type" . #"text/plain; charset=utf-8")) "not found\n"))
 
 ;; port: 0 picks a free one (see http-server-port); tls: #f, or an rkttls server context.
-;; websocket: a list of (cons path (request websocket -> any)), path a string or bytes.
+;; routes: a list of route. websocket: a list of (cons path (request websocket -> any)), path a
+;; string or bytes.
 ;; config: a whole http-server-config, in place of limits, timeouts, body-limit, server-header, log.
 (define (http-serve #:handler [handler not-found]
+                    #:routes [routes '()]
                     #:websocket [websocket '()]
                     #:host [host #f]
                     #:port [port 0]
@@ -98,11 +109,12 @@
                     #:ws-config [ws-config default-ws-config])
   (define who 'http-serve)
   (unless (procedure-arity-includes? handler 1) (raise-argument-error who "(-> http-request? any)" handler))
-  (define routes
+  (define ws-paths
     (for/hash ([r (in-list websocket)])
       (unless (and (pair? r) (or (string? (car r)) (bytes? (car r))) (procedure-arity-includes? (cdr r) 2))
         (raise-argument-error who "(listof (cons/c (or/c string? bytes?) (-> http-request? websocket? any)))" websocket))
       (values (if (string? (car r)) (string->bytes/utf-8 (car r)) (car r)) (cdr r))))
+  (define http-handler (if (null? routes) handler (router->handler (make-router routes) #:not-found handler)))
   (define listener
     (if tls
         (make-rkttls-http-listener tls #:host host #:port port #:backlog backlog)
@@ -111,12 +123,12 @@
     (make-http-server config
                       #:listener listener
                       #:clock (make-system-http-clock)
-                      #:handler (if (zero? (hash-count routes))
-                                    handler
+                      #:handler (if (zero? (hash-count ws-paths))
+                                    http-handler
                                     (lambda (req)
-                                      (define proc (hash-ref routes (http-request-path req) #f))
+                                      (define proc (hash-ref ws-paths (http-request-path req) #f))
                                       (if proc
                                           (websocket-upgrade req (lambda (ws) (proc req ws)) #:config ws-config)
-                                          (handler req))))))
+                                          (http-handler req))))))
   (http-server-start! srv)
   srv)

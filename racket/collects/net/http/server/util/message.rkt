@@ -52,7 +52,9 @@
 
 ;; headers: http-headers or a list of (cons name value); they may not set Content-Length or
 ;; Transfer-Encoding (the server frames the content: give #:length for a port or procedure body whose
-;; size is known, otherwise HTTP/1.1 gets chunked)
+;; size is known, otherwise HTTP/1.1 gets chunked). A response without content to HEAD, or a 304 or
+;; 204, has body #f; #:length then gives the Content-Length of the content a GET or 200 would have,
+;; or none is sent.
 (define (http-response status [headers '()] [body #""] #:reason [reason #f] #:length [len #f])
   (define who 'http-response)
   (unless (and (exact-integer? status) (<= 200 status 999))

@@ -18,6 +18,8 @@
 ;; answers with Connection: close and closes), and after the grace period shuts down the rest.
 
 (require "../../message/util/headers.rkt"
+         "../../message/util/message.rkt"
+         "../../message/util/status.rkt"
          "../../wire/util/error.rkt"
          "../../wire/util/limits.rkt"
          "../../conn/util/config.rkt"
@@ -354,12 +356,18 @@
         (http1-conn-send-body! e bs s en)
         (flush!))
 
-      (define (send-response! id r)
+      (define (send-response! id method r)
         (define body (http-response-body r))
         (define h (headers-for (http-response-headers r)))
         (define date ((http-clock-date clock)))
         (add! (counters-responses cs) 1)
         (cond
+          [(and (not body) (not (http-status-has-body? method (http-response-status r))))
+           ;; HEAD, 304, 204: Content-Length only when #:length gives it (the length of the content a
+           ;; GET or 200 would have, RFC 9110 §8.6), never a 0 that would be wrong
+           (http1-conn-respond! e id (http-response-status r) h #:reason (http-response-reason r) #:date date
+                                #:length (http-response-length r))
+           (http1-conn-finish! e)]
           [(or (not body) (bytes? body))
            (http1-conn-respond! e id (http-response-status r) h #:reason (http-response-reason r) #:date date
                                 #:body (or body #""))]
@@ -409,7 +417,7 @@
         (define result (with-handlers ([exn:fail? values]) ((ctx-handler c) req)))
         (when (and (not stopped?) (sync/timeout 0 (ctx-stop-evt c))) (stop!))
         (cond
-          [(http-response? result) (send-response! id result)]
+          [(http-response? result) (send-response! id (http-request-head-method (http-conn-request-head ev)) result)]
           [(http-upgrade? result) (upgrade! id result)]
           [else (answer-failure! id result)])
         (set! current #f)
