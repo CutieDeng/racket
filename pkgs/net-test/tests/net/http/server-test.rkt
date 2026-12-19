@@ -397,6 +397,25 @@
      (check-true (wait-until (lambda () (= 1 (http-stats-handshake-failures (http-server-stats srv))))))
      (close-output-port po))))
 
+(test-case* "L2: responses to pipelined requests go out in one write"
+  (define-values (sin cout) (make-pipe))
+  (define-values (cin pipe-out) (make-pipe))
+  (define writes 0)
+  (define (write! bs s e) (set! writes (add1 writes)) (write-bytes bs pipe-out s e))
+  (define counting-out
+    (make-output-port 'counting pipe-out
+                      (lambda (bs s e non-block? breakable?) (write! bs s e))
+                      void
+                      #f
+                      (lambda (bs s e) (wrap-evt always-evt (lambda (_) (write! bs s e))))))
+  ;; all three requests are there before the server reads
+  (send! cout (bytes-append (rq #"GET" #"/1") (rq #"GET" #"/2") (rq #"GET" #"/3" '((#"Connection" . #"close")))))
+  (define th (thread (lambda () (http-serve-connection sin counting-out echo #:clock clock))))
+  (check-not-false (sync/timeout 5 (thread-dead-evt th)))
+  (close-output-port pipe-out)
+  (check-equal? (map status-of (read-responses cin '(#"GET" #"GET" #"GET"))) '(200 200 200))
+  (check-equal? writes 1))
+
 (test-case* "L2: http-serve-connection over a pair of pipes"
   (define-values (sin cout) (make-pipe))
   (define-values (cin sout) (make-pipe))

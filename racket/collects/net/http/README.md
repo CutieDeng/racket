@@ -21,7 +21,7 @@
 
 不做：
 - HTTP/2：排在 v1 之后；
-- HTTP/3：等 net/quic 有了 HTTP/3 层；
+- HTTP/3：排在 v1 之后，见 §6；
 - 客户端；
 - permessage-deflate（RFC 7692）。
 
@@ -195,6 +195,40 @@
 - 应用正在处理请求时不计时；写超时由连接驱动负责。
 - 100 Continue 只在调用方调用 `http1-conn-continue!` 时发出（一般是处理函数第一次读消息体时）。
 
+### H3 的实现（2026-12-19）
+
+文件（`ws/util/`）：
+- `utf8.rkt`：增量 UTF-8 校验。状态是一个 fixnum（还差几个续字节，以及下一个字节的范围），逐段喂入，遇到第一个非法字节立即报告。拒绝超长编码、代理项（U+D800–DFFF）、超过 U+10FFFF 的码点。
+- `frame.rkt`：帧头解析（头不完整时不消费）、掩码（可从任意偏移开始）、写帧（长度取最短形式）、关闭帧的负载与关闭码。
+- `handshake.rkt`：校验升级请求，算 `Sec-WebSocket-Accept`，生成 101 的字段；也生成客户端请求的字段（测试和以后的客户端用）。
+- `config.rkt`：`ws-config`（§5 的上限与计时，加上发送分片大小、文本按字符串或 bytes 交付）。
+- `conn.rkt`：连接引擎，服务端和客户端两种角色。客户端的掩码 key 由调用方传入一个过程生成，util 不碰随机数。
+
+握手（RFC 6455 §4.2.1）：
+
+| 条件 | 回答 |
+|---|---|
+| 没有 `Upgrade: websocket` | 426，带 `Upgrade: websocket` |
+| 方法不是 GET；版本不是 HTTP/1.1；`Connection` 没有 upgrade | 400 |
+| `Sec-WebSocket-Version` 不是恰好一个 13 | 426，带 `Sec-WebSocket-Version: 13` |
+| `Sec-WebSocket-Key` 不是恰好一个、不是 16 字节的 base64（22 个字符加 `==`，第 22 个字符的低 4 位为 0） | 400 |
+
+子协议由应用从请求给出的列表里选，不在列表里是合同错误。扩展一律不接受（不回 `Sec-WebSocket-Extensions`）。`Origin` 交给应用判断。
+
+引擎收帧时的检查，违反就失败连接（§7.1.7）：发出带关闭码的 Close（已发过 Close 就不再发），状态变成 `'closed`，事件 `ws-closed` 的 `clean?` 为 `#f`：
+
+| 情况 | 关闭码 |
+|---|---|
+| RSV 位不为 0；保留的操作码；客户端发来未加掩码的帧、服务端发来加了掩码的帧；控制帧分片或超过 125 字节；消息外的续帧、消息内的新数据帧；64 位长度的最高位为 1；Close 负载为 1 字节、关闭码不允许 | 1002 |
+| 文本不是 UTF-8（逐段检查，不等整条消息收完）；文本在字符中间结束；Close 的原因不是 UTF-8 | 1007 |
+| 单帧超过 `max-frame`；消息累计超过 `max-message`；分片数超过 `max-fragments`（收到帧头就判断，不等负载） | 1009 |
+
+关闭：收到对端的 Close 时，用同一个关闭码回 Close（对端没给码就回空负载），状态 `'closed`，由服务端先关 TCP（§7.1.1）。自己发起 `ws-conn-close!` 后状态 `'closing`：仍然交出收到的消息，不回 ping，不再发数据帧；收到对端 Close 或关闭超时后 `'closed`。输入提前结束：1006。
+
+计时（毫秒，调用方传入）：收不到任何数据满 `ping-interval`（30 s）发一个 ping；满 `idle-timeout`（90 s）放弃连接（1006，不发 Close）。任何收到的帧都算有数据，所以回 pong 的对端不会被断开。发出 Close 后 `close-timeout`（5 s）内没收到对端的 Close：1006。
+
+内存：一条大消息用过的接收缓冲和发送缓冲超过 64 KiB 时，用完就换成小的，空闲连接不保留最大那条消息的内存。
+
 ### H4 的实现（2026-12-17）
 
 文件：
@@ -249,8 +283,8 @@
 | H0 | 本 README；`feat/net-http` 分支 | 用户确认范围和 §6 的决定（2026-12-17 完成） |
 | H1 | `wire`、`message` 的 util | 单元测试、逐点切分测试、走私用例（2026-12-17 完成：`message-test.rkt` 15 项、`wire-test.rkt` 29 项，其中走私和畸形请求用例 54 个；20 个注入错误全部测出） |
 | H2 | `conn` 的 util | 引擎对引擎测试（2026-12-17 完成：`conn-test.rkt` 22 项，含 300 轮随机切分；18 个注入错误全部测出） |
-| H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试 |
-| H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交：`server-test.rkt` 13 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；2026-12-19 补了 linger 测试。注入错误 14 个：前 3 个全部测出（含 linger）；第 4 个（不发 100 Continue）让测试挂住，`raco test` 的子进程被超时杀掉后留下的孙进程占着输出管道，运行没有结束，没有得到明确的失败结果；其余 10 个未跑） |
+| H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试（2026-12-19 完成：`ws-test.rkt` 13 项，含 3000 个随机字节序列与 Racket 解码器比对；`ws-conn-test.rkt` 16 项，含 25 种违规各按整段和逐字节喂入、300 轮随机切分；28 个注入错误全部测出） |
+| H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交，2026-12-19 补测试：`server-test.rkt` 14 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；14 个注入错误全部测出，其中 linger 和 pipelining 合并写出两项是补了测试之后才测出的。测试里的读有 5 s 时限、外部程序有 60 s 时限；注入 #13（内容结束时不返回 eof）让几个外部程序各自等满 60 s，整轮超过注入脚本的 240 s 上限被结束，结束前已有 3 处失败，计为测出） |
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工 |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求 |
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告 |
