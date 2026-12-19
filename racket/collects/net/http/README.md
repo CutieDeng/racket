@@ -96,11 +96,13 @@
 (define p (make-http1-parser 'request limits))   ; 增量解析器，'response 用于客户端
 (http1-parser-feed! p buf start end)             ; -> (values 事件列表 已用字节数)
 
-;; WebSocket（在处理函数里调用）
-(define ws (websocket-accept req #:config ws-cfg))  ; 校验握手，回 101，接管连接
-(websocket-send! ws "text")                          ; 字符串发文本帧，bytes 发二进制帧
-(sync (websocket-receive-evt ws))                    ; -> 一条消息、关闭或错误
-(websocket-close! ws 1000 #"bye")
+;; WebSocket（H5 已实现，见「H5 的实现」）：处理函数返回 websocket-upgrade 的结果
+(websocket-upgrade req (lambda (ws) ...) #:protocol choose #:config ws-cfg)
+                                         ; 握手失败时是 426/400 的响应；否则 101，在连接线程里执行 (proc ws)
+(websocket-send! ws "text")              ; 字符串发文本帧，bytes 发二进制帧；连接不在 open 状态时返回 #f
+(sync (websocket-receive-evt ws))        ; -> ws-message，或者关闭后的 ws-closed（一直就绪）
+(websocket-close! ws #:code 1000 #:reason "bye")
+(sync (websocket-closed-evt ws))         ; 关闭握手结束 -> ws-closed
 ```
 
 **处理函数协议**：
@@ -122,11 +124,13 @@
 ```racket
 (require net/http-server)
 (define srv (http-serve #:port 8443 #:tls (rkttls-server-context "chain.pem" "key.pem")
-                        #:routes (list (route 'GET "/v1/me" me-handler))
-                        #:websocket (list (cons "/v1/link" link-handler))
+                        #:handler handler                          ; 缺省回 404；H6 加 #:routes
+                        #:websocket (list (cons "/v1/link" link))  ; (link req ws)
                         #:limits default-http-limits))
 (http-server-stop! srv #:grace 5)
 ```
+
+`#:websocket` 里的路径直接升级，不做检查。需要先检查请求（鉴权、`Origin`、子协议）的应用在 `#:handler` 里自己调用 `websocket-upgrade`。
 
 ### H1 的实现（2026-12-17）
 
@@ -252,6 +256,46 @@
 
 停止：`http-server-stop!` 停止接受、关闭监听，空闲连接立即关闭，正在处理的请求回答后带 `Connection: close` 关闭；宽限期（缺省 5 s）后关闭剩下的连接。
 
+### H5 的实现（2026-12-20）
+
+文件：
+- `websocket/component/websocket.rkt`：WebSocket 连接组件，在 H3 的引擎上加 I/O。
+  - `start-websocket t leftover #:role`：在一个握手已完成的 `http-transport` 上运行；服务端和客户端两种角色，客户端的掩码 key 缺省用 `crypto-random-bytes`。
+  - `websocket-upgrade req proc`：处理函数的返回值。握手不合格时是 426/400 的 `http-response`；合格时是 `http-upgrade`，在连接线程里执行 `(proc ws)`。`#:protocol` 可以是固定值或从客户端列表里选的过程；`#:headers` 加到 101 里。
+  - 发送 `websocket-send!`、`websocket-ping!`、`websocket-close!`；接收 `websocket-receive-evt`；`websocket-closed-evt`、`websocket-buffered-amount`、`websocket-state`。
+- `racket/collects/net/http-server.rkt`：便利入口 `http-serve`，并重新导出处理函数和 WebSocket 要用的名字。openssl 只在给了 `#:tls` 时才加载（`lazy-require`）。
+- 测试：`websocket-test.rkt`；`interop-test.rkt` 增加 Node WebSocket 客户端（`interop/node-ws-client.mjs`）；`autobahn/`（见下）。
+
+连接组件：
+- 一个连接一条 pump 线程，独占传输层的读写；其他线程发送、关闭、接收都经过一把锁操作引擎。pump 每轮 sync 一次：输入（接收队列有空位时）、写出、引擎的下一个计时、发送方的通知、服务器停止。
+- 多次发送排进引擎的输出缓冲，pump 一次写出。
+- 发送背压：排队未写的字节超过 `#:send-buffer`（1 MiB）时，`websocket-send!` 等到降下来再排。连接不在 open 状态时返回 `#f`，不抛异常（广播时对端随时可能关闭）。
+- 接收背压：队列里有 `#:queue`（64）条消息时 pump 不再读。一次读入的数据可能含多条消息，所以队列长度可以超过这个值，最多再多一个读缓冲（16 KiB）里的消息。应用超过 idle-timeout 不取消息，连接按 1006 断开。
+- 写超时：输出连续 `#:write-timeout`（30 s）没有进展，放弃连接（`abandon`），1006。
+- 结束：引擎关闭并且输出写完，pump 结束。服务端角色由服务器关 TCP（RFC 6455 §7.1.1：服务端先关）；客户端角色等服务端关闭，最多等 close-timeout。
+- `ws-closed` 在接收队列里排在所有消息之后，取到后一直就绪。pump 被 custodian 关掉时，接收和 `websocket-closed-evt` 返回 1006，不会一直等。
+- `websocket-upgrade` 的 `proc` 返回时发 Close 1000，抛异常时发 1011 再把异常交给服务器记日志；等关闭握手结束才返回。服务器停止时，打开的 WebSocket 收到 Close 1001。
+
+对前面阶段的改动：
+- H3：引擎增加 `ws-conn-output-length`。
+- H4，`server`：`http-upgrade` 的过程接受第三个参数时，服务器传入停止事件。
+- H4，`rkttls` 传输层的关闭（缺陷修复）：原来关闭输出端口后立即返回，服务器随即关闭连接的 custodian；关闭输出只是把最后的 TLS 记录交给 rkttls 的 sender 线程，custodian 一关，这些记录没发出去。表现为 Node 的 wss 客户端收不到服务端回的 Close（1006）。现在关闭输出后与 TCP 一样读掉对端的数据直到结束（最多 1 s、256 KiB），对端发来 close_notify 或 FIN 说明它已经收到前面的记录。
+
+Autobahn|Testsuite（`pkgs/net-test/tests/net/http/autobahn/`）：
+- 官方镜像只有 amd64。`Dockerfile` 按上游的 Dockerfile 在本机架构构建：基础镜像 `pypy:2-7-bullseye`，Python 2 包的版本与上游相同，套件从 PyPI 安装（`autobahntestsuite==25.10.1`）。
+- `run.sh 报告目录`：启动 `echo-server.rkt`（上限放大到 64 MiB、1000 万个分片，第 9 节的大消息用例测吞吐而不是测上限），运行 fuzzingclient，`summary.rkt` 汇总，有 FAILED 时退出码为 1。
+- 2026-12-20 在 macOS arm64 上原生运行，301 个用例（不含 12.x、13.x 压缩用例），用例耗时合计 12.3 s：
+
+| 结果 | 个数 | 用例 |
+|---|---|---|
+| OK | 291 | — |
+| NON-STRICT | 7 | 3.2、3.3、4.1.3、4.1.4、4.2.3、4.2.4、5.15 |
+| INFORMATIONAL | 3 | 7.1.6、7.13.1、7.13.2 |
+| FAILED | 0 | — |
+
+- NON-STRICT 的 7 个用例都是先发一条合法消息、再发一个违规帧，并且两者在同一次读入里。引擎读到违规帧立即失败连接（§7.1.7），这时应用线程还没回显前一条消息（报告里 `received` 为空）。Autobahn 把这种结果列为可接受。
+- INFORMATIONAL：7.1.6 是 Close 先于 256 KiB 消息的回显处理完；7.13.x 是关闭码 5000 和 65536，协议没有规定行为。
+
 ## 2. 先决条件（C）
 
 1. 无。v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。
@@ -271,7 +315,7 @@
 - **增量解析**：每个用例在每一个切分点切开、分段喂入，结果与整段喂入相同；另外用固定种子做随机切分。
 - **引擎对引擎（不经网络）**：用 `wire` 的生成器扮演客户端，与 `conn` 引擎对跑，覆盖 keep-alive、pipelining、100-continue、Upgrade、各类超时和 §5 的每一项上限。WebSocket 引擎也做同样的对跑。
 - **回环**：TCP 和 rkttls 各跑一遍。互通对象：curl、Node 的 `http` 客户端、`ab`。
-- **WebSocket 互通**：Node 客户端；Autobahn|Testsuite fuzzingclient（docker），跳过压缩用例 12.x 和 13.x。
+- **WebSocket 互通**：Node 客户端；Autobahn|Testsuite fuzzingclient（docker，本机架构构建，见「H5 的实现」），跳过压缩用例 12.x 和 13.x。Autobahn 不在 `raco test` 里，用 `autobahn/run.sh` 单独运行。
 - **注入错误**：每个阶段记录注入了多少个错误、测出了多少个。
 - **`structure-test`**。
 - **Linux**：在 lan-11 上跑。
@@ -285,7 +329,7 @@
 | H2 | `conn` 的 util | 引擎对引擎测试（2026-12-17 完成：`conn-test.rkt` 22 项，含 300 轮随机切分；18 个注入错误全部测出） |
 | H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试（2026-12-19 完成：`ws-test.rkt` 13 项，含 3000 个随机字节序列与 Racket 解码器比对；`ws-conn-test.rkt` 16 项，含 25 种违规各按整段和逐字节喂入、300 轮随机切分；28 个注入错误全部测出） |
 | H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交，2026-12-19 补测试：`server-test.rkt` 14 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；14 个注入错误全部测出，其中 linger 和 pipelining 合并写出两项是补了测试之后才测出的。测试里的读有 5 s 时限、外部程序有 60 s 时限；注入 #13（内容结束时不返回 eof）让几个外部程序各自等满 60 s，整轮超过注入脚本的 240 s 上限被结束，结束前已有 3 处失败，计为测出） |
-| H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工 |
+| H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工（2026-12-20 完成：`websocket-test.rkt` 22 项，`interop-test.rkt` 增加 Node WebSocket 客户端 ws、wss 2 项；22 个注入错误全部测出，其中客户端先关 TCP、写超时不放弃连接两项是补了测试之后才测出的；Autobahn 301 个用例 OK 291、NON-STRICT 7、INFORMATIONAL 3、FAILED 0，见「H5 的实现」） |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求 |
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告 |
 | H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入 |

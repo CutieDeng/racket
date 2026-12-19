@@ -390,7 +390,10 @@
           (flush!)
           (define leftover (subbytes buf bstart bend))
           (with-handlers ([exn:fail? (lambda (x) (log! c 'error "upgraded connection failed" x))])
-            ((http-upgrade-proc u) t leftover))
+            (define proc (http-upgrade-proc u))
+            (if (procedure-arity-includes? proc 3)
+                (proc t leftover (ctx-stop-evt c))
+                (proc t leftover)))
           (abort 'upgraded)))
 
       (define (serve-request! ev)

@@ -1,0 +1,122 @@
+#lang racket/base
+;; The convenience entry of net/http (net/http/README.md §1): one call starts an HTTP/1.1 server,
+;; plaintext or TLS, with the default components (TCP or rkttls listener, system clock). It only
+;; assembles what net/http exports; applications that need other components assemble them
+;; themselves from the modules under net/http.
+;;
+;;   (define srv (http-serve #:port 8080
+;;                           #:handler (lambda (req) (http-response 200 '() "ok"))
+;;                           #:websocket (list (cons "/chat" (lambda (req ws) ...)))))
+;;   (http-server-stop! srv #:grace 5)
+;;
+;; Requests whose path is a #:websocket key go to websocket-upgrade, whose procedure gets the request
+;; and the websocket; a request there that is not a WebSocket handshake gets 426 or 400. Others go to
+;; #:handler (404 by default). A handler that checks the request first (authentication, Origin,
+;; subprotocol) calls websocket-upgrade itself.
+
+(require racket/lazy-require
+         "http/wire/util/error.rkt"
+         "http/wire/util/limits.rkt"
+         "http/conn/util/config.rkt"
+         "http/message/util/headers.rkt"
+         "http/server/util/config.rkt"
+         "http/server/util/message.rkt"
+         "http/server/util/stats.rkt"
+         "http/server/component/clock.rkt"
+         "http/server/component/server.rkt"
+         "http/transport/component/tcp.rkt"
+         "http/ws/util/config.rkt"
+         "http/websocket/component/websocket.rkt")
+
+;; openssl is loaded only for a TLS server
+(lazy-require ["http/transport/component/rkttls.rkt" (make-rkttls-http-listener)])
+
+(provide http-serve
+         ;; server
+         http-server?
+         http-server-stop!
+         http-server-stats
+         http-server-port
+         (struct-out http-stats)
+         ;; configuration
+         make-http-limits
+         default-http-limits
+         make-http-timeouts
+         default-http-timeouts
+         make-ws-config
+         default-ws-config
+         ;; handlers
+         (struct-out http-request)
+         http-request-method
+         http-request-target
+         http-request-version
+         http-request-headers
+         http-request-header
+         http-request-path
+         http-request-query
+         http-headers-ref
+         http-headers-ref*
+         http-response
+         http-upgrade
+         (struct-out exn:fail:http)
+         ;; WebSocket
+         websocket-upgrade
+         websocket?
+         websocket-protocol
+         websocket-send!
+         websocket-ping!
+         websocket-close!
+         websocket-receive
+         websocket-receive-evt
+         websocket-closed
+         websocket-closed-evt
+         websocket-buffered-amount
+         websocket-state
+         (struct-out ws-message)
+         (struct-out ws-closed))
+
+(define (not-found req)
+  (http-response 404 '((#"Content-Type" . #"text/plain; charset=utf-8")) "not found\n"))
+
+;; port: 0 picks a free one (see http-server-port); tls: #f, or an rkttls server context.
+;; websocket: a list of (cons path (request websocket -> any)), path a string or bytes.
+;; config: a whole http-server-config, in place of limits, timeouts, body-limit, server-header, log.
+(define (http-serve #:handler [handler not-found]
+                    #:websocket [websocket '()]
+                    #:host [host #f]
+                    #:port [port 0]
+                    #:tls [tls #f]
+                    #:backlog [backlog 511]
+                    #:limits [limits default-http-limits]
+                    #:timeouts [timeouts default-http-timeouts]
+                    #:body-limit [body-limit #f]
+                    #:server-header [server-header #f]
+                    #:log [log #f]
+                    #:config [config (make-http-server-config #:limits limits #:timeouts timeouts
+                                                              #:body-limit body-limit
+                                                              #:server-header server-header #:log log)]
+                    #:ws-config [ws-config default-ws-config])
+  (define who 'http-serve)
+  (unless (procedure-arity-includes? handler 1) (raise-argument-error who "(-> http-request? any)" handler))
+  (define routes
+    (for/hash ([r (in-list websocket)])
+      (unless (and (pair? r) (or (string? (car r)) (bytes? (car r))) (procedure-arity-includes? (cdr r) 2))
+        (raise-argument-error who "(listof (cons/c (or/c string? bytes?) (-> http-request? websocket? any)))" websocket))
+      (values (if (string? (car r)) (string->bytes/utf-8 (car r)) (car r)) (cdr r))))
+  (define listener
+    (if tls
+        (make-rkttls-http-listener tls #:host host #:port port #:backlog backlog)
+        (make-tcp-http-listener #:host host #:port port #:backlog backlog)))
+  (define srv
+    (make-http-server config
+                      #:listener listener
+                      #:clock (make-system-http-clock)
+                      #:handler (if (zero? (hash-count routes))
+                                    handler
+                                    (lambda (req)
+                                      (define proc (hash-ref routes (http-request-path req) #f))
+                                      (if proc
+                                          (websocket-upgrade req (lambda (ws) (proc req ws)) #:config ws-config)
+                                          (handler req))))))
+  (http-server-start! srv)
+  srv)

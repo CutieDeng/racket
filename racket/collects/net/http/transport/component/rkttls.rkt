@@ -8,6 +8,20 @@
 
 (provide make-rkttls-http-listener)
 
+;; After close_notify, read and drop what the peer still sends until it ends, for up to
+;; linger-seconds or linger-bytes (as the tcp transport does, RFC 9112 §9.6)
+(define linger-seconds 1)
+(define linger-bytes 262144)
+
+(define (linger in)
+  (define scratch (make-bytes 4096))
+  (define deadline (+ (current-inexact-milliseconds) (* 1000 linger-seconds)))
+  (let loop ([total 0])
+    (define left (/ (- deadline (current-inexact-milliseconds)) 1000.0))
+    (when (and (> left 0) (< total linger-bytes) (sync/timeout left in))
+      (define n (with-handlers ([exn:fail? (lambda (e) eof)]) (read-bytes-avail!* scratch in)))
+      (when (exact-integer? n) (loop (+ total n))))))
+
 ;; context: from rkttls-server-context (give it #:alpn '("http/1.1") to answer ALPN);
 ;; handshake-timeout: seconds for the TLS handshake
 (define (make-rkttls-http-listener context #:host [host #f] #:port [port 0] #:backlog [backlog 511]
@@ -40,8 +54,11 @@
   (http-transport
    in out
    (lambda ()
-     ;; close_notify, then the TCP write side; the input side ends the connection
+     ;; close_notify, then the TCP write side. Closing the output hands the last records to the
+     ;; rkttls sender thread, which the connection's custodian ends right after this returns; so
+     ;; wait for the peer's close_notify or FIN, which comes after it got them (see `linger`)
      (with-handlers ([exn:fail? void]) (close-output-port out))
+     (linger in)
      (close-input-port in))
    (lambda ()
      (with-handlers ([exn:fail? void]) (rkttls-abandon-port out))

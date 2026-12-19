@@ -52,6 +52,7 @@
          ws-conn-close!
          ws-conn-take-output!
          ws-conn-output-pending?
+         ws-conn-output-length
          ws-conn-state)
 
 ;; ---- events
@@ -357,3 +358,4 @@
           (when (> (bytes-length (byte-buffer-bytes (ws-conn-out c))) keep-capacity)
             (set-ws-conn-out! c (make-byte-buffer 1024)))))
 (define (ws-conn-output-pending? c) (positive? (byte-buffer-length (ws-conn-out c))))
+(define (ws-conn-output-length c) (byte-buffer-length (ws-conn-out c)))

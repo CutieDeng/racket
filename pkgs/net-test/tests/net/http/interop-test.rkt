@@ -1,6 +1,7 @@
 #lang racket/base
 ;; net/http against other implementations over loopback: curl (HTTP and HTTPS), Node's http and
-;; https clients, and ab (keep-alive and not). A tool that is not installed is skipped with a note.
+;; https clients, Node's WebSocket client (ws and wss, through net/http-server), and ab (keep-alive
+;; and not). A tool that is not installed is skipped with a note.
 (require rackunit
          racket/port
          racket/system
@@ -13,7 +14,9 @@
          net/http/server/util/message
          net/http/server/util/stats
          net/http/server/component/server
-         net/http/server/component/clock)
+         net/http/server/component/clock
+         (only-in net/http-server http-serve websocket-upgrade websocket-send! websocket-ping! websocket-receive
+                  ws-message? ws-message-data ws-message-type))
 
 (define-runtime-path here ".")
 (define (cert f) (build-path here "certs" f))
@@ -108,6 +111,37 @@
          (check-equal? rc 0 (format "~a" o))
          (check-equal? (string-trim (bytes->string/utf-8 o))
                        "{\"gets\":true,\"sockets\":1,\"post\":true,\"chunked\":true,\"stream\":true,\"head\":true,\"sockets_after\":1}"))))))
+
+(define (ws-echo req)
+  (websocket-upgrade req
+                     (lambda (ws)
+                       (let loop ()
+                         (define m (websocket-receive ws))
+                         (when (ws-message? m)
+                           (when (equal? (ws-message-data m) "ping me") (websocket-ping! ws #"p"))
+                           (websocket-send! ws (ws-message-data m) #:type (ws-message-type m))
+                           (loop))))
+                     #:protocol (lambda (offered) (and (member #"v1.test" offered) #"v1.test"))))
+
+(when node
+  (for ([scheme '("ws" "wss")])
+    (test-case (format "node WebSocket client over ~a: subprotocol, text, binary, 1 MB, order, ping, Close" scheme)
+      (define srv (http-serve #:host "127.0.0.1" #:handler ws-echo
+                              #:tls (and (equal? scheme "wss")
+                                         (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("http/1.1")))))
+      (dynamic-wind
+       void
+       (lambda ()
+         (define-values (rc o)
+           (parameterize ([current-environment-variables (environment-variables-copy (current-environment-variables))])
+             (putenv "NODE_EXTRA_CA_CERTS" (path->string (cert "ca.crt")))
+             (run node (list (path->string (build-path here "interop" "node-ws-client.mjs")) scheme
+                             (number->string (http-server-port srv))))))
+         (check-equal? rc 0 (format "~a" o))
+         (check-equal? (string-trim (bytes->string/utf-8 o))
+                       (string-append "{\"protocol\":\"v1.test\",\"text\":true,\"binary\":true,\"big\":true,\"order\":true,"
+                                      "\"afterPing\":true,\"close\":{\"code\":4001,\"reason\":\"\",\"clean\":true}}")))
+       (lambda () (http-server-stop! srv #:grace 1))))))
 
 (when ab
   (test-case "ab: 2000 keep-alive requests over 10 connections, 500 without keep-alive"

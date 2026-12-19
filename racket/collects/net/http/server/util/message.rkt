@@ -75,8 +75,9 @@
 (struct http-upgrade (status headers proc)
   #:name http-upgrade-struct #:constructor-name make-upgrade)
 
-;; proc: (http-transport leftover-bytes) -> any, run in the connection's thread; leftover: bytes the
-;; peer sent after the request, which belong to the new protocol. The connection is closed when proc
+;; proc: (http-transport leftover-bytes [stop-evt]) -> any, run in the connection's thread; leftover:
+;; bytes the peer sent after the request, which belong to the new protocol; stop-evt (passed when proc
+;; accepts a third argument): ready when the server is stopping. The connection is closed when proc
 ;; returns.
 (define (http-upgrade proc #:headers [headers '()] #:status [status 101])
   (unless (procedure-arity-includes? proc 2) (raise-argument-error 'http-upgrade "(-> http-transport? bytes? any)" proc))
