@@ -18,6 +18,7 @@
          (only-in racket/vector vector*-copy vector*-append
          ) ; end only-in
          "sek-chunk.rkt"
+         "sek-concurrent.rkt"
 ) ; end require
 
 (provide the-empty the-empty?
@@ -840,6 +841,19 @@
      (values t the-empty
      ) ; end values
     ] ; end clause
+    ;; 调用方按另一个线程缩短序列之前读到的长度检查过 i (同时保证不对没有字段的
+    ;; 空树做 level 访问)
+    [(or (the-empty? t
+         ) ; end the-empty?
+         (fx< i 0
+         ) ; end fx<
+         (fx> i (tree-weight t
+                ) ; end tree-weight
+         ) ; end fx>
+     ) ; end or
+     (concurrent-modification
+     ) ; end concurrent-modification
+    ] ; end clause
     [else
      (define f (level-front t
                ) ; end level-front
@@ -1207,6 +1221,12 @@
 (define (merge-levels id m1 L* m2 d
         ) ; end merge-levels
   (cond
+    ;; m1 非空, 除非竞争撕裂的块权重之和为 0
+    [(the-empty? m1
+     ) ; end the-empty?
+     (concurrent-modification
+     ) ; end concurrent-modification
+    ] ; end clause
     [(the-empty? m2
      ) ; end the-empty?
      (push-all-back id m1 L* d
@@ -1542,8 +1562,8 @@
                ) ; end form
         (when (unsafe-fx< i e
               ) ; end unsafe-fx<
-          (proc (unsafe-vector*-ref v i
-                ) ; end unsafe-vector*-ref
+          (proc (checked-vref v i
+                ) ; end checked-vref
           ) ; end proc
           (seg (unsafe-fx+ i 1
                ) ; end unsafe-fx+
@@ -1583,8 +1603,8 @@
                     ) ; end unsafe-fx<
                     (seg (unsafe-fx+ i 1
                          ) ; end unsafe-fx+
-                         (proc (unsafe-vector*-ref v i
-                               ) ; end unsafe-vector*-ref
+                         (proc (checked-vref v i
+                               ) ; end checked-vref
                                acc
                          ) ; end proc
                     ) ; end seg
@@ -1797,15 +1817,14 @@
 ;; 层 → 短向量 (weight ≤ SHORT-MAX)
 (define (level->short t
         ) ; end level->short
-  (define v (make-vector (level-weight t
-                         ) ; end level-weight
-                         #f
-            ) ; end make-vector
+  (define v (checked-make-vector (level-weight t
+                                 ) ; end level-weight
+            ) ; end checked-make-vector
   ) ; end define
   (tree-fold t 0 (lambda (x i
                          ) ; end x
-                   (vector*-set! v i x
-                   ) ; end vector*-set!
+                   (checked-vset! v i x
+                   ) ; end checked-vset!
                    (fx+ i 1
                    ) ; end fx+
                  ) ; end lambda
@@ -2012,8 +2031,8 @@
   (cond
     [(vector? r
      ) ; end vector?
-     (unsafe-vector*-set/copy r i x
-     ) ; end unsafe-vector*-set/copy
+     (checked-vset/copy r i x
+     ) ; end checked-vset/copy
     ] ; end clause
     [else (tree-set #f r i x 0
           ) ; end tree-set
@@ -2192,8 +2211,8 @@
                ) ; end form
         (when (unsafe-fx< i e
               ) ; end unsafe-fx<
-          (proc (unsafe-vector*-ref v i
-                ) ; end unsafe-vector*-ref
+          (proc (checked-vref v i
+                ) ; end checked-vref
           ) ; end proc
           (seg (unsafe-fx+ i 1
                ) ; end unsafe-fx+
@@ -2230,8 +2249,8 @@
                     ) ; end unsafe-fx<
                     (seg (unsafe-fx+ i 1
                          ) ; end unsafe-fx+
-                         (proc (unsafe-vector*-ref v i
-                               ) ; end unsafe-vector*-ref
+                         (proc (checked-vref v i
+                               ) ; end checked-vref
                                acc
                          ) ; end proc
                     ) ; end seg
@@ -2260,15 +2279,14 @@
      ) ; end vector-copy
     ] ; end clause
     [else
-     (define v (make-vector (root-length r
-                            ) ; end root-length
-                            #f
-               ) ; end make-vector
+     (define v (checked-make-vector (root-length r
+                                    ) ; end root-length
+               ) ; end checked-make-vector
      ) ; end define
      (root-fold r (lambda (x i
                           ) ; end x
-                    (vector*-set! v i x
-                    ) ; end vector*-set!
+                    (checked-vset! v i x
+                    ) ; end checked-vset!
                     (fx+ i 1
                     ) ; end fx+
                   ) ; end lambda

@@ -69,16 +69,131 @@
 (define sek-none (make-sek-owner))
 
 (define-record-type (sek-support make-sek-support sek-support?)
-  (fields (immutable data) (mutable range))
+  (fields (immutable data sek-support-data*)
+          (mutable range sek-support-range* sek-support-range-set!*))
   (nongenerative #{sek-support cutie-sek-support-1})
   (sealed #t))
 
 ;; data caches (sek-support-data support); vhead/vsize are the view
 (define-record-type (sek-chunk make-sek-chunk sek-chunk?)
-  (fields (immutable support) (immutable data) (mutable vhead) (mutable vsize)
-          (immutable owner) (mutable weight))
+  (fields (immutable support sek-chunk-support*)
+          (immutable data sek-chunk-data*)
+          (mutable vhead sek-chunk-vhead* sek-chunk-vhead-set!*)
+          (mutable vsize sek-chunk-vsize* sek-chunk-vsize-set!*)
+          (immutable owner sek-chunk-owner*)
+          (mutable weight sek-chunk-weight* sek-chunk-weight-set!*))
   (nongenerative #{sek-chunk cutie-sek-chunk-1})
   (sealed #t))
+
+;; Unsynchronized use of one mutable sek from several threads (Racket
+;; threads switch at procedure calls, so this includes green threads)
+;; can read the fields of a mutable sek, or of a chunk it owns, from
+;; different updates: a head from one, a size from another, a slot
+;; that a pop has cleared to #f.  Since this file is compiled unsafe,
+;; every vector access below checks its index against the vector it
+;; indexes, and every field access on a chunk or a support checks the
+;; record type, so that such a read raises exn:fail:contract instead of
+;; reading outside an object.  No lock is taken; the result of a racing
+;; operation is unspecified, but memory is not corrupted.
+(define (sek-concurrent-modification)
+  (raise-arguments-error 'mutable-sek
+                         "concurrent modification detected;\n the sequence was changed by another thread without synchronization"))
+
+(define-syntax sek-vref
+  (syntax-rules ()
+    [(_ v i) (let ([v* v] [i* i])
+               (if (#3%$fxu< i* (#3%vector-length v*))
+                   (#3%vector-ref v* i*)
+                   (pariah (sek-concurrent-modification))))]))
+
+(define-syntax sek-vset!
+  (syntax-rules ()
+    [(_ v i x) (let ([v* v] [i* i])
+                 (if (#3%$fxu< i* (#3%vector-length v*))
+                     (#3%vector-set! v* i* x)
+                     (pariah (sek-concurrent-modification))))]))
+
+(define-syntax sek-vset/copy
+  (syntax-rules ()
+    [(_ v i x) (let ([v* v] [i* i])
+                 (if (#3%$fxu< i* (#3%vector-length v*))
+                     (#3%vector-set/copy v* i* x)
+                     (pariah (sek-concurrent-modification))))]))
+
+;; slot j of the ring vector d, where a consistent view has j < 2 * capacity
+(define-syntax sek-ring-ref
+  (syntax-rules ()
+    [(_ d j) (let* ([d* d] [j* j] [cap (#3%vector-length d*)]
+                    [k (if (fx>= j* cap) (fx- j* cap) j*)])
+               (if (#3%$fxu< k cap)
+                   (#3%vector-ref d* k)
+                   (pariah (sek-concurrent-modification))))]))
+
+(define-syntax sek-ring-set!
+  (syntax-rules ()
+    [(_ d j x) (let* ([d* d] [j* j] [cap (#3%vector-length d*)]
+                      [k (if (fx>= j* cap) (fx- j* cap) j*)])
+                 (if (#3%$fxu< k cap)
+                     (#3%vector-set! d* k x)
+                     (pariah (sek-concurrent-modification))))]))
+
+;; The field macros below check the record type at every access.  A
+;; function that reads several fields of one chunk binding instead
+;; tests (sek-chunk? c) once and then uses the unchecked accessors on
+;; that binding: the type of a bound value cannot change, only the
+;; mutable fields can.
+;; a segment [s, e) of v from a cursor, read by index without further
+;; checks: one check per segment, since the length of v cannot change
+(define-syntax sek-check-segment
+  (syntax-rules ()
+    [(_ v s e) (unless (or (fx>= s e) (and (fx>= s 0) (fx<= e (#3%vector-length v))))
+                 (pariah (sek-concurrent-modification)))]))
+
+;; a vector whose length comes from sizes or weights: those can be
+;; negative after a race, and the unsafe make-vector does not check
+(define-syntax sek-make-vector
+  (syntax-rules ()
+    [(_ n) (let ([n* n])
+             (if (fx>= n* 0)
+                 (#2%make-vector n* #f)
+                 (pariah (sek-concurrent-modification))))]))
+
+(define-syntax define-sek-checked-fields
+  (syntax-rules ()
+    [(_ pred? (name raw) ...)
+     (begin
+       (define-syntax name
+         (syntax-rules ()
+           [(_ x . more) (let ([x* x])
+                           (if (pred? x*)
+                               (raw x* . more)
+                               (pariah (sek-concurrent-modification))))]))
+       ...)]))
+
+(define-sek-checked-fields sek-chunk?
+  (sek-chunk-support sek-chunk-support*)
+  (sek-chunk-data sek-chunk-data*)
+  (sek-chunk-vhead sek-chunk-vhead*)
+  (sek-chunk-vhead-set! sek-chunk-vhead-set!*)
+  (sek-chunk-vsize sek-chunk-vsize*)
+  (sek-chunk-vsize-set! sek-chunk-vsize-set!*)
+  (sek-chunk-owner sek-chunk-owner*)
+  (sek-chunk-weight sek-chunk-weight*)
+  (sek-chunk-weight-set! sek-chunk-weight-set!*))
+
+(define-sek-checked-fields sek-support?
+  (sek-support-data sek-support-data*)
+  (sek-support-range sek-support-range*)
+  (sek-support-range-set! sek-support-range-set!*))
+
+;; claim slots of a support with a CAS on its range field
+(define-syntax sek-support-cas!
+  (syntax-rules ()
+    [(_ s old new) (let ([s* s])
+                     (if (sek-support? s*)
+                         (#3%$record-cas! s* 1 old new)
+                         (pariah (sek-concurrent-modification))))]))
+
 
 (define-record-type (sek-level make-sek-level sek-level?)
   (fields (immutable weight) (immutable front) (immutable middle) (immutable back))
@@ -139,24 +254,33 @@
 (define sek-empty-chunk (make-sek-chunk (make-sek-support (vector) 0) (vector) 0 0 sek-none 0))
 
 (define (sek-own id) (or id sek-none))
-(define (sek-item-weight x d) (if (fx= d 0) 1 (sek-chunk-weight x)))
+(define-syntax sek-item-weight
+  (syntax-rules ()
+    [(_ x d) (let ([x* x]) (if (fx= d 0) 1 (sek-chunk-weight x*)))]))
 (define (sek-chunk-empty? c) (fx= 0 (sek-chunk-vsize c)))
 (define (sek-chunk-full? c d) (fx= (sek-chunk-vsize c) (sek-depth-cap d)))
 (define (sek-chunk-length c) (sek-chunk-vsize c))
 
-(define (sek-chunk-ref c i)
-  (let* ([d (sek-chunk-data c)]
-         [j (fx+ (sek-chunk-vhead c) i)]
-         [cap (#%vector-length d)])
-    (#%vector-ref d (if (fx>= j cap) (fx- j cap) j))))
+;; macros, not procedures: with the type check, cp0 no longer inlines them
+(define-syntax sek-chunk-ref
+  (syntax-rules ()
+    [(_ c i) (let ([c* c] [i* i])
+               (if (sek-chunk? c*)
+                   (sek-ring-ref (sek-chunk-data* c*) (fx+ (sek-chunk-vhead* c*) i*))
+                   (pariah (sek-concurrent-modification))))]))
 
-(define (sek-chunk-first c) (#%vector-ref (sek-chunk-data c) (sek-chunk-vhead c)))
+(define (sek-chunk-first c) (sek-chunk-ref c 0))
 (define (sek-chunk-last c) (sek-chunk-ref c (fx- (sek-chunk-vsize c) 1)))
 
 ;; copy n slots of the circular region (data, h) into dest at `at`
 (define (sek-copy-view! data h n cap dest at)
   (cond
     [(fx= n 0) (void)]
+    ;; h and n come from fields that a race can tear; report that, not
+    ;; the vector-copy! range error
+    [(not (and (fx> n 0) (fx<= n cap) (fx>= h 0) (fx< h cap)
+               (fx>= at 0) (fx<= (fx+ at n) (#%vector-length dest))))
+     (pariah (sek-concurrent-modification))]
     [(fx<= (fx+ h n) cap) (vector-copy! dest at data h (fx+ h n))]
     [else
      (let ([k (fx- cap h)])
@@ -184,7 +308,7 @@
 
 (define (sek-chunk-singleton id x w d)
   (let ([data (#%make-vector (sek-depth-cap d) #f)])
-    (#%vector-set! data 0 x)
+    (sek-vset! data 0 x)
     (make-sek-chunk (make-sek-support data (sek-pack 0 1)) data 0 1 (sek-own id) w)))
 
 ;; fresh chunk from items[s, e) (items of depth d)
@@ -195,7 +319,7 @@
     (let ([w (if (fx= d 0)
                  n
                  (let loop ([i s] [w 0])
-                   (if (fx< i e) (loop (fx+ i 1) (fx+ w (sek-chunk-weight (#%vector-ref items i)))) w)))])
+                   (if (fx< i e) (loop (fx+ i 1) (fx+ w (sek-chunk-weight (sek-vref items i)))) w)))])
       (make-sek-chunk (make-sek-support data (sek-pack 0 n)) data 0 n (sek-own id) w))))
 
 (define (sek-chunk-of-list id items w d)
@@ -204,35 +328,34 @@
       (cond
         [(null? items)
          (make-sek-chunk (make-sek-support data (sek-pack 0 i)) data 0 i (sek-own id) w)]
-        [else (#%vector-set! data i (car items)) (loop (cdr items) (fx+ i 1))]))))
+        [else (sek-vset! data i (car items)) (loop (cdr items) (fx+ i 1))]))))
 
 ;; --- push ---
 
 (define (sek-owned-push-back! c x w)
-  (let* ([s (sek-chunk-support c)]
-         [data (sek-chunk-data c)]
-         [cap (#%vector-length data)]
-         [h (sek-chunk-vhead c)]
-         [n (sek-chunk-vsize c)]
-         [j (fx+ h n)])
-    (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x)
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
+  (let* ([s (sek-chunk-support* c)]
+         [h (sek-chunk-vhead* c)]
+         [n (sek-chunk-vsize* c)])
+    (sek-ring-set! (sek-chunk-data* c) (fx+ h n) x)
     (sek-support-range-set! s (sek-pack h (fx+ n 1)))
-    (sek-chunk-vsize-set! c (fx+ n 1))
-    (sek-chunk-weight-set! c (fx+ (sek-chunk-weight c) w))
+    (sek-chunk-vsize-set!* c (fx+ n 1))
+    (sek-chunk-weight-set!* c (fx+ (sek-chunk-weight* c) w))
     c))
 
 (define (sek-owned-push-front! c x w)
-  (let* ([s (sek-chunk-support c)]
-         [data (sek-chunk-data c)]
-         [cap (#%vector-length data)]
-         [h0 (fx- (sek-chunk-vhead c) 1)]
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
+  (let* ([s (sek-chunk-support* c)]
+         [data (sek-chunk-data* c)]
+         [cap (#3%vector-length data)]
+         [h0 (fx- (sek-chunk-vhead* c) 1)]
          [h (if (fx< h0 0) (fx+ h0 cap) h0)]
-         [n (sek-chunk-vsize c)])
-    (#%vector-set! data h x)
+         [n (sek-chunk-vsize* c)])
+    (sek-vset! data h x)
     (sek-support-range-set! s (sek-pack h (fx+ n 1)))
-    (sek-chunk-vhead-set! c h)
-    (sek-chunk-vsize-set! c (fx+ n 1))
-    (sek-chunk-weight-set! c (fx+ (sek-chunk-weight c) w))
+    (sek-chunk-vhead-set!* c h)
+    (sek-chunk-vsize-set!* c (fx+ n 1))
+    (sek-chunk-weight-set!* c (fx+ (sek-chunk-weight* c) w))
     c))
 
 ;; shared chunk: claim the slot with a CAS when aligned, else copy
@@ -250,8 +373,8 @@
         (cond
           [(and (fx< rn cap) (fx= back (sek-wrap+ (fx+ rh rn) cap)))
            (cond
-             [(#3%$record-cas! s 1 r (sek-pack rh (fx+ rn 1)))
-              (#%vector-set! data back x)
+             [(sek-support-cas! s r (sek-pack rh (fx+ rn 1)))
+              (sek-vset! data back x)
               (make-sek-chunk s data h (fx+ n 1) sek-none (fx+ (sek-chunk-weight c) w))]
              [else (retry)])]
           [else (sek-owned-push-back! (sek-fresh-from c d id) x w)])))))
@@ -270,8 +393,8 @@
           [(and (fx< rn cap) (fx= h rh))
            (let ([h* (sek-wrap- (fx- rh 1) cap)])
              (cond
-               [(#3%$record-cas! s 1 r (sek-pack h* (fx+ rn 1)))
-                (#%vector-set! data h* x)
+               [(sek-support-cas! s r (sek-pack h* (fx+ rn 1)))
+                (sek-vset! data h* x)
                 (make-sek-chunk s data h* (fx+ n 1) sek-none (fx+ (sek-chunk-weight c) w))]
                [else (retry)]))]
           [else (sek-owned-push-front! (sek-fresh-from c d id) x w)])))))
@@ -289,103 +412,111 @@
 ;; --- pop: (values x c') ---
 
 (define (sek-chunk-pop-front id c d)
-  (let* ([data (sek-chunk-data c)]
-         [h (sek-chunk-vhead c)]
-         [n (sek-chunk-vsize c)]
-         [x (#%vector-ref data h)])
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
+  (let* ([data (sek-chunk-data* c)]
+         [h (sek-chunk-vhead* c)]
+         ;; nonempty, unless another thread popped (size read once)
+         [n (let ([n (sek-chunk-vsize* c)]) (if (fx> n 0) n (pariah (sek-concurrent-modification))))]
+         [x (sek-vref data h)])
     (cond
-      [(eq? (sek-chunk-owner c) id)
-       (#%vector-set! data h #f)
-       (let ([h* (sek-wrap+ (fx+ h 1) (#%vector-length data))])
-         (sek-support-range-set! (sek-chunk-support c) (sek-pack h* (fx- n 1)))
-         (sek-chunk-vhead-set! c h*)
-         (sek-chunk-vsize-set! c (fx- n 1))
-         (sek-chunk-weight-set! c (fx- (sek-chunk-weight c) (sek-item-weight x d)))
+      [(eq? (sek-chunk-owner* c) id)
+       (sek-vset! data h #f)
+       (let ([h* (sek-wrap+ (fx+ h 1) (#3%vector-length data))])
+         (sek-support-range-set! (sek-chunk-support* c) (sek-pack h* (fx- n 1)))
+         (sek-chunk-vhead-set!* c h*)
+         (sek-chunk-vsize-set!* c (fx- n 1))
+         (sek-chunk-weight-set!* c (fx- (sek-chunk-weight* c) (sek-item-weight x d)))
          (values x c))]
       [(fx= n 1) (values x sek-empty-chunk)]
       [else
-       (values x (make-sek-chunk (sek-chunk-support c) data (sek-wrap+ (fx+ h 1) (sek-depth-cap d))
+       (values x (make-sek-chunk (sek-chunk-support* c) data (sek-wrap+ (fx+ h 1) (sek-depth-cap d))
                                  (fx- n 1) sek-none
-                                 (fx- (sek-chunk-weight c) (sek-item-weight x d))))])))
+                                 (fx- (sek-chunk-weight* c) (sek-item-weight x d))))])))
 
 (define (sek-chunk-pop-back id c d)
-  (let* ([data (sek-chunk-data c)]
-         [h (sek-chunk-vhead c)]
-         [n (sek-chunk-vsize c)]
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
+  (let* ([data (sek-chunk-data* c)]
+         [h (sek-chunk-vhead* c)]
+         ;; nonempty, unless another thread popped (size read once)
+         [n (let ([n (sek-chunk-vsize* c)]) (if (fx> n 0) n (pariah (sek-concurrent-modification))))]
          [i (sek-wrap+ (fx+ h (fx- n 1)) (sek-depth-cap d))]
-         [x (#%vector-ref data i)])
+         [x (sek-vref data i)])
     (cond
-      [(eq? (sek-chunk-owner c) id)
-       (#%vector-set! data i #f)
-       (sek-support-range-set! (sek-chunk-support c) (sek-pack h (fx- n 1)))
-       (sek-chunk-vsize-set! c (fx- n 1))
-       (sek-chunk-weight-set! c (fx- (sek-chunk-weight c) (sek-item-weight x d)))
+      [(eq? (sek-chunk-owner* c) id)
+       (sek-vset! data i #f)
+       (sek-support-range-set! (sek-chunk-support* c) (sek-pack h (fx- n 1)))
+       (sek-chunk-vsize-set!* c (fx- n 1))
+       (sek-chunk-weight-set!* c (fx- (sek-chunk-weight* c) (sek-item-weight x d)))
        (values x c)]
       [(fx= n 1) (values x sek-empty-chunk)]
       [else
-       (values x (make-sek-chunk (sek-chunk-support c) data h (fx- n 1) sek-none
-                                 (fx- (sek-chunk-weight c) (sek-item-weight x d))))])))
+       (values x (make-sek-chunk (sek-chunk-support* c) data h (fx- n 1) sek-none
+                                 (fx- (sek-chunk-weight* c) (sek-item-weight x d))))])))
 
 ;; --- set ---
 
 (define (sek-chunk-set id c i x d)
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
   (let* ([old (sek-chunk-ref c i)]
          [dw (fx- (sek-item-weight x d) (sek-item-weight old d))])
     (cond
-      [(eq? (sek-chunk-owner c) id)
-       (let* ([data (sek-chunk-data c)]
-              [j (fx+ (sek-chunk-vhead c) i)]
-              [cap (#%vector-length data)])
-         (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x))
-       (sek-chunk-weight-set! c (fx+ (sek-chunk-weight c) dw))
+      [(eq? (sek-chunk-owner* c) id)
+       (sek-ring-set! (sek-chunk-data* c) (fx+ (sek-chunk-vhead* c) i) x)
+       (sek-chunk-weight-set!* c (fx+ (sek-chunk-weight* c) dw))
        c]
       ;; writing back the same value: nothing to copy (reference's set_shared)
       [(and (eq? x old) (fx= dw 0)) c]
       [else
-       (let* ([data (sek-chunk-data c)]
-              [n (sek-chunk-vsize c)]
-              [h (sek-chunk-vhead c)]
-              [cap (#%vector-length data)])
+       (let* ([data (sek-chunk-data* c)]
+              [n (sek-chunk-vsize* c)]
+              [h (sek-chunk-vhead* c)]
+              [cap (#3%vector-length data)])
          (cond
            [(fx= cap (sek-depth-cap d))
             (let* ([j (fx+ h i)]
-                   [data* (#3%vector-set/copy data (if (fx>= j cap) (fx- j cap) j) x)])
+                   [data* (sek-vset/copy data (if (fx>= j cap) (fx- j cap) j) x)])
               (make-sek-chunk (make-sek-support data* (sek-pack h n)) data* h n (sek-own id)
-                              (fx+ (sek-chunk-weight c) dw)))]
+                              (fx+ (sek-chunk-weight* c) dw)))]
            [else
             (let* ([c* (sek-fresh-from c d id)]
                    [d* (sek-chunk-data c*)]
                    [j (fx+ (sek-chunk-vhead c*) i)]
-                   [cap* (#%vector-length d*)])
-              (#%vector-set! d* (if (fx>= j cap*) (fx- j cap*) j) x)
-              (sek-chunk-weight-set! c* (fx+ (sek-chunk-weight c) dw))
+                   [cap* (#3%vector-length d*)])
+              (sek-vset! d* (if (fx>= j cap*) (fx- j cap*) j) x)
+              (sek-chunk-weight-set! c* (fx+ (sek-chunk-weight* c) dw))
               c*)]))])))
 
 ;; --- weighted lookup (d >= 1): (values item-index offset) ---
 
 (define (sek-chunk-locate c i d)
-  (let ([n (sek-chunk-vsize c)]
-        [sh (#%vector-ref sek-maxw-shift d)])
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
+  (let ([n (sek-chunk-vsize* c)]
+        [sh (sek-vref sek-maxw-shift d)])
     (cond
-      [(fx= (sek-chunk-weight c) (fxsll n sh))
+      [(fx= (sek-chunk-weight* c) (fxsll n sh))
        (values (fxsrl i sh) (fxand i (fx- (fxsll 1 sh) 1)))]
       [else
-       (let loop ([q 0] [i i])
-         (let ([w (sek-chunk-weight (sek-chunk-ref c q))])
-           (if (fx< i w)
-               (values q i)
-               (loop (fx+ q 1) (fx- i w)))))])))
+       ;; q is bounded: once vhead + q reaches twice the capacity the
+       ;; slot read fails
+       (let ([data (sek-chunk-data* c)])
+         (let loop ([q 0] [i i])
+           (let ([w (sek-chunk-weight (sek-ring-ref data (fx+ (sek-chunk-vhead* c) q)))])
+             (if (fx< i w)
+                 (values q i)
+                 (loop (fx+ q 1) (fx- i w))))))])))
 
 ;; atom at weighted index i under chunk c of depth d
 (define (sek-chunk-descend c i d)
   (let loop ([c c] [i i] [d d])
     (cond
-      [(fx= d 0) (sek-chunk-ref c i)]
+      [(not (sek-chunk? c)) (pariah (sek-concurrent-modification))]
+      [(fx= d 0) (sek-ring-ref (sek-chunk-data* c) (fx+ (sek-chunk-vhead* c) i))]
       [else
-       (let ([sh (#%vector-ref sek-maxw-shift d)])
+       (let ([sh (sek-vref sek-maxw-shift d)])
          (cond
-           [(fx= (sek-chunk-weight c) (fxsll (sek-chunk-vsize c) sh))
-            (loop (sek-chunk-ref c (fxsrl i sh)) (fxand i (fx- (fxsll 1 sh) 1)) (fx- d 1))]
+           [(fx= (sek-chunk-weight* c) (fxsll (sek-chunk-vsize* c) sh))
+            (loop (sek-ring-ref (sek-chunk-data* c) (fx+ (sek-chunk-vhead* c) (fxsrl i sh)))
+                  (fxand i (fx- (fxsll 1 sh) 1)) (fx- d 1))]
            [else
             (let-values ([(q j) (sek-chunk-locate c i d)])
               (loop (sek-chunk-ref c q) j (fx- d 1)))]))])))
@@ -404,6 +535,8 @@
 
 ;; a view sharing the support; reads only the chunk record (no cold objects)
 (define (sek-chunk-view c start len w d)
+  (unless (and (fx>= start 0) (fx>= len 0) (fx<= (fx+ start len) (sek-chunk-vsize c)))
+    (pariah (sek-concurrent-modification)))
   (if (fx= len 0)
       sek-empty-chunk
       (make-sek-chunk (sek-chunk-support c) (sek-chunk-data c)
@@ -442,7 +575,7 @@
                  [(and (fx= (sek-chunk-vhead a) 0) (fx= (#%vector-length adata) cap))
                   (let ([v (vector-copy adata)])
                     (let loop ([q (fx+ na nb)])
-                      (when (fx< q cap) (#%vector-set! v q #f) (loop (fx+ q 1))))
+                      (when (fx< q cap) (sek-vset! v q #f) (loop (fx+ q 1))))
                     v)]
                  [else
                   (let ([v (#%make-vector cap #f)])
@@ -465,17 +598,21 @@
             [else (loop (car cs) (cdr cs) (cons acc out))])))))
 
 (define (sek-chunk-for-each c proc)
-  (let ([n (sek-chunk-vsize c)])
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
+  (let ([n (sek-chunk-vsize* c)]
+        [data (sek-chunk-data* c)])
     (let loop ([q 0])
       (when (fx< q n)
-        (proc (sek-chunk-ref c q))
+        (proc (sek-ring-ref data (fx+ (sek-chunk-vhead* c) q)))
         (loop (fx+ q 1))))))
 
 (define (sek-chunk-fold c proc acc)
-  (let ([n (sek-chunk-vsize c)])
+  (unless (sek-chunk? c) (pariah (sek-concurrent-modification)))
+  (let ([n (sek-chunk-vsize* c)]
+        [data (sek-chunk-data* c)])
     (let loop ([q 0] [acc acc])
       (if (fx< q n)
-          (loop (fx+ q 1) (proc (sek-chunk-ref c q) acc))
+          (loop (fx+ q 1) (proc (sek-ring-ref data (fx+ (sek-chunk-vhead* c) q)) acc))
           acc))))
 
 ;; 1 or 2 contiguous segments (vector 'seg data start end) of the view
@@ -483,6 +620,9 @@
   (let ([cap (#%vector-length data)])
     (cond
       [(fx= n 0) '()]
+      ;; the segments are read without index checks by the cursor
+      ;; consumers, so a view torn by a race must not reach them
+      [(not (and (fx> n 0) (fx<= n cap) (fx>= h 0) (fx< h cap))) (pariah (sek-concurrent-modification))]
       [(fx<= (fx+ h n) cap) (list (vector 'seg data h (fx+ h n)))]
       [else (list (vector 'seg data h cap)
                   (vector 'seg data 0 (fx- n (fx- cap h))))])))
@@ -707,6 +847,10 @@
   (cond
     [(fx= i 0) (values sek-the-empty t)]
     [(fx= i (sek-tree-weight t)) (values t sek-the-empty)]
+    ;; the caller checked i against a length read before another
+    ;; thread shrank the sequence (also keeps level accessors off the
+    ;; empty tree, which has no fields)
+    [(or (eq? t sek-the-empty) (fx< i 0) (fx> i (sek-level-weight t))) (pariah (sek-concurrent-modification))]
     [else
      (let* ([f (sek-level-front t)]
             [m (sek-level-middle t)]
@@ -849,6 +993,8 @@
 ;; m1 nonempty; L* (at most 4 items) goes between m1 and m2
 (define (sek-merge-levels id m1 L* m2 d)
   (cond
+    ;; m1 is nonempty unless chunk weights torn by a race summed to 0
+    [(eq? m1 sek-the-empty) (pariah (sek-concurrent-modification))]
     [(eq? m2 sek-the-empty) (sek-push-all-back id m1 L* d)]
     [else
      (let ([F1 (sek-level-front m1)] [B1 (sek-level-back m1)]
@@ -878,10 +1024,10 @@
     [(null? todo) (values #f 0 0 '())]
     [else
      (let ([top (car todo)] [rest (cdr todo)])
-       (case (#%vector-ref top 0)
-         [(seg) (values (#%vector-ref top 1) (#%vector-ref top 2) (#%vector-ref top 3) rest)]
+       (case (sek-vref top 0)
+         [(seg) (values (sek-vref top 1) (sek-vref top 2) (sek-vref top 3) rest)]
          [(chunk)
-          (let ([c (#%vector-ref top 1)] [i (#%vector-ref top 2)] [d (#%vector-ref top 3)])
+          (let ([c (sek-vref top 1)] [i (sek-vref top 2)] [d (sek-vref top 3)])
             (cond
               ;; fx>=, not fx=: a mutable sequence can shrink the chunk
               ;; in place while a cursor is open, and the slots past
@@ -892,7 +1038,7 @@
                 (sek-push-chunk (sek-chunk-ref c i) (fx- d 1)
                                 (cons (vector 'chunk c (fx+ i 1) d) rest)))]))]
          [else
-          (let ([t (#%vector-ref top 1)] [d (#%vector-ref top 2)])
+          (let ([t (sek-vref top 1)] [d (sek-vref top 2)])
             (cond
               [(eq? t sek-the-empty) (sek-cursor-next rest)]
               [else
@@ -905,9 +1051,10 @@
   (let loop ([cur (list (vector 'tree t d))])
     (let-values ([(v s e cur*) (sek-cursor-next cur)])
       (when v
+        (sek-check-segment v s e)
         (let seg ([i s])
           (when (fx< i e)
-            (proc (#%vector-ref v i))
+            (proc (#3%vector-ref v i))
             (seg (fx+ i 1))))
         (loop cur*)))))
 
@@ -915,8 +1062,10 @@
   (let loop ([cur (list (vector 'tree t d))] [acc acc])
     (let-values ([(v s e cur*) (sek-cursor-next cur)])
       (if v
-          (loop cur* (let seg ([i s] [acc acc])
-                       (if (fx< i e) (seg (fx+ i 1) (proc (#%vector-ref v i) acc)) acc)))
+          (loop cur* (begin
+                       (sek-check-segment v s e)
+                       (let seg ([i s] [acc acc])
+                         (if (fx< i e) (seg (fx+ i 1) (proc (#3%vector-ref v i) acc)) acc))))
           acc))))
 
 ;; fold over the items of t (one level down from atoms), for the checker
@@ -1001,8 +1150,8 @@
 (define (sek-root->level r) (if (#%vector? r) (sek-short->level r) r))
 
 (define (sek-level->short t)
-  (let ([v (#%make-vector (sek-level-weight t) #f)])
-    (sek-tree-fold t 0 (lambda (x i) (#%vector-set! v i x) (fx+ i 1)) 0)
+  (let ([v (sek-make-vector (sek-level-weight t))])
+    (sek-tree-fold t 0 (lambda (x i) (sek-vset! v i x) (fx+ i 1)) 0)
     v))
 
 (define (sek-root-normalize t)
@@ -1035,7 +1184,7 @@
   (cond
     [(#%vector? r)
      (let ([n (#%vector-length r)])
-       (values (#%vector-ref r 0) (if (fx= 1 n) sek-the-empty (vector-copy r 1 n))))]
+       (values (sek-vref r 0) (if (fx= 1 n) sek-the-empty (vector-copy r 1 n))))]
     [else
      (let-values ([(x t) (sek-tree-pop-front #f r 0)])
        (values x (sek-root-normalize t)))]))
@@ -1044,17 +1193,17 @@
   (cond
     [(#%vector? r)
      (let ([n (#%vector-length r)])
-       (values (#%vector-ref r (fx- n 1)) (if (fx= 1 n) sek-the-empty (vector-copy r 0 (fx- n 1)))))]
+       (values (sek-vref r (fx- n 1)) (if (fx= 1 n) sek-the-empty (vector-copy r 0 (fx- n 1)))))]
     [else
      (let-values ([(x t) (sek-tree-pop-back #f r 0)])
        (values x (sek-root-normalize t)))]))
 
-(define (sek-root-first r) (if (#%vector? r) (#%vector-ref r 0) (sek-tree-first r)))
-(define (sek-root-last r) (if (#%vector? r) (#%vector-ref r (fx- (#%vector-length r) 1)) (sek-tree-last r)))
+(define (sek-root-first r) (if (#%vector? r) (sek-vref r 0) (sek-tree-first r)))
+(define (sek-root-last r) (if (#%vector? r) (sek-vref r (fx- (#%vector-length r) 1)) (sek-tree-last r)))
 
 (define (sek-root-set r i x)
   (if (#%vector? r)
-      (#3%vector-set/copy r i x)
+      (sek-vset/copy r i x)
       (sek-tree-set #f r i x 0)))
 
 ;; (values left right), left has i elements
@@ -1100,9 +1249,10 @@
   (let loop ([cur cur])
     (let-values ([(v s e cur*) (sek-cursor-next cur)])
       (when v
+        (sek-check-segment v s e)
         (let seg ([i s])
           (when (fx< i e)
-            (proc (#%vector-ref v i))
+            (proc (#3%vector-ref v i))
             (seg (fx+ i 1))))
         (loop cur*)))))
 
@@ -1110,16 +1260,18 @@
   (let loop ([cur cur] [acc acc])
     (let-values ([(v s e cur*) (sek-cursor-next cur)])
       (if v
-          (loop cur* (let seg ([i s] [acc acc])
-                       (if (fx< i e) (seg (fx+ i 1) (proc (#%vector-ref v i) acc)) acc)))
+          (loop cur* (begin
+                       (sek-check-segment v s e)
+                       (let seg ([i s] [acc acc])
+                         (if (fx< i e) (seg (fx+ i 1) (proc (#3%vector-ref v i) acc)) acc))))
           acc))))
 
 (define (sek-root->vector r)
   (cond
     [(#%vector? r) (vector-copy r)]
     [else
-     (let ([v (#%make-vector (sek-root-length r) #f)])
-       (sek-cursor-fold (sek-root-cursor r) (lambda (x i) (#%vector-set! v i x) (fx+ i 1)) 0)
+     (let ([v (sek-make-vector (sek-root-length r))])
+       (sek-cursor-fold (sek-root-cursor r) (lambda (x i) (sek-vset! v i x) (fx+ i 1)) 0)
        v)]))
 
 (define (sek-root->list r)
@@ -1129,10 +1281,10 @@
 (define (sek-build-level id items w d)
   (let ([k (#%vector-length items)])
     (cond
-      [(fx= k 1) (make-sek-level w (#%vector-ref items 0) sek-the-empty sek-empty-chunk)]
+      [(fx= k 1) (make-sek-level w (sek-vref items 0) sek-the-empty sek-empty-chunk)]
       [else
-       (let* ([f (#%vector-ref items 0)]
-              [b (#%vector-ref items (fx- k 1))]
+       (let* ([f (sek-vref items 0)]
+              [b (sek-vref items (fx- k 1))]
               [inner (fx- k 2)]
               [m (cond
                    [(fx= inner 0) sek-the-empty]
@@ -1142,7 +1294,7 @@
                       (let loop ([g 0])
                         (when (fx< g groups)
                           (let ([s (fx+ 1 (fx* g sek-node-cap))])
-                            (#%vector-set! nodes g
+                            (sek-vset! nodes g
                                          (sek-chunk-of-items id items s (fxmin (fx- k 1) (fx+ s sek-node-cap)) (fx+ d 1))))
                           (loop (fx+ g 1))))
                       (sek-build-level id nodes (fx- w (fx+ (sek-chunk-weight f) (sek-chunk-weight b))) (fx+ d 1)))])])
@@ -1160,7 +1312,7 @@
          (let loop ([k 0])
            (when (fx< k nleaves)
              (let ([s (fx+ start (fx* k sek-leaf-cap))])
-               (#%vector-set! leaves k (sek-chunk-of-items id v s (fxmin end (fx+ s sek-leaf-cap)) 0)))
+               (sek-vset! leaves k (sek-chunk-of-items id v s (fxmin end (fx+ s sek-leaf-cap)) 0)))
              (loop (fx+ k 1))))
          (sek-build-level id leaves n 0))])))
 
@@ -1179,9 +1331,9 @@
                     [data (#%make-vector sek-leaf-cap #f)]
                     [rest (let fill ([lst lst] [i 0])
                             (if (fx< i m)
-                                (begin (#%vector-set! data i (car lst)) (fill (cdr lst) (fx+ i 1)))
+                                (begin (sek-vset! data i (car lst)) (fill (cdr lst) (fx+ i 1)))
                                 lst))])
-               (#%vector-set! leaves k (make-sek-chunk (make-sek-support data (sek-pack 0 m)) data 0 m id m))
+               (sek-vset! leaves k (make-sek-chunk (make-sek-support data (sek-pack 0 m)) data 0 m id m))
                (loop rest (fx+ k 1) (fx- left m)))))
          (sek-build-level id leaves n 0))])))
 
@@ -1257,7 +1409,7 @@
                        [rn (sek-range-size r)])
                   (and (fx< rn cap)
                        (fx= (sek-wrap+ (fx+ h n) cap) (sek-wrap+ (fx+ rh rn) cap))
-                       (#3%$record-cas! s 1 r (sek-pack rh (fx+ rn 1))))))))))
+                       (sek-support-cas! s r (sek-pack rh (fx+ rn 1))))))))))
 
 ;; returns the claimed new head, or #f
 (define (sek-claim-front! e)
@@ -1273,7 +1425,7 @@
                   (and (fx< rn cap)
                        (fx= h rh)
                        (let ([h* (sek-wrap- (fx- rh 1) cap)])
-                         (and (#3%$record-cas! s 1 r (sek-pack h* (fx+ rn 1)))
+                         (and (sek-support-cas! s r (sek-pack h* (fx+ rn 1)))
                               h*)))))))))
 
 ;; wrap an end into a chunk record; afterwards the end counts as shared
@@ -1364,12 +1516,12 @@
           (let* ([data (core-mutable-sek-fdata e)]
                  [h0 (fx- (core-mutable-sek-fhead e) 1)]
                  [h (if (fx< h0 0) (fx+ h0 sek-leaf-cap) h0)])
-            (#%vector-set! data h x)
+            (sek-vset! data h x)
             (core-mutable-sek-fhead-set! e h)
             (core-mutable-sek-fsize-set! e (fx+ n 1)))]
          [(sek-claim-front! e)
           => (lambda (h)
-               (#%vector-set! (core-mutable-sek-fdata e) h x)
+               (sek-vset! (core-mutable-sek-fdata e) h x)
                (core-mutable-sek-fhead-set! e h)
                (core-mutable-sek-fsize-set! e (fx+ n 1)))]
          [else
@@ -1377,7 +1529,7 @@
           (let* ([data (core-mutable-sek-fdata e)]
                  [h0 (fx- (core-mutable-sek-fhead e) 1)]
                  [h (if (fx< h0 0) (fx+ h0 sek-leaf-cap) h0)])
-            (#%vector-set! data h x)
+            (sek-vset! data h x)
             (core-mutable-sek-fhead-set! e h)
             (core-mutable-sek-fsize-set! e (fx+ n 1)))])]
       [else
@@ -1387,7 +1539,7 @@
             e (sek-tree-push-front (core-mutable-sek-owner e) (core-mutable-sek-middle e) i (sek-chunk-weight i) 1)))
          (core-mutable-sek-ifront-set! e (sek-wrap-front e))
          (let ([data (#%make-vector sek-leaf-cap #f)])
-           (#%vector-set! data (fx- sek-leaf-cap 1) x)
+           (sek-vset! data (fx- sek-leaf-cap 1) x)
            (core-mutable-sek-fdata-set! e data)
            (core-mutable-sek-fhead-set! e (fx- sek-leaf-cap 1))
            (core-mutable-sek-fsize-set! e 1)
@@ -1402,19 +1554,19 @@
          [(not (core-mutable-sek-bshared? e))
           (let* ([data (core-mutable-sek-bdata e)]
                  [j (fx+ (core-mutable-sek-bhead e) n)])
-            (#%vector-set! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
+            (sek-vset! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
             (core-mutable-sek-bsize-set! e (fx+ n 1)))]
          [(sek-claim-back! e)
           (let* ([data (core-mutable-sek-bdata e)]
                  [j (fx+ (core-mutable-sek-bhead e) n)]
                  [cap (#%vector-length data)])
-            (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x)
+            (sek-vset! data (if (fx>= j cap) (fx- j cap) j) x)
             (core-mutable-sek-bsize-set! e (fx+ n 1)))]
          [else
           (sek-own-back! e)
           (let* ([data (core-mutable-sek-bdata e)]
                  [j (fx+ (core-mutable-sek-bhead e) n)])
-            (#%vector-set! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
+            (sek-vset! data (if (fx>= j sek-leaf-cap) (fx- j sek-leaf-cap) j) x)
             (core-mutable-sek-bsize-set! e (fx+ n 1)))])]
       [else
        (let ([i (core-mutable-sek-iback e)])
@@ -1423,7 +1575,7 @@
             e (sek-tree-push-back (core-mutable-sek-owner e) (core-mutable-sek-middle e) i (sek-chunk-weight i) 1)))
          (core-mutable-sek-iback-set! e (sek-wrap-back e))
          (let ([data (#%make-vector sek-leaf-cap #f)])
-           (#%vector-set! data 0 x)
+           (sek-vset! data 0 x)
            (core-mutable-sek-bdata-set! e data)
            (core-mutable-sek-bhead-set! e 0)
            (core-mutable-sek-bsize-set! e 1)
@@ -1436,10 +1588,12 @@
       [(not (sek-chunk-empty? (core-mutable-sek-ifront e)))
        (sek-adopt-front! e (core-mutable-sek-ifront e))
        (core-mutable-sek-ifront-set! e sek-empty-chunk)]
-      [(not (eq? (core-mutable-sek-middle e) sek-the-empty))
-       (let-values ([(c m) (sek-tree-pop-front (core-mutable-sek-owner e) (core-mutable-sek-middle e) 1)])
-         (core-mutable-sek-middle-set! e m)
-         (sek-adopt-front! e c))]
+      ;; middle read once: another thread may empty it between two reads
+      [(let ([m (core-mutable-sek-middle e)]) (and (not (eq? m sek-the-empty)) m))
+       => (lambda (m0)
+            (let-values ([(c m) (sek-tree-pop-front (core-mutable-sek-owner e) m0 1)])
+              (core-mutable-sek-middle-set! e m)
+              (sek-adopt-front! e c)))]
       [(not (sek-chunk-empty? (core-mutable-sek-iback e)))
        (sek-adopt-front! e (core-mutable-sek-iback e))
        (core-mutable-sek-iback-set! e sek-empty-chunk)]
@@ -1457,10 +1611,12 @@
       [(not (sek-chunk-empty? (core-mutable-sek-iback e)))
        (sek-adopt-back! e (core-mutable-sek-iback e))
        (core-mutable-sek-iback-set! e sek-empty-chunk)]
-      [(not (eq? (core-mutable-sek-middle e) sek-the-empty))
-       (let-values ([(c m) (sek-tree-pop-back (core-mutable-sek-owner e) (core-mutable-sek-middle e) 1)])
-         (core-mutable-sek-middle-set! e m)
-         (sek-adopt-back! e c))]
+      ;; middle read once: another thread may empty it between two reads
+      [(let ([m (core-mutable-sek-middle e)]) (and (not (eq? m sek-the-empty)) m))
+       => (lambda (m0)
+            (let-values ([(c m) (sek-tree-pop-back (core-mutable-sek-owner e) m0 1)])
+              (core-mutable-sek-middle-set! e m)
+              (sek-adopt-back! e c)))]
       [(not (sek-chunk-empty? (core-mutable-sek-ifront e)))
        (sek-adopt-back! e (core-mutable-sek-ifront e))
        (core-mutable-sek-ifront-set! e sek-empty-chunk)]
@@ -1478,8 +1634,9 @@
   (let* ([data (core-mutable-sek-fdata e)]
          [h (core-mutable-sek-fhead e)]
          [n (core-mutable-sek-fsize e)]
-         [x (#%vector-ref data h)])
-    (unless (core-mutable-sek-fshared? e) (#%vector-set! data h #f))
+         ;; empty after the refill only when another thread popped
+         [x (if (fx> n 0) (sek-vref data h) (pariah (sek-concurrent-modification)))])
+    (unless (core-mutable-sek-fshared? e) (sek-vset! data h #f))
     (let ([h1 (fx+ h 1)])
       (core-mutable-sek-fhead-set! e (if (fx>= h1 (#%vector-length data)) 0 h1)))
     (core-mutable-sek-fsize-set! e (fx- n 1))
@@ -1489,33 +1646,34 @@
   (when (fx= 0 (core-mutable-sek-bsize e)) (sek-refill-back! e))
   (let* ([data (core-mutable-sek-bdata e)]
          [h (core-mutable-sek-bhead e)]
-         [n (core-mutable-sek-bsize e)]
+         ;; empty after the refill only when another thread popped
+         [n (let ([n (core-mutable-sek-bsize e)]) (if (fx> n 0) n (pariah (sek-concurrent-modification))))]
          [j (fx+ h (fx- n 1))]
          [cap (#%vector-length data)]
          [i (if (fx>= j cap) (fx- j cap) j)]
-         [x (#%vector-ref data i)])
-    (unless (core-mutable-sek-bshared? e) (#%vector-set! data i #f))
+         [x (sek-vref data i)])
+    (unless (core-mutable-sek-bshared? e) (sek-vset! data i #f))
     (core-mutable-sek-bsize-set! e (fx- n 1))
     x))
 
 (define (sek-esek-first e)
   (when (fx= 0 (core-mutable-sek-fsize e)) (sek-refill-front! e))
-  (#%vector-ref (core-mutable-sek-fdata e) (core-mutable-sek-fhead e)))
+  (sek-vref (core-mutable-sek-fdata e) (core-mutable-sek-fhead e)))
 
 (define (sek-esek-last e)
   (when (fx= 0 (core-mutable-sek-bsize e)) (sek-refill-back! e))
   (let* ([data (core-mutable-sek-bdata e)]
          [j (fx+ (core-mutable-sek-bhead e) (fx- (core-mutable-sek-bsize e) 1))]
          [cap (#%vector-length data)])
-    (#%vector-ref data (if (fx>= j cap) (fx- j cap) j))))
+    (sek-vref data (if (fx>= j cap) (fx- j cap) j))))
 
-(define (sek-raw-ref data h i)
-  (let* ([j (fx+ h i)] [cap (#%vector-length data)])
-    (#%vector-ref data (if (fx>= j cap) (fx- j cap) j))))
+(define-syntax sek-raw-ref
+  (syntax-rules ()
+    [(_ data h i) (sek-ring-ref data (fx+ h i))]))
 
-(define (sek-raw-set! data h i x)
-  (let* ([j (fx+ h i)] [cap (#%vector-length data)])
-    (#%vector-set! data (if (fx>= j cap) (fx- j cap) j) x)))
+(define-syntax sek-raw-set!
+  (syntax-rules ()
+    [(_ data h i x) (sek-ring-set! data (fx+ h i) x)]))
 
 ;; i is a nonnegative fixnum; range failure reported by the caller's who
 ;; i failed the index test: a non-index gets the contract message, an
@@ -1764,7 +1922,7 @@
        (sek-tree-ref r i 0)]
       [(#%vector? r)
        (sek-check-index 'sek-ref s (#%vector-length r) i)
-       (#%vector-ref r i)]
+       (sek-vref r i)]
       [else (sek-check-index 'sek-ref s 0 i)])))
 
 (define (sek-set s i x)
@@ -2017,8 +2175,8 @@
 
 (define (mutable-sek->vector e)
   (sek-check-esek 'mutable-sek->vector e)
-  (let ([v (#%make-vector (sek-esek-length e) #f)])
-    (sek-cursor-fold (sek-esek-cursor e) (lambda (x i) (#%vector-set! v i x) (fx+ i 1)) 0)
+  (let ([v (sek-make-vector (sek-esek-length e))])
+    (sek-cursor-fold (sek-esek-cursor e) (lambda (x i) (sek-vset! v i x) (fx+ i 1)) 0)
     v))
 
 (define (mutable-sek->list e)

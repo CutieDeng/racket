@@ -6411,5 +6411,338 @@
   ) ; end for*
 ) ; end let
 
+;; ---------------------------------------------------------------------------
+;; equal? 的元素比较过程重入修改被比较的序列: 两个游标的元素数不再相同, 比较必须结束
+;; (以前一个游标用完后另一个仍在走时会死循环)
+
+(let ()
+  (define a (mutable-sek
+            ) ; end mutable-sek
+  ) ; end define
+  (define b (mutable-sek
+            ) ; end mutable-sek
+  ) ; end define
+  (struct grow (
+               ) ; end grow fields
+    #:property prop:equal+hash
+    (list (lambda (x y recur
+                  ) ; end lambda args
+            (for ([i 1000
+                  ] ; end i
+                 ) ; end for clauses
+              (mutable-sek-push-back! a i
+              ) ; end mutable-sek-push-back!
+            ) ; end for
+            #t
+          ) ; end lambda
+          (lambda (x recur
+                  ) ; end lambda args
+            0
+          ) ; end lambda
+          (lambda (x recur
+                  ) ; end lambda args
+            0
+          ) ; end lambda
+    ) ; end list
+  ) ; end struct
+  (mutable-sek-push-back! a (grow
+                            ) ; end grow
+  ) ; end mutable-sek-push-back!
+  (mutable-sek-push-back! b (grow
+                            ) ; end grow
+  ) ; end mutable-sek-push-back!
+  (for ([i (in-range 1 3000
+                     ) ; end in-range
+        ] ; end i
+       ) ; end for clauses
+    (mutable-sek-push-back! a i
+    ) ; end mutable-sek-push-back!
+    (mutable-sek-push-back! b i
+    ) ; end mutable-sek-push-back!
+  ) ; end for
+  (define result (box 'running
+                 ) ; end box
+  ) ; end define
+  (define th (thread (lambda (
+                             ) ; end lambda args
+                       (set-box! result (equal? a b
+                                        ) ; end equal?
+                       ) ; end set-box!
+                     ) ; end lambda
+             ) ; end thread
+  ) ; end define
+  (sync/timeout 20 th
+  ) ; end sync/timeout
+  (kill-thread th
+  ) ; end kill-thread
+  (test #t boolean? (unbox result
+                    ) ; end unbox
+  ) ; end test
+) ; end let
+
+;; ---------------------------------------------------------------------------
+;; 多个线程无同步地修改同一个 mutable-sek: 用法错误, 结果未定义, 但只能抛
+;; contract 异常, 不能越界访存 (越界读会产生没存进去过的值, 遍历时检查每个值都是
+;; 存入的 fixnum 或被 pop 清掉的 #f); clear! 之后单线程可继续使用。
+;; 绿色线程在过程调用处切换, 所以不需要 OS 线程也能交错。
+;; small: 序列保持在几个元素, 让 pop 和 refill 在两端之间来回竞争。
+
+(let ()
+  (define (race pool ops small?
+          ) ; end race
+    (define m (mutable-sek
+              ) ; end mutable-sek
+    ) ; end define
+    (define limit (if small? 4 50000
+                  ) ; end if
+    ) ; end define
+    (define rare (if small? 4 2000
+                 ) ; end if
+    ) ; end define
+    (define (note-bad!
+            ) ; end note-bad!
+      (semaphore-wait lock
+      ) ; end semaphore-wait
+      (set! bad (add1 bad
+                ) ; end add1
+      ) ; end set!
+      (semaphore-post lock
+      ) ; end semaphore-post
+    ) ; end define
+    (define (check-values! xs
+            ) ; end check-values!
+      (for ([x xs
+            ] ; end x
+           ) ; end for clauses
+        (unless (or (fixnum? x
+                    ) ; end fixnum?
+                    (not x
+                    ) ; end not
+                ) ; end or
+          (note-bad!
+          ) ; end note-bad!
+        ) ; end unless
+      ) ; end for
+    ) ; end define
+    (for ([i (if small? 2 20000
+             ) ; end if
+          ] ; end i
+         ) ; end for clauses
+      (mutable-sek-push-back! m i
+      ) ; end mutable-sek-push-back!
+    ) ; end for
+    (define bad 0
+    ) ; end define
+    (define lock (make-semaphore 1
+                 ) ; end make-semaphore
+    ) ; end define
+    (define (worker seed
+            ) ; end worker
+      (define g (make-pseudo-random-generator
+                ) ; end make-pseudo-random-generator
+      ) ; end define
+      (parameterize ([current-pseudo-random-generator g
+                     ] ; end current-pseudo-random-generator
+                    ) ; end parameterize args
+        (random-seed seed
+        ) ; end random-seed
+        (for ([k ops
+              ] ; end k
+             ) ; end for clauses
+          (with-handlers ([exn:fail?
+                           (lambda (e
+                                   ) ; end e args
+                             (unless (and (exn:fail:contract? e
+                                          ) ; end exn:fail:contract?
+                                          (not (regexp-match? #rx"invalid memory"
+                                                              (exn-message e
+                                                              ) ; end exn-message
+                                               ) ; end regexp-match?
+                                          ) ; end not
+                                     ) ; end and
+                               (note-bad!
+                               ) ; end note-bad!
+                             ) ; end unless
+                           ) ; end lambda
+                          ] ; end handler
+                         ) ; end with-handlers clauses
+            (define len (mutable-sek-length m
+                        ) ; end mutable-sek-length
+            ) ; end define
+            (case (random 13
+                  ) ; end random
+              [(0) (when (< len limit
+                         ) ; end <
+                     (mutable-sek-push-back! m k
+                     ) ; end mutable-sek-push-back!
+                   ) ; end when
+              ] ; end clause
+              [(1) (when (< len limit
+                         ) ; end <
+                     (mutable-sek-push-front! m k
+                     ) ; end mutable-sek-push-front!
+                   ) ; end when
+              ] ; end clause
+              [(2) (unless (zero? len
+                           ) ; end zero?
+                     (mutable-sek-pop-back! m
+                     ) ; end mutable-sek-pop-back!
+                   ) ; end unless
+              ] ; end clause
+              [(3) (unless (zero? len
+                           ) ; end zero?
+                     (mutable-sek-pop-front! m
+                     ) ; end mutable-sek-pop-front!
+                   ) ; end unless
+              ] ; end clause
+              [(4) (unless (zero? len
+                           ) ; end zero?
+                     (mutable-sek-ref m (random len
+                                        ) ; end random
+                     ) ; end mutable-sek-ref
+                   ) ; end unless
+              ] ; end clause
+              [(5) (unless (zero? len
+                           ) ; end zero?
+                     (mutable-sek-set! m (random len
+                                         ) ; end random
+                                       k
+                     ) ; end mutable-sek-set!
+                   ) ; end unless
+              ] ; end clause
+              [(6) (when (zero? (random 1000
+                                ) ; end random
+                         ) ; end zero?
+                     (mutable-sek-snapshot m
+                     ) ; end mutable-sek-snapshot
+                   ) ; end when
+              ] ; end clause
+              [(7) (when (zero? (random (if small? 2 3000
+                                         ) ; end if
+                                ) ; end random
+                         ) ; end zero?
+                     (mutable-sek-append! m (mutable-sek-split! m (quotient len 2
+                                                                  ) ; end quotient
+                                            ) ; end mutable-sek-split!
+                     ) ; end mutable-sek-append!
+                   ) ; end when
+              ] ; end clause
+              [(8) (when (zero? (random rare
+                                ) ; end random
+                         ) ; end zero?
+                     (check-values! (sek->list (mutable-sek-snapshot m
+                                               ) ; end mutable-sek-snapshot
+                                    ) ; end sek->list
+                     ) ; end check-values!
+                     (check-values! (vector->list (sek->vector (mutable-sek-snapshot m
+                                                               ) ; end mutable-sek-snapshot
+                                                  ) ; end sek->vector
+                                    ) ; end vector->list
+                     ) ; end check-values!
+                   ) ; end when
+              ] ; end clause
+              [(9) (when (zero? (random rare
+                                ) ; end random
+                         ) ; end zero?
+                     (check-values! (vector->list (mutable-sek->vector m
+                                                  ) ; end mutable-sek->vector
+                                    ) ; end vector->list
+                     ) ; end check-values!
+                   ) ; end when
+              ] ; end clause
+              [(10) (when (zero? (random rare
+                                 ) ; end random
+                          ) ; end zero?
+                      (check-values! (for/list ([x (in-mutable-sek m
+                                                   ) ; end in-mutable-sek
+                                                ] ; end x
+                                               ) ; end for/list clauses
+                                       x
+                                     ) ; end for/list
+                      ) ; end check-values!
+                    ) ; end when
+              ] ; end clause
+              [(11) (when (zero? (random rare
+                                 ) ; end random
+                          ) ; end zero?
+                      (equal? m (mutable-sek-copy m
+                                ) ; end mutable-sek-copy
+                      ) ; end equal?
+                    ) ; end when
+              ] ; end clause
+              [else
+               (when small?
+                 (mutable-sek-clear! m
+                 ) ; end mutable-sek-clear!
+               ) ; end when
+              ] ; end else
+            ) ; end case
+          ) ; end with-handlers
+        ) ; end for
+      ) ; end parameterize
+    ) ; end define
+    (define ths
+      (for/list ([t 2
+                 ] ; end t
+                ) ; end for/list clauses
+        (if pool
+            (thread #:pool pool (lambda (
+                                        ) ; end lambda args
+                                  (worker (+ 4 t
+                                          ) ; end +
+                                  ) ; end worker
+                                ) ; end lambda
+            ) ; end thread
+            (thread (lambda (
+                            ) ; end lambda args
+                      (worker (+ 4 t
+                              ) ; end +
+                      ) ; end worker
+                    ) ; end lambda
+            ) ; end thread
+        ) ; end if
+      ) ; end for/list
+    ) ; end define
+    (for-each thread-wait ths
+    ) ; end for-each
+    ;; 恢复: clear! 之后单线程使用正常
+    (mutable-sek-clear! m
+    ) ; end mutable-sek-clear!
+    (for ([i 1000
+          ] ; end i
+         ) ; end for clauses
+      (mutable-sek-push-back! m i
+      ) ; end mutable-sek-push-back!
+    ) ; end for
+    (unless (and (= 1000 (mutable-sek-length m
+                         ) ; end mutable-sek-length
+                 ) ; end =
+                 (for/and ([i 1000
+                           ] ; end i
+                          ) ; end for/and clauses
+                   (eqv? i (mutable-sek-ref m i
+                           ) ; end mutable-sek-ref
+                   ) ; end eqv?
+                 ) ; end for/and
+                 (eq? #t (mutable-sek-check m 'race
+                         ) ; end mutable-sek-check
+                 ) ; end eq?
+            ) ; end and
+      (set! bad (add1 bad
+                ) ; end add1
+      ) ; end set!
+    ) ; end unless
+    bad
+  ) ; end define
+  (test 0 race #f 300000 #f
+  ) ; end test
+  (test 0 race 'own 100000 #f
+  ) ; end test
+  (test 0 race #f 300000 #t
+  ) ; end test
+  (test 0 race 'own 100000 #t
+  ) ; end test
+) ; end let
+
 (report-errs
 ) ; end report-errs

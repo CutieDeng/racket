@@ -18,6 +18,7 @@
 
 (require racket/fixnum
          racket/unsafe/ops
+         "sek-concurrent.rkt"
          racket/performance-hint
          (only-in racket/vector vector*-copy
          ) ; end only-in
@@ -172,9 +173,10 @@
 ;; ---------------------------------------------------------------------------
 ;; support: 环形缓冲; range = head<<16 | size
 
-;; 字段访问一律走无检查的 unsafe-struct*-ref / unsafe-struct*-set! (下同):
-;; 公开入口已检查过参数类型, 结构内部每个字段只会由构造放入声明类型的值, 每次访问再做
-;; 记录类型检查是纯开销 (实测随机 ref 省一半时间)。字段序号 = 定义顺序, 改字段须同步改宏。
+;; 字段访问走 checked-field-ref / checked-field-set! (下同): 单线程时每个字段只会由
+;; 构造放入声明类型的值, 但多个线程无同步地修改同一个 mutable-sek 时, 从槽里读出的
+;; 值可能是被 pop 清成的 #f, 所以访问前查记录类型, 失败报并发修改 (见
+;; sek-concurrent.rkt)。字段序号 = 定义顺序, 改字段须同步改宏。
 (struct support (%data [%range #:mutable
                        ] ; end %range
                 ) ; end %data
@@ -182,18 +184,18 @@
 ) ; end struct
 (define-syntax-rule (support-data s
                     ) ; end support-data
-  (unsafe-struct*-ref s 0
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref support? s 0
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (support-range s
                     ) ; end support-range
-  (unsafe-struct*-ref s 1
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref support? s 1
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (set-support-range! s v
                     ) ; end set-support-range!
-  (unsafe-struct*-set! s 1 v
-  ) ; end unsafe-struct*-set!
+  (checked-field-set! support? s 1 v
+  ) ; end checked-field-set!
 ) ; end define-syntax-rule
 
 (begin-encourage-inline
@@ -257,48 +259,48 @@
 ) ; end struct
 (define-syntax-rule (chunk-support c
                     ) ; end chunk-support
-  (unsafe-struct*-ref c 0
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref chunk? c 0
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (chunk-data c
                     ) ; end chunk-data
-  (unsafe-struct*-ref c 1
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref chunk? c 1
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (chunk-vhead c
                     ) ; end chunk-vhead
-  (unsafe-struct*-ref c 2
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref chunk? c 2
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (chunk-vsize c
                     ) ; end chunk-vsize
-  (unsafe-struct*-ref c 3
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref chunk? c 3
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (chunk-owner c
                     ) ; end chunk-owner
-  (unsafe-struct*-ref c 4
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref chunk? c 4
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (chunk-weight c
                     ) ; end chunk-weight
-  (unsafe-struct*-ref c 5
-  ) ; end unsafe-struct*-ref
+  (checked-field-ref chunk? c 5
+  ) ; end checked-field-ref
 ) ; end define-syntax-rule
 (define-syntax-rule (set-chunk-vhead! c v
                     ) ; end set-chunk-vhead!
-  (unsafe-struct*-set! c 2 v
-  ) ; end unsafe-struct*-set!
+  (checked-field-set! chunk? c 2 v
+  ) ; end checked-field-set!
 ) ; end define-syntax-rule
 (define-syntax-rule (set-chunk-vsize! c v
                     ) ; end set-chunk-vsize!
-  (unsafe-struct*-set! c 3 v
-  ) ; end unsafe-struct*-set!
+  (checked-field-set! chunk? c 3 v
+  ) ; end checked-field-set!
 ) ; end define-syntax-rule
 (define-syntax-rule (set-chunk-weight! c v
                     ) ; end set-chunk-weight!
-  (unsafe-struct*-set! c 5 v
-  ) ; end unsafe-struct*-set!
+  (checked-field-set! chunk? c 5 v
+  ) ; end checked-field-set!
 ) ; end define-syntax-rule
 
 (define (make-chunk s vhead vsize owner weight
@@ -400,24 +402,24 @@
     (define cap (unsafe-vector*-length d
                 ) ; end unsafe-vector*-length
     ) ; end define
-    (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+    (checked-vref d (if (unsafe-fx>= j cap
                               ) ; end unsafe-fx>=
                               (unsafe-fx- j cap
                               ) ; end unsafe-fx-
                               j
                           ) ; end if
-    ) ; end unsafe-vector*-ref
+    ) ; end checked-vref
   ) ; end define
 ) ; end begin-encourage-inline
 
 (begin-encourage-inline
   (define (chunk-first c
           ) ; end chunk-first
-    (unsafe-vector*-ref (chunk-data c
+    (checked-vref (chunk-data c
                         ) ; end chunk-data
                         (chunk-vhead c
                         ) ; end chunk-vhead
-    ) ; end unsafe-vector*-ref
+    ) ; end checked-vref
   ) ; end define
   (define (chunk-last c
           ) ; end chunk-last
@@ -435,13 +437,13 @@
     (define cap (unsafe-vector*-length d
                 ) ; end unsafe-vector*-length
     ) ; end define
-    (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+    (checked-vref d (if (unsafe-fx>= j cap
                               ) ; end unsafe-fx>=
                               (unsafe-fx- j cap
                               ) ; end unsafe-fx-
                               j
                           ) ; end if
-    ) ; end unsafe-vector*-ref
+    ) ; end checked-vref
   ) ; end define
 ) ; end begin-encourage-inline
 
@@ -454,6 +456,27 @@
      ) ; end fx=
      (void
      ) ; end void
+    ] ; end clause
+    ;; h 与 n 来自可能被竞争撕裂的字段: 报并发修改, 不报 vector-copy! 的下标错误
+    [(not (and (fx> n 0
+               ) ; end fx>
+               (fx<= n cap
+               ) ; end fx<=
+               (fx>= h 0
+               ) ; end fx>=
+               (fx< h cap
+               ) ; end fx<
+               (fx>= at 0
+               ) ; end fx>=
+               (fx<= (fx+ at n
+                     ) ; end fx+
+                     (vector-length dest
+                     ) ; end vector-length
+               ) ; end fx<=
+          ) ; end and
+     ) ; end not
+     (concurrent-modification
+     ) ; end concurrent-modification
     ] ; end clause
     [(fx<= (fx+ h n
            ) ; end fx+
@@ -708,14 +731,14 @@
     (define j (unsafe-fx+ h n
               ) ; end unsafe-fx+
     ) ; end define
-    (unsafe-vector*-set! data (if (unsafe-fx>= j cap
+    (checked-vset! data (if (unsafe-fx>= j cap
                                   ) ; end unsafe-fx>=
                                   (unsafe-fx- j cap
                                   ) ; end unsafe-fx-
                                   j
                               ) ; end if
                          x
-    ) ; end unsafe-vector*-set!
+    ) ; end checked-vset!
     (set-support-range! s (pack h (unsafe-fx+ n 1
                                   ) ; end unsafe-fx+
                           ) ; end pack
@@ -775,12 +798,12 @@
             ) ; end unsafe-fx=
        ) ; end and
        (cond
-         [(unsafe-struct*-cas! s 1 r (pack rh (unsafe-fx+ rn 1
+         [(checked-field-cas! support? s 1 r (pack rh (unsafe-fx+ rn 1
                                               ) ; end unsafe-fx+
                                      ) ; end pack
-          ) ; end unsafe-struct*-cas!
-          (unsafe-vector*-set! data back x
-          ) ; end unsafe-vector*-set!
+          ) ; end checked-field-cas!
+          (checked-vset! data back x
+          ) ; end checked-vset!
           (make-chunk s h (unsafe-fx+ n 1
                           ) ; end unsafe-fx+
                       none (unsafe-fx+ (chunk-weight c
@@ -845,8 +868,8 @@
     (define n (chunk-vsize c
               ) ; end chunk-vsize
     ) ; end define
-    (unsafe-vector*-set! data h x
-    ) ; end unsafe-vector*-set!
+    (checked-vset! data h x
+    ) ; end checked-vset!
     (set-support-range! s (pack h (unsafe-fx+ n 1
                                   ) ; end unsafe-fx+
                           ) ; end pack
@@ -904,12 +927,12 @@
                   ) ; end wrap-
        ) ; end define
        (cond
-         [(unsafe-struct*-cas! s 1 r (pack h* (unsafe-fx+ rn 1
+         [(checked-field-cas! support? s 1 r (pack h* (unsafe-fx+ rn 1
                                               ) ; end unsafe-fx+
                                      ) ; end pack
-          ) ; end unsafe-struct*-cas!
-          (unsafe-vector*-set! data h* x
-          ) ; end unsafe-vector*-set!
+          ) ; end checked-field-cas!
+          (checked-vset! data h* x
+          ) ; end checked-vset!
           (make-chunk s h* (unsafe-fx+ n 1
                            ) ; end unsafe-fx+
                       none (unsafe-fx+ (chunk-weight c
@@ -962,11 +985,17 @@
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define x (unsafe-vector*-ref data h
-            ) ; end unsafe-vector*-ref
+  ;; 前提非空; 空块只能来自另一个线程的 pop (尺寸只读一次)
+  (unless (fx> n 0
+          ) ; end fx>
+    (concurrent-modification
+    ) ; end concurrent-modification
+  ) ; end unless
+  (define x (checked-vref data h
+            ) ; end checked-vref
   ) ; end define
-  (unsafe-vector*-set! data h #f
-  ) ; end unsafe-vector*-set!
+  (checked-vset! data h #f
+  ) ; end checked-vset!
   (define h* (wrap+ (unsafe-fx+ h 1
                     ) ; end unsafe-fx+
                     (unsafe-vector*-length data
@@ -1002,10 +1031,16 @@
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define x (unsafe-vector*-ref (chunk-data c
+  ;; 前提非空; 空块只能来自另一个线程的 pop (尺寸只读一次)
+  (unless (fx> n 0
+          ) ; end fx>
+    (concurrent-modification
+    ) ; end concurrent-modification
+  ) ; end unless
+  (define x (checked-vref (chunk-data c
                                 ) ; end chunk-data
                                 h
-            ) ; end unsafe-vector*-ref
+            ) ; end checked-vref
   ) ; end define
   (if (unsafe-fx= n 1
       ) ; end unsafe-fx=
@@ -1059,6 +1094,12 @@
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
+  ;; 前提非空; 空块只能来自另一个线程的 pop (尺寸只读一次)
+  (unless (fx> n 0
+          ) ; end fx>
+    (concurrent-modification
+    ) ; end concurrent-modification
+  ) ; end unless
   (define i (wrap+ (unsafe-fx+ h (unsafe-fx- n 1
                                  ) ; end unsafe-fx-
                    ) ; end unsafe-fx+
@@ -1066,11 +1107,11 @@
                    ) ; end unsafe-vector*-length
             ) ; end wrap+
   ) ; end define
-  (define x (unsafe-vector*-ref data i
-            ) ; end unsafe-vector*-ref
+  (define x (checked-vref data i
+            ) ; end checked-vref
   ) ; end define
-  (unsafe-vector*-set! data i #f
-  ) ; end unsafe-vector*-set!
+  (checked-vset! data i #f
+  ) ; end checked-vset!
   (set-support-range! (chunk-support c
                       ) ; end chunk-support
                       (pack h (unsafe-fx- n 1
@@ -1098,7 +1139,13 @@
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define x (unsafe-vector*-ref (chunk-data c
+  ;; 前提非空; 空块只能来自另一个线程的 pop (尺寸只读一次)
+  (unless (fx> n 0
+          ) ; end fx>
+    (concurrent-modification
+    ) ; end concurrent-modification
+  ) ; end unless
+  (define x (checked-vref (chunk-data c
                                 ) ; end chunk-data
                                 (wrap+ (unsafe-fx+ h (unsafe-fx- n 1
                                                      ) ; end unsafe-fx-
@@ -1106,7 +1153,7 @@
                                        (depth-cap d
                                        ) ; end depth-cap
                                 ) ; end wrap+
-            ) ; end unsafe-vector*-ref
+            ) ; end checked-vref
   ) ; end define
   (if (unsafe-fx= n 1
       ) ; end unsafe-fx=
@@ -1148,12 +1195,12 @@
           ) ; end chunk-owner
           id
      ) ; end eq?
-     (unsafe-vector*-set! (chunk-data c
+     (checked-vset! (chunk-data c
                           ) ; end chunk-data
                           (slot c i
                           ) ; end slot
                           x
-     ) ; end unsafe-vector*-set!
+     ) ; end checked-vset!
      (set-chunk-weight! c (unsafe-fx+ (chunk-weight c
                                       ) ; end chunk-weight
                                       dw
@@ -1186,10 +1233,10 @@
                     ) ; end depth-cap
         ) ; end unsafe-fx=
         ;; 复制+写入一个原语完成 (view 外的槽不清, 同 fresh-from)
-        (make-chunk (support (unsafe-vector*-set/copy data (slot c i
+        (make-chunk (support (checked-vset/copy data (slot c i
                                                            ) ; end slot
                                                       x
-                             ) ; end unsafe-vector*-set/copy
+                             ) ; end checked-vset/copy
                              (pack h n
                              ) ; end pack
                     ) ; end support
@@ -1205,12 +1252,12 @@
         (define c* (fresh-from c d id
                    ) ; end fresh-from
         ) ; end define
-        (unsafe-vector*-set! (chunk-data c*
+        (checked-vset! (chunk-data c*
                              ) ; end chunk-data
                              (slot c* i
                              ) ; end slot
                              x
-        ) ; end unsafe-vector*-set!
+        ) ; end checked-vset!
         (set-chunk-weight! c* (unsafe-fx+ (chunk-weight c
                                           ) ; end chunk-weight
                                           dw
@@ -1231,8 +1278,8 @@
   (define n (chunk-vsize c
             ) ; end chunk-vsize
   ) ; end define
-  (define sh (unsafe-vector*-ref MAXW-SHIFT d
-             ) ; end unsafe-vector*-ref
+  (define sh (checked-vref MAXW-SHIFT d
+             ) ; end checked-vref
   ) ; end define
   (cond
     [(unsafe-fx= (chunk-weight c
@@ -1294,8 +1341,8 @@
        ) ; end chunk-ref
       ] ; end clause
       [else
-       (define sh (unsafe-vector*-ref MAXW-SHIFT d
-                  ) ; end unsafe-vector*-ref
+       (define sh (checked-vref MAXW-SHIFT d
+                  ) ; end checked-vref
        ) ; end define
        (cond
          [(unsafe-fx= (chunk-weight c
@@ -1376,6 +1423,20 @@
 ;; 那两个对象几乎必然缓存不命中, 实测 1e6 时 split 的一半时间花在这里)。
 (define (chunk-view c start len w d
         ) ; end chunk-view
+  ;; view 不越出 c 的 view; 只有竞争下的长度会违反
+  (unless (and (fx>= start 0
+               ) ; end fx>=
+               (fx>= len 0
+               ) ; end fx>=
+               (fx<= (fx+ start len
+                     ) ; end fx+
+                     (chunk-vsize c
+                     ) ; end chunk-vsize
+               ) ; end fx<=
+          ) ; end and
+    (concurrent-modification
+    ) ; end concurrent-modification
+  ) ; end unless
   (if (fx= len 0
       ) ; end fx=
       empty-chunk
@@ -1514,8 +1575,8 @@
                  ) ; end form
          (when (unsafe-fx< q cap
                ) ; end unsafe-fx<
-           (unsafe-vector*-set! v q #f
-           ) ; end unsafe-vector*-set!
+           (checked-vset! v q #f
+           ) ; end checked-vset!
            (loop (unsafe-fx+ q 1
                  ) ; end unsafe-fx+
            ) ; end loop
@@ -1718,6 +1779,20 @@
     [(fx= n 0
      ) ; end fx=
      '()
+    ] ; end clause
+    ;; 游标的消费方 (racket/sek 的 for 子句) 不查下标, 竞争撕裂的 view 不能交给它们
+    [(not (and (fx> n 0
+               ) ; end fx>
+               (fx<= n cap
+               ) ; end fx<=
+               (fx>= h 0
+               ) ; end fx>=
+               (fx< h cap
+               ) ; end fx<
+          ) ; end and
+     ) ; end not
+     (concurrent-modification
+     ) ; end concurrent-modification
     ] ; end clause
     [(fx<= (fx+ h n
            ) ; end fx+
