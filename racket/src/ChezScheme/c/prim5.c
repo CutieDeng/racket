@@ -1815,29 +1815,75 @@ static swiss_mask swiss_grp_match(const octet *grp, unsigned c) {
 #define SWISS_GRP_EMPTY(grp) swiss_grp_match(grp, 0xFF)
 #define SWISS_GRP_DELETED(grp) swiss_grp_match(grp, 0x80)
 
+/* Unsynchronized use of one table from several OS threads (futures,
+   parallel threads) is a usage error, but it must not break memory
+   safety or hang the VM.  Two things can go wrong here: the Scheme
+   side reads ctrl, slots and capacity as three fields, which a rehash
+   in another thread publishes one at a time, so the three may not
+   belong together; and racing inserts can use up the last EMPTY
+   control byte, so a probe would never stop (and, running in C, never
+   reach a GC rendezvous).  So every entry point checks the geometry
+   against the objects it was given, and every probe visits each group
+   at most once: triangular probing over a power-of-two group count
+   reaches all groups in that many steps, and a healthy table always
+   has an EMPTY byte (count + deleted <= 7/8 capacity).  A probe that
+   fails either check returns the "corrupt" value of its encoding,
+   which the Scheme side raises as a concurrent-modification error:
+     locate, scan:      SWISS_CORRUPT_LOCATE (-1 means absent there)
+     probe, find_slot:  SWISS_CORRUPT_PROBE (unused by their encoding)
+     ref:               the `corrupt` argument */
+#define SWISS_CORRUPT_LOCATE ((iptr)-2)
+#define SWISS_CORRUPT_PROBE ((iptr)-1)
+
+static int swiss_geometry_ok(ptr ctrl, uptr cap) {
+  if (cap < SWISS_GROUP || (cap & (cap - 1)) != 0) return 0;
+  if ((uptr)Sbytevector_length(ctrl) != cap) return 0;
+  return 1;
+}
+
+/* The slots check runs at the first H2 candidate, so a probe that
+   finds no candidate (a typical miss) does not read the slots
+   vector's header.  `ok` is a local flag of the probe. */
+#define SWISS_CHECK_SLOTS(ok, slots, cap, corrupt) \
+  do { \
+    if (!(ok)) { \
+      if ((uptr)Svector_length(slots) != ((cap) << 1)) return (corrupt); \
+      (ok) = 1; \
+    } \
+  } while (0)
+
 static iptr swiss_locate_eq_loop(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap) {
-  const octet *cb = (const octet *)&BVIT(ctrl, 0);
-  uptr gmask = (cap >> 4) - 1;
+  const octet *cb;
+  uptr gmask, ngroups, g, step = 1;
+  int slots_ok = 0;
   unsigned h2 = (unsigned)(h & 0x7f);
-  uptr g = (h >> 7) & gmask, step = 1;
+  if (!swiss_geometry_ok(ctrl, cap)) return SWISS_CORRUPT_LOCATE;
+  cb = (const octet *)&BVIT(ctrl, 0);
+  ngroups = cap >> 4;
+  gmask = ngroups - 1;
+  g = (h >> 7) & gmask;
   for (;;) {
     const octet *grp = cb + (g << 4);
     swiss_mask m = swiss_grp_match(grp, h2);
     while (m != 0) {
       uptr i = (g << 4) + SWISS_FIRST(m);
+      SWISS_CHECK_SLOTS(slots_ok, slots, cap, SWISS_CORRUPT_LOCATE);
       if (Svector_ref(slots, i << 1) == key)
         return (iptr)i;
       m = SWISS_CLEAR_FIRST(m);
     }
     if (SWISS_GRP_EMPTY(grp) != 0)
       return -1;
+    if (step >= ngroups)
+      return SWISS_CORRUPT_LOCATE;
     g = (g + step) & gmask;
     step += 1;
   }
 }
 
-static ptr s_swiss_ref_eq(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap, ptr dflt) {
+static ptr s_swiss_ref_eq(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap, ptr dflt, ptr corrupt) {
   iptr i = swiss_locate_eq_loop(ctrl, slots, key, h, cap);
+  if (i == SWISS_CORRUPT_LOCATE) return corrupt;
   return (i < 0) ? dflt : Svector_ref(slots, (i << 1) + 1);
 }
 
@@ -1852,17 +1898,23 @@ static iptr s_swiss_locate_eq(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap) {
    The caller applies the load-factor check before using an empty
    slot and updates control bytes, slots, and counters. */
 static iptr s_swiss_probe_eq(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap) {
-  const octet *cb = (const octet *)&BVIT(ctrl, 0);
-  uptr gmask = (cap >> 4) - 1;
+  const octet *cb;
+  uptr gmask, ngroups, g, step = 1;
+  int slots_ok = 0;
   unsigned h2 = (unsigned)(h & 0x7f);
-  uptr g = (h >> 7) & gmask, step = 1;
   iptr tomb = -1;
+  if (!swiss_geometry_ok(ctrl, cap)) return SWISS_CORRUPT_PROBE;
+  cb = (const octet *)&BVIT(ctrl, 0);
+  ngroups = cap >> 4;
+  gmask = ngroups - 1;
+  g = (h >> 7) & gmask;
   for (;;) {
     const octet *grp = cb + (g << 4);
     swiss_mask m = swiss_grp_match(grp, h2);
     swiss_mask empty;
     while (m != 0) {
       uptr i = (g << 4) + SWISS_FIRST(m);
+      SWISS_CHECK_SLOTS(slots_ok, slots, cap, SWISS_CORRUPT_PROBE);
       if (Svector_ref(slots, i << 1) == key)
         return (iptr)i;
       m = SWISS_CLEAR_FIRST(m);
@@ -1876,6 +1928,8 @@ static iptr s_swiss_probe_eq(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap) {
       if (tomb >= 0) return -2 - 2 * tomb;
       return -3 - 2 * (iptr)((g << 4) + SWISS_FIRST(empty));
     }
+    if (step >= ngroups)
+      return SWISS_CORRUPT_PROBE;
     g = (g + step) & gmask;
     step += 1;
   }
@@ -1892,11 +1946,15 @@ static iptr s_swiss_probe_eq(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap) {
    before the group's EMPTY check, since insertions after removals
    can place a key beyond an empty byte within its group. */
 static iptr s_swiss_scan(ptr ctrl, uptr cap, uptr h, iptr state) {
-  const octet *cb = (const octet *)&BVIT(ctrl, 0);
-  uptr gmask = (cap >> 4) - 1;
+  const octet *cb;
+  uptr gmask, ngroups;
   unsigned h2 = (unsigned)(h & 0x7f);
   uptr g, step;
   unsigned skip;
+  if (!swiss_geometry_ok(ctrl, cap)) return SWISS_CORRUPT_LOCATE;
+  cb = (const octet *)&BVIT(ctrl, 0);
+  ngroups = cap >> 4;
+  gmask = ngroups - 1;
   if (state < 0) {
     g = (h >> 7) & gmask;
     step = 1;
@@ -1905,6 +1963,9 @@ static iptr s_swiss_scan(ptr ctrl, uptr cap, uptr h, iptr state) {
     g = (uptr)state >> 28;
     step = ((uptr)state >> 4) & 0xFFFFFF;
     skip = (unsigned)(state & 0xF) + 1;
+    /* a resume state from before a concurrent rehash can name a group
+       or step beyond the current geometry */
+    if (g > gmask || step == 0 || step > ngroups) return SWISS_CORRUPT_LOCATE;
   }
   for (;;) {
     const octet *grp = cb + (g << 4);
@@ -1921,6 +1982,8 @@ static iptr s_swiss_scan(ptr ctrl, uptr cap, uptr h, iptr state) {
     }
     if (SWISS_GRP_EMPTY(grp) != 0)
       return -1;
+    if (step >= ngroups)
+      return SWISS_CORRUPT_LOCATE;
     g = (g + step) & gmask;
     step += 1;
     skip = 0;
@@ -1932,10 +1995,14 @@ static iptr s_swiss_scan(ptr ctrl, uptr cap, uptr h, iptr state) {
    negative encodings as s_swiss_probe_eq (never a nonnegative
    result). */
 static iptr s_swiss_find_slot(ptr ctrl, uptr cap, uptr h) {
-  const octet *cb = (const octet *)&BVIT(ctrl, 0);
-  uptr gmask = (cap >> 4) - 1;
-  uptr g = (h >> 7) & gmask, step = 1;
+  const octet *cb;
+  uptr gmask, ngroups, g, step = 1;
   iptr tomb = -1;
+  if (!swiss_geometry_ok(ctrl, cap)) return SWISS_CORRUPT_PROBE;
+  cb = (const octet *)&BVIT(ctrl, 0);
+  ngroups = cap >> 4;
+  gmask = ngroups - 1;
+  g = (h >> 7) & gmask;
   for (;;) {
     const octet *grp = cb + (g << 4);
     swiss_mask empty = SWISS_GRP_EMPTY(grp);
@@ -1947,6 +2014,8 @@ static iptr s_swiss_find_slot(ptr ctrl, uptr cap, uptr h) {
       if (tomb >= 0) return -2 - 2 * tomb;
       return -3 - 2 * (iptr)((g << 4) + SWISS_FIRST(empty));
     }
+    if (step >= ngroups)
+      return SWISS_CORRUPT_PROBE;
     g = (g + step) & gmask;
     step += 1;
   }
@@ -1960,22 +2029,31 @@ static iptr s_swiss_find_slot(ptr ctrl, uptr cap, uptr h) {
    record, so the pair check also filters those. */
 
 static iptr s_swiss_locate_eq_ind(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap) {
-  const octet *cb = (const octet *)&BVIT(ctrl, 0);
-  uptr gmask = (cap >> 4) - 1;
+  const octet *cb;
+  uptr gmask, ngroups, g, step = 1;
+  int slots_ok = 0;
   unsigned h2 = (unsigned)(h & 0x7f);
-  uptr g = (h >> 7) & gmask, step = 1;
+  if (!swiss_geometry_ok(ctrl, cap)) return SWISS_CORRUPT_LOCATE;
+  cb = (const octet *)&BVIT(ctrl, 0);
+  ngroups = cap >> 4;
+  gmask = ngroups - 1;
+  g = (h >> 7) & gmask;
   for (;;) {
     const octet *grp = cb + (g << 4);
     swiss_mask m = swiss_grp_match(grp, h2);
     while (m != 0) {
       uptr i = (g << 4) + SWISS_FIRST(m);
-      ptr cell = Svector_ref(slots, i << 1);
+      ptr cell;
+      SWISS_CHECK_SLOTS(slots_ok, slots, cap, SWISS_CORRUPT_LOCATE);
+      cell = Svector_ref(slots, i << 1);
       if (Spairp(cell) && Scar(cell) == key)
         return (iptr)i;
       m = SWISS_CLEAR_FIRST(m);
     }
     if (SWISS_GRP_EMPTY(grp) != 0)
       return -1;
+    if (step >= ngroups)
+      return SWISS_CORRUPT_LOCATE;
     g = (g + step) & gmask;
     step += 1;
   }
@@ -1984,18 +2062,25 @@ static iptr s_swiss_locate_eq_ind(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap
 /* Insert-oriented indirect probe; same return encoding as
    s_swiss_probe_eq. */
 static iptr s_swiss_probe_eq_ind(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap) {
-  const octet *cb = (const octet *)&BVIT(ctrl, 0);
-  uptr gmask = (cap >> 4) - 1;
+  const octet *cb;
+  uptr gmask, ngroups, g, step = 1;
+  int slots_ok = 0;
   unsigned h2 = (unsigned)(h & 0x7f);
-  uptr g = (h >> 7) & gmask, step = 1;
   iptr tomb = -1;
+  if (!swiss_geometry_ok(ctrl, cap)) return SWISS_CORRUPT_PROBE;
+  cb = (const octet *)&BVIT(ctrl, 0);
+  ngroups = cap >> 4;
+  gmask = ngroups - 1;
+  g = (h >> 7) & gmask;
   for (;;) {
     const octet *grp = cb + (g << 4);
     swiss_mask m = swiss_grp_match(grp, h2);
     swiss_mask empty;
     while (m != 0) {
       uptr i = (g << 4) + SWISS_FIRST(m);
-      ptr cell = Svector_ref(slots, i << 1);
+      ptr cell;
+      SWISS_CHECK_SLOTS(slots_ok, slots, cap, SWISS_CORRUPT_PROBE);
+      cell = Svector_ref(slots, i << 1);
       if (Spairp(cell) && Scar(cell) == key)
         return (iptr)i;
       m = SWISS_CLEAR_FIRST(m);
@@ -2009,6 +2094,8 @@ static iptr s_swiss_probe_eq_ind(ptr ctrl, ptr slots, ptr key, uptr h, uptr cap)
       if (tomb >= 0) return -2 - 2 * tomb;
       return -3 - 2 * (iptr)((g << 4) + SWISS_FIRST(empty));
     }
+    if (step >= ngroups)
+      return SWISS_CORRUPT_PROBE;
     g = (g + step) & gmask;
     step += 1;
   }

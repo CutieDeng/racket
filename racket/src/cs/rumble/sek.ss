@@ -883,7 +883,10 @@
          [(chunk)
           (let ([c (#%vector-ref top 1)] [i (#%vector-ref top 2)] [d (#%vector-ref top 3)])
             (cond
-              [(fx= i (sek-chunk-length c)) (sek-cursor-next rest)]
+              ;; fx>=, not fx=: a mutable sequence can shrink the chunk
+              ;; in place while a cursor is open, and the slots past
+              ;; its view are not chunks
+              [(fx>= i (sek-chunk-length c)) (sek-cursor-next rest)]
               [else
                (sek-cursor-next
                 (sek-push-chunk (sek-chunk-ref c i) (fx- d 1)
@@ -1888,17 +1891,23 @@
   (sek-check-proc 'sek-fold proc)
   (sek-cursor-fold (sek-root-cursor (core-sek-root s)) proc init))
 
-;; cursors: start gives a cursor; next gives (values data start end cursor') or #f
+;; cursors: start gives a cursor; next gives (values data start end cursor'),
+;; with data #f at the end.  The frames of a cursor index chunks without
+;; checks, so the public cursor is a record that only the kernel creates.
+(define-record-type (sek-cursor make-sek-cursor sek-cursor?)
+  (fields (immutable frames))
+  (nongenerative #{sek-cursor cutie-sek-cursor-2})
+  (sealed #t))
+
 (define (core-sek-cursor-start s)
   (sek-check-sek 'in-sek s)
-  (sek-root-cursor (core-sek-root s)))
+  (make-sek-cursor (sek-root-cursor (core-sek-root s))))
 
-;; a cursor is a list of frame vectors from core-sek-cursor-start; the
-;; frames themselves are trusted, only the outer shape is checked
 (define (core-sek-cursor-next cur)
-  (unless (or (null? cur) (and (pair? cur) (#%vector? (car cur))))
+  (unless (sek-cursor? cur)
     (raise-argument-error 'sek-cursor-next "sek-cursor?" cur))
-  (sek-cursor-next cur))
+  (let-values ([(v s e rest) (sek-cursor-next (sek-cursor-frames cur))])
+    (values v s e (make-sek-cursor rest))))
 
 (define (sek-check s who)
   (sek-check-sek who s)
@@ -2004,7 +2013,7 @@
 
 (define (core-mutable-sek-cursor-start e)
   (sek-check-esek 'in-mutable-sek e)
-  (sek-esek-cursor e))
+  (make-sek-cursor (sek-esek-cursor e)))
 
 (define (mutable-sek->vector e)
   (sek-check-esek 'mutable-sek->vector e)

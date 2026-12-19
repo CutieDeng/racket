@@ -6282,5 +6282,134 @@
   ) ; end test
 ) ; end let
 
+;; ---------------------------------------------------------------------------
+;; 游标只能由后端构造: 伪造的帧列表 (旧实现直接无检查地解引用) 报 contract 错误
+
+(let ([forged (list (vector 'tree 12345 0
+                    ) ; end vector
+              ) ; end list
+      ] ; end forged
+     ) ; end let args
+  (define nexts
+    (filter values
+            (list (dynamic-require 'racket/private/sek-fallback 'sek-cursor-next
+                  ) ; end dynamic-require
+                  (dynamic-require 'racket/private/sek-runtime-adapter 'sek-cursor-next
+                  ) ; end dynamic-require
+                  (dynamic-require ''#%kernel 'core-sek-cursor-next (lambda (
+                                                                            ) ; end lambda formals
+                                                                      #f
+                                                                    ) ; end lambda
+                  ) ; end dynamic-require
+            ) ; end list
+    ) ; end filter
+  ) ; end define
+  (for ([next (in-list nexts
+              ) ; end in-list
+        ] ; end next
+       ) ; end for clauses
+    (err/rt-test (next forged
+                 ) ; end next
+                 exn:fail:contract?
+    ) ; end err/rt-test
+    (err/rt-test (next '(
+                        ) ; end list
+                 ) ; end next
+                 exn:fail:contract?
+    ) ; end err/rt-test
+    (err/rt-test (next (list (vector 'seg (vector 1 2
+                                          ) ; end vector
+                                     0 100
+                             ) ; end vector
+                       ) ; end list
+                 ) ; end next
+                 exn:fail:contract?
+    ) ; end err/rt-test
+  ) ; end for
+) ; end let
+
+;; ---------------------------------------------------------------------------
+;; 遍历期间原地缩小可变 sek: 元素结果不作保证, 但不得越界访问
+;; (旧实现以 fx= 判块帧结束, 块缩小后越过 view 读出非块的槽)
+
+(let ()
+  (define (shrink-during-for-each pop!
+          ) ; end shrink-during-for-each
+    (define m (for/mutable-sek ([i 5000
+                                ] ; end i
+                               ) ; end for/mutable-sek clauses
+                i
+              ) ; end for/mutable-sek
+    ) ; end define
+    (mutable-sek-for-each m (lambda (x
+                                    ) ; end x
+                              (unless (mutable-sek-empty? m
+                                      ) ; end mutable-sek-empty?
+                                (pop! m
+                                ) ; end pop!
+                              ) ; end unless
+                            ) ; end lambda
+    ) ; end mutable-sek-for-each
+    (mutable-sek-length m
+    ) ; end mutable-sek-length
+  ) ; end define
+  (test #t exact-nonnegative-integer? (shrink-during-for-each mutable-sek-pop-front!
+                                      ) ; end shrink-during-for-each
+  ) ; end test
+  (test #t exact-nonnegative-integer? (shrink-during-for-each mutable-sek-pop-back!
+                                      ) ; end shrink-during-for-each
+  ) ; end test
+  ;; in-mutable-sek: 在第 trig 个元素处从后端弹到只剩 keep 个
+  (define (shrink-during-for trig keep
+          ) ; end shrink-during-for
+    (define m (mutable-sek
+              ) ; end mutable-sek
+    ) ; end define
+    (for ([i 40000
+          ] ; end i
+         ) ; end for clauses
+      (mutable-sek-push-back! m i
+      ) ; end mutable-sek-push-back!
+    ) ; end for
+    (for/fold ([n 0
+               ] ; end n
+              ) ; end for/fold accumulators
+              ([x (in-mutable-sek m
+                  ) ; end in-mutable-sek
+               ] ; end x
+              ) ; end for/fold clauses
+      (when (= n trig
+               ) ; end =
+        (let loop (
+                  ) ; end loop args
+          (when (> (mutable-sek-length m
+                   ) ; end mutable-sek-length
+                   keep
+                ) ; end >
+            (mutable-sek-pop-back! m
+            ) ; end mutable-sek-pop-back!
+            (loop
+            ) ; end loop
+          ) ; end when
+        ) ; end let
+      ) ; end when
+      (add1 n
+      ) ; end add1
+    ) ; end for/fold
+    (mutable-sek-length m
+    ) ; end mutable-sek-length
+  ) ; end define
+  (for* ([trig (list 300 400 520
+                ) ; end list
+         ] ; end trig
+         [keep (list 0 1 50 129 257 300 500
+               ) ; end list
+         ] ; end keep
+        ) ; end for* clauses
+    (test keep shrink-during-for trig keep
+    ) ; end test
+  ) ; end for*
+) ; end let
+
 (report-errs
 ) ; end report-errs

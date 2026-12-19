@@ -1986,23 +1986,44 @@
 
 
 
-;; 供 racket/sek 的 in-sek / for 快路径: 带参数检查的游标起点与步进
+;; 供 racket/sek 的 in-sek / for 快路径: 带参数检查的游标起点与步进.
+;; 游标帧对块做无检查访问, 所以对外的游标是只有本模块能构造的结构体
+(struct public-cursor (frames
+                   ) ; end fields
+) ; end struct
 (define (sek-cursor-start s
         ) ; end sek-cursor-start
   (check-sek 'in-sek s
   ) ; end check-sek
-  (root-cursor (sek-root/unchecked s
-               ) ; end sek-root/unchecked
-  ) ; end root-cursor
+  (public-cursor (root-cursor (sek-root/unchecked s
+                           ) ; end sek-root/unchecked
+              ) ; end root-cursor
+  ) ; end public-cursor
 ) ; end define
-(define sek-cursor-next cursor-next
+(define (sek-cursor-next cur
+        ) ; end sek-cursor-next
+  (unless (public-cursor? cur
+          ) ; end public-cursor?
+    (raise-argument-error 'sek-cursor-next "sek-cursor?" cur
+    ) ; end raise-argument-error
+  ) ; end unless
+  (define-values (v s e rest
+                 ) ; end define-values formals
+    (cursor-next (public-cursor-frames cur
+                 ) ; end public-cursor-frames
+    ) ; end cursor-next
+  ) ; end define-values
+  (values v s e (public-cursor rest
+                ) ; end public-cursor
+  ) ; end values
 ) ; end define
 (define (mutable-sek-cursor-start e
         ) ; end mutable-sek-cursor-start
   (check-esek 'in-mutable-sek e
   ) ; end check-esek
-  (esek-cursor e
-  ) ; end esek-cursor
+  (public-cursor (esek-cursor e
+              ) ; end esek-cursor
+  ) ; end public-cursor
 ) ; end define
 
 ;; ---------------------------------------------------------------------------

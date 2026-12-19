@@ -2618,9 +2618,11 @@
                   ) ; end vector*-ref
         ) ; end define
         (cond
-          [(fx= i (chunk-length c
-                  ) ; end chunk-length
-           ) ; end fx=
+          ;; fx>= 而非 fx=: 可变 sek 可在游标存活期间原地缩小块,
+          ;; view 之外的槽不是块
+          [(fx>= i (chunk-length c
+                   ) ; end chunk-length
+           ) ; end fx>=
            (cursor-next rest
            ) ; end cursor-next
           ] ; end clause

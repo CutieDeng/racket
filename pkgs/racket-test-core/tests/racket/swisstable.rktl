@@ -7,6 +7,8 @@
 
 (require racket/swisstable
          racket/dict
+         (only-in racket/fixnum most-positive-fixnum
+         ) ; end only-in
          (prefix-in raw: racket/private/swisstable-runtime-adapter
          ) ; end prefix-in
          (prefix-in fb: racket/private/swisstable
@@ -1236,6 +1238,152 @@
   ) ; end test
   (test '(2001 2001 none #t) run 'grow-remove
   ) ; end test
+) ; end let
+
+;; ----------------------------------------
+;; an index at the fixnum limit: iterate-next must not wrap around to
+;; a negative slot index
+
+(let ([st (make-swisstable-eq
+          ) ; end make-swisstable-eq
+      ] ; end st
+     ) ; end let args
+  (swisstable-set! st 1 2
+  ) ; end swisstable-set!
+  (test #f swisstable-iterate-next st (most-positive-fixnum
+                                      ) ; end most-positive-fixnum
+  ) ; end test
+  (test #f swisstable-iterate-next st 1000000
+  ) ; end test
+) ; end let
+
+;; ----------------------------------------
+;; unsynchronized updates from parallel threads: a usage error, which
+;; may lose entries or raise the concurrent-modification error (also
+;; later, from a single thread, once the counters no longer match the
+;; arrays), but must terminate; `swisstable-clear!` makes the table
+;; usable again (before the bounded probes, a full control array made
+;; the C probe loop forever)
+
+(let ()
+  (define (concurrent-modification? e
+          ) ; end concurrent-modification?
+    (and (exn:fail:contract? e
+         ) ; end exn:fail:contract?
+         (regexp-match? #rx"concurrent modification detected" (exn-message e
+                                                              ) ; end exn-message
+         ) ; end regexp-match?
+    ) ; end and
+  ) ; end define
+  (define (run make-table key
+          ) ; end run
+    (define st (make-table
+               ) ; end make-table
+    ) ; end define
+    (define other-errors 0
+    ) ; end define
+    (define threads
+      (for/list ([t 4
+                 ] ; end t
+                ) ; end for/list clauses
+        (thread #:pool 'own
+                (lambda (
+                        ) ; end lambda formals
+                  (for ([k (in-range (* t 4096
+                                     ) ; end *
+                                     (* (add1 t
+                                        ) ; end add1
+                                        4096
+                                     ) ; end *
+                           ) ; end in-range
+                        ] ; end k
+                       ) ; end for clauses
+                    (with-handlers ([concurrent-modification? void
+                                    ] ; end clause
+                                    [exn:fail? (lambda (e
+                                                       ) ; end e
+                                                 (set! other-errors (add1 other-errors
+                                                                    ) ; end add1
+                                                 ) ; end set!
+                                               ) ; end lambda
+                                    ] ; end clause
+                                   ) ; end with-handlers clauses
+                      (swisstable-set! st (key k
+                                          ) ; end key
+                                       k
+                      ) ; end swisstable-set!
+                      (swisstable-ref st (key (- k 3
+                                              ) ; end -
+                                         ) ; end key
+                                      #f
+                      ) ; end swisstable-ref
+                      (when (zero? (modulo k 5
+                                   ) ; end modulo
+                            ) ; end zero?
+                        (swisstable-remove! st (key (- k 1
+                                                    ) ; end -
+                                               ) ; end key
+                        ) ; end swisstable-remove!
+                      ) ; end when
+                    ) ; end with-handlers
+                  ) ; end for
+                ) ; end lambda
+        ) ; end thread
+      ) ; end for/list
+    ) ; end define
+    (for-each thread-wait threads
+    ) ; end for-each
+    ;; afterwards: every operation either works or reports the misuse
+    (with-handlers ([concurrent-modification? void
+                    ] ; end clause
+                   ) ; end with-handlers clauses
+      (for ([(k v) (in-swisstable st
+                   ) ; end in-swisstable
+            ] ; end clause
+           ) ; end for clauses
+        (void
+        ) ; end void
+      ) ; end for
+    ) ; end with-handlers
+    (swisstable-clear! st
+    ) ; end swisstable-clear!
+    (for ([k 1000
+          ] ; end k
+         ) ; end for clauses
+      (swisstable-set! st (key k
+                          ) ; end key
+                       k
+      ) ; end swisstable-set!
+    ) ; end for
+    (unless (and (= 1000 (swisstable-count st
+                         ) ; end swisstable-count
+                 ) ; end =
+                 (for/and ([k 1000
+                           ] ; end k
+                          ) ; end for/and clauses
+                   (eqv? k (swisstable-ref st (key k
+                                              ) ; end key
+                                           #f
+                           ) ; end swisstable-ref
+                   ) ; end eqv?
+                 ) ; end for/and
+            ) ; end and
+      (set! other-errors (add1 other-errors
+                         ) ; end add1
+      ) ; end set!
+    ) ; end unless
+    other-errors
+  ) ; end define
+  (for ([make-table (list make-swisstable-eq make-swisstable make-swisstable-weak-eq
+                    ) ; end list
+        ] ; end make-table
+        [key (list values number->string values
+             ) ; end list
+        ] ; end key
+       ) ; end for clauses
+    (test 0 run make-table key
+    ) ; end test
+  ) ; end for
 ) ; end let
 
 (report-errs
