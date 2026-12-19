@@ -88,6 +88,44 @@
 
 (define (send! out bs) (write-bytes bs out) (flush-output out))
 
+;; Reads that give up after 5 s, so that a server that stops answering fails the test instead of
+;; hanging it
+(define read-deadline-secs 5)
+
+;; up to n bytes: fewer when input ends or the time runs out
+(define (read-n n in)
+  (define deadline (+ (current-inexact-milliseconds) (* 1000 read-deadline-secs)))
+  (let loop ([acc #""])
+    (define left (/ (- deadline (current-inexact-milliseconds)) 1000.0))
+    (cond
+      [(or (= (bytes-length acc) n) (<= left 0) (not (sync/timeout left in))) acc]
+      [else
+       (define bs (read-available in (- n (bytes-length acc))))
+       (if (eof-object? bs) acc (loop (bytes-append acc bs)))])))
+
+(define (read-available in k)
+  (define buf (make-bytes k))
+  (define r (read-bytes-avail!* buf in))
+  (cond
+    [(eof-object? r) r]
+    [else (subbytes buf 0 r)]))
+
+;; the next byte, eof, 'timeout, or reset (default 'reset) when the connection was reset
+(define (next-byte in #:reset [reset 'reset])
+  (cond
+    [(sync/timeout read-deadline-secs in)
+     (with-handlers ([exn:fail:network? (lambda (e) reset)]) (read-byte in))]
+    [else 'timeout]))
+
+;; a response head, read a byte at a time so that nothing after it is taken
+(define (read-head in)
+  (let loop ([acc #""])
+    (cond
+      [(regexp-match? #rx#"\r\n\r\n$" acc) acc]
+      [else
+       (define b (read-n 1 in))
+       (if (equal? b #"") acc (loop (bytes-append acc b)))])))
+
 ;; one request over a new connection
 (define (fetch port bs [method #"GET"])
   (define-values (in out) (connect port))
@@ -166,14 +204,14 @@
    (lambda (srv port)
      (define-values (in out) (connect port))
      (send! out (rq #"PUT" #"/read" '((#"Expect" . #"100-continue") (#"Content-Length" . #"4"))))
-     (check-equal? (read-bytes 25 in) #"HTTP/1.1 100 Continue\r\n\r\n")
+     (check-equal? (read-n 25 in) #"HTTP/1.1 100 Continue\r\n\r\n")
      (send! out #"data")
      (check-equal? (body-of (car (read-responses in '(#"PUT")))) #"data")
      (send! out (rq #"PUT" #"/refuse" '((#"Expect" . #"100-continue") (#"Content-Length" . #"4"))))
      (define r (car (read-responses in '(#"PUT"))))
      (check-equal? (status-of r) 413)
      (check-equal? (field r #"Connection") #"close")
-     (check-true (eof-object? (begin (sync/timeout 5 in) (read-byte in))))
+     (check-true (eof-object? (next-byte in)))
      (close-output-port out))))
 
 (test-case* "errors: handler raises -> 500; content past its bound -> 413; bad head -> 400; bad result -> 500"
@@ -213,14 +251,13 @@
      (define-values (in out) (connect port))
      (send! out (bytes-append (rq #"GET" #"/up" '((#"Upgrade" . #"echo") (#"Connection" . #"Upgrade"))) #"early"))
      ;; read the 101 head byte by byte, so that nothing after it is taken from the port
-     (define head (let loop ([acc #""])
-                    (if (regexp-match? #rx#"\r\n\r\n$" acc) acc (loop (bytes-append acc (read-bytes 1 in))))))
+     (define head (read-head in))
      (check-true (regexp-match? #rx#"^HTTP/1.1 101 Switching Protocols\r\n" head))
      (check-true (regexp-match? #rx#"\r\nUpgrade: echo\r\n" head))
-     (check-equal? (read-bytes 5 in) #"early")
+     (check-equal? (read-n 5 in) #"early")
      (send! out #"xyz")
-     (check-equal? (read-bytes 3 in) #"xyz")
-     (check-true (eof-object? (begin (sync/timeout 5 in) (read-byte in))))
+     (check-equal? (read-n 3 in) #"xyz")
+     (check-true (eof-object? (next-byte in)))
      ;; without Upgrade in the request the server answers 500
      (check-equal? (status-of (fetch port (rq #"GET" #"/plain"))) 500))))
 
@@ -233,7 +270,7 @@
      (define-values (i2 o2) (connect port))
      (check-true (wait-until (lambda () (= 2 (http-stats-active (http-server-stats srv))))))
      (define-values (i3 o3) (connect port))
-     (check-true (eof-object? (begin (sync/timeout 5 i3) (with-handlers ([exn:fail? (lambda (e) eof)]) (read-byte i3)))))
+     (check-true (eof-object? (next-byte i3 #:reset eof)))
      (check-equal? (http-stats-rejected (http-server-stats srv)) 1)
      (send! o1 (rq #"GET" #"/"))
      (check-equal? (status-of (car (read-responses i1 '(#"GET")))) 200)
@@ -265,9 +302,9 @@
      (define-values (i2 o2) (connect port))
      (send! o2 (rq #"GET" #"/"))
      (check-equal? (status-of (car (read-responses i2 '(#"GET")))) 200)
-     (check-true (eof-object? (begin (sync/timeout 5 i2) (read-byte i2))))
+     (check-true (eof-object? (next-byte i2)))
      (define-values (i3 o3) (connect port))
-     (check-true (eof-object? (begin (sync/timeout 5 i3) (read-byte i3))))
+     (check-true (eof-object? (next-byte i3)))
      (define-values (i4 o4) (connect port))
      ;; the handler reads the content, which stalls: its read fails with 408, which is the answer
      (send! o4 (rq #"POST" #"/" '((#"Content-Length" . #"10")) #"abc"))
@@ -300,7 +337,7 @@
      (check-equal? (write-more) 'ok)
      (sync/timeout 0.2 never-evt)
      (check-equal? (write-more) 'ok)
-     (check-true (eof-object? (begin (sync/timeout 5 in) (read-byte in))))
+     (check-true (eof-object? (next-byte in)))
      (close-output-port out))))
 
 (test-case* "write timeout: a peer that reads nothing gets its connection abandoned"
@@ -329,12 +366,12 @@
   (send! out (rq #"GET" #"/slow"))
   (semaphore-wait entered)
   (define stopper (thread (lambda () (http-server-stop! srv #:grace 5))))
-  (check-true (eof-object? (begin (sync/timeout 5 idle-in) (read-byte idle-in))))
+  (check-true (eof-object? (next-byte idle-in)))
   (semaphore-post release)
   (define r (car (read-responses in '(#"GET"))))
   (check-equal? (body-of r) #"done")
   (check-equal? (field r #"Connection") #"close")
-  (check-true (eof-object? (begin (sync/timeout 5 in) (read-byte in))))
+  (check-true (eof-object? (next-byte in)))
   (check-not-false (sync/timeout 10 (thread-dead-evt stopper)))
   (check-exn exn:fail:network? (lambda () (tcp-connect "127.0.0.1" port))))
 

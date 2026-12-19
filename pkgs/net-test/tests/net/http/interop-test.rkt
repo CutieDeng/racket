@@ -33,17 +33,23 @@
   (http-server-start! srv)
   (dynamic-wind void (lambda () (proc srv (http-server-port srv))) (lambda () (http-server-stop! srv #:grace 1))))
 
-;; (values exit-code stdout) of a program run with arguments, stdin from bytes
+;; (values exit-code output) of a program run with arguments, stdin from bytes; a program still
+;; running after 60 s is killed and gives exit code 'timeout
 (define (run prog args #:stdin [stdin #""])
   (define-values (p out in err) (apply subprocess #f #f #f prog args))
-  (write-bytes stdin in)
-  (close-output-port in)
-  (define o (port->bytes out))
-  (define e (port->bytes err))
-  (subprocess-wait p)
+  (define (collect port) (let ([b (box #"")]) (values b (thread (lambda () (set-box! b (port->bytes port)))))))
+  (define-values (o o-thread) (collect out))
+  (define-values (e e-thread) (collect err))
+  (thread (lambda () (with-handlers ([exn:fail? void]) (write-bytes stdin in)) (close-output-port in)))
+  (define status
+    (cond
+      [(sync/timeout 60 p) (subprocess-status p)]
+      [else (subprocess-kill p #t) 'timeout]))
+  (sync/timeout 5 o-thread)
+  (sync/timeout 5 e-thread)
   (close-input-port out)
   (close-input-port err)
-  (values (subprocess-status p) (bytes-append o e)))
+  (values status (bytes-append (unbox o) (unbox e))))
 
 (define (tool name)
   (or (find-executable-path name)
