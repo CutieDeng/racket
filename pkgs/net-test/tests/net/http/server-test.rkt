@@ -280,6 +280,29 @@
      (check-equal? (hash-ref errs 'idle-timeout) 2)
      (check-equal? (hash-ref errs 'body-timeout) 1))))
 
+(test-case* "TCP close with unread input: the write side closes first and what the peer still sends is read"
+  (with-server
+   ;; answers without reading the content; the wait lets the content reach the server's socket first
+   (lambda (req) (sync/timeout 0.2 never-evt) (http-response 413 '() #"no"))
+   #:config (make-http-server-config #:log void)
+   (lambda (srv port)
+     (define-values (in out) (connect port))
+     (send! out (rq #"POST" #"/" '((#"Content-Length" . #"100000")) (make-bytes 100000 66)))
+     (define r (car (read-responses in '(#"POST"))))
+     (check-equal? (status-of r) 413)
+     (check-equal? (field r #"Connection") #"close")
+     ;; the server still reads what comes after the response (on BSD and macOS a socket closed
+     ;; outright answers it with RST, and the next write fails), then closes with FIN
+     (define (write-more)
+       (with-handlers ([exn:fail:network? (lambda (e) 'reset)])
+         (send! out (make-bytes 30000 67))
+         'ok))
+     (check-equal? (write-more) 'ok)
+     (sync/timeout 0.2 never-evt)
+     (check-equal? (write-more) 'ok)
+     (check-true (eof-object? (begin (sync/timeout 5 in) (read-byte in))))
+     (close-output-port out))))
+
 (test-case* "write timeout: a peer that reads nothing gets its connection abandoned"
   (with-server
    (lambda (req) (http-response 200 '() (lambda (send) (for ([i 2000]) (send (make-bytes 65536 120))))))

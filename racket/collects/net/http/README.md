@@ -250,7 +250,7 @@
 | H1 | `wire`、`message` 的 util | 单元测试、逐点切分测试、走私用例（2026-12-17 完成：`message-test.rkt` 15 项、`wire-test.rkt` 29 项，其中走私和畸形请求用例 54 个；20 个注入错误全部测出） |
 | H2 | `conn` 的 util | 引擎对引擎测试（2026-12-17 完成：`conn-test.rkt` 22 项，含 300 轮随机切分；18 个注入错误全部测出） |
 | H3 | `ws` 的 util | RFC 6455 向量；分片、控制帧、UTF-8；引擎对引擎测试 |
-| H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交：`server-test.rkt` 12 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；注入错误只跑了 14 个中的 3 个，测出 2 个，漏掉 TCP 关闭前的 linger，其余 11 个未跑） |
+| H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交：`server-test.rkt` 13 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；2026-12-19 补了 linger 测试。注入错误 14 个：前 3 个全部测出（含 linger）；第 4 个（不发 100 Continue）让测试挂住，`raco test` 的子进程被超时杀掉后留下的孙进程占着输出管道，运行没有结束，没有得到明确的失败结果；其余 10 个未跑） |
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工 |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求 |
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告 |
@@ -296,6 +296,7 @@
 | 库外便利模块 | 加：`racket/collects/net/http-server.rkt`，随 Racket 核心发行（§1） |
 | permessage-deflate | 不进 v1 |
 | HTTP/2 | 排在 v1 之后 |
+| HTTP/3 | 排在 v1 之后，基于 net/quic（Q0–Q8 已完成）。分两个阶段：QPACK（RFC 9204）；HTTP/3 的帧与流映射（RFC 9114）。处理函数接口（`http-request`、`http-response`）与 HTTP 版本无关，HTTP/3 直接复用；`http-upgrade` 只用于 HTTP/1.1。浏览器先经 TCP 收到 `Alt-Svc` 才改用 h3，所以 HTTP/1.1 服务端保留。WebSocket over HTTP/3（RFC 9220）不在计划内，浏览器支持情况未查证 |
 | 性能目标 | 明文 keep-alive 的每秒请求数不低于同一台机器上 Node `http` 的 50%；10000 个空闲 WebSocket 连接下服务器正常工作，并记录 RSS |
 | 压测工具 | 不装 `wrk`；用 `ab` 和一个用 Go 写的压测程序（放在测试目录），对照组是同一台机器上的 Go `net/http` 和 Node `http` |
 | C2（公开 rkttls 的 engine 接口） | 同意，在 H7 做 |
