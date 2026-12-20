@@ -63,15 +63,18 @@
 - 库内没有驱动层；
 - util 和组件都不读环境变量。
 
-### 应用接口（草案；各层都可以单独使用）
+### 应用接口（各层都可以单独使用）
+
+H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下面出现的名字、参数个数和关键字参数。
 
 ```racket
 ;; L3：应用（驱动层）负责组装
 (define srv
   (make-http-server
-   (http-server-config #:limits default-http-limits #:timeouts default-http-timeouts)
+   (make-http-server-config #:limits default-http-limits #:timeouts default-http-timeouts)
    #:listener (make-tcp-http-listener #:host "0.0.0.0" #:port 8080)
-   ;; TLS：(make-rkttls-http-listener (rkttls-server-context "chain.pem" "key.pem") #:port 8443)
+   ;; TLS：(make-rkttls-engine-http-listener (rkttls-server-context "chain.pem" "key.pem") #:port 8443)
+   ;;      或 make-rkttls-http-listener（rkttls 端口接口，每个连接多两条线程，见「H7 的实现」）
    #:clock (make-system-http-clock)
    #:handler (lambda (req) (http-response 200 '((#"content-type" . #"text/plain")) #"ok"))))
 (http-server-start! srv)
@@ -119,7 +122,7 @@
 - 约束：
   - 它只组装 `net/http` 导出的接口，不加新的协议逻辑；
   - 需要定制的应用直接使用 L0 到 L3；
-  - `structure-test` 只检查 `net/http` 目录，不检查这个文件。
+  - `structure-test` 对这个文件只检查一项：它 require 的只有 `net/http` 的模块（以及 `racket/base`、`racket/lazy-require`）。
 
 ```racket
 (require net/http-server)
@@ -386,11 +389,36 @@ H7 中发现的缺陷：
      | 2000（4007） | 120 s 内没有结束 | 0 次，0 ms |
      | 10000（20007） | 120 s 内没有结束 | 0 次，0 ms |
 
-   - Linux 用 `poll()`，不经过这段代码。
+   - Linux 用 `poll()`，不经过这段代码（H8 在 lan-11 上验证：10000 个空闲连接 0 次空唤醒，见「H8 的实现」）。
 
 macOS 上压测要注意（已验证）：
 - `kern.ipc.somaxconn` 是 128。一次并发发起几百个连接，超出的会被重置；`loadgen` 的 `-dials`（缺省 64）限制同时进行的握手数。
 - 短连接场景如果客户端先关，客户端的 TIME_WAIT 会在几秒内用完 16k 个临时端口（`can't assign requested address`）。`loadgen -close` 等服务器先关（读到 EOF）。
+
+### H8 的实现（2026-12-20）
+
+文件：
+- `pkgs/net-test/tests/net/http/structure-test.rkt`（6 项）：检查代码复制自 `tests/net/quic/structure-test.rkt`，检查 §1 列出的各点；另加一项：`net/http-server.rkt` 只 require `net/http` 的模块（以及 `racket/base`、`racket/lazy-require`），`lazy-require` 的模块也算在内。
+- 本 README：「应用接口」一节按代码核对（名字用 `module->exports`，参数个数和关键字参数用 `procedure-arity`、`procedure-keywords`）。改了两处：配置的构造函数是 `make-http-server-config`（`http-server-config` 是 4 个位置参数的结构构造函数）；TLS 监听补上 `make-rkttls-engine-http-listener`。
+
+`structure-test` 的检查代码改了一处：扫描标识符时跳过 `quote` 和 `quote-syntax`。原来的代码把 `conn/util/config.rkt` 里的 `'(header body-idle keep-alive write)` 当作对 `write` 的引用，报告 util 不纯。自检用例里加了一条被引用的 `'(sleep printf)`，确认不再报告。`tests/net/quic/structure-test.rkt` 里同样的代码没有改：它只会多报，不会漏报，net/quic 目前没有触发。
+
+注入错误：10 个，全部测出。util 读时钟、util 在模块级 `set!`、util 打印、util 用 FFI、util require 组件、组件 require 组件、组件读环境变量、`net/http` 里多一个文件、模块目录里多一个子目录、`net/http-server.rkt` require `net/http` 以外的模块。
+
+测试结果（已验证）：
+
+| 机器 | Racket | 测试 |
+|---|---|---|
+| macOS arm64（M5 Max） | Homebrew 9.3.38 | 12 个文件，171 项全部通过 |
+| macOS arm64 | 本分支构建的 9.3.38（最小安装，见「H7 的实现」缺陷 4） | 12 个文件，171 项全部通过 |
+| lan-11：Fedora 41，x86_64，32 核 | 本分支构建的 9.3.38 | 12 个文件，166 项全部通过；机器上没有 Node，`interop-test` 的 5 项 Node 用例跳过，curl 和 `ab` 的 4 项通过 |
+
+- 最小安装没有 `raco test`、`raco make` 和 rackunit。做法：rackunit-lib、testing-util-lib 复制系统里的源码（不带 `compiled`），`raco/testing.rkt` 单独复制（compiler-lib 里只用到这一个文件），加进 `PLTCOLLECTS`；用 `compiler/cm` 的 `managed-compile-zo` 编译；逐个文件运行 `test` 子模块，用 `rackunit/log` 的 `test-log` 汇总。macOS 上另设 `PLTCOMPILEDROOTS`，不改工作区里 Homebrew 编译的 `.zo`。
+- lan-11 上的构建：从本分支 `racket/src/configure --prefix=DIR --enable-racket=/usr/bin/racket`（系统的 9.3.14），`make -j32`、`make install`，约 3 min。`rkttls-available?` 为 `#t`。
+
+Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`，不经过这段代码」是推断）：
+- `bench/idle-floor.rkt`：520 个连接（最大 fd 1046）、2000 个（4006）、10000 个（20006），3 s 内都是 0 次空唤醒、0 ms CPU。
+- `run.rkt` ws-idle-1000：全部回显，RSS 368,996 KiB；ws-idle-10000：10000 个全部打开、全部回显，0 个错误，保持期间 CPU 5 s（Linux 的 `ps` 只给到整秒），RSS 1,195,496 KiB。从 1000 到 10000 每多一个连接约 92 KiB。
 
 ## 2. 先决条件（C）
 
@@ -428,7 +456,7 @@ macOS 上压测要注意（已验证）：
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工（2026-12-20 完成：`websocket-test.rkt` 22 项，`interop-test.rkt` 增加 Node WebSocket 客户端 ws、wss 2 项；22 个注入错误全部测出，其中客户端先关 TCP、写超时不放弃连接两项是补了测试之后才测出的；Autobahn 301 个用例 OK 291、NON-STRICT 7、INFORMATIONAL 3、FAILED 0，见「H5 的实现」） |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求（2026-12-20 完成：`route-test.rkt` 5 项、`static-test.rkt` 9 项；32 个注入错误全部测出，其中 `..` 段检查一项是补了测试之后才测出的：点文件检查、解析后路径检查和 Racket 的 `bytes->path-element` 各自也会拦住 `..`，测试改为关掉前两项再检查，见「H6 的实现」） |
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告（2026-12-20：明文 keep-alive 0 B 和 1 KiB 达到 Node 的 56.1% 和 51.9%，64 KiB 是 41.5%，未达到；10000 个空闲 WebSocket 连接在 Homebrew 的 Racket CS 9.3.38 上未达到，原因是 Racket CS 在 macOS 上的构建缺陷；改了构建配置并重新构建后达到：10000 个全部回显，0 个错误，保持期间 CPU 4.55 s，RSS 1,280,960 KiB，每个连接约 100 KiB；`rkttls-engine-test.rkt` 11 项；24 个注入错误测出 20 个，见「H7 的实现」） |
-| H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入 |
+| H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入（2026-12-20 完成：`structure-test.rkt` 6 项，10 个注入错误全部测出；macOS 上 Homebrew 和本分支构建的 Racket 各 171 项、lan-11 Linux 上 166 项全部通过；Linux 上 10000 个空闲 WebSocket 连接正常；见「H8 的实现」。合入 v9.3-dev 未做） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
