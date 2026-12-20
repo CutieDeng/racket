@@ -1998,6 +1998,143 @@
     (do-once #f "::1")
     (do-once #t "::1")))
 
+;; A failure to bind the requested local address must be reported as an
+;; exception and must not leave the runtime in a broken state
+(let* ([l (tcp-listen 0 5 #f "127.0.0.1")]
+       [pn (listen-port l)])
+  (err/rt-test (tcp-connect "127.0.0.1" pn "127.0.0.1" pn) exn:fail:network?)
+  (err/rt-test (tcp-connect "127.0.0.1" pn #f pn) exn:fail:network?)
+  ;; scheduler still works (used to fail with "deschedule ... in atomic mode")
+  (test 'alive sync (let ([ch (make-channel)])
+                      (thread (lambda () (channel-put ch 'alive)))
+                      ch))
+  (tcp-close l))
+
+;; A failed `tcp-accept` (here: out of file descriptors) must release the
+;; locks it holds; it used to take the custodian lock a second time instead,
+;; so the next blocking operation failed with "deschedule ... in atomic mode"
+;; and the process exited. Run in a subprocess with a small fd limit.
+(unless (eq? (system-type) 'windows)
+  (define prog
+    '(let ()
+       (define l (tcp-listen 0 16 #t "127.0.0.1"))
+       (define-values (_h port _h2 _p2) (tcp-addresses l #t))
+       (define clients
+         (for/list ([i 3])
+           (call-with-values (lambda () (tcp-connect "127.0.0.1" port)) cons)))
+       (define held
+         (let loop ([acc '()])
+           (define p (with-handlers ([exn:fail? (lambda (e) #f)])
+                       (open-input-file "/dev/null")))
+           (if p (loop (cons p acc)) acc)))
+       (define r (with-handlers ([exn:fail:network? (lambda (e) 'failed)])
+                   (tcp-accept l)
+                   'accepted))
+       (for-each close-input-port held)
+       (define t (thread void))
+       (write (list r (and (sync/timeout 10 t) 'alive)))))
+  (define-values (s o i e)
+    (subprocess #f #f #f "/bin/sh" "-c" "ulimit -n 48; exec \"$0\" \"$@\""
+                (find-exe) "-l" "racket/base" "-l" "racket/tcp"
+                "-e" (format "~s" prog)))
+  (close-output-port i)
+  (test s sync/timeout 60 s)
+  (when (eq? 'running (subprocess-status s))
+    (subprocess-kill s #t))
+  (test '(failed alive) read o)
+  (close-input-port o)
+  (close-input-port e))
+
+;; When a custodian closes a TCP output port while another thread is
+;; blocked flushing it in `close-output-port`, the blocked thread must
+;; not write the port's buffer afterward: the fd is closed and its
+;; number may belong to a file opened in the meantime
+(let ()
+  (define l (tcp-listen 0 4 #t "127.0.0.1"))
+  (define-values (_a port _b _c) (tcp-addresses l #t))
+  (define c (make-custodian))
+  (define-values (ci co)
+    (parameterize ([current-custodian c]) (tcp-connect "127.0.0.1" port)))
+  (define-values (si so) (tcp-accept l)) ; never read
+  (define chunk (make-bytes 65536 (char->integer #\A)))
+  (for ([i 20])
+    (let loop ()
+      (define k (write-bytes-avail* chunk co))
+      (when (and k (> k 0)) (loop)))
+    (sleep 0.01))
+  (write-bytes (make-bytes 3000 (char->integer #\Z)) co) ; stays in the port buffer
+  (define closer (thread (lambda ()
+                           (with-handlers ([exn:fail? void])
+                             (close-output-port co)))))
+  ;; the check needs the closer blocked flushing; the kernel can accept
+  ;; more than was written before, in which case there is nothing to test
+  (define blocked? (not (sync/timeout 0.3 closer)))
+  (custodian-shutdown-all c)
+  (when blocked?
+    (define f (make-temporary-file "tcp-close-~a"))
+    (define fo (open-output-file f #:exists 'truncate))
+    (test closer sync/timeout 10 closer)
+    (close-output-port fo)
+    (test 0 file-size f)
+    (delete-file f))
+  (close-input-port si)
+  (close-output-port so)
+  (tcp-close l))
+
+;; A write evt made before its file-stream port is closed must not write
+;; through the closed fd when synced afterward; that fd number can
+;; already belong to another file
+(let ()
+  (define f1 (make-temporary-file "wevt-a-~a"))
+  (define f2 (make-temporary-file "wevt-b-~a"))
+  (define o (open-output-file f1 #:exists 'truncate))
+  (define e (write-bytes-avail-evt #"XYZ" o))
+  (close-output-port o)
+  (define o2 (open-output-file f2 #:exists 'truncate))
+  (err/rt-test (sync/timeout 0 e) exn:fail? #rx"closed")
+  (close-output-port o2)
+  (test 0 file-size f1)
+  (test 0 file-size f2)
+  (delete-file f1)
+  (delete-file f2))
+
+;; A line-mode write that waits in a flush while the port is switched to
+;; block mode and closed must not touch the dropped buffer afterward
+(let ()
+  (define l (tcp-listen 0 4 #t "127.0.0.1"))
+  (define-values (_a port _b _c) (tcp-addresses l #t))
+  (define-values (ci co) (tcp-connect "127.0.0.1" port))
+  (define-values (si so) (tcp-accept l))
+  (define chunk (make-bytes 65536 (char->integer #\A)))
+  (for ([i 20])
+    (let loop ()
+      (define k (write-bytes-avail* chunk co))
+      (when (and k (> k 0)) (loop)))
+    (sleep 0.01))
+  (file-stream-buffer-mode co 'line)
+  (define writer (thread (lambda ()
+                           (with-handlers ([exn:fail? void])
+                             (write-bytes #"hello\n" co)))))
+  ;; as above, the check needs the writer blocked flushing
+  (define blocked? (not (sync/timeout 0.3 writer)))
+  (file-stream-buffer-mode co 'block)
+  (thread-suspend writer)
+  (define drainer (thread (lambda ()
+                            (let loop ()
+                              (unless (eof-object? (read-bytes 65536 si))
+                                (loop))))))
+  (close-output-port co)
+  (thread-resume writer)
+  (when blocked?
+    (test writer sync/timeout 10 writer))
+  (err/rt-test (write-bytes #"x" co) exn:fail? #rx"closed")
+  (sync/timeout 10 drainer)
+  (kill-thread drainer)
+  (close-input-port ci)
+  (close-input-port si)
+  (close-output-port so)
+  (tcp-close l))
+
 (test #f tcp-port? (current-input-port))
 (test #f tcp-port? (current-output-port))
 

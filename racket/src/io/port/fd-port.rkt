@@ -175,7 +175,9 @@
   #:static
   [fast-mode!
    (lambda (amt) ; amt = not yet added to `offset`
-     (when (eq? buffer-mode 'block)
+     ;; `bstr` is #f if the port was closed while a line-mode write
+     ;; waited in `flush-buffer-fully-if-newline`
+     (when (and bstr (eq? buffer-mode 'block))
        (define b buffer)
        (define e end-pos)
        (set-direct-bstr! b bstr)
@@ -336,6 +338,19 @@
    (lambda ()
      (flush-buffer-fully #f))]
 
+  ;; lock held, in rktio and rktio-sleep-relevant mode; called when a
+  ;; custodian closes the port. Dropping the buffer is how the methods
+  ;; that can leave the lock (`flush-buffer-fully`, `close`, ...) see
+  ;; the close when they get the lock back; otherwise they would write
+  ;; the buffer through, and later close, an fd that is already freed
+  ;; and whose number may belong to an unrelated open by then
+  [drop-buffer!
+   (lambda ()
+     (slow-mode!)
+     (set! bstr #f)
+     (set! start-pos 0)
+     (set! end-pos 0))]
+
   ;; with port lock held, not necessarily in rktio
   [rktio-flushed?
    (lambda ()
@@ -348,6 +363,22 @@
    (lambda (src-bstr src-start src-end nonbuffer/nonblock? enable-break? copy? no-escape?)
      (slow-mode!)
      (cond
+       [(not bstr)
+        ;; closed after the caller's closed check: a write evt made
+        ;; before the port was closed and synced after; `fd` is closed
+        ;; and its number may belong to another open by now
+        (define (raise-closed)
+          (raise (exn:fail
+                  (error-message->string
+                   #f
+                   (string-append "output port is closed\n"
+                                  "  output port: " (error-value->string this)))
+                  (current-continuation-marks))))
+        (cond
+          [no-escape? raise-closed]
+          [else
+           (port-unlock this)
+           (raise-closed)])]
        [(fx= src-start src-end)
         ;; Flush request
         (or (let ([r (flush-buffer no-escape?)])
@@ -434,6 +465,9 @@
   [prop:file-truncate (lambda (p pos)
                         ;; lock held and *not* in rktio mode
                         (send fd-output-port p flush-buffer/external)
+                        ;; flushing can leave the port lock, and a custodian
+                        ;; may have closed the port and its fd meanwhile
+                        (check-not-closed 'file-truncate p)
                         (define result
                           (rktioly
                            (rktio_set_file_size rktio
@@ -532,7 +566,9 @@
     [else
      (with-lock cp
        (define fd (fd-port-fd cp))
+       ;; a closed port's fd is freed, and its number may be reused
        (and fd
+            (not (core-port-closed? cp))
             (rktio_fd_is_terminal rktio fd)))]))
 
 ;; with lock held or in atomic mode, the latter when the port's lock has been forced to be atomic
@@ -692,9 +728,12 @@
                                (with-lock port
                                  (rktioly
                                   (start-rktio-sleep-relevant)
-                                  (if (input-port? port)
-                                      (send fd-input-port port on-close)
-                                      (send fd-output-port port on-close))
+                                  (cond
+                                    [(input-port? port)
+                                     (send fd-input-port port on-close)]
+                                    [else
+                                     (send fd-output-port port on-close)
+                                     (send fd-output-port port drop-buffer!)])
                                   (void (fd-close fd fd-refcount)) ; errors discarded
                                   (set-closed-state! port)
                                   (end-rktio-sleep-relevant))))
