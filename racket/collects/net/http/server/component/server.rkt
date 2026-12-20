@@ -219,6 +219,9 @@
   (define stopped? #f)
   (define write-timeout (http-timeouts-write (http-conn-config-timeouts conn-cfg)))
   (define server-header (http-server-config-server-header cfg))
+  ;; the evts a wait for the next request uses, made once (README, "H7" section)
+  (define stop-wait (wrap-evt (ctx-stop-evt c) (lambda (_) 'stop)))
+  (define input-or-stop (choice-evt in stop-wait))
 
   (define outcome
     (let/ec abort
@@ -247,29 +250,52 @@
           (set! bstart 0))
         (define n (with-handlers ([exn:fail? (lambda (x) eof)])
                     (read-bytes-avail!* buf in bend)))
+        ;; #t when it got input or its end
         (cond
-          [(eof-object? n) (dispatch! (http1-conn-eof! e (now)))]
+          [(eof-object? n) (dispatch! (http1-conn-eof! e (now))) #t]
           [(and (exact-integer? n) (> n 0))
            (set! bend (+ bend n))
-           (feed-buffered!)]
-          [else (void)]))
+           (feed-buffered!)
+           #t]
+          [else #f]))
 
       (define (stop!)
         (set! stopped? #t)
         (http1-conn-shutdown! e))
 
-      ;; an event that makes progress when ready: input, a timeout, or (with stop?) the server stopping
-      (define (progress-evt stop?)
+;; One step for a reader of request content, without blocking: a timeout that is due, or
+      ;; input. #f when there is nothing to do now: then input-or-deadline-evt is the wait.
+      (define (step!)
+        (define d (http1-conn-next-deadline e (now)))
+        (cond
+          [(and d (>= (now) d)) (dispatch! (http1-conn-timeout! e (now))) #t]
+          [(http1-conn-reading? e) (read-input!)]
+          [else #f]))
+
+      ;; ready when step! may have something to do. Its wrappers do no I/O: a port read inside
+      ;; the wrapper of a custom port's evt (the body port) fails when the transport is a custom
+      ;; port too (TLS engine: "result integer is larger than the supplied byte string", H7)
+      (define (input-or-deadline-evt)
         (define d (http1-conn-next-deadline e (now)))
         (choice-evt
-         (if (http1-conn-reading? e) (wrap-evt in (lambda (_) (read-input!))) never-evt)
-         (if d
-             (wrap-evt (alarm-evt (+ (current-inexact-milliseconds) (max 0 (- d (now)))))
-                       (lambda (_) (dispatch! (http1-conn-timeout! e (now)))))
-             never-evt)
-         (if (and stop? (not stopped?)) (wrap-evt (ctx-stop-evt c) (lambda (_) (stop!))) never-evt)))
+         (if (http1-conn-reading? e) in never-evt)
+         (if d (alarm-evt (+ (current-inexact-milliseconds) (max 0 (- d (now))))) never-evt)))
 
       (define (can-progress?) (or (http1-conn-reading? e) (http1-conn-next-deadline e (now))))
+
+      ;; progress-evt with stop? for the wait between requests, without making evts:
+      ;; sync/timeout instead of an alarm
+      (define (wait!)
+        (define d (http1-conn-next-deadline e (now)))
+        (define v (sync/timeout (and d (/ (max 0 (- d (now))) 1000.0))
+                                (cond
+                                  [(http1-conn-reading? e) (if stopped? in input-or-stop)]
+                                  [stopped? never-evt]
+                                  [else stop-wait])))
+        (cond
+          [(not v) (dispatch! (http1-conn-timeout! e (now)))]
+          [(eq? v 'stop) (stop!)]
+          [else (read-input!)]))
 
       (define (write-all! bs)
         (define n (bytes-length bs))
@@ -298,12 +324,13 @@
             [(not (eq? (http1-conn-state e) 'open)) #f]
             [(can-progress?)
              (flush!)
-             (sync (progress-evt #t))
+             (wait!)
              (loop)]
             [else #f])))
 
       (define (make-body-port st)
         (define continue-checked? #f)
+        ;; reads with dest, or an evt (result 0: call again) to wait on
         (define (deliver! dest)
           (define chunks (bstate-chunks st))
           (cond
@@ -327,12 +354,15 @@
             (when (and (eq? current st) (eqv? (http1-conn-current-request e) (bstate-id st))
                        (http1-conn-continue! e (bstate-id st)))
               (flush!)))
-          (feed-buffered!)
-          (cond
-            [(deliver! dest)]
-            [(can-progress?) (wrap-evt (progress-evt #f) (lambda (_) (or (deliver! dest) (wait dest))))]
-            [else (raise (exn:fail:http "request content cut short: the connection can carry no more"
-                                        (current-continuation-marks) 400 'incomplete))]))
+          (let loop ()
+            (feed-buffered!)
+            (cond
+              [(deliver! dest)]
+              [(not (can-progress?))
+               (raise (exn:fail:http "request content cut short: the connection can carry no more"
+                                     (current-continuation-marks) 400 'incomplete))]
+              [(step!) (loop)]
+              [else (wrap-evt (input-or-deadline-evt) (lambda (_) 0))])))
         (make-input-port 'http-request-body
                          (lambda (dest) (or (deliver! dest) (wait dest)))
                          #f
@@ -412,8 +442,10 @@
                                           [(eqv? (event-id x) id) (bstate-add! st x) #f]
                                           [else #t]))
                             queue))
+        ;; a request without content gets a plain empty port (make-input-port costs 5x more)
+        (define body (if (eqv? (http-conn-request-framing ev) 0) (open-input-bytes #"") (make-body-port st)))
         (define req (http-request id (http-conn-request-head ev) (http-transport-peer-host t)
-                                  (http-transport-peer-port t) (http-transport-tls t) (make-body-port st)))
+                                  (http-transport-peer-port t) (http-transport-tls t) body))
         (define result (with-handlers ([exn:fail? values]) ((ctx-handler c) req)))
         (when (and (not stopped?) (sync/timeout 0 (ctx-stop-evt c))) (stop!))
         (cond

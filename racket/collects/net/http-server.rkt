@@ -33,7 +33,7 @@
          "http/websocket/component/websocket.rkt")
 
 ;; openssl is loaded only for a TLS server
-(lazy-require ["http/transport/component/rkttls.rkt" (make-rkttls-http-listener)])
+(lazy-require ["http/transport/component/rkttls-engine.rkt" (make-rkttls-engine-http-listener)])
 
 (provide http-serve
          ;; server
@@ -117,7 +117,8 @@
   (define http-handler (if (null? routes) handler (router->handler (make-router routes) #:not-found handler)))
   (define listener
     (if tls
-        (make-rkttls-http-listener tls #:host host #:port port #:backlog backlog)
+        (make-rkttls-engine-http-listener tls #:host host #:port port #:backlog backlog
+                                          #:write-timeout (http-timeouts-write timeouts))
         (make-tcp-http-listener #:host host #:port port #:backlog backlog)))
   (define srv
     (make-http-server config

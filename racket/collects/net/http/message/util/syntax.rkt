@@ -65,9 +65,21 @@
     (bytes-set! out (fx- i start) (if (fx<= 65 b 90) (fx+ b 32) b)))
   out)
 
-;; bs itself when it has no upper-case letter
+;; bs itself when it has no upper-case letter (field names on every lookup; README, "H7" section)
 (define (ascii-downcase/shared bs)
-  (if (for/or ([b (in-bytes bs)]) (fx<= 65 b 90)) (ascii-downcase bs) bs))
+  (define n (bytes-length bs))
+  (let loop ([i 0])
+    (cond
+      [(fx= i n) bs]
+      [(fx<= 65 (bytes-ref bs i) 90)
+       (define out (bytes-copy bs))
+       (let fold ([j i])
+         (when (fx< j n)
+           (define b (bytes-ref out j))
+           (when (fx<= 65 b 90) (bytes-set! out j (fx+ b 32)))
+           (fold (fx+ j 1))))
+       out]
+      [else (loop (fx+ i 1))])))
 
 (define (ascii-ci=? a b)
   (define n (bytes-length a))

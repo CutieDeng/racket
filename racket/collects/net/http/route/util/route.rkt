@@ -106,12 +106,16 @@
 (define (http-path-segments path)
   (and (positive? (bytes-length path))
        (= (bytes-ref path 0) 47)
-       (let loop ([parts (cdr (regexp-split #rx#"/" path))] [acc '()])
-         (cond
-           [(null? parts) (reverse acc)]
-           [else
-            (define d (percent-decode (car parts)))
-            (and d (loop (cdr parts) (cons d acc)))]))))
+       (let ([n (bytes-length path)])
+         (let loop ([s 1] [i 1] [acc '()])
+           (cond
+             [(or (= i n) (= (bytes-ref path i) 47))
+              (define d (percent-decode (subbytes path s i)))
+              (cond
+                [(not d) #f]
+                [(= i n) (reverse (cons d acc))]
+                [else (loop (add1 i) (add1 i) (cons d acc))])]
+             [else (loop s (add1 i) acc)])))))
 
 (define (hex-value b)
   (cond [(<= 48 b 57) (- b 48)] [(<= 65 b 70) (- b 55)] [(<= 97 b 102) (- b 87)] [else #f]))

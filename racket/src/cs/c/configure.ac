@@ -327,7 +327,7 @@ case "$host_os" in
   cygwin*)
     ;;
   darwin*)
-    PREFLAGS="$PREFLAGS -DOS_X"
+    PREFLAGS="$PREFLAGS -DOS_X -D_DARWIN_UNLIMITED_SELECT"
     MACH_OS=osx
     if test "${enable_ios}" != "" ; then
       MACH_OS=ios

@@ -40,10 +40,26 @@
   (byte-buffer-add! buf #"\r\n")
   (http1-write-fields! buf headers))
 
+;; "HTTP/1.1 <status> <registered reason>\r\n" for 100-599, made on first use
+(define status-lines (make-vector 600 #f))
+(define (status-line status)
+  (or (vector-ref status-lines status)
+      (let ([b (bytes->immutable-bytes
+                (bytes-append #"HTTP/1.1 " (string->bytes/latin-1 (number->string status)) #" "
+                              (http-status-reason status) #"\r\n"))])
+        (vector-set! status-lines status b)
+        b)))
+
 ;; reason: bytes or string; #f for the registered phrase of status
 (define (http1-write-response-head! buf status headers #:reason [reason #f] #:version [version 'http/1.1])
   (unless (and (exact-integer? status) (<= 100 status 999))
     (raise-argument-error 'http1-write-response-head! "status code in 100-999" status))
+  (if (and (not reason) (eq? version 'http/1.1) (< status 600))
+      (byte-buffer-add! buf (status-line status))
+      (write-status-line! buf status reason version))
+  (http1-write-fields! buf headers))
+
+(define (write-status-line! buf status reason version)
   (define r (cond
               [(not reason) (http-status-reason status)]
               [(string? reason) (string->bytes/utf-8 reason)]
@@ -55,8 +71,7 @@
   (byte-buffer-add-decimal! buf status)
   (byte-buffer-add-byte! buf 32)
   (byte-buffer-add! buf r)
-  (byte-buffer-add! buf #"\r\n")
-  (http1-write-fields! buf headers))
+  (byte-buffer-add! buf #"\r\n"))
 
 ;; field lines and the empty line that ends the section
 (define (http1-write-fields! buf headers)

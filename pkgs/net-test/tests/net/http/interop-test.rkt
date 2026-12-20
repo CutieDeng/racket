@@ -10,6 +10,7 @@
          openssl/rkttls
          net/http/transport/component/tcp
          net/http/transport/component/rkttls
+         net/http/transport/component/rkttls-engine
          net/http/server/util/config
          net/http/server/util/message
          net/http/server/util/stats
@@ -35,6 +36,14 @@
                                 #:clock (make-system-http-clock)))
   (http-server-start! srv)
   (dynamic-wind void (lambda () (proc srv (http-server-port srv))) (lambda () (http-server-stop! srv #:grace 1))))
+
+;; the two TLS listeners: openssl/rkttls's port API (three threads per connection) and its engine API
+(define (tls-listener kind)
+  (define ctx (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("http/1.1")))
+  (case kind
+    [(ports) (make-rkttls-http-listener ctx #:host "127.0.0.1")]
+    [(engine) (make-rkttls-engine-http-listener ctx #:host "127.0.0.1")]))
+
 
 ;; (values exit-code output) of a program run with arguments, stdin from bytes; a program still
 ;; running after 60 s is killed and gives exit code 'timeout
@@ -87,24 +96,23 @@
        (check-true (regexp-match? #rx#"Re-using existing connection|Reusing existing" o6))
        (check-true (regexp-match? #rx#"/n/1/n/2" o6)))))
 
-  (test-case "curl: HTTPS through the rkttls listener"
-    (with-server
-     (make-rkttls-http-listener (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("http/1.1"))
-                                #:host "127.0.0.1")
-     (lambda (srv port)
-       (define-values (rc o) (run curl (list "-sS" "--cacert" (path->string (cert "ca.crt"))
-                                             (format "https://localhost:~a/n/tls" port))))
-       (check-equal? rc 0 (format "~a" o))
-       (check-equal? o #"/n/tls")))))
+  (for ([kind '(ports engine)])
+    (test-case (format "curl: HTTPS through the rkttls ~a listener" kind)
+      (with-server
+       (tls-listener kind)
+       (lambda (srv port)
+         (define-values (rc o) (run curl (list "-sS" "--cacert" (path->string (cert "ca.crt"))
+                                               (format "https://localhost:~a/n/tls" port))))
+         (check-equal? rc 0 (format "~a" o))
+         (check-equal? o #"/n/tls"))))))
 
 (when node
-  (for ([scheme '("http" "https")])
-    (test-case (format "node ~a client: keep-alive, POST, chunked upload, streamed response, HEAD" scheme)
+  (for ([scheme '("http" "https" "https")]
+        [kind '(#f ports engine)])
+    (test-case (format "node ~a client~a: keep-alive, POST, chunked upload, streamed response, HEAD" scheme
+                       (if kind (format " (rkttls ~a listener)" kind) ""))
       (with-server
-       (if (equal? scheme "http")
-           (make-tcp-http-listener #:host "127.0.0.1")
-           (make-rkttls-http-listener (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("http/1.1"))
-                                      #:host "127.0.0.1"))
+       (if kind (tls-listener kind) (make-tcp-http-listener #:host "127.0.0.1"))
        (lambda (srv port)
          (define-values (rc o) (run node (list (path->string (build-path here "interop" "node-client.mjs")) scheme
                                                (number->string port) (path->string (cert "ca.crt")))))

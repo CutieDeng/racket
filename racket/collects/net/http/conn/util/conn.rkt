@@ -133,7 +133,7 @@
   (and (not (http1-server-conn-draining? c))
        (< (length q) (http-limits-pipeline (limits c)))
        (or (null? q)
-           (let ([last (car (reverse q))]) (and (req-keep-alive? last) (not (req-switch? last)))))))
+           (let ([last (let l ([q q]) (if (null? (cdr q)) (car q) (l (cdr q))))]) (and (req-keep-alive? last) (not (req-switch? last)))))))
 
 (define (http1-conn-reading? c)
   (and (eq? (http1-server-conn-state c) 'open)
@@ -352,10 +352,11 @@
                     [(eq? (http-request-head-version head) 'http/1.1) 'chunked]
                     [else 'close]))
   (define q (http1-server-conn-queue c))
+  (define close-asked? (and (member #"close" (http-connection-tokens h)) #t))
   (define close?
     (and (not switch?)
          (or (not (req-keep-alive? r))
-             (and (member #"close" (http-connection-tokens h)) #t)
+             close-asked?
              (eq? framing 'close)
              (not (req-body-done? r))
              (and (null? (cdr q))
@@ -372,7 +373,7 @@
                    '())]
        [else '()])
      (cond
-       [(and close? (not (member #"close" (http-connection-tokens h))))
+       [(and close? (not close-asked?))
         (list (http-field #"connection" #"Connection" #"close"))]
        [(and (not close?) (not switch?) (eq? (http-request-head-version head) 'http/1.0))
         (list (http-field #"connection" #"Connection" #"keep-alive"))]

@@ -323,10 +323,69 @@ Autobahn|Testsuite（`pkgs/net-test/tests/net/http/autobahn/`）：
 
 对前面阶段的改动（H4，缺陷修复）：`(http-response 304 '() #f)` 原来发出 `Content-Length: 0`。RFC 9110 §8.6 只允许 304 带与 200 响应相同的长度，0 会让缓存更新出错误的长度。现在 body 为 `#f` 且响应不带内容（HEAD、304、204）时，只在给了 `#:length` 时发 Content-Length；HEAD 的静态文件响应用它给出文件长度。
 
+### H7 的实现（2026-12-20）
+
+文件：
+- `pkgs/net-test/tests/net/http/bench/`：`loadgen.go`（压测程序，只用 Go 标准库）、`goserver.go`（Go `net/http` 对照）、`node-server.mjs`（Node `http` 对照）、`racket-server.rkt`、`run.rkt`（依次启动各服务端、跑各场景、用 `ps` 取 CPU 和 RSS，写 `.rktd` 报告）；诊断用：`stats-server.rkt`（每个请求的 CPU、GC 和线程切换次数）、`micro.rkt`（不经网络，内存端口上的 pipelining）、`idle-floor.rkt`（只用 `racket/tcp` 的空闲连接，缺陷 4）。
+- `openssl/rkttls.rkt`（C2）：公开 engine 接口：`rkttls-engine?`、`rkttls-engine-client`、`rkttls-engine-server`、`rkttls-engine-handshake!`、`rkttls-engine-input!`、`rkttls-engine-input-eof!`、`rkttls-engine-output!`、`rkttls-engine-output-pending`、`rkttls-engine-read!`、`rkttls-engine-write!`、`rkttls-engine-shutdown!`、`rkttls-engine-free!`、`rkttls-engine-info`。端口接口和 engine 接口共用 `new-conn`、`record-info!`、`conn->info`。
+- `transport/component/rkttls-engine.rkt`：`make-rkttls-engine-http-listener`、`rkttls-engine-ports`。握手在连接线程里做；之后由使用端口的线程直接加解密，不用另外的线程和 pipe。`net/http-server.rkt` 的 `#:tls` 改用它；`make-rkttls-http-listener`（端口接口）保留。
+- 热路径：状态行按状态码缓存（`wire/util/writer.rkt`）；字段名转小写只扫描一遍（`message/util/syntax.rkt`）；路径按 `/` 手工切分，不用 `regexp-split`（`route/util/route.rkt`）；`Connection: close` 只查一次，队列末项不用 `reverse`（`conn/util/conn.rkt`）；连接线程的停止 evt 每个连接只造一次，等待改用 `sync/timeout`；没有内容的请求用空的 bytes 端口（`server/component/server.rkt`）。
+- `racket/src/cs/c/configure.ac`、`configure`：darwin 加 `-D_DARWIN_UNLIMITED_SELECT`（缺陷 4）。
+- 测试：`rkttls-engine-test.rkt` 11 项（engine 对 engine，不经网络；直接用传输层、由测试驱动客户端 engine；经 `http-serve`）；`interop-test.rkt` 增加 curl 和 Node 经 engine 传输的 HTTPS 2 项；`conn-test.rkt` 增加一项检查（pipelining 时由队列里最后一个请求决定是否继续读）。`raco test` 共 165 项，全部通过。
+- 注入错误：24 个，测出 20 个。第一轮测出 15 个；传输层的 7 个只测出 0 个，因为服务器把传输层读出的错误都当作 EOF，经 `http-serve` 看不出区别。补了直接使用传输层的测试和两项检查之后，又测出 5 个。没测出的 4 个都在 `rkttls-engine.rkt` 里，按 `rkttls.c` 的现状走不到（推断，依据是代码）：engine 只收下一部分输入（2 个：`MAX_INPUT_BUFFERED` 是两个最大记录，传输层一次最多给 16 KiB）；`rkttls-engine-write!` 返回 `want-output`（待发输出超过 256 KiB 才会，而传输层每次写完就发）；读的时候 engine 要求先发输出（要对端发 KeyUpdate，公开接口发不出）。代码按 C2 的约定处理这些情况，没有删。
+
+运行压测：
+
+```sh
+cd pkgs/net-test/tests/net/http/bench
+go build -o $BIN/loadgen loadgen.go
+go build -o $BIN/goserver goserver.go
+racket run.rkt $BIN report.rktd            # 全部场景；也可以在后面列出场景名
+```
+
+测量条件：Apple M5 Max（18 核），macOS 27.2.1，Racket CS 9.3.38（Homebrew），Node 26.13.1，Go 1.26.2。服务端和压测程序在同一台机器上，经 127.0.0.1。每个场景 50 个连接，预热 2 s，keep-alive 测 10 s，短连接测 5 s。Racket 和 Node 只用一个核；go1 是 `GOMAXPROCS=1` 的 Go，go 不限核数。每个配置只跑了一次。
+
+每秒请求数（H7 前是 baseline，H7 后是最后一轮）：
+
+| 场景 | Racket H7 前 | Racket H7 后 | Node | go1 | go | Racket/Node |
+|---|---|---|---|---|---|---|
+| keep-alive，0 B | 56,185 | 63,687 | 113,531 | 124,781 | 127,988 | 56.1% |
+| keep-alive，1 KiB | 53,994 | 58,742 | 113,292 | 109,116 | 122,099 | 51.9% |
+| keep-alive，64 KiB | 31,800 | 28,589 | 68,851 | 85,125 | 85,718 | 41.5% |
+| 短连接，0 B | 19,909 | 25,595 | 30,723 | 30,584 | 29,755 | 83.3% |
+| TLS keep-alive，1 KiB | 26,248 | 43,196 | 107,128 | 98,748 | 121,543 | 40.3% |
+| TLS 短连接，0 B | 2,964 | 4,416 | 4,903 | 6,549 | 8,818 | 90.1% |
+| WebSocket 回显，64 B | 22,498 | 24,878 | — | — | — | — |
+
+- p50 / p99 延迟（H7 后，ms）：Racket keep-alive 0 B 0.69 / 1.70，Node 0.38 / 1.08；Racket TLS keep-alive 1.11 / 2.26，Node 0.42 / 1.01。其余由 `run.rkt` 输出。
+- 明文 keep-alive 的 H7 前后差别不能算作已验证的提升：同一配置多跑几次，Racket 在 45k 到 58k 之间，Node 两轮分别是 120k 和 114k。
+- TLS keep-alive 的提升（26k 到 43k）超出波动范围，来自 engine 传输。同一台机器上 engine 传输每个请求的 CPU 在 c=2 时 25.5 µs、c=50 时 18.5 µs（`vector-set-performance-stats!`）。
+- 空闲 WebSocket：1000 个连接时服务器在保持期间共用 0.16 s CPU，全部回显成功；RSS 从空载的约 181 MiB 升到 266 MiB，即每个连接约 85 KiB。10000 个连接见缺陷 4。
+
+明文 keep-alive 与 Node 的差距来自哪里（已验证的数字，结论是推断）：
+- net/http 每个请求 20.8 µs CPU，每个请求 2.02 次线程切换（`bench/stats-server.rkt`）。
+- 同一台机器上，只用 `racket/tcp` 写的最小回显循环（读一块、写一个固定响应，不解析）每个请求 12.4 µs CPU，同样 2.02 次切换。
+- 不经网络时 net/http 的解析、路由和响应生成每个请求 4.4 µs，H7 之后 2.97 µs（`bench/micro.rkt`）。
+- 所以每个请求的 CPU 有约 60% 在 Racket CS 的 TCP 读写和线程调度上，不在 net/http 的代码里。Node 每个请求约 8.8 µs（按一个核 113k/s 推算）。要再接近 Node，需要减少每个请求的线程切换或 rktio 调用，这在 net/http 之外。
+
+H7 中发现的缺陷：
+1. engine 接口把 `rkttls_read` 的 `RKTTLS_CLOSED`（0，收到 close_notify）当作 `want-input`。对端发 close_notify 并关闭 TCP 之后，读函数一直循环，服务器空载时 CPU 99%。现在返回 `'close-notify`；传输层在 TCP 结束之后如果 engine 还要输入，抛出 `'internal`。这是 H7 新写的代码，在提交前发现。
+2. 读请求内容的端口在 TCP 端口 evt 的 wrap 过程里读输入。传输层是自定义端口（engine 传输）时，Racket 报 `read-bytes: result integer is larger than the supplied byte string`，带内容的 POST 得到 500。H4 的 TLS 用 rkttls 端口接口（pipe），所以当时没有出现。现在读端口在读过程里推进（`step!`），等待的 evt 不做 I/O。
+3. custodian 关闭 engine 之后错误码是 `'internal`，与文档写的 `'shutdown` 不符。现在相同。
+4. Racket CS 在 macOS 上：fd 号为 1024 及以上的 socket 一直被当作可读。net/http 的 WebSocket 服务器在 1000 个空闲连接时 3 s 内用 1 ms CPU，2000 个时用 3209 ms；10000 个时压测里 7632 个连接回显失败（broken pipe）。与 net/http 无关，只用 `racket/tcp` 的线程也一样：`bench/idle-floor.rkt` 480 个连接（两端都在同一进程，最大 fd 966）时 3 s 内空唤醒 0 次，520 个连接（最大 fd 1046）时 465 万次，CPU 100%。
+   - 原因：macOS 的 `select()` 在 nfds 大于 `FD_SETSIZE`（1024）时返回 `EINVAL`，除非用 `_DARWIN_UNLIMITED_SELECT` 编译。rktio 的 `do_poll_read_ready` 把 `select` 的 -1 当作就绪（`return r != 0`），之后的读得到 `EAGAIN`，线程再次等待，如此循环。
+   - rktio 自己的 `configure.ac` 在 darwin 上加了这个宏，但 Zuo 构建（`lib.zuo` 的 `setup-rktio`）把 `cs/c` 的配置作为 `vars` 传给 rktio 的 `build.zuo`，`config-file->hash` 用 `vars` 覆盖 rktio Makefile 里的同名变量，rktio 的 `CPPFLAGS` 被换成 `cs/c` 的，宏丢了。Homebrew 的 `libracketcs.a` 引用的是 `_select`，不是 `_select$DARWIN_EXTSN`。
+   - 修复：`cs/c/configure.ac` 在 darwin 上也加这个宏。已验证：重新 configure 之后 `cs/c` 的 `CPPFLAGS` 带上了它；用它编译的 `rktio_fd.c` 引用 `_select$DARWIN_EXTSN`；fd 1203 上 `rktio_poll_read_ready` 修复前返回 1，修复后返回 0。未验证：没有用这个修复重新构建整个 Racket CS 再跑 10000 个空闲连接。
+   - Linux 用 `poll()`，不经过这段代码。
+
+macOS 上压测要注意（已验证）：
+- `kern.ipc.somaxconn` 是 128。一次并发发起几百个连接，超出的会被重置；`loadgen` 的 `-dials`（缺省 64）限制同时进行的握手数。
+- 短连接场景如果客户端先关，客户端的 TIME_WAIT 会在几秒内用完 16k 个临时端口（`can't assign requested address`）。`loadgen -close` 等服务器先关（读到 EOF）。
+
 ## 2. 先决条件（C）
 
-1. 无。v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。
-2. 在 openssl 集合里公开 rkttls 服务端的 engine 接口（用户 2026-12-17 同意，放在 H7 做）。
+1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
+2. 在 openssl 集合里公开 rkttls 服务端的 engine 接口（用户 2026-12-17 同意，H7 完成；接口列表见「H7 的实现」）。
    - 背景：`rkttls-wrap-server` 每个连接用三条线程（reader、writer、sender）加 pipe（`openssl/rkttls.rkt` 文件头注释）。推断 TLS 连接的开销明显高于明文连接，H7 先实测确认。
    - 做法：C 侧的 engine 模式已经实现（`racket/src/rkttls/INTERFACE-REQUIREMENTS.md` R1），目前只在 `rkttls.rkt` 内部使用。公开之后，`transport` 的 `rkttls-engine` 组件就能在连接线程里直接驱动 TLS，省掉 pipe 和另外两条线程。
    - 这会改变 openssl 集合的公开 API。
@@ -358,7 +417,7 @@ Autobahn|Testsuite（`pkgs/net-test/tests/net/http/autobahn/`）：
 | H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交，2026-12-19 补测试：`server-test.rkt` 14 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；14 个注入错误全部测出，其中 linger 和 pipelining 合并写出两项是补了测试之后才测出的。测试里的读有 5 s 时限、外部程序有 60 s 时限；注入 #13（内容结束时不返回 eof）让几个外部程序各自等满 60 s，整轮超过注入脚本的 240 s 上限被结束，结束前已有 3 处失败，计为测出） |
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工（2026-12-20 完成：`websocket-test.rkt` 22 项，`interop-test.rkt` 增加 Node WebSocket 客户端 ws、wss 2 项；22 个注入错误全部测出，其中客户端先关 TCP、写超时不放弃连接两项是补了测试之后才测出的；Autobahn 301 个用例 OK 291、NON-STRICT 7、INFORMATIONAL 3、FAILED 0，见「H5 的实现」） |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求（2026-12-20 完成：`route-test.rkt` 5 项、`static-test.rkt` 9 项；32 个注入错误全部测出，其中 `..` 段检查一项是补了测试之后才测出的：点文件检查、解析后路径检查和 Racket 的 `bytes->path-element` 各自也会拦住 `..`，测试改为关掉前两项再检查，见「H6 的实现」） |
-| H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告 |
+| H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告（2026-12-20：明文 keep-alive 0 B 和 1 KiB 达到 Node 的 56.1% 和 51.9%，64 KiB 是 41.5%，未达到；10000 个空闲 WebSocket 连接在 Homebrew 的 Racket CS 9.3.38 上未达到，原因是 Racket CS 在 macOS 上的构建缺陷，已改构建配置，未重新构建验证；1000 个空闲连接正常，每个约 85 KiB；`rkttls-engine-test.rkt` 11 项；24 个注入错误测出 20 个，见「H7 的实现」） |
 | H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入 |
 
 规模推断（按行数，参照 net/quic 各阶段）：
@@ -414,7 +473,7 @@ Autobahn|Testsuite（`pkgs/net-test/tests/net/http/autobahn/`）：
 3. 响应头写进一块重复使用的缓冲，连同不大的消息体只调用一次 `write-bytes`，每批结束时 flush 一次（pipelining 时多个响应合并写出）。
 4. `Date` 头每秒生成一次。时钟是接口值，util 仍是纯函数。
 5. 明文连接：一个连接一条线程，直接读写 TCP 端口，中间不经过 pipe。
-6. TLS 连接：H4 先用 rkttls 端口，H7 改用 C2 的 engine 直驱。
+6. TLS 连接：H4 先用 rkttls 端口，H7 改用 C2 的 engine 直驱（TLS keep-alive 从 26k/s 到 43k/s）。
 7. 测量：
    - 机器：macOS arm64 和 lan-11 Linux；
    - 场景：明文和 TLS；keep-alive 和短连接；响应体 0 B、1 KiB、64 KiB；WebSocket 回显；

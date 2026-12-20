@@ -164,7 +164,14 @@
   (http1-conn-respond! d 0 200 '((#"Connection" . #"close")) #:body #"")
   (check-equal? (second (car (responses (http1-conn-take-output! d) '(#"GET"))))
                 '((#"Connection" . #"close") (#"Content-Length" . #"0")))
-  (check-equal? (http1-conn-state d) 'closed))
+  (check-equal? (http1-conn-state d) 'closed)
+  ;; pipelined behind a keep-alive request: the queue's last request decides, not its first
+  (define e (conn))
+  (define third (rq #"GET" #"/3"))
+  (define bs3 (bytes-append (rq #"GET" #"/1") (rq #"GET" #"/2" '((#"Connection" . #"close"))) third))
+  (define-values (evs3 used3) (feed e bs3))
+  (check-equal? (kinds evs3) '((req 0 #"/1") (end 0) (req 1 #"/2") (end 1)))
+  (check-equal? used3 (- (bytes-length bs3) (bytes-length third))))
 
 (test-case "no content for HEAD, 204, 304; data given is dropped"
   (define c (conn))
