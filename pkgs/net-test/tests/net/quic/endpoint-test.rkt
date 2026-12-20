@@ -118,7 +118,7 @@
                (define-values (in out) (quic-connection-accept-stream qc))
                (read-bytes 1 in)
                (define id (string->number (cadr (regexp-match #rx"quic-stream-([0-9]+)" (format "~a" (object-name out))))))
-               (quic-endpoint-call srv (lambda () (conn-reset-stream! (quic-connection-engine qc) id 7)))))
+               (quic-endpoint-call srv #:connection qc (lambda () (conn-reset-stream! (quic-connection-engine qc) id 7)))))
      (define cl (client))
      (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
      (define-values (in out) (quic-connection-open-stream qc))
@@ -225,6 +225,76 @@
      (define p (quic-endpoint-call cl (lambda () (conn-peer-address (quic-connection-engine qc)))))
      (check-equal? (vector-ref (struct->vector p) 1) 1 "the connection uses the endpoint's second socket")
      (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   ;; A thread killed while it holds the endpoint lock (review quic-1): the lock is taken over by
+   ;; the next thread. Killed inside endpoint-wide or read-only work, nothing else happens; killed
+   ;; inside work on a connection, that connection is closed with INTERNAL_ERROR (0x01). Other
+   ;; connections and the endpoint go on, and closing the endpoint returns.
+   (test-case "a thread killed while it holds the endpoint lock"
+     (define srv (echo-server))
+     (define cl (client))
+     (define port (udp-address-port (quic-endpoint-local-address srv)))
+     (define qc1 (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (define qc2 (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     ;; killed while blocked inside a locked call
+     (define (kill-inside! call)
+       (define held (make-semaphore 0))
+       (define t (thread (lambda () (call (lambda () (semaphore-post held) (sync never-evt))))))
+       (semaphore-wait held)
+       (kill-thread t))
+     ;; endpoint-wide
+     (kill-inside! (lambda (thunk) (quic-endpoint-call cl thunk)))
+     (check-equal? (with-timeout 10 (echo qc1 #"after an endpoint-wide kill")) #"after an endpoint-wide kill")
+     (check-false (with-timeout 10 (quic-connection-error qc1)))
+     ;; read-only calls on qc2, killed at random points
+     ;; (300 kills: about 1 in 10 lands while the killed thread holds the lock)
+     (for ([i 300])
+       (define t (thread (lambda () (let l () (quic-connection-stream-count qc2) (l)))))
+       (sleep (* 0.0001 (random 20)))
+       (kill-thread t))
+     (check-false (with-timeout 10 (quic-connection-error qc2)) "read-only calls: no close")
+     ;; work on qc1
+     (kill-inside! (lambda (thunk) (quic-endpoint-call cl #:connection qc1 thunk)))
+     (check-equal? (with-timeout 10 (quic-connection-error qc1))
+                   '(transport 1 "a thread was killed while it used the connection"))
+     (check-exn exn:fail:network? (lambda () (with-timeout 10 (echo qc1 #"x"))))
+     (check-equal? (with-timeout 10 (echo qc2 #"qc2 goes on")) #"qc2 goes on")
+     ;; a kill in work on qc2, then the endpoint is closed: the close takes the lock over, closes
+     ;; qc2 as killed, and still closes the rest and returns
+     (define qc3 (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (kill-inside! (lambda (thunk) (quic-endpoint-call cl #:connection qc2 thunk)))
+     (with-timeout 10 (quic-endpoint-close cl))
+     (check-equal? (with-timeout 10 (quic-connection-error qc2))
+                   '(transport 1 "a thread was killed while it used the connection"))
+     (check-not-false (sync/timeout 10 (quic-connection-closed-evt qc3)) "qc3 closed by the endpoint close")
+     (quic-endpoint-close srv))
+
+   ;; Endpoint-wide work runs a connection's engine under `guarded`, which records the connection
+   ;; (working-on): a holder killed there gets that connection closed, though its payload names the
+   ;; endpoint. Uses the module's internals to stop a holder inside that work.
+   (test-case "a thread killed inside endpoint-wide work on one connection"
+     (define ns (module->namespace 'net/quic/endpoint/component/endpoint))
+     (define call-locked (eval 'call-locked ns))
+     (define guarded (eval 'guarded ns))
+     (define srv (echo-server))
+     (define cl (client))
+     (define port (udp-address-port (quic-endpoint-local-address srv)))
+     (define qcA (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (define qcB (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (define held (make-semaphore 0))
+     (define t (thread (lambda ()
+                         (call-locked cl 'endpoint-thread
+                                      (lambda ()
+                                        (guarded cl qcB (void)
+                                                 (lambda () (semaphore-post held) (sync never-evt))))))))
+     (semaphore-wait held)
+     (kill-thread t)
+     (check-equal? (with-timeout 10 (quic-connection-error qcB))
+                   '(transport 1 "a thread was killed while it used the connection"))
+     (check-false (with-timeout 10 (quic-connection-error qcA)))
+     (check-equal? (with-timeout 10 (echo qcA #"qcA goes on")) #"qcA goes on")
+     (with-timeout 10 (quic-endpoint-close cl))
      (quic-endpoint-close srv))
 
    (test-case "ECN and path MTU on loopback"
