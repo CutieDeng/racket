@@ -26,6 +26,7 @@
          ;; 驱动层只依赖组件层/计算层的 sek-ptree 与 sek-etree; 块层名字经 sek-ptree 转发
          "sek-ptree.rkt"
          "sek-etree.rkt"
+         "sek-concurrent.rkt"
 ) ; end require
 
 (provide sek sek? empty-sek sek-empty? sek-length
@@ -145,10 +146,25 @@
               (cursor-next ca
               ) ; end cursor-next
             ) ; end define-values
-            (if v (loop c cb v s e vb ib eb
-                  ) ; end loop
-                #t
-            ) ; end if
+            (cond
+              [v (loop c cb v s e vb ib eb
+                 ) ; end loop
+              ] ; end clause
+              ;; a 用完时 b 也必须用完: 比较过程可能重入修改序列, 长度不再相等
+              [(fx< ib eb
+               ) ; end fx<
+               #f
+              ] ; end clause
+              [else
+               (define-values (v2 s2 e2 c2
+                              ) ; end v2
+                 (cursor-next cb
+                 ) ; end cursor-next
+               ) ; end define-values
+               (not v2
+               ) ; end not
+              ] ; end else
+            ) ; end cond
            ] ; end clause
            [(fx= ib eb
             ) ; end fx=
@@ -157,8 +173,11 @@
               (cursor-next cb
               ) ; end cursor-next
             ) ; end define-values
-            (loop ca c va ia ea v s e
-            ) ; end loop
+            ;; b 先用完: a 还有元素
+            (and v
+                 (loop ca c va ia ea v s e
+                 ) ; end loop
+            ) ; end and
            ] ; end clause
            [else
             (and (recur (vector*-ref va ia
@@ -414,13 +433,13 @@
               ) ; end unsafe-vector*-length
          ] ; end cap
         ) ; end form
-    (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+    (checked-vref d (if (unsafe-fx>= j cap
                               ) ; end unsafe-fx>=
                               (unsafe-fx- j cap
                               ) ; end unsafe-fx-
                               j
                           ) ; end if
-    ) ; end unsafe-vector*-ref
+    ) ; end checked-vref
   ) ; end let*
 ) ; end define-syntax-rule
 
@@ -441,8 +460,8 @@
        ) ; end chunk-ref/inlined-here
       ] ; end clause
       [else
-       (define sh (unsafe-vector*-ref MAXW-SHIFT d
-                  ) ; end unsafe-vector*-ref
+       (define sh (checked-vref MAXW-SHIFT d
+                  ) ; end checked-vref
        ) ; end define
        (cond
          [(unsafe-fx= (chunk-weight c
@@ -1238,8 +1257,8 @@
                   ) ; end form
            (if (fx< i end
                ) ; end fx<
-               (let ([x (unsafe-vector*-ref v i
-                        ) ; end unsafe-vector*-ref
+               (let ([x (checked-vref v i
+                        ) ; end checked-vref
                      ] ; end x
                     ) ; end form
                  (if (pred x
@@ -1684,13 +1703,13 @@
      (define cap (unsafe-vector*-length d
                  ) ; end unsafe-vector*-length
      ) ; end define
-     (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+     (checked-vref d (if (unsafe-fx>= j cap
                                ) ; end unsafe-fx>=
                                (unsafe-fx- j cap
                                ) ; end unsafe-fx-
                                j
                            ) ; end if
-     ) ; end unsafe-vector*-ref
+     ) ; end checked-vref
     ] ; end clause
     [else
      ;; 只剩 back 时 (无内块、middle 为空) 直接取 back, 否则走完整五段
@@ -1722,13 +1741,13 @@
         (define cap (unsafe-vector*-length d
                     ) ; end unsafe-vector*-length
         ) ; end define
-        (unsafe-vector*-ref d (if (unsafe-fx>= j cap
+        (checked-vref d (if (unsafe-fx>= j cap
                                   ) ; end unsafe-fx>=
                                   (unsafe-fx- j cap
                                   ) ; end unsafe-fx-
                                   j
                               ) ; end if
-        ) ; end unsafe-vector*-ref
+        ) ; end checked-vref
        ] ; end clause
        [else (esek-ref/checked 'mutable-sek-ref e i
              ) ; end esek-ref/checked
@@ -1986,23 +2005,44 @@
 
 
 
-;; 供 racket/sek 的 in-sek / for 快路径: 带参数检查的游标起点与步进
+;; 供 racket/sek 的 in-sek / for 快路径: 带参数检查的游标起点与步进.
+;; 游标帧对块做无检查访问, 所以对外的游标是只有本模块能构造的结构体
+(struct public-cursor (frames
+                   ) ; end fields
+) ; end struct
 (define (sek-cursor-start s
         ) ; end sek-cursor-start
   (check-sek 'in-sek s
   ) ; end check-sek
-  (root-cursor (sek-root/unchecked s
-               ) ; end sek-root/unchecked
-  ) ; end root-cursor
+  (public-cursor (root-cursor (sek-root/unchecked s
+                           ) ; end sek-root/unchecked
+              ) ; end root-cursor
+  ) ; end public-cursor
 ) ; end define
-(define sek-cursor-next cursor-next
+(define (sek-cursor-next cur
+        ) ; end sek-cursor-next
+  (unless (public-cursor? cur
+          ) ; end public-cursor?
+    (raise-argument-error 'sek-cursor-next "sek-cursor?" cur
+    ) ; end raise-argument-error
+  ) ; end unless
+  (define-values (v s e rest
+                 ) ; end define-values formals
+    (cursor-next (public-cursor-frames cur
+                 ) ; end public-cursor-frames
+    ) ; end cursor-next
+  ) ; end define-values
+  (values v s e (public-cursor rest
+                ) ; end public-cursor
+  ) ; end values
 ) ; end define
 (define (mutable-sek-cursor-start e
         ) ; end mutable-sek-cursor-start
   (check-esek 'in-mutable-sek e
   ) ; end check-esek
-  (esek-cursor e
-  ) ; end esek-cursor
+  (public-cursor (esek-cursor e
+              ) ; end esek-cursor
+  ) ; end public-cursor
 ) ; end define
 
 ;; ---------------------------------------------------------------------------

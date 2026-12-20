@@ -82,6 +82,19 @@ safe. A mutable sek is not thread-safe: concurrent operations on the
 same mutable sek must be synchronized by the program, as for any other
 mutable data structure.
 
+Unsynchronized concurrent operations on one mutable sek, whether the
+threads run as coroutines or in parallel, never access memory outside
+the sek's own objects, but their results are
+unspecified: an operation can return a wrong element or a wrong length,
+lose or duplicate elements, or raise @racket[exn:fail:contract] with a
+message reporting that a concurrent modification was detected. Such a
+race can also change the elements of other seks that share chunks with
+the mutable sek: an immutable sek returned earlier by
+@racket[mutable-sek-snapshot], the immutable sek that the mutable sek
+was created from by @racket[sek->mutable-sek], and a mutable sek made
+by @racket[mutable-sek-copy]. A sek that shares no chunk with the
+mutable sek is not affected.
+
 Because seks share chunks, an element can remain reachable from a sek
 after it has been removed from that sek:
 
@@ -538,7 +551,8 @@ Returns a fresh mutable sek with the elements of @racket[s]. The
 result shares all of its chunks with @racket[s], so this operation
 takes @math{O(1)} time for a long sek and @math{O(N)} time for a short
 one; each shared chunk is copied the first time the mutable sek writes
-to it. Operations on the result never affect @racket[s].
+to it. Operations on the result never affect @racket[s], unless they
+run concurrently without synchronization (see @secref["sek"]).
 
 @examples[
 #:eval sek-eval
@@ -556,7 +570,8 @@ This operation takes @math{O(1)} time for a long mutable sek and
 @math{O(N)} time for a short one. After a snapshot, @racket[m] gives
 up ownership of the chunks it shares with the result, so later
 operations on @racket[m] copy a chunk before writing to it and never
-affect the snapshot.
+affect the snapshot, unless operations on @racket[m] run concurrently
+without synchronization (see @secref["sek"]).
 
 @examples[
 #:eval sek-eval

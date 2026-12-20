@@ -16,6 +16,7 @@
          ) ; end only-in
          racket/fixnum
          racket/unsafe/ops
+         "sek-concurrent.rkt"
          (only-in '#%linklet primitive-table
          ) ; end only-in
 ) ; end require
@@ -704,8 +705,8 @@
                   ) ; end form
            (if (fx< i end
                ) ; end fx<
-               (let ([x (unsafe-vector*-ref v i
-                        ) ; end unsafe-vector*-ref
+               (let ([x (checked-vref v i
+                        ) ; end checked-vref
                      ] ; end x
                     ) ; end form
                  (if (pred x
@@ -1167,10 +1168,25 @@
          (core-sek-cursor-next ca
          ) ; end core-sek-cursor-next
        ) ; end define-values
-       (if v (loop c cb v s e vb ib eb
-             ) ; end loop
-           #t
-       ) ; end if
+       (cond
+         [v (loop c cb v s e vb ib eb
+            ) ; end loop
+         ] ; end clause
+         ;; a 用完时 b 也必须用完: 比较过程可能重入修改序列, 长度不再相等
+         [(fx< ib eb
+          ) ; end fx<
+          #f
+         ] ; end clause
+         [else
+          (define-values (v2 s2 e2 c2
+                         ) ; end v2
+            (core-sek-cursor-next cb
+            ) ; end core-sek-cursor-next
+          ) ; end define-values
+          (not v2
+          ) ; end not
+         ] ; end else
+       ) ; end cond
       ] ; end clause
       [(fx= ib eb
        ) ; end fx=
@@ -1179,8 +1195,11 @@
          (core-sek-cursor-next cb
          ) ; end core-sek-cursor-next
        ) ; end define-values
-       (loop ca c va ia ea v s e
-       ) ; end loop
+       ;; b 先用完: a 还有元素
+       (and v
+            (loop ca c va ia ea v s e
+            ) ; end loop
+       ) ; end and
       ] ; end clause
       [else
        (and (recur (vector*-ref va ia

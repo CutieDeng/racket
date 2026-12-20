@@ -137,10 +137,29 @@
 ;; callbacks, so the GC cannot move the arrays mid-probe.  The -ind
 ;; variants dereference the per-entry cell of weak/ephemeron tables
 ;; before comparing.
-(define swisstable-c-ref-eq
-  (foreign-procedure "(cs)swiss_ref_eq" (ptr ptr ptr uptr uptr ptr) ptr
+(define swisstable-c-ref-eq/raw
+  (foreign-procedure "(cs)swiss_ref_eq" (ptr ptr ptr uptr uptr ptr ptr) ptr
   ) ; end foreign-procedure
 ) ; end define
+(define-syntax swisstable-c-ref-eq
+  (syntax-rules (
+                ) ; end literals
+    [(_ ctrl slots key h cap default
+     ) ; end pattern
+     (let ([v (swisstable-c-ref-eq/raw ctrl slots key h cap default swisstable-corrupt-mark
+              ) ; end swisstable-c-ref-eq/raw
+           ] ; end v
+          ) ; end let args
+       (if (eq? v swisstable-corrupt-mark
+           ) ; end eq?
+           (swisstable-concurrent-modification
+           ) ; end swisstable-concurrent-modification
+           v
+       ) ; end if
+     ) ; end let
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
 (define swisstable-c-locate-eq
   (foreign-procedure "(cs)swiss_locate_eq" (ptr ptr ptr uptr uptr) iptr
   ) ; end foreign-procedure
@@ -174,6 +193,160 @@
     ) ; end raise-argument-error
   ) ; end unless
 ) ; end define
+
+;; Unsynchronized use of one table from several OS threads (futures,
+;; parallel threads) is a usage error.  It must not break memory
+;; safety or hang the VM, though, and it is detected rather than
+;; prevented: no lock is taken.  Every operation reads `ctrl` and
+;; `slots` once and checks that they belong together (a rehash in
+;; another thread publishes the two fields one at a time), sizes its
+;; loops by the arrays it read rather than by the `capacity` field,
+;; checks a slot index obtained earlier against the array it indexes,
+;; and bounds every probe by the group count (prim5.c explains why
+;; that bound is never reached in a consistent table).  A failed check
+;; raises the error below.  Such use can still lose or duplicate
+;; entries, or raise the error, without being detected; it cannot
+;; read or write outside the arrays.
+(define (swisstable-concurrent-modification
+        ) ; end swisstable-concurrent-modification
+  (raise-arguments-error 'swisstable
+                         "concurrent modification detected;\n the table was changed by another thread without synchronization"
+  ) ; end raise-arguments-error
+) ; end define
+
+;; Returned by the C `ref` probe for a failed check; never stored.
+(define swisstable-corrupt-mark (box 'swisstable-corrupt
+                                ) ; end box
+) ; end define
+
+;; Encodings of a failed check in the C probe results (prim5.c):
+;; locate and scan use -1 for absence, probe and find_slot never
+;; return -1.
+(define-syntax swisstable-corrupt-locate
+  (identifier-syntax -2
+  ) ; end identifier-syntax
+) ; end define-syntax
+(define-syntax swisstable-corrupt-probe
+  (identifier-syntax -1
+  ) ; end identifier-syntax
+) ; end define-syntax
+
+;; The result of a C `probe` or `find_slot` call, after checking that
+;; it is not the failed-check encoding.
+(define-syntax swisstable-check-probe
+  (syntax-rules (
+                ) ; end literals
+    [(_ e
+     ) ; end pattern
+     (let ([r e
+           ] ; end r
+          ) ; end let args
+       (if (fx= r swisstable-corrupt-probe
+           ) ; end fx=
+           (swisstable-concurrent-modification
+           ) ; end swisstable-concurrent-modification
+           r
+       ) ; end if
+     ) ; end let
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; The capacity of `ctrl` (one read of the field), after checking that
+;; `slots` (one read of the field) belongs to it.
+(define-syntax swisstable-checked-capacity
+  (syntax-rules (
+                ) ; end literals
+    [(_ ctrl slots
+     ) ; end pattern
+     (let ([cap (#3%bytevector-length ctrl
+                ) ; end bytevector-length
+           ] ; end cap
+          ) ; end let args
+       (unless (fx= (#3%vector-length slots
+                    ) ; end vector-length
+                    (fxsll cap 1
+                    ) ; end fxsll
+               ) ; end fx=
+         (swisstable-concurrent-modification
+         ) ; end swisstable-concurrent-modification
+       ) ; end unless
+       cap
+     ) ; end let
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; Bind `ctrl` and `slots` to one read of each field and `cap` to the
+;; capacity they have, after checking that they belong together.
+(define-syntax swisstable-let-arrays
+  (syntax-rules (
+                ) ; end literals
+    [(_ st (ctrl slots cap
+           ) ; end bindings
+        body ...
+     ) ; end pattern
+     (let* ([ctrl (swisstable-ctrl st
+                  ) ; end swisstable-ctrl
+            ] ; end ctrl
+            [slots (swisstable-slots st
+                   ) ; end swisstable-slots
+            ] ; end slots
+            [cap (swisstable-checked-capacity ctrl slots
+                 ) ; end swisstable-checked-capacity
+            ] ; end cap
+           ) ; end let* args
+       body ...
+     ) ; end let*
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; One read of the `slots` field, checked to hold slot index `i` (an
+;; index found by an earlier probe, possibly of other arrays).
+(define-syntax swisstable-slots-for
+  (syntax-rules (
+                ) ; end literals
+    [(_ st i
+     ) ; end pattern
+     (let ([slots (swisstable-slots st
+                  ) ; end swisstable-slots
+           ] ; end slots
+          ) ; end let args
+       (unless (#%$fxu< i (fxsrl (#3%vector-length slots
+                                 ) ; end vector-length
+                                 1
+                          ) ; end fxsrl
+               ) ; end $fxu<
+         (swisstable-concurrent-modification
+         ) ; end swisstable-concurrent-modification
+       ) ; end unless
+       slots
+     ) ; end let
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; The same for an index into `ctrl` and `slots` together.
+(define-syntax swisstable-let-arrays-for
+  (syntax-rules (
+                ) ; end literals
+    [(_ st i (ctrl slots
+             ) ; end bindings
+        body ...
+     ) ; end pattern
+     (swisstable-let-arrays st (ctrl slots cap
+                               ) ; end bindings
+       (unless (#%$fxu< i cap
+               ) ; end $fxu<
+         (swisstable-concurrent-modification
+         ) ; end swisstable-concurrent-modification
+       ) ; end unless
+       body ...
+     ) ; end swisstable-let-arrays
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
 
 (define swisstable-wide-fixnum? (fx>= (fixnum-width) 56
                                 ) ; end fx>=
@@ -610,16 +783,8 @@
      ) ; end pattern
      (define (name st key h
              ) ; end name
-       (let ([ctrl (swisstable-ctrl st
-                   ) ; end swisstable-ctrl
-             ] ; end ctrl
-             [slots (swisstable-slots st
-                    ) ; end swisstable-slots
-             ] ; end slots
-             [cap (swisstable-capacity st
-                  ) ; end swisstable-capacity
-             ] ; end cap
-            ) ; end let args
+       (swisstable-let-arrays st (ctrl slots cap
+                                 ) ; end bindings
          (let loop ([state -1
                     ] ; end state
                    ) ; end loop args
@@ -629,7 +794,12 @@
                 ) ; end let args
              (if (fx< r 0
                  ) ; end fx<
-                 -1
+                 (if (fx= r swisstable-corrupt-locate
+                     ) ; end fx=
+                     (swisstable-concurrent-modification
+                     ) ; end swisstable-concurrent-modification
+                     -1
+                 ) ; end if
                  (let ([i (fx+ (fxsll (fxsrl r 28
                                       ) ; end fxsrl
                                       4
@@ -652,7 +822,7 @@
              ) ; end if
            ) ; end let
          ) ; end let
-       ) ; end let
+       ) ; end swisstable-let-arrays
      ) ; end define
     ] ; end clause
   ) ; end syntax-rules
@@ -684,17 +854,12 @@
      ) ; end pattern
      (define (name st key h
              ) ; end name
-       (let* ([ctrl (swisstable-ctrl st
-                    ) ; end swisstable-ctrl
-              ] ; end ctrl
-              [slots (swisstable-slots st
-                     ) ; end swisstable-slots
-              ] ; end slots
-              [gmask (fx- (fxsrl (swisstable-capacity st
-                                 ) ; end swisstable-capacity
-                                 4
-                          ) ; end fxsrl
-                          1
+       (swisstable-let-arrays st (ctrl slots cap
+                                 ) ; end bindings
+       (let* ([ngroups (fxsrl cap 4
+                       ) ; end fxsrl
+              ] ; end ngroups
+              [gmask (fx- ngroups 1
                      ) ; end fx-
               ] ; end gmask
               [h2 (fxand h #x7F)
@@ -718,16 +883,24 @@
                (cond
                  [(fx= j swisstable-group-size
                   ) ; end fx=
-                  (if saw-empty?
-                      -1
-                      (loop (fxand (fx+ g step
-                                   ) ; end fx+
-                                   gmask
-                            ) ; end fxand
-                            (fx+ step 1
-                            ) ; end fx+
-                      ) ; end loop
-                  ) ; end if
+                  (cond
+                    [saw-empty? -1
+                    ] ; end clause
+                    [(fx>= step ngroups
+                     ) ; end fx>=
+                     (swisstable-concurrent-modification
+                     ) ; end swisstable-concurrent-modification
+                    ] ; end clause
+                    [else
+                     (loop (fxand (fx+ g step
+                                  ) ; end fx+
+                                  gmask
+                           ) ; end fxand
+                           (fx+ step 1
+                           ) ; end fx+
+                     ) ; end loop
+                    ] ; end else
+                  ) ; end cond
                  ] ; end clause
                  [else
                   (let* ([i (fx+ base j
@@ -768,6 +941,7 @@
            ) ; end let
          ) ; end let
        ) ; end let*
+       ) ; end swisstable-let-arrays
      ) ; end define
     ] ; end clause
   ) ; end syntax-rules
@@ -839,31 +1013,42 @@
 ;; For eq keys (and eqv immediates) the pointer comparison happens
 ;; entirely in C: direct slots for strong tables, cell dereference
 ;; for weak/ephemeron tables.
+;; The C probes check the geometry of the arrays they are given, so the
+;; three fields can be passed as read.
 (define (swisstable-locate-eq-like st key h
         ) ; end swisstable-locate-eq-like
-  (if (fx= (swisstable-weakness-code st
-           ) ; end swisstable-weakness-code
-           0
-      ) ; end fx=
-      (swisstable-c-locate-eq (swisstable-ctrl st
-                              ) ; end swisstable-ctrl
-                              (swisstable-slots st
-                              ) ; end swisstable-slots
-                              key
-                              h
-                              (swisstable-capacity st
-                              ) ; end swisstable-capacity
-      ) ; end swisstable-c-locate-eq
-      (swisstable-c-locate-eq-ind (swisstable-ctrl st
-                                  ) ; end swisstable-ctrl
-                                  (swisstable-slots st
-                                  ) ; end swisstable-slots
-                                  key
-                                  h
-                                  (swisstable-capacity st
-                                  ) ; end swisstable-capacity
-      ) ; end swisstable-c-locate-eq-ind
-  ) ; end if
+  (let ([r (if (fx= (swisstable-weakness-code st
+                    ) ; end swisstable-weakness-code
+                    0
+               ) ; end fx=
+               (swisstable-c-locate-eq (swisstable-ctrl st
+                                       ) ; end swisstable-ctrl
+                                       (swisstable-slots st
+                                       ) ; end swisstable-slots
+                                       key
+                                       h
+                                       (swisstable-capacity st
+                                       ) ; end swisstable-capacity
+               ) ; end swisstable-c-locate-eq
+               (swisstable-c-locate-eq-ind (swisstable-ctrl st
+                                           ) ; end swisstable-ctrl
+                                           (swisstable-slots st
+                                           ) ; end swisstable-slots
+                                           key
+                                           h
+                                           (swisstable-capacity st
+                                           ) ; end swisstable-capacity
+               ) ; end swisstable-c-locate-eq-ind
+           ) ; end if
+        ] ; end r
+       ) ; end let args
+    (if (fx= r swisstable-corrupt-locate
+        ) ; end fx=
+        (swisstable-concurrent-modification
+        ) ; end swisstable-concurrent-modification
+        r
+    ) ; end if
+  ) ; end let
 ) ; end define
 
 (define (swisstable-locate-eqv-slow st key h
@@ -1026,21 +1211,20 @@
 ;; Value of the (known-full) slot i, or `default` when the entry died
 ;; between location and fetch (possible for ephemerons when user
 ;; comparison code allowed an interrupt-driven collection).
-(define (swisstable-slot-value st i default
-        ) ; end swisstable-slot-value
+;; `slots` is one read of the field, checked to hold slot `i`.
+(define (swisstable-slot-value/slots st slots i default
+        ) ; end swisstable-slot-value/slots
   (if (fx= (swisstable-weakness-code st
            ) ; end swisstable-weakness-code
            0
       ) ; end fx=
-      (#3%vector-ref (swisstable-slots st
-                     ) ; end swisstable-slots
+      (#3%vector-ref slots
                      (fx+ (fxsll i 1
                           ) ; end fxsll
                           1
                      ) ; end fx+
       ) ; end vector-ref
-      (let ([cell (#3%vector-ref (swisstable-slots st
-                                 ) ; end swisstable-slots
+      (let ([cell (#3%vector-ref slots
                                  (fxsll i 1
                                  ) ; end fxsll
                   ) ; end vector-ref
@@ -1062,6 +1246,15 @@
         ) ; end if
       ) ; end let
   ) ; end if
+) ; end define
+
+(define (swisstable-slot-value st i default
+        ) ; end swisstable-slot-value
+  (swisstable-slot-value/slots st
+                               (swisstable-slots-for st i
+                               ) ; end swisstable-slots-for
+                               i default
+  ) ; end swisstable-slot-value/slots
 ) ; end define
 
 ;; Insert a key known to be absent into fresh arrays (no tombstones,
@@ -1088,10 +1281,18 @@
     ) ; end vector-set!
   ) ; end define
   (if swisstable-wide-fixnum?
+      ;; the new arrays are private, but the entries copied into them
+      ;; come from arrays that another thread may be filling, so they
+      ;; can run out of EMPTY bytes
       (let ([r (swisstable-c-find-slot ctrl cap h
                ) ; end swisstable-c-find-slot
             ] ; end r
            ) ; end let args
+        (when (fx= r swisstable-corrupt-probe
+              ) ; end fx=
+          (swisstable-concurrent-modification
+          ) ; end swisstable-concurrent-modification
+        ) ; end when
         (place (fxsrl (fx- (fx- r
                            ) ; end fx-
                            3
@@ -1100,12 +1301,13 @@
                ) ; end fxsrl
         ) ; end place
       ) ; end let
-      (let ([gmask (fx- (fxsrl cap 4
-                        ) ; end fxsrl
-                        1
-                   ) ; end fx-
-            ] ; end gmask
-           ) ; end let args
+      (let* ([ngroups (fxsrl cap 4
+                      ) ; end fxsrl
+             ] ; end ngroups
+             [gmask (fx- ngroups 1
+                    ) ; end fx-
+             ] ; end gmask
+            ) ; end let* args
         (let loop ([g (fxand (fxsrl h 7
                              ) ; end fxsrl
                              gmask
@@ -1124,6 +1326,11 @@
               (cond
                 [(fx= j swisstable-group-size
                  ) ; end fx=
+                 (when (fx>= step ngroups
+                       ) ; end fx>=
+                   (swisstable-concurrent-modification
+                   ) ; end swisstable-concurrent-modification
+                 ) ; end when
                  (loop (fxand (fx+ g step
                               ) ; end fx+
                               gmask
@@ -1149,7 +1356,7 @@
             ) ; end let
           ) ; end let
         ) ; end let
-      ) ; end let
+      ) ; end let*
   ) ; end if
 ) ; end define
 
@@ -1312,8 +1519,8 @@
          [slots (swisstable-slots st
                 ) ; end swisstable-slots
          ] ; end slots
-         [cap (swisstable-capacity st
-              ) ; end swisstable-capacity
+         [cap (swisstable-checked-capacity ctrl slots
+              ) ; end swisstable-checked-capacity
          ] ; end cap
          [weakness (swisstable-weakness-code st
                    ) ; end swisstable-weakness-code
@@ -1395,8 +1602,8 @@
          [old-slots (swisstable-slots st
                     ) ; end swisstable-slots
          ] ; end old-slots
-         [old-cap (swisstable-capacity st
-                  ) ; end swisstable-capacity
+         [old-cap (swisstable-checked-capacity old-ctrl old-slots
+                  ) ; end swisstable-checked-capacity
          ] ; end old-cap
          [weakness (swisstable-weakness-code st
                    ) ; end swisstable-weakness-code
@@ -1414,6 +1621,19 @@
                   ) ; end if
          ] ; end new-cap
         ) ; end let* args
+    ;; `hashes` was computed from the arrays current then; another
+    ;; thread may have installed other arrays since, and the copy
+    ;; indexes `hashes` by slot without checks
+    (when (and hashes
+               (not (fx= (#3%fxvector-length hashes
+                         ) ; end fxvector-length
+                         old-cap
+                    ) ; end fx=
+               ) ; end not
+          ) ; end and
+      (swisstable-concurrent-modification
+      ) ; end swisstable-concurrent-modification
+    ) ; end when
     (when (fx> new-cap swisstable-max-capacity
           ) ; end fx>
       (raise-arguments-error 'swisstable "table is too large to grow"
@@ -1607,14 +1827,14 @@
   ;; a sweep changes the layout only by clearing slots, which bumps the
   ;; stamp; one that clears nothing must not, or a comparison that reads
   ;; a weak table (whose reads sweep it) would make its lookup repeat
-  (let ([ctrl (swisstable-ctrl st
+  (let* ([ctrl (swisstable-ctrl st
               ) ; end swisstable-ctrl
         ] ; end ctrl
         [slots (swisstable-slots st
                ) ; end swisstable-slots
         ] ; end slots
-        [cap (swisstable-capacity st
-             ) ; end swisstable-capacity
+        [cap (swisstable-checked-capacity ctrl slots
+             ) ; end swisstable-checked-capacity
         ] ; end cap
        ) ; end let args
     (let loop ([i 0] [live 0
@@ -1701,12 +1921,13 @@
            [slots (swisstable-slots st
                   ) ; end swisstable-slots
            ] ; end slots
-           [cap (swisstable-capacity st
-                ) ; end swisstable-capacity
+           [cap (swisstable-checked-capacity ctrl slots
+                ) ; end swisstable-checked-capacity
            ] ; end cap
            [r (if swisstable-wide-fixnum?
-                  (swisstable-c-find-slot ctrl cap h
-                  ) ; end swisstable-c-find-slot
+                  (swisstable-check-probe (swisstable-c-find-slot ctrl cap h
+                                          ) ; end swisstable-c-find-slot
+                  ) ; end swisstable-check-probe
                   (swisstable-narrow-find-slot ctrl cap h
                   ) ; end swisstable-narrow-find-slot
               ) ; end if
@@ -1845,6 +2066,12 @@
                     ) ; end fx-
                 ) ; end if
                ] ; end clause
+               [(fx>= step (fxsrl cap 4
+                           ) ; end fxsrl
+                ) ; end fx>=
+                (swisstable-concurrent-modification
+                ) ; end swisstable-concurrent-modification
+               ] ; end clause
                [else (loop (fxand (fx+ g step
                                   ) ; end fx+
                                   gmask
@@ -1910,28 +2137,29 @@
            ) ; end swisstable-weakness-code
            0
       ) ; end fx=
-      (#3%vector-set! (swisstable-slots st
-                      ) ; end swisstable-slots
+      (#3%vector-set! (swisstable-slots-for st i
+                      ) ; end swisstable-slots-for
                       (fx+ (fxsll i 1
                            ) ; end fxsll
                            1
                       ) ; end fx+
                       val
       ) ; end vector-set!
-      (let ([cell (#3%vector-ref (swisstable-slots st
-                                 ) ; end swisstable-slots
+      (let ([cell (#3%vector-ref (swisstable-slots-for st i
+                                 ) ; end swisstable-slots-for
                                  (fxsll i 1
                                  ) ; end fxsll
                   ) ; end vector-ref
             ] ; end cell
            ) ; end let args
         ;; `i` comes from a locate whose layout was checked; a slot
-        ;; that is not an entry would mean a stale index, and the
-        ;; unchecked `set-cdr!` would write into another object
+        ;; that is not an entry means that another thread changed the
+        ;; layout since, and the unchecked `set-cdr!` would write into
+        ;; another object
         (unless (pair? cell
                 ) ; end pair?
-          (internal-error 'swisstable-overwrite! "slot is not an entry"
-          ) ; end internal-error
+          (swisstable-concurrent-modification
+          ) ; end swisstable-concurrent-modification
         ) ; end unless
         (set-cdr! cell val
         ) ; end set-cdr!
@@ -1951,19 +2179,21 @@
            [slots (swisstable-slots st
                   ) ; end swisstable-slots
            ] ; end slots
-           [cap (swisstable-capacity st
-                ) ; end swisstable-capacity
+           [cap (swisstable-checked-capacity ctrl slots
+                ) ; end swisstable-checked-capacity
            ] ; end cap
            [weakness (swisstable-weakness-code st
                      ) ; end swisstable-weakness-code
            ] ; end weakness
-           [r (if (fx= weakness 0
-                  ) ; end fx=
-                  (swisstable-c-probe-eq ctrl slots key h cap
-                  ) ; end swisstable-c-probe-eq
-                  (swisstable-c-probe-eq-ind ctrl slots key h cap
-                  ) ; end swisstable-c-probe-eq-ind
-              ) ; end if
+           [r (swisstable-check-probe
+               (if (fx= weakness 0
+                   ) ; end fx=
+                   (swisstable-c-probe-eq ctrl slots key h cap
+                   ) ; end swisstable-c-probe-eq
+                   (swisstable-c-probe-eq-ind ctrl slots key h cap
+                   ) ; end swisstable-c-probe-eq-ind
+               ) ; end if
+              ) ; end swisstable-check-probe
            ] ; end r
           ) ; end let* args
       (define (place! i reuse-tomb?
@@ -2190,8 +2420,8 @@
        ) ; end let args
     (when reg
       (let ([pair (eq-hashtable-ref reg
-                                    (#3%vector-ref (swisstable-slots st
-                                                   ) ; end swisstable-slots
+                                    (#3%vector-ref (swisstable-slots-for st i
+                                                   ) ; end swisstable-slots-for
                                                    (fxsll i 1
                                                    ) ; end fxsll
                                     ) ; end vector-ref
@@ -2315,8 +2545,8 @@
           ) ; end fx>
           ;; the entry cell doubles as the iteration snapshot cell,
           ;; so clear it directly, mirroring the Chez backend
-          (let ([cell (#3%vector-ref (swisstable-slots st
-                                     ) ; end swisstable-slots
+          (let ([cell (#3%vector-ref (swisstable-slots-for st i
+                                     ) ; end swisstable-slots-for
                                      (fxsll i 1
                                      ) ; end fxsll
                       ) ; end vector-ref
@@ -2339,8 +2569,8 @@
             (when reg
               ;; invalidate the snapshot pair, mirroring the Chez
               ;; backend's cell clearing on removal
-              (let* ([sk (#3%vector-ref (swisstable-slots st
-                                        ) ; end swisstable-slots
+              (let* ([sk (#3%vector-ref (swisstable-slots-for st i
+                                        ) ; end swisstable-slots-for
                                         (fxsll i 1
                                         ) ; end fxsll
                          ) ; end vector-ref
@@ -2362,13 +2592,11 @@
           ) ; end let
          ] ; end else
        ) ; end cond
-       (swisstable-clear-slot! st
-                               (swisstable-ctrl st
-                               ) ; end swisstable-ctrl
-                               (swisstable-slots st
-                               ) ; end swisstable-slots
-                               i
-       ) ; end swisstable-clear-slot!
+       (swisstable-let-arrays-for st i (ctrl slots
+                                       ) ; end bindings
+         (swisstable-clear-slot! st ctrl slots i
+         ) ; end swisstable-clear-slot!
+       ) ; end swisstable-let-arrays-for
        (swisstable-count-set! st (fx- (swisstable-count st
                                       ) ; end swisstable-count
                                       1
@@ -2386,14 +2614,42 @@
   ) ; end core-check-swisstable
   (swisstable-bump! st
   ) ; end swisstable-bump!
-  (bytevector-fill! (swisstable-ctrl st
-                    ) ; end swisstable-ctrl
-                    swisstable-ctrl-empty
-  ) ; end bytevector-fill!
-  (vector-fill! (swisstable-slots st
+  ;; after unsynchronized use from several threads, the two arrays
+  ;; (and the capacity field) may not belong together; `clear!` is the
+  ;; way to make such a table usable again, so it reallocates them
+  (let* ([ctrl (swisstable-ctrl st
+               ) ; end swisstable-ctrl
+         ] ; end ctrl
+         [slots (swisstable-slots st
                 ) ; end swisstable-slots
-                swisstable-hole
-  ) ; end vector-fill!
+         ] ; end slots
+         [cap (#3%bytevector-length ctrl
+              ) ; end bytevector-length
+         ] ; end cap
+        ) ; end let* args
+    (cond
+      [(fx= (#3%vector-length slots
+            ) ; end vector-length
+            (fxsll cap 1
+            ) ; end fxsll
+       ) ; end fx=
+       (bytevector-fill! ctrl swisstable-ctrl-empty
+       ) ; end bytevector-fill!
+       (vector-fill! slots swisstable-hole
+       ) ; end vector-fill!
+      ] ; end clause
+      [else
+       (swisstable-ctrl-set! st (swisstable-make-ctrl cap
+                                ) ; end swisstable-make-ctrl
+       ) ; end swisstable-ctrl-set!
+       (swisstable-slots-set! st (swisstable-make-slots cap
+                                 ) ; end swisstable-make-slots
+       ) ; end swisstable-slots-set!
+      ] ; end else
+    ) ; end cond
+    (swisstable-capacity-set! st cap
+    ) ; end swisstable-capacity-set!
+  ) ; end let*
   (swisstable-count-set! st 0
   ) ; end swisstable-count-set!
   (swisstable-deleted-set! st 0
@@ -2483,8 +2739,8 @@
            ) ; end swisstable-weakness-code
            0
       ) ; end fx=
-      (not (swisstable-cell-dead? (#3%vector-ref (swisstable-slots st
-                                                 ) ; end swisstable-slots
+      (not (swisstable-cell-dead? (#3%vector-ref (swisstable-slots-for st i
+                                                 ) ; end swisstable-slots-for
                                                  (fxsll i 1
                                                  ) ; end fxsll
                                   ) ; end vector-ref
@@ -2495,13 +2751,13 @@
 
 (define (swisstable-next-full st i
         ) ; end swisstable-next-full
-  (let ([ctrl (swisstable-ctrl st
-              ) ; end swisstable-ctrl
-        ] ; end ctrl
-        [cap (swisstable-capacity st
-             ) ; end swisstable-capacity
-        ] ; end cap
-       ) ; end let args
+  (let* ([ctrl (swisstable-ctrl st
+               ) ; end swisstable-ctrl
+         ] ; end ctrl
+         [cap (#3%bytevector-length ctrl
+              ) ; end bytevector-length
+         ] ; end cap
+        ) ; end let* args
     (let loop ([i i
                ] ; end i
               ) ; end loop args
@@ -2525,7 +2781,7 @@
         ] ; end else
       ) ; end cond
     ) ; end let
-  ) ; end let
+  ) ; end let*
 ) ; end define
 
 (define (core-swisstable-iterate-first st
@@ -2550,9 +2806,16 @@
     (raise-argument-error 'swisstable-iterate-next "exact-nonnegative-integer?" i
     ) ; end raise-argument-error
   ) ; end unless
-  (swisstable-next-full st (fx+ i 1
-                           ) ; end fx+
-  ) ; end swisstable-next-full
+  ;; no table has (most-positive-fixnum) slots, and `fx+` would wrap
+  ;; around to a negative index in this unsafe-compiled code
+  (if (fx= i (most-positive-fixnum
+             ) ; end most-positive-fixnum
+      ) ; end fx=
+      #f
+      (swisstable-next-full st (fx+ i 1
+                               ) ; end fx+
+      ) ; end swisstable-next-full
+  ) ; end if
 ) ; end define
 
 (define (swisstable-valid-index? st i
@@ -2561,38 +2824,61 @@
        ) ; end fixnum?
        (fx>= i 0
        ) ; end fx>=
-       (fx< i (swisstable-capacity st
-              ) ; end swisstable-capacity
-       ) ; end fx<
-       (fx< (bytevector-u8-ref (swisstable-ctrl st
-                               ) ; end swisstable-ctrl
-                               i
-            ) ; end bytevector-u8-ref
-            #x80
-       ) ; end fx<
+       (let ([ctrl (swisstable-ctrl st
+                   ) ; end swisstable-ctrl
+             ] ; end ctrl
+            ) ; end let args
+         (and (fx< i (#3%bytevector-length ctrl
+                     ) ; end bytevector-length
+              ) ; end fx<
+              (fx< (#3%bytevector-u8-ref ctrl i
+                   ) ; end bytevector-u8-ref
+                   #x80
+              ) ; end fx<
+         ) ; end and
+       ) ; end let
        (swisstable-live-index? st i
        ) ; end swisstable-live-index?
   ) ; end and
 ) ; end define
 
-(define (swisstable-slot-key st i
-        ) ; end swisstable-slot-key
+;; `slots` is one read of the field, checked to hold slot `i`.
+(define (swisstable-slot-key/slots st slots i
+        ) ; end swisstable-slot-key/slots
   (if (fx= (swisstable-weakness-code st
            ) ; end swisstable-weakness-code
            0
       ) ; end fx=
-      (vector-ref (swisstable-slots st
-                  ) ; end swisstable-slots
-                  (fxsll i 1
-                  ) ; end fxsll
+      (#3%vector-ref slots
+                     (fxsll i 1
+                     ) ; end fxsll
       ) ; end vector-ref
-      (car (vector-ref (swisstable-slots st
-                       ) ; end swisstable-slots
-                       (fxsll i 1
-                       ) ; end fxsll
-           ) ; end vector-ref
-      ) ; end car
+      (let ([cell (#3%vector-ref slots
+                                 (fxsll i 1
+                                 ) ; end fxsll
+                  ) ; end vector-ref
+            ] ; end cell
+           ) ; end let args
+        ;; the caller checked the slot; only a change made by another
+        ;; thread since then can leave a non-entry here
+        (unless (pair? cell
+                ) ; end pair?
+          (swisstable-concurrent-modification
+          ) ; end swisstable-concurrent-modification
+        ) ; end unless
+        (car cell
+        ) ; end car
+      ) ; end let
   ) ; end if
+) ; end define
+
+(define (swisstable-slot-key st i
+        ) ; end swisstable-slot-key
+  (swisstable-slot-key/slots st
+                             (swisstable-slots-for st i
+                             ) ; end swisstable-slots-for
+                             i
+  ) ; end swisstable-slot-key/slots
 ) ; end define
 
 (define (core-swisstable-iterate-key st i fail
@@ -2625,11 +2911,16 @@
   ) ; end core-check-swisstable
   (if (swisstable-valid-index? st i
       ) ; end swisstable-valid-index?
-      (values (swisstable-slot-key st i
-              ) ; end swisstable-slot-key
-              (swisstable-slot-value st i fail
-              ) ; end swisstable-slot-value
-      ) ; end values
+      (let ([slots (swisstable-slots-for st i
+                                         ) ; end swisstable-slots-for
+            ] ; end slots
+           ) ; end let args
+        (values (swisstable-slot-key/slots st slots i
+                ) ; end swisstable-slot-key/slots
+                (swisstable-slot-value/slots st slots i fail
+                ) ; end swisstable-slot-value/slots
+        ) ; end values
+      ) ; end let
       (values fail fail
       ) ; end values
   ) ; end if
@@ -2671,8 +2962,8 @@
        ) ; end let args
     (if (fx>= i 0
         ) ; end fx>=
-        (let ([content (#3%vector-ref (swisstable-slots st
-                                      ) ; end swisstable-slots
+        (let ([content (#3%vector-ref (swisstable-slots-for st i
+                                      ) ; end swisstable-slots-for
                                       (fxsll i 1
                                       ) ; end fxsll
                        ) ; end vector-ref
@@ -2684,9 +2975,14 @@
               ) ; end fx=
               content
               ;; weak/ephemeron entries store a cell; return its key,
-              ;; guarding against a collection racing the lookup
-              (let ([k (car content
-                       ) ; end car
+              ;; guarding against a collection racing the lookup (and
+              ;; against another thread having cleared the slot)
+              (let ([k (if (pair? content
+                           ) ; end pair?
+                           (car content
+                           ) ; end car
+                           #!bwp
+                       ) ; end if
                     ] ; end k
                    ) ; end let args
                 (if (bwp-object? k
@@ -2727,8 +3023,8 @@
          [slots (swisstable-slots st
                 ) ; end swisstable-slots
          ] ; end slots
-         [cap (swisstable-capacity st
-              ) ; end swisstable-capacity
+         [cap (swisstable-checked-capacity ctrl slots
+              ) ; end swisstable-checked-capacity
          ] ; end cap
          [want (swisstable-count st
                ) ; end swisstable-count
@@ -2804,8 +3100,8 @@
          [slots (swisstable-slots st
                 ) ; end swisstable-slots
          ] ; end slots
-         [cap (swisstable-capacity st
-              ) ; end swisstable-capacity
+         [cap (swisstable-checked-capacity ctrl slots
+              ) ; end swisstable-checked-capacity
          ] ; end cap
          [want (swisstable-count st
                ) ; end swisstable-count
@@ -2862,7 +3158,7 @@
 ;; stamp changes only here.
 (define (swisstable-table-copy st
         ) ; end swisstable-table-copy
-  (let ([new-st (swisstable-make-hash-backend (swisstable-kind-code st
+  (let* ([new-st (swisstable-make-hash-backend (swisstable-kind-code st
                                               ) ; end swisstable-kind-code
                                               (swisstable-weakness-code st
                                               ) ; end swisstable-weakness-code
@@ -2877,8 +3173,8 @@
         [slots (swisstable-slots st
                ) ; end swisstable-slots
         ] ; end slots
-        [cap (swisstable-capacity st
-             ) ; end swisstable-capacity
+        [cap (swisstable-checked-capacity ctrl slots
+             ) ; end swisstable-checked-capacity
         ] ; end cap
        ) ; end let args
     (let loop ([i 0

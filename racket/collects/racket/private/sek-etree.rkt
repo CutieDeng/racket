@@ -24,6 +24,7 @@
          (only-in racket/private/for prop:sequence
          ) ; end only-in
          "sek-chunk.rkt"
+         "sek-concurrent.rkt"
          "sek-ptree.rkt"
 ) ; end require
 
@@ -140,10 +141,25 @@
               (cursor-next ca
               ) ; end cursor-next
             ) ; end define-values
-            (if v (loop c cb v s e vb ib eb
-                  ) ; end loop
-                #t
-            ) ; end if
+            (cond
+              [v (loop c cb v s e vb ib eb
+                 ) ; end loop
+              ] ; end clause
+              ;; a 用完时 b 也必须用完: 比较过程可能重入修改序列, 长度不再相等
+              [(fx< ib eb
+               ) ; end fx<
+               #f
+              ] ; end clause
+              [else
+               (define-values (v2 s2 e2 c2
+                              ) ; end v2
+                 (cursor-next cb
+                 ) ; end cursor-next
+               ) ; end define-values
+               (not v2
+               ) ; end not
+              ] ; end else
+            ) ; end cond
            ] ; end clause
            [(fx= ib eb
             ) ; end fx=
@@ -152,8 +168,11 @@
               (cursor-next cb
               ) ; end cursor-next
             ) ; end define-values
-            (loop ca c va ia ea v s e
-            ) ; end loop
+            ;; b 先用完: a 还有元素
+            (and v
+                 (loop ca c va ia ea v s e
+                 ) ; end loop
+            ) ; end and
            ] ; end clause
            [else
             (and (recur (vector*-ref va ia
@@ -530,10 +549,10 @@
                                  cap
                           ) ; end wrap+
               ) ; end unsafe-fx=
-              (unsafe-struct*-cas! s 1 r (pack rh (unsafe-fx+ rn 1
+              (checked-field-cas! support? s 1 r (pack rh (unsafe-fx+ rn 1
                                                   ) ; end unsafe-fx+
                                          ) ; end pack
-              ) ; end unsafe-struct*-cas!
+              ) ; end checked-field-cas!
          ) ; end and
        ) ; end let
   ) ; end and
@@ -577,10 +596,10 @@
                         ) ; end wrap-
                     ] ; end h*
                    ) ; end form
-                (and (unsafe-struct*-cas! s 1 r (pack h* (unsafe-fx+ rn 1
+                (and (checked-field-cas! support? s 1 r (pack h* (unsafe-fx+ rn 1
                                                          ) ; end unsafe-fx+
                                                 ) ; end pack
-                     ) ; end unsafe-struct*-cas!
+                     ) ; end checked-field-cas!
                      h*
                 ) ; end and
               ) ; end let
@@ -827,8 +846,8 @@
                       h0
                   ) ; end if
         ) ; end define
-        (unsafe-vector*-set! data h x
-        ) ; end unsafe-vector*-set!
+        (checked-vset! data h x
+        ) ; end checked-vset!
         (set-mutable-sek-fhead! e h
         ) ; end set-mutable-sek-fhead!
         (set-mutable-sek-fsize! e (unsafe-fx+ n 1
@@ -839,10 +858,10 @@
         ) ; end claim-front!
         => (lambda (h
                    ) ; end h
-             (unsafe-vector*-set! (mutable-sek-fdata e
+             (checked-vset! (mutable-sek-fdata e
                                   ) ; end mutable-sek-fdata
                                   h x
-             ) ; end unsafe-vector*-set!
+             ) ; end checked-vset!
              (set-mutable-sek-fhead! e h
              ) ; end set-mutable-sek-fhead!
              (set-mutable-sek-fsize! e (unsafe-fx+ n 1
@@ -868,8 +887,8 @@
                       h0
                   ) ; end if
         ) ; end define
-        (unsafe-vector*-set! data h x
-        ) ; end unsafe-vector*-set!
+        (checked-vset! data h x
+        ) ; end checked-vset!
         (set-mutable-sek-fhead! e h
         ) ; end set-mutable-sek-fhead!
         (set-mutable-sek-fsize! e (unsafe-fx+ n 1
@@ -901,10 +920,10 @@
      (define data (make-vector LEAF-CAP #f
                   ) ; end make-vector
      ) ; end define
-     (unsafe-vector*-set! data (unsafe-fx- LEAF-CAP 1
+     (checked-vset! data (unsafe-fx- LEAF-CAP 1
                                ) ; end unsafe-fx-
                           x
-     ) ; end unsafe-vector*-set!
+     ) ; end checked-vset!
      (set-mutable-sek-fdata! e data
      ) ; end set-mutable-sek-fdata!
      (set-mutable-sek-fhead! e (unsafe-fx- LEAF-CAP 1
@@ -941,14 +960,14 @@
                               n
                   ) ; end unsafe-fx+
         ) ; end define
-        (unsafe-vector*-set! data (if (unsafe-fx>= j LEAF-CAP
+        (checked-vset! data (if (unsafe-fx>= j LEAF-CAP
                                       ) ; end unsafe-fx>=
                                       (unsafe-fx- j LEAF-CAP
                                       ) ; end unsafe-fx-
                                       j
                                   ) ; end if
                              x
-        ) ; end unsafe-vector*-set!
+        ) ; end checked-vset!
         (set-mutable-sek-bsize! e (unsafe-fx+ n 1
                                   ) ; end unsafe-fx+
         ) ; end set-mutable-sek-bsize!
@@ -1003,8 +1022,8 @@
      (define data (make-vector LEAF-CAP #f
                   ) ; end make-vector
      ) ; end define
-     (unsafe-vector*-set! data 0 x
-     ) ; end unsafe-vector*-set!
+     (checked-vset! data 0 x
+     ) ; end checked-vset!
      (set-mutable-sek-bdata! e data
      ) ; end set-mutable-sek-bdata!
      (set-mutable-sek-bhead! e 0
@@ -1040,23 +1059,31 @@
        (set-mutable-sek-ifront! e empty-chunk
        ) ; end set-mutable-sek-ifront!
       ] ; end clause
-      [(not (the-empty? (mutable-sek-middle e
-                        ) ; end mutable-sek-middle
-            ) ; end the-empty?
-       ) ; end not
-       (define-values (c m
-                      ) ; end c
-         (tree-pop-front (mutable-sek-owner e
-                         ) ; end mutable-sek-owner
-                         (mutable-sek-middle e
-                         ) ; end mutable-sek-middle
-                         1
-         ) ; end tree-pop-front
-       ) ; end define-values
-       (set-mutable-sek-middle! e m
-       ) ; end set-mutable-sek-middle!
-       (adopt-front! e c
-       ) ; end adopt-front!
+      ;; middle 只读一次: 两次读之间另一个线程可能把它清空
+      [(let ([m (mutable-sek-middle e
+                ) ; end mutable-sek-middle
+             ] ; end m
+            ) ; end let args
+         (and (not (the-empty? m
+                   ) ; end the-empty?
+              ) ; end not
+              m
+         ) ; end and
+       ) ; end let
+       => (lambda (m0
+                  ) ; end lambda args
+            (define-values (c m
+                           ) ; end c
+              (tree-pop-front (mutable-sek-owner e
+                           ) ; end mutable-sek-owner
+                           m0 1
+              ) ; end tree-pop-front
+            ) ; end define-values
+            (set-mutable-sek-middle! e m
+            ) ; end set-mutable-sek-middle!
+            (adopt-front! e c
+            ) ; end adopt-front!
+          ) ; end lambda
       ] ; end clause
       [(not (chunk-empty? (mutable-sek-iback e
                           ) ; end mutable-sek-iback
@@ -1111,23 +1138,31 @@
        (set-mutable-sek-iback! e empty-chunk
        ) ; end set-mutable-sek-iback!
       ] ; end clause
-      [(not (the-empty? (mutable-sek-middle e
-                        ) ; end mutable-sek-middle
-            ) ; end the-empty?
-       ) ; end not
-       (define-values (c m
-                      ) ; end c
-         (tree-pop-back (mutable-sek-owner e
-                        ) ; end mutable-sek-owner
-                        (mutable-sek-middle e
-                        ) ; end mutable-sek-middle
-                        1
-         ) ; end tree-pop-back
-       ) ; end define-values
-       (set-mutable-sek-middle! e m
-       ) ; end set-mutable-sek-middle!
-       (adopt-back! e c
-       ) ; end adopt-back!
+      ;; middle 只读一次: 两次读之间另一个线程可能把它清空
+      [(let ([m (mutable-sek-middle e
+                ) ; end mutable-sek-middle
+             ] ; end m
+            ) ; end let args
+         (and (not (the-empty? m
+                   ) ; end the-empty?
+              ) ; end not
+              m
+         ) ; end and
+       ) ; end let
+       => (lambda (m0
+                  ) ; end lambda args
+            (define-values (c m
+                           ) ; end c
+              (tree-pop-back (mutable-sek-owner e
+                           ) ; end mutable-sek-owner
+                           m0 1
+              ) ; end tree-pop-back
+            ) ; end define-values
+            (set-mutable-sek-middle! e m
+            ) ; end set-mutable-sek-middle!
+            (adopt-back! e c
+            ) ; end adopt-back!
+          ) ; end lambda
       ] ; end clause
       [(not (chunk-empty? (mutable-sek-ifront e
                           ) ; end mutable-sek-ifront
@@ -1183,13 +1218,19 @@
   (define n (mutable-sek-fsize e
             ) ; end mutable-sek-fsize
   ) ; end define
-  (define x (unsafe-vector*-ref data h
-            ) ; end unsafe-vector*-ref
+  ;; 补充后仍为空只能是另一个线程 pop 了
+  (unless (fx> n 0
+          ) ; end fx>
+    (concurrent-modification
+    ) ; end concurrent-modification
+  ) ; end unless
+  (define x (checked-vref data h
+            ) ; end checked-vref
   ) ; end define
   (unless (mutable-sek-fshared? e
           ) ; end mutable-sek-fshared?
-    (unsafe-vector*-set! data h #f
-    ) ; end unsafe-vector*-set!
+    (checked-vset! data h #f
+    ) ; end checked-vset!
   ) ; end unless
   (define h1 (unsafe-fx+ h 1
              ) ; end unsafe-fx+
@@ -1223,6 +1264,12 @@
   (define n (mutable-sek-bsize e
             ) ; end mutable-sek-bsize
   ) ; end define
+  ;; 补充后仍为空只能是另一个线程 pop 了
+  (unless (fx> n 0
+          ) ; end fx>
+    (concurrent-modification
+    ) ; end concurrent-modification
+  ) ; end unless
   (define j (unsafe-fx+ h (unsafe-fx- n 1
                           ) ; end unsafe-fx-
             ) ; end unsafe-fx+
@@ -1237,13 +1284,13 @@
                 j
             ) ; end if
   ) ; end define
-  (define x (unsafe-vector*-ref data i
-            ) ; end unsafe-vector*-ref
+  (define x (checked-vref data i
+            ) ; end checked-vref
   ) ; end define
   (unless (mutable-sek-bshared? e
           ) ; end mutable-sek-bshared?
-    (unsafe-vector*-set! data i #f
-    ) ; end unsafe-vector*-set!
+    (checked-vset! data i #f
+    ) ; end checked-vset!
   ) ; end unless
   (set-mutable-sek-bsize! e (unsafe-fx- n 1
                             ) ; end unsafe-fx-
@@ -1259,11 +1306,11 @@
     (refill-front! e
     ) ; end refill-front!
   ) ; end when
-  (unsafe-vector*-ref (mutable-sek-fdata e
+  (checked-vref (mutable-sek-fdata e
                       ) ; end mutable-sek-fdata
                       (mutable-sek-fhead e
                       ) ; end mutable-sek-fhead
-  ) ; end unsafe-vector*-ref
+  ) ; end checked-vref
 ) ; end define
 
 (define (esek-last e
@@ -1288,13 +1335,13 @@
   (define cap (unsafe-vector*-length data
               ) ; end unsafe-vector*-length
   ) ; end define
-  (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+  (checked-vref data (if (unsafe-fx>= j cap
                                ) ; end unsafe-fx>=
                                (unsafe-fx- j cap
                                ) ; end unsafe-fx-
                                j
                            ) ; end if
-  ) ; end unsafe-vector*-ref
+  ) ; end checked-vref
 ) ; end define
 
 ;; ---------------------------------------------------------------------------
@@ -1309,13 +1356,13 @@
     (define cap (unsafe-vector*-length data
                 ) ; end unsafe-vector*-length
     ) ; end define
-    (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+    (checked-vref data (if (unsafe-fx>= j cap
                                  ) ; end unsafe-fx>=
                                  (unsafe-fx- j cap
                                  ) ; end unsafe-fx-
                                  j
                              ) ; end if
-    ) ; end unsafe-vector*-ref
+    ) ; end checked-vref
   ) ; end define
   (define (raw-set! data h i x
           ) ; end raw-set!
@@ -1325,14 +1372,14 @@
     (define cap (unsafe-vector*-length data
                 ) ; end unsafe-vector*-length
     ) ; end define
-    (unsafe-vector*-set! data (if (unsafe-fx>= j cap
+    (checked-vset! data (if (unsafe-fx>= j cap
                                   ) ; end unsafe-fx>=
                                   (unsafe-fx- j cap
                                   ) ; end unsafe-fx-
                                   j
                               ) ; end if
                          x
-    ) ; end unsafe-vector*-set!
+    ) ; end checked-vset!
   ) ; end define
 ) ; end begin-encourage-inline
 
@@ -1852,13 +1899,13 @@
       (define j (unsafe-fx+ h q
                 ) ; end unsafe-fx+
       ) ; end define
-      (proc (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+      (proc (checked-vref data (if (unsafe-fx>= j cap
                                          ) ; end unsafe-fx>=
                                          (unsafe-fx- j cap
                                          ) ; end unsafe-fx-
                                          j
                                      ) ; end if
-            ) ; end unsafe-vector*-ref
+            ) ; end checked-vref
       ) ; end proc
       (loop (unsafe-fx+ q 1
             ) ; end unsafe-fx+
@@ -1885,13 +1932,13 @@
              ) ; end form
           (loop (unsafe-fx+ q 1
                 ) ; end unsafe-fx+
-                (proc (unsafe-vector*-ref data (if (unsafe-fx>= j cap
+                (proc (checked-vref data (if (unsafe-fx>= j cap
                                                    ) ; end unsafe-fx>=
                                                    (unsafe-fx- j cap
                                                    ) ; end unsafe-fx-
                                                    j
                                                ) ; end if
-                      ) ; end unsafe-vector*-ref
+                      ) ; end checked-vref
                       acc
                 ) ; end proc
           ) ; end loop
@@ -1979,15 +2026,14 @@
 
 (define (esek->vector e
         ) ; end esek->vector
-  (define v (make-vector (esek-length e
-                         ) ; end esek-length
-                         #f
-            ) ; end make-vector
+  (define v (checked-make-vector (esek-length e
+                                 ) ; end esek-length
+            ) ; end checked-make-vector
   ) ; end define
   (esek-fold e (lambda (x i
                        ) ; end x
-                 (vector*-set! v i x
-                 ) ; end vector*-set!
+                 (checked-vset! v i x
+                 ) ; end checked-vset!
                  (fx+ i 1
                  ) ; end fx+
                ) ; end lambda
@@ -2006,6 +2052,20 @@
     [(fx= n 0
      ) ; end fx=
      '()
+    ] ; end clause
+    ;; 游标的消费方 (racket/sek 的 for 子句) 不查下标, 竞争撕裂的 view 不能交给它们
+    [(not (and (fx> n 0
+               ) ; end fx>
+               (fx<= n cap
+               ) ; end fx<=
+               (fx>= h 0
+               ) ; end fx>=
+               (fx< h cap
+               ) ; end fx<
+          ) ; end and
+     ) ; end not
+     (concurrent-modification
+     ) ; end concurrent-modification
     ] ; end clause
     [(fx<= (fx+ h n
            ) ; end fx+
