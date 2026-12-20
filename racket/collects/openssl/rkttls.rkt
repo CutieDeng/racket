@@ -209,15 +209,22 @@
 (define (rkttls-context-trust-skipped ctx) (rkttls_ctx_trust_skipped (context-ptr 'rkttls-context-trust-skipped ctx)))
 
 ;; One shared client context with the system roots and ALPN http/1.1; sharing it
-;; lets connections resume sessions with tickets from earlier ones.
-(define default-client-context #f)
-(define default-lock (make-semaphore 1))
+;; lets connections resume sessions with tickets from earlier ones. Set once by
+;; compare-and-swap, not under a lock: a caller killed while loading the roots
+;; must not leave a lock taken. Callers that race the first time may each load
+;; the roots; one context is kept and the others are freed by their finalizers.
+;; box-cas! can fail spuriously, so it is retried until the box holds a
+;; context; the fences publish the context's initialization to callers in
+;; other parallel threads.
+(define default-client-context (box #f))
 (define (rkttls-default-client-context)
-  (call-with-semaphore default-lock
-                       (lambda ()
-                         (unless default-client-context
-                           (set! default-client-context (rkttls-client-context #:alpn '("http/1.1"))))
-                         default-client-context)))
+  (define (current) (let ([c (unbox default-client-context)]) (when c (memory-order-acquire)) c))
+  (or (current)
+      (let ([ctx (rkttls-client-context #:alpn '("http/1.1"))])
+        (memory-order-release)
+        (let loop ()
+          (or (current)
+              (if (box-cas! default-client-context #f ctx) ctx (loop)))))))
 
 ;; ---- connections
 

@@ -86,7 +86,7 @@
        (define big (make-bytes 300000 66))
        (check "300 KB echoed" (equal? (echo qc big) big))
        (check "five more streams" (for/and ([i 5]) (equal? (echo qc (make-bytes (* 1000 (add1 i)) i)) (make-bytes (* 1000 (add1 i)) i))))
-       (quic-endpoint-call ep (lambda () (conn-update-keys! (quic-connection-engine qc))))
+       (quic-endpoint-call ep #:connection qc (lambda () (conn-update-keys! (quic-connection-engine qc))))
        (check "echo after our key update" (equal? (echo qc #"new keys") #"new keys"))
        (check "the server answered the update"
               (= 1 (quic-endpoint-call ep (lambda () (conn-key-phase (quic-connection-engine qc))))))

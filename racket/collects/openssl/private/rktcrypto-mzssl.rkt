@@ -647,16 +647,17 @@
   ;; must not FIN the underlying TCP stream while the input port is still
   ;; draining the response (servers treat an early client FIN as an abort),
   ;; so the original ports close only after BOTH SSL ports are closed.
-  (define close-lock (make-semaphore 1))
-  (define closed-sides 0)
+  ;; The count is a box updated by compare-and-swap, not a counter under a
+  ;; lock: a thread killed while closing one side cannot leave a lock taken
+  ;; that the other side's close would wait for.
+  (define closed-sides (box 0))
   (define (one-side-closed!)
-    (call-with-semaphore
-     close-lock
-     (lambda ()
-       (set! closed-sides (add1 closed-sides))
-       (when (and close? (= closed-sides 2))
-         (close-input-port i)
-         (close-output-port o)))))
+    (define n (let loop ()
+                (define n0 (unbox closed-sides))
+                (if (box-cas! closed-sides n0 (add1 n0)) (add1 n0) (loop))))
+    (when (and close? (= n 2))
+      (close-input-port i)
+      (close-output-port o)))
   (define in (make-ssl-input conn name one-side-closed!))
   (define out (make-ssl-output conn name one-side-closed! shutdown?))
   (define obj (ssl-port-obj conn context i o close? in out))

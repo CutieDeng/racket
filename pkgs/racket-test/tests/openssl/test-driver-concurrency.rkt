@@ -26,6 +26,14 @@
 ;;       `ssl-abandon-port`, `write-bytes`, and `ssl-key-update!` serialize
 ;;       cleanly on `wlock` and raise `exn:fail:network` rather than internal
 ;;       machine state errors.
+;; - K1: Killing a writer blocked on the transport (holding `wlock` and
+;;       `step-lock`) leaves no lock taken: a later read and write raise
+;;       (the connection is broken) and `close-output-port` returns.
+;; - K2: When another thread breaks the connection (taking over the read
+;;       lock from a killed reader), a live writer blocked on the transport
+;;       is woken and raises, and flush and close return.
+;; - K3: The same when the connection is broken between the writer's
+;;       broken check and its wait for the transport.
 
 (module config info
   (define timeout 300))
@@ -35,7 +43,9 @@
          racket/port
          racket/runtime-path
          openssl
-         (only-in openssl/private/rktcrypto-x509 pem->der-list))
+         (only-in openssl/private/rktcrypto-x509 pem->der-list)
+         (only-in openssl/private/rktcrypto-driver dconn-lock)
+         (only-in openssl/private/kill-safe-lock call-with-kill-safe-lock))
 
 (define-runtime-path srv-key-path "server_key.pem")
 (define-runtime-path srv-crt-path "server_crt.pem")
@@ -106,6 +116,19 @@
   (and (eq? 'chez-scheme (system-type 'vm))
        make-pool
        (make-pool 4)))
+
+;; (thunk): (list 'value v) or (list 'raised message)
+(define (outcome* thunk)
+  (with-handlers ([exn:fail? (lambda (e) (list 'raised (exn-message e)))])
+    (list 'value (thunk))))
+;; (thunk) in a thread: (list 'value v), (list 'raised message), or
+;; (list 'timeout "") after 5 s
+(define (outcome thunk)
+  (define ch (make-channel))
+  (define t (thread (lambda ()
+                      (channel-put ch (with-handlers ([exn:fail? (lambda (e) (list 'raised (exn-message e)))])
+                                        (list 'value (thunk)))))))
+  (begin0 (or (sync/timeout 5 ch) (list 'timeout "")) (kill-thread t)))
 
 (define (spawn-worker thunk)
   (if worker-pool
@@ -489,6 +512,110 @@
     (close-output-port c->s-out)
     (check-not-false (sync/timeout 5 server-drain))
     (close-input-port cr) (close-output-port sw) (close-input-port sr))
+
+;; 7. K1: a writer blocked on a full transport holds wlock and step-lock;
+  ;; killing it must not leave them taken. The next reader, writer or
+  ;; close takes the locks over and finds the connection broken: the read
+  ;; and the write raise, the close returns.
+  (for ([protocol (in-list '(tls13 tls12))])
+    (define-values (cr cw sr sw c->s-in c->s-out s->c-in s->c-out)
+      (pipe-connect protocol #:pipe-limit 16384))
+    (define chunk (make-bytes 65536 65))
+    (define writer (thread (lambda () (let loop () (write-bytes chunk cw) (loop)))))
+    (sleep 0.5)
+    (check-true (thread-running? writer) (format "K1 ~a: writer blocked" protocol))
+    (kill-thread writer)
+    (write-bytes #"hello" sw) (flush-output sw)
+    (define read-r (outcome (lambda () (read-bytes-avail! (make-bytes 5) cr))))
+    (check-equal? (car read-r) 'raised (format "K1 ~a: read after the kill: ~s" protocol read-r))
+    (check-regexp-match #rx"killed" (cadr read-r))
+    (define write-r (outcome (lambda () (write-bytes #"x" cw))))
+    (check-equal? (car write-r) 'raised (format "K1 ~a: write after the kill: ~s" protocol write-r))
+    (check-equal? (outcome (lambda () (close-output-port cw))) (list 'value (void))
+                  (format "K1 ~a: close-output-port returns" protocol))
+    (close-input-port cr) (close-output-port sw) (close-input-port sr))
+
+;; 8. K2: the connection is broken by another thread (a reader killed
+  ;; holding the read lock; the next reader takes it over) while a live
+  ;; writer is blocked on the transport holding wlock and step-lock. The
+  ;; writer is woken and raises; flush and close return.
+  (let ([port-obj (eval 'port-obj (module->namespace 'openssl/private/rktcrypto-mzssl))]
+        [obj-conn (eval 'ssl-port-obj-conn (module->namespace 'openssl/private/rktcrypto-mzssl))])
+    (for ([protocol (in-list '(tls13 tls12))])
+      (define-values (cr cw sr sw c->s-in c->s-out s->c-in s->c-out)
+        (pipe-connect protocol #:pipe-limit 16384))
+      (define d (obj-conn (port-obj cw)))
+      (define chunk (make-bytes 65536 65))
+      (define w-result (box 'running))
+      (define writer (thread (lambda ()
+                               (set-box! w-result (with-handlers ([exn:fail? exn-message])
+                                                    (let loop () (write-bytes chunk cw) (loop)))))))
+      (sleep 0.5)
+      (check-true (thread-running? writer) (format "K2 ~a: writer blocked" protocol))
+      (define held (make-semaphore 0))
+      (define reader (thread (lambda ()
+                               (call-with-kill-safe-lock (dconn-lock d) #f void
+                                                         (lambda () (semaphore-post held) (sync never-evt))))))
+      (semaphore-wait held)
+      (kill-thread reader)
+      (define read-r (outcome (lambda () (read-bytes-avail!* (make-bytes 5) cr))))
+      (check-equal? (car read-r) 'raised (format "K2 ~a: read after the kill: ~s" protocol read-r))
+      (check-not-false (sync/timeout 5 writer) (format "K2 ~a: the blocked writer ends" protocol))
+      (check-regexp-match #rx"killed" (format "~a" (unbox w-result)))
+      (check-equal? (outcome (lambda () (flush-output cw))) (list 'value (void)) (format "K2 ~a: flush returns" protocol))
+      (check-equal? (outcome (lambda () (close-output-port cw))) (list 'value (void)) (format "K2 ~a: close returns" protocol))
+      (close-input-port cr) (close-output-port sw) (close-input-port sr)))
+
+;; 9. K3: the connection is broken in the window between a live writer's
+  ;; broken check and its wait. The server's transport output is a custom
+  ;; port whose readiness guard, evaluated by the writer, pauses once: the
+  ;; writer has done its check and has not started waiting. Meanwhile a
+  ;; thread waiting for step-lock (inside ssl-set-verify!, holding auth-lock)
+  ;; is killed, and a second ssl-set-verify! takes auth-lock over and breaks
+  ;; the connection. The writer must still be woken.
+  (for ([protocol (in-list '(tls13 tls12))])
+    (define-values (c->s-in c->s-out) (make-pipe))
+    (define-values (s->c-in s->c-out) (make-pipe))
+    (define out-mode 'normal)
+    (define hooked (make-semaphore 0))
+    (define go-on (make-semaphore 0))
+    (define srv-out
+      (make-output-port 'srv-out
+                        (guard-evt (lambda ()
+                                     (case out-mode
+                                       [(normal) always-evt]
+                                       [(hook) (set! out-mode 'stall) (semaphore-post hooked) (semaphore-wait go-on) never-evt]
+                                       [else never-evt])))
+                        (lambda (bs s e nb? br?)
+                          (cond
+                            [(= s e) 0]
+                            [(eq? out-mode 'normal) (write-bytes-avail* bs s->c-out s e)]
+                            [nb? #f]
+                            [else never-evt]))
+                        void))
+    (define sp-ch (make-channel))
+    (thread (lambda ()
+              (define-values (sr sw) (ports->ssl-ports c->s-in srv-out #:mode 'accept #:context (make-server-ctx protocol)))
+              (channel-put sp-ch (cons sr sw))))
+    (define-values (cr cw) (ports->ssl-ports s->c-in c->s-out #:mode 'connect #:context (make-client-ctx protocol)))
+    (define sp (channel-get sp-ch))
+    (define sr (car sp))
+    (define sw (cdr sp))
+    (set! out-mode 'hook)
+    (define writer (thread (lambda () (outcome* (lambda () (write-bytes (make-bytes 100000 65) sw))))))
+    (check-not-false (sync/timeout 5 hooked) (format "K3 ~a: writer reached the transport wait" protocol))
+    (define a (thread (lambda () (with-handlers ([(lambda (e) #t) void]) (ssl-set-verify! sr #t)))))
+    (sleep 0.3)
+    (kill-thread a)
+    (define b-ch (make-channel))
+    (define b (thread (lambda () (channel-put b-ch (outcome* (lambda () (ssl-set-verify! sr #t)))))))
+    (sleep 0.3)
+    (semaphore-post go-on)
+    (check-not-false (sync/timeout 5 writer) (format "K3 ~a: the writer ends" protocol))
+    (define b-r (sync/timeout 5 b-ch))
+    (check-equal? (and b-r (car b-r)) 'raised (format "K3 ~a: the taker raises: ~s" protocol b-r))
+    (check-equal? (outcome (lambda () (close-output-port sw))) (list 'value (void)) (format "K3 ~a: close returns" protocol))
+    (close-input-port cr) (close-output-port cw) (close-input-port sr))
 
   (when worker-pool
     (close-pool! worker-pool)))

@@ -32,7 +32,8 @@
          "rktcrypto-errors.rkt"
          "rktcrypto-verify.rkt"
          "rktcrypto-x509.rkt"
-         "rktcrypto-ocsp.rkt")
+         "rktcrypto-ocsp.rkt"
+         "kill-safe-lock.rkt")
 
 (provide driver-connect
          driver-accept
@@ -74,7 +75,12 @@
 ;; mbox: box of `msnap`. lock serializes the read path, wlock the write path,
 ;; and step-lock every step of the machine together with the transport read
 ;; that feeds it (a reader and a writer thread would otherwise step from the
-;; same machine value, or feed later bytes first).
+;; same machine value, or feed later bytes first). The locks are kill-safe
+;; locks (kill-safe-lock.rkt): a writer waiting for the transport holds
+;; wlock and step-lock, and a kill of that thread must not leave them taken.
+;; The thread that takes a lock over from a dead holder marks the connection
+;; broken (mark-broken!): the dead thread may have stepped the machine and
+;; not written the records, so the record stream can be cut.
 (struct dconn (mbox in out lock wlock step-lock
                auth-lock       ; serializes dconn-request-client-auth! calls
                wake            ; semaphore posted when rbuf grows or the read direction ends (by any thread)
@@ -98,7 +104,8 @@
                [declined #:mutable]    ; a renegotiation request the peer declined: the reason, or #f
                [fatal #:mutable]       ; the exn:tls of the fatal alert that ended the connection, or #f
                [pending-out #:mutable]     ; record bytes a non-blocking or interrupted write could not place yet, or #f
-               [nonblock? #:mutable])) ; the current step's output must not wait for the transport
+               [nonblock? #:mutable]   ; the current step's output must not wait for the transport
+               [broken? #:mutable]))   ; a thread died holding a lock of the connection (mark-broken!)
 
 (define (current-machine d) (msnap-machine (unbox (dconn-mbox d))))
 
@@ -114,8 +121,20 @@
        (end-atomic)]
       [else (loop)])))
 
+;; wake the waiters on `stepped` without changing the machine. The machine
+;; is re-read on every attempt: mark-broken! calls this without step-lock,
+;; while a live thread holding it may commit a newer machine.
 (define (note-step! d)
-  (commit-machine! d (current-machine d)))
+  (define b (dconn-mbox d))
+  (define next-stepped (make-semaphore 0))
+  (start-atomic)
+  (let loop ()
+    (define s (unbox b))
+    (cond
+      [(box-cas! b s (msnap (msnap-machine s) next-stepped))
+       (semaphore-post (msnap-stepped s))
+       (end-atomic)]
+      [else (loop)])))
 
 ;; ---- the received-data queue ----
 (define PULL-MIN 4096)
@@ -202,14 +221,28 @@
             pos]
            [else (end-atomic) (retry)])]))))
 
-;; hold `sema` around `body`: released on return or escape; the wait is not
-;; breakable, so a break cannot leave the lock taken (call-with-semaphore
-;; does the same with a continuation barrier, at ~2 KB of allocation a call)
-(define-syntax-rule (with-lock sema body ...)
-  (let ([s sema])
-    (dynamic-wind (lambda () (parameterize-break #f (semaphore-wait s)))
-                  (lambda () body ...)
-                  (lambda () (semaphore-post s)))))
+;; hold the lock `(acc d)` around `body`: released on return or escape; the
+;; wait is not breakable, so a break cannot leave the lock taken. A lock
+;; taken over from a thread that died holding it marks `d` broken first.
+(define-syntax-rule (with-lock (acc d) body ...)
+  (with-kill-safe-lock (acc d) #f (lambda (_) (mark-broken! d)) body ...))
+
+;; A thread died holding one of the connection's locks: it may have stepped
+;; the machine without writing the records (the record stream is then cut),
+;; or left other connection state half-updated. From now on reads return
+;; the data already queued and then raise, writes raise, and flush and
+;; close send nothing more (no close_notify). The error is an exn:tls, as
+;; for a fatal alert.
+(define BROKEN-MESSAGE "connection unusable: a thread was killed while it used the connection")
+(define (mark-broken! d)
+  (unless (dconn-fatal d) (set-dconn-fatal! d (tls-error BROKEN-MESSAGE)))
+  (set-dconn-broken?! d #t)
+  (set-dconn-read-closed?! d #t)
+  ;; the flags before the new `stepped` (write-all! reads in the other order)
+  (memory-order-release)
+  (semaphore-post (dconn-wake d))
+  (note-step! d))
+(define (raise-broken d) (raise (or (dconn-fatal d) (tls-error BROKEN-MESSAGE))))
 
 ;; A blocking write through the output port whose caller had breaks enabled
 ;; (the port layer calls the write procedure with breaks disabled and says
@@ -393,6 +426,7 @@
 (define (step! d input [committed? #f])
   (with-lock (dconn-step-lock d) (let () (step/unlocked! d input committed?))))
 (define (step/unlocked! d input [committed? #f])
+  (when (dconn-broken? d) (raise-broken d))
   ;; For a blocking application send, flush any pending record tail and wait
   ;; until the transport can accept output BEFORE committing `input` to
   ;; `tls-step`: if a break arrives while waiting, zero bytes of `input`
@@ -590,15 +624,23 @@
   ;; what an earlier non-blocking or interrupted write left behind goes first (record order)
   (define bs (let ([p (dconn-pending-out d)]) (if p (begin (set-dconn-pending-out! d #f) (bytes-append p bs0)) bs0)))
   (define backlog-limit (+ (bytes-length bs) OUT-BACKLOG-MAX))
-  ;; wait with `bs` from `off` still to write
+  ;; wait with `bs` from `off` still to write. The wait also ends when
+  ;; `stepped` is posted: while this thread holds step-lock, that is
+  ;; mark-broken! from another thread, and the loop below then raises
+  ;; instead of waiting on (holding wlock and step-lock for a flush or
+  ;; close that would wait behind it). The semaphore is taken at the top
+  ;; of each pass of the loop, before its broken check, so a mark-broken!
+  ;; after that check has posted it.
+  (define seen-stepped #f)
   (define (wait bs off . evts)
+    (define stepped (wrap-evt (semaphore-peek-evt seen-stepped) (lambda (_) 'out)))
     (if (thread-cell-ref breakable-wait?)
         (with-handlers ([exn:break? (lambda (x)
                                       (when (< off (bytes-length bs))
                                         (set-dconn-pending-out! d (subbytes bs off)))
                                       (raise x))])
-          (apply sync/enable-break evts))
-        (apply sync evts)))
+          (apply sync/enable-break stepped evts))
+        (apply sync stepped evts)))
   (define (drain-or-wait bs off)
     (define q (unbox (dconn-rq d)))
     (define which
@@ -628,7 +670,10 @@
          [else (values bs off #t)])]))
   (let loop ([bs bs] [off 0] [drain? (not (dconn-read-closed? d))])
     (define len (bytes-length bs))
+    (set! seen-stepped (msnap-stepped (unbox (dconn-mbox d))))
+    (memory-order-acquire)   ; pairs with mark-broken!'s release
     (cond
+      [(dconn-broken? d) (raise-broken d)]
       [(< off len)
        (define n (with-transport-errors (write-bytes-avail* bs out off len)))
        (cond
@@ -659,16 +704,11 @@
 ;; the application reads. The driver's decision is made in the same critical
 ;; section.
 (define (pull!/try d)
-  (define s (dconn-step-lock d))
-  (define got? #f)
-  (dynamic-wind
-   (lambda () (set! got? (semaphore-try-wait? s)))
-   (lambda ()
-     (cond
-       [got? (begin0 (pull/unlocked! d) (settle/unlocked! d))]
-       [else 'busy]))
-   (lambda () (when got? (set! got? #f) (semaphore-post s)))))
+  (call-with-kill-safe-lock/try (dconn-step-lock d) #f (lambda (_) (mark-broken! d))
+                                (lambda () (begin0 (pull/unlocked! d) (settle/unlocked! d)))
+                                (lambda () 'busy)))
 (define (pull/unlocked! d)
+  (when (dconn-broken? d) (raise-broken d))
   (define tmp (pull-buffer d))
   (define g (with-transport-errors (read-bytes-avail!* tmp (dconn-in d))))
   (cond
@@ -687,6 +727,7 @@
   (let loop ()
     (define snap (unbox (dconn-mbox d)))
     (unless (ready? (msnap-machine snap))
+      (when (dconn-broken? d) (raise-broken d))
       (when (dconn-read-closed? d) (raise (tls-error eof-message)))
       (when (rbuf-full? d WAIT-QUEUE-MAX) (wait-overflow! d))
       (case (pull!/try d)
@@ -696,7 +737,7 @@
          (define snap* (unbox (dconn-mbox d)))
          (unless (or (ready? (msnap-machine snap*)) (dconn-read-closed? d))
            (wait/breakable (semaphore-peek-evt (msnap-stepped snap*))
-                           (semaphore-peek-evt (dconn-step-lock d))))
+                           (kill-safe-lock-free-evt (dconn-step-lock d))))
          (loop)]
         [else
          (wait/breakable (dconn-in d) (semaphore-peek-evt (msnap-stepped snap)))
@@ -712,7 +753,7 @@
 (define (wait-overflow! d)
   (define message "too much unread application data ahead of a handshake on the open connection")
   (with-lock (dconn-step-lock d)
-    (unless (machine-closed? d)
+    (unless (or (machine-closed? d) (dconn-broken? d))
       (define-values (m* out evs) (tls-step (current-machine d) (tls-input-abort 80 message)))
       (commit-machine! d m*)
       (let* ([p (dconn-pending-out d)]
@@ -748,7 +789,7 @@
   (define m (if (eq? role 'client) (make-tls-client config) (make-tls-server config)))
   (define keylog (hash-ref opts 'keylog #f))
   (define d (dconn (box (msnap m (make-semaphore 0)))
-                   in out (make-semaphore 1) (make-semaphore 1) (make-semaphore 1) (make-semaphore 1)
+                   in out (make-kill-safe-lock) (make-kill-safe-lock) (make-kill-safe-lock) (make-kill-safe-lock)
                    (make-semaphore 0)
                    (make-bytes PULL-MIN)
                    role staged?
@@ -760,7 +801,7 @@
                    (hash-ref opts 'result-cache #f)
                    keylog
                    (make-session-sink role opts)
-                   #f #f 0 #f #f #f #f))
+                   #f #f 0 #f #f #f #f #f))
   (drive-handshake! d)
   d)
 
@@ -803,7 +844,7 @@
                ;; when it queues data or sees transport EOF; else retry when
                ;; it is done
                [(busy) (choice-evt (wrap-evt (dconn-wake d) (lambda (_) 0))
-                                   (wrap-evt (semaphore-peek-evt (dconn-step-lock d)) (lambda (_) 0)))]
+                                   (wrap-evt (kill-safe-lock-free-evt (dconn-step-lock d)) (lambda (_) 0)))]
                [else (choice-evt (wrap-evt (dconn-in d) (lambda (_) 0))
                                  (wrap-evt (dconn-wake d) (lambda (_) 0)))])])])))))
 
@@ -829,6 +870,7 @@
      (with-lock (dconn-wlock d)
        (define snap0 (unbox (dconn-mbox d)))
        (cond
+         [(dconn-broken? d) (raise-broken d)]
          [(machine-closed? d) (bytes-length bs)]   ; a fatal alert fired; writes go nowhere but do not raise
          [(dconn-write-closed? d) (raise (tls-error "write after the TLS write direction was closed"))]
          ;; a client answering a HelloRequest: the handshake must finish first; a
@@ -857,6 +899,7 @@
     [else
      (with-lock (dconn-wlock d)
        (cond
+         [(dconn-broken? d) (raise-broken d)]
          [(machine-closed? d)
           (when committed? (set-box! committed? #t))
           (bytes-length bs)]
@@ -879,6 +922,7 @@
     (define p (dconn-pending-out d))
     (cond
       [(not p) #t]
+      [(dconn-broken? d) (set-dconn-pending-out! d #f) #t]   ; the stream is cut: send nothing more
       [else
        (define n (with-transport-errors (write-bytes-avail* p (dconn-out d))))
        (cond
@@ -889,8 +933,10 @@
 (define (dconn-flush! d #:breakable? [breakable? #f])
   (with-lock (dconn-wlock d)
     (with-lock (dconn-step-lock d)
-      (when (dconn-pending-out d)
-        (with-breakable-waits breakable? (write-all! d #""))))))
+      (cond
+        [(dconn-broken? d) (set-dconn-pending-out! d #f)]   ; the stream is cut: send nothing more
+        [(dconn-pending-out d)
+         (with-breakable-waits breakable? (write-all! d #""))]))))
 
 (define (dconn-close-notify d)
   (with-lock (dconn-wlock d)
@@ -908,6 +954,7 @@
 (define (dconn-request-key-update d)
   (with-lock (dconn-wlock d)
     (cond
+      [(dconn-broken? d) (raise-broken d)]
       [(machine-closed? d) (void)]
       [(dconn-write-closed? d) (raise (tls-error "write after the TLS write direction was closed"))]
       [else (feed! d (tls-input-key-update #t))]))

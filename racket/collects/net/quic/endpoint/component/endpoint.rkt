@@ -6,8 +6,16 @@
 ;; TLS (quic-tls) and the configuration (quic-config). All engine state is touched with the
 ;; endpoint's lock held; application threads take it for stream operations and then wake the
 ;; endpoint thread, which sends what became sendable.
+;;
+;; The lock is a kill-safe lock (openssl/private/kill-safe-lock.rkt): an application thread can be
+;; killed (kill-thread, custodian-shutdown-all) while it holds it, and the next thread that waits
+;; for the lock takes it over instead of waiting forever. The dead thread may have left the engine
+;; of the connection it worked on half-updated, so that connection is closed with INTERNAL_ERROR
+;; (taken-over!). Breaks are disabled while the lock is held, so a break cannot do the same.
 
 (require racket/list
+         openssl/private/kill-safe-lock
+         (only-in "../../wire/util/error.rkt" INTERNAL_ERROR)
          "../../wire/util/packet.rkt"
          "../../crypto/util/interface.rkt"
          "../../tls/util/interface.rkt"
@@ -59,7 +67,8 @@
                   by-address                        ; server: address key -> those connections, newest first
                   by-peer                           ; peer address (path) -> the connections on it
                   used-tokens                       ; server: Retry token -> when it was issued (ms), once used
-                  [token-floor #:mutable]))         ; server: Retry tokens issued at or before this are refused
+                  [token-floor #:mutable]           ; server: Retry tokens issued at or before this are refused
+                  [working-on #:mutable]))          ; the connection whose engine the lock holder runs (guarded), or #f
 
 (define (quic-endpoint? v) (endpoint? v))
 
@@ -74,7 +83,8 @@
                     created                         ; when it was made (ms)
                     [peer #:mutable]                ; the peer address it is listed under in by-peer, or #f
                     address-key                     ; server: its key in by-address
-                    [evicted? #:mutable])           ; given up to make room; leaves the list in the same round
+                    [evicted? #:mutable]            ; given up to make room; leaves the list in the same round
+                    [killed? #:mutable])            ; a thread died working on it: see taken-over!
   #:authentic)
 
 (define (quic-connection? v) (connection? v))
@@ -123,13 +133,13 @@
   (define socket ((quic-udp-open udp) #:family family #:ip ip #:port port))
   (define rand (quic-crypto-random-bytes crypto))
   (define ep (endpoint udp crypto tls config server? retry? socket family '()
-                       (make-semaphore 1) (make-semaphore 0)
+                       (make-kill-safe-lock) (make-semaphore 0)
                        (make-hash) '() (make-channel)
                        (rand 16) (or reset-key (rand 32))
                        #f #f
                        max-handshakes (* 1000.0 handshake-timeout) 0
                        (or max-per-address (max 1 (quotient max-handshakes 4)))
-                       (make-hash) (make-hash) (make-hash) -inf.0))
+                       (make-hash) (make-hash) (make-hash) -inf.0 #f))
   (set-endpoint-extra-sockets! ep '())
   (set-endpoint-thread! ep (thread (lambda () (run ep))))
   ep)
@@ -138,12 +148,65 @@
 
 (define (now) (current-inexact-milliseconds))
 
-;; runs thunk with the lock held, then wakes the endpoint thread
-(define (quic-endpoint-call ep thunk)
-  (begin0 (call-with-semaphore (endpoint-lock ep) thunk)
+;; runs thunk with the lock held and breaks disabled; payload says what the thunk works on: the
+;; connection, or a symbol for the endpoint as a whole (see taken-over!)
+(define (call-locked ep payload thunk)
+  (parameterize-break #f
+    (call-with-kill-safe-lock (endpoint-lock ep) payload (lambda (dead) (taken-over! ep dead))
+                              (lambda () (set-endpoint-working-on! ep #f) (thunk)))))
+
+;; runs thunk with the lock held and breaks disabled, then wakes the endpoint thread. A thunk that
+;; changes one connection's engine names it with #:connection: if the thread is killed in the
+;; thunk, that connection is then closed (see taken-over!).
+(define (quic-endpoint-call ep thunk #:connection [qc #f])
+  (begin0 (call-locked ep (or qc 'endpoint) thunk)
           (semaphore-post (endpoint-wake ep))))
 
-(define (with-conn qc thunk) (quic-endpoint-call (connection-ep qc) thunk))
+;; read-only?: thunk only reads the engine, so a kill in it leaves nothing half-updated
+(define (with-conn qc thunk #:read-only? [read-only? #f])
+  (define ep (connection-ep qc))
+  (begin0 (call-locked ep (if read-only? 'read-only qc) thunk)
+          (semaphore-post (endpoint-wake ep))))
+
+;; The lock was taken over from a thread that died holding it; dead is what that thread worked
+;; on. A connection is closed with INTERNAL_ERROR and its streams' waiters see the close. Its
+;; engine may be half-updated, so from then on the endpoint runs its engine code under `guarded`:
+;; an error there gives the connection up without a packet instead of stopping every round.
+;; Endpoint-wide work (the endpoint thread, close) runs each connection's engine under `guarded`,
+;; which records the connection in working-on: a holder killed there leaves it, and that connection
+;; is treated the same way. Other endpoint-wide work (a quic-endpoint-call without #:connection, a
+;; new connection) and read-only calls are only reported.
+(define KILLED-REASON "a thread was killed while it used the connection")
+(define (taken-over! ep dead)
+  (cond
+    [(connection? dead)
+     (unless (connection-killed? dead)
+       (log-quic-error "~a; closing it with INTERNAL_ERROR" KILLED-REASON)
+       (set-connection-killed?! dead #t))
+     (guarded ep dead (void)
+              (lambda () (conn-close! (connection-conn dead) INTERNAL_ERROR KILLED-REASON (now) #:app? #f)))
+     (wake-all-streams! dead)]
+    [(connection? (endpoint-working-on ep)) (taken-over! ep (endpoint-working-on ep))]
+    [(eq? dead 'read-only) (void)]
+    [else
+     (log-quic-error "a thread was killed while it held the endpoint lock (~a)" dead)]))
+
+;; (thunk), engine code for qc run with the lock held; qc is working-on meanwhile. For a
+;; connection a thread died working on, an error gives the connection up (forgotten, without a
+;; packet) and the result is default.
+(define (guarded ep qc default thunk)
+  (set-endpoint-working-on! ep qc)
+  (begin0
+    (if (connection-killed? qc)
+        (with-handlers ([exn:fail? (lambda (e)
+                                     (unless (connection-evicted? qc)
+                                       (log-quic-error "connection given up after a killed thread: ~a" (exn-message e))
+                                       (set-connection-evicted?! qc #t)
+                                       (forget! ep qc))
+                                     default)])
+          (thunk))
+        (thunk))
+    (set-endpoint-working-on! ep #f)))
 
 ;; ---- the endpoint thread
 
@@ -156,8 +219,8 @@
                                    ;; a bug, not the network: reported, and the endpoint goes on
                                    (log-quic-error "endpoint step: ~a" (exn-message e))
                                    (list (alarm-evt (+ (now) 100)) (endpoint-wake ep)))])
-        (call-with-semaphore
-         (endpoint-lock ep)
+        (call-locked
+         ep 'endpoint-thread
          (lambda ()
            (and (not (endpoint-closed? ep))
                 (let ([deadline (step! ep)])
@@ -175,11 +238,13 @@
   (receive-all! ep)
   (define t (now))
   (for ([qc (in-list (endpoint-conns ep))] #:unless (connection-evicted? qc))
-    (define c (connection-conn qc))
-    (define due (conn-next-timeout c t))
-    (when (and due (<= due t)) (conn-handle-timeout! c t))
-    (process-events! ep qc)
-    (send-all! ep qc))
+    (guarded ep qc (void)
+             (lambda ()
+               (define c (connection-conn qc))
+               (define due (conn-next-timeout c t))
+               (when (and due (<= due t)) (conn-handle-timeout! c t))
+               (process-events! ep qc)
+               (send-all! ep qc))))
   ;; connections that are gone, and handshakes that took too long
   (define-values (gone live)
     (partition (lambda (qc) (or (connection-evicted? qc)
@@ -190,7 +255,7 @@
   (set-endpoint-conns! ep live)
   (set-endpoint-handshaking! ep (for/sum ([qc (in-list live)]) (if (handshaking? qc) 1 0)))
   (for/fold ([d #f]) ([qc (in-list live)])
-    (define x (conn-next-timeout (connection-conn qc) (now)))
+    (define x (guarded ep qc #f (lambda () (conn-next-timeout (connection-conn qc) (now)))))
     (define y (and (handshaking? qc) (handshake-deadline ep qc)))
     (define d1 (if (and x (or (not d) (< x d))) x d))
     (if (and y (or (not d1) (< y d1))) y d1)))
@@ -223,10 +288,12 @@
   (define reset?
     (and (not qc) (eq? kind 'short)
          (for/fold ([hit? #f]) ([qc (in-list (hash-ref (endpoint-by-peer ep) from '()))])
-           (or (conn-stateless-reset! (connection-conn qc) bs (now)) hit?))))
+           (or (guarded ep qc #f (lambda () (conn-stateless-reset! (connection-conn qc) bs (now)))) hit?))))
   (cond
-    [qc (conn-receive! (connection-conn qc) bs (now) #:from from #:ecn ecn)
-        (update-routes! ep qc)]
+    [qc (guarded ep qc (void)
+                 (lambda ()
+                   (conn-receive! (connection-conn qc) bs (now) #:from from #:ecn ecn)
+                   (update-routes! ep qc)))]
     [reset? (void)]
     [(not (endpoint-server? ep)) (void)]
     [(and (eq? kind 'initial) (>= (bytes-length bs) 1200)) (accept-initial! ep bs from ecn)]
@@ -354,7 +421,7 @@
 
 (define (new-connection ep c #:address-key [key #f])
   (define qc (connection ep c '() (make-semaphore 0) #f (make-semaphore 0) (make-hasheqv) (make-channel) (make-semaphore 0) (now)
-                         #f key #f))
+                         #f key #f #f))
   (set-endpoint-conns! ep (cons qc (endpoint-conns ep)))
   (update-routes! ep qc)
   qc)
@@ -429,7 +496,7 @@
 
 ;; streams the endpoint keeps state for (they leave once both directions are done)
 (define (quic-connection-stream-count qc)
-  (with-conn qc (lambda () (hash-count (connection-streams qc)))))
+  (with-conn qc #:read-only? #t (lambda () (hash-count (connection-streams qc)))))
 
 (define (process-events! ep qc)
   (define c (connection-conn qc))
@@ -463,12 +530,14 @@
 ;; ---- application API
 
 (define (quic-endpoint-close ep)
-  (call-with-semaphore
-   (endpoint-lock ep)
+  (call-locked
+   ep 'quic-endpoint-close
    (lambda ()
      (for ([qc (in-list (endpoint-conns ep))])
-       (conn-close! (connection-conn qc) 0 "endpoint closed" (now))
-       (send-all! ep qc)
+       (guarded ep qc (void)
+                (lambda ()
+                  (conn-close! (connection-conn qc) 0 "endpoint closed" (now))
+                  (send-all! ep qc)))
        (forget! ep qc))
      (set-endpoint-conns! ep '())
      (set-endpoint-closed?! ep #t)))
@@ -479,8 +548,8 @@
 ;; Stops at once without telling the peers (as when the process dies): no CONNECTION_CLOSE; the
 ;; peers find out by their idle timeout, or a stateless reset from whoever gets the port next.
 (define (quic-endpoint-abandon ep)
-  (call-with-semaphore
-   (endpoint-lock ep)
+  (call-locked
+   ep 'quic-endpoint-abandon
    (lambda ()
      (for ([qc (in-list (endpoint-conns ep))]) (forget! ep qc))
      (set-endpoint-conns! ep '())
@@ -541,11 +610,11 @@
 (define (quic-connection-wait qc) (sync (quic-connection-closed-evt qc)) (void))
 (define (quic-connection-closed-evt qc) (semaphore-peek-evt (connection-closed qc)))
 
-(define (quic-connection-error qc) (with-conn qc (lambda () (conn-error (connection-conn qc)))))
+(define (quic-connection-error qc) (with-conn qc #:read-only? #t (lambda () (conn-error (connection-conn qc)))))
 (define (quic-connection-peer qc)
-  (define a (with-conn qc (lambda () (conn-peer-address (connection-conn qc)))))
+  (define a (with-conn qc #:read-only? #t (lambda () (conn-peer-address (connection-conn qc)))))
   (if (path? a) (path-peer a) a))
-(define (quic-connection-tls-info qc) (with-conn qc (lambda () (conn-tls-info (connection-conn qc)))))
+(define (quic-connection-tls-info qc) (with-conn qc #:read-only? #t (lambda () (conn-tls-info (connection-conn qc)))))
 
 ;; client: moves the connection to a new local socket (a new port, as after a network change);
 ;; RFC 9000 §9.2. Returns the new local address.
@@ -607,7 +676,7 @@
                                                (current-continuation-marks)))
            (raise reset-error)]
           [(eq? status 'gone)
-           (stream-error 'read qc "connection closed: ~s" (with-conn qc (lambda () (conn-error c))))]
+           (stream-error 'read qc "connection closed: ~s" (with-conn qc #:read-only? #t (lambda () (conn-error c))))]
           [(and (eq? status 'fin) (zero? n)) (set! done? #t) eof]
           [(eq? status 'fin) (set! done? #t) n]
           [(positive? n) n]
@@ -642,7 +711,7 @@
                                n)]
                             [else #f]))))
         (cond
-          [(eq? r 'gone) (stream-error 'write qc "connection closed: ~s" (with-conn qc (lambda () (conn-error c))))]
+          [(eq? r 'gone) (stream-error 'write qc "connection closed: ~s" (with-conn qc #:read-only? #t (lambda () (conn-error c))))]
           [(eq? r 'stopped) (stream-error 'write qc "stream ~a stopped by the peer" id)]
           [r r]
           [non-block? #f]
