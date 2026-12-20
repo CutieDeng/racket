@@ -55,7 +55,21 @@
          rkttls-port-info
          rkttls-system-trust-pem
          rkttls-live-connection-count
-         (struct-out exn:fail:rkttls))
+         (struct-out exn:fail:rkttls)
+         ;; engine API (contract C2): no threads, no ports
+         rkttls-engine?
+         rkttls-engine-client
+         rkttls-engine-server
+         rkttls-engine-handshake!
+         rkttls-engine-input!
+         rkttls-engine-input-eof!
+         rkttls-engine-output!
+         rkttls-engine-output-pending
+         rkttls-engine-read!
+         rkttls-engine-write!
+         rkttls-engine-shutdown!
+         rkttls-engine-free!
+         rkttls-engine-info)
 
 ;; code: an RKTTLS_E_* name ('cert-untrusted, 'peer-alert, 'io, ...) or 'timeout
 ;; (in rkttls-port-info also 'shutdown: the connection's custodian was shut down);
@@ -256,7 +270,8 @@
 
 ;; custodian shutdown (or finalization) of a running connection: the pipe ports the
 ;; application holds belong to no custodian, so close their far ends: reading the
-;; input port gives EOF, writes to the output port are dropped. In atomic mode.
+;; input port gives EOF, writes to the output port are dropped. An engine (app-ends
+;; 'engine) only records the reason. In atomic mode.
 (define (close-app-ends!/atomic c)
   (define ends (conn-app-ends c))
   (when ends
@@ -265,8 +280,9 @@
     (unless (conn-error c)
       (set-conn-error! c "the connection's custodian was shut down")
       (set-conn-code! c 'shutdown))
-    (close-output-port (car ends))
-    (close-input-port (cdr ends))))
+    (when (pair? ends)
+      (close-output-port (car ends))
+      (close-input-port (cdr ends)))))
 
 (define (free-engine! c)
   (call-as-atomic (lambda () (free-engine!/atomic c)))
@@ -340,7 +356,7 @@
   (define-values (in out) (tcp-connect host port))
   (rkttls-wrap-client in out #:context ctx #:server-name server-name #:timeout timeout))
 
-(define (start who ctx new-engine tcp-in tcp-out host timeout close-on-fail?)
+(define (new-conn who ctx new-engine)
   (define c (conn ctx #f (make-semaphore 1) 'open #f #f #f #f #f #f #f (make-hasheq)))
   ;; the engine is freed when the current custodian shuts down, or when `c` becomes
   ;; unreachable, or when the connection ends; `c` holds `ctx` (see "contexts" above)
@@ -354,6 +370,22 @@
         c (lambda (c) (free-engine!/atomic c) (close-app-ends!/atomic c))
         #:custodian-available (lambda (unregister) (set-conn-unregister! c unregister))))))
   (unless (conn-engine c) (raise-tls who 'nomem "cannot create a connection"))
+  c)
+
+;; handshake results into (conn-info c)
+(define (record-info! c)
+  (define info
+    (with-engine c t #f
+      (list (rkttls_alpn_selected t) (rkttls_cipher_name t) (rkttls_group_name t)
+            (= 1 (rkttls_resumed t)) (= 1 (rkttls_hrr t)))))
+  (when info
+    (for ([k (in-list '(alpn cipher group resumed? hello-retry?))]
+          [v (in-list info)])
+      (define d (if (bytes? v) (c-string v) v))
+      (hash-set! (conn-info c) k (if (equal? d "") #f d)))))
+
+(define (start who ctx new-engine tcp-in tcp-out host timeout close-on-fail?)
+  (define c (new-conn who ctx new-engine))
   (define obuf (make-bytes chunk))
   (define ibuf (make-bytes chunk))
   (define deadline (and timeout (+ (current-inexact-milliseconds) (* 1000 timeout))))
@@ -400,15 +432,7 @@
           [else
            (record-error! c)
            (raise (handshake-exn who c host))]))))
-  (define info
-    (with-engine c t #f
-      (list (rkttls_alpn_selected t) (rkttls_cipher_name t) (rkttls_group_name t)
-            (= 1 (rkttls_resumed t)) (= 1 (rkttls_hrr t)))))
-  (when info
-    (for ([k (in-list '(alpn cipher group resumed? hello-retry?))]
-          [v (in-list info)])
-      (define d (if (bytes? v) (c-string v) v))
-      (hash-set! (conn-info c) k (if (equal? d "") #f d))))
+  (record-info! c)
   (run c tcp-in tcp-out pending))
 
 (define (run c tcp-in tcp-out pending0)
@@ -574,6 +598,144 @@
   (hash-set! port->conn app-out c)
   (values app-in app-out))
 
+;; ---- engine API (contract C2)
+;;
+;; One connection's TLS state without threads or ports: the caller moves ciphertext between the
+;; engine and its transport. Feed what arrives with `rkttls-engine-input!` (and the end of the
+;; transport with `rkttls-engine-input-eof!`), and after every call send what
+;; `rkttls-engine-output!` gives: reads can produce output too (alerts, KeyUpdate replies). Call an
+;; engine from one thread at a time. It is freed by `rkttls-engine-free!` (calls then raise with
+;; code 'freed), when the custodian that was current at creation shuts down (code 'shutdown), or by
+;; a finalizer.
+;; Errors raise exn:fail:rkttls with the codes of the port API.
+
+(struct rkttls-engine (conn host))
+
+(define (rkttls-engine-client ctx #:server-name [server-name #f])
+  (define who 'rkttls-engine-client)
+  (check-available who)
+  (define ptr (context-ptr who ctx))
+  (unless (eq? 'client (rkttls-context-role ctx)) (raise-argument-error who "a client context" ctx))
+  (rkttls-engine (engine-conn/new who ctx (lambda () (rkttls_new_engine ptr server-name))) server-name))
+
+(define (rkttls-engine-server ctx)
+  (define who 'rkttls-engine-server)
+  (check-available who)
+  (define ptr (context-ptr who ctx))
+  (unless (eq? 'server (rkttls-context-role ctx)) (raise-argument-error who "a server context" ctx))
+  (rkttls-engine (engine-conn/new who ctx (lambda () (rkttls_new_engine ptr #f))) #f))
+
+;; app-ends 'engine: a custodian shutdown records code 'shutdown (see close-app-ends!/atomic)
+(define (engine-conn/new who ctx new-engine)
+  (define c (new-conn who ctx new-engine))
+  (set-conn-app-ends! c 'engine)
+  c)
+
+(define (engine-conn who e)
+  (unless (rkttls-engine? e) (raise-argument-error who "rkttls-engine?" e))
+  (rkttls-engine-conn e))
+
+(define (check-range who bs start end)
+  (unless (bytes? bs) (raise-argument-error who "bytes?" bs))
+  (unless (and (exact-nonnegative-integer? start) (exact-nonnegative-integer? end)
+               (<= start end (bytes-length bs)))
+    (raise-range-error who "bytes" "" start bs 0 (bytes-length bs) end)))
+
+;; the error the engine recorded, as an exception; who: the caller's name
+(define (engine-exn who c)
+  (record-error! c)
+  (exn:fail:rkttls (format "~a: ~a" who (conn-error c)) (current-continuation-marks)
+                   (conn-code c) (conn-alert-sent c) (conn-alert-received c)))
+
+;; 'done, 'want-input (feed more, then call again) or 'want-output (send the output, then call
+;; again); raises when the handshake fails
+(define (rkttls-engine-handshake! e)
+  (define who 'rkttls-engine-handshake!)
+  (define c (engine-conn who e))
+  (define r (with-engine c t RKTTLS_ERROR (rkttls_handshake t)))
+  (cond
+    [(= r RKTTLS_OK) (when (zero? (hash-count (conn-info c))) (record-info! c)) 'done]
+    [(= r RKTTLS_WANT_READ) 'want-input]
+    [(= r RKTTLS_WANT_WRITE) 'want-output]
+    [else (record-error! c) (raise (handshake-exn who c (rkttls-engine-host e)))]))
+
+;; how many bytes of [start, end) the engine took (it may take fewer than offered: call again
+;; with the rest after reading); a record that does not verify is reported by the next call
+(define (rkttls-engine-input! e bs [start 0] [end (and (bytes? bs) (bytes-length bs))])
+  (define who 'rkttls-engine-input!)
+  (define c (engine-conn who e))
+  (check-range who bs start end)
+  (define k (with-engine c t -1 (rkttls_input t (ptr-add bs start) (- end start))))
+  (max k 0))
+
+(define (rkttls-engine-input-eof! e)
+  (define c (engine-conn 'rkttls-engine-input-eof! e))
+  (with-engine c t (void) (rkttls_input_eof t))
+  (void))
+
+;; ciphertext to send, copied into [start, end) of buf: the number of bytes, 0 when there is none
+(define (rkttls-engine-output! e buf [start 0] [end (and (bytes? buf) (bytes-length buf))])
+  (define who 'rkttls-engine-output!)
+  (define c (engine-conn who e))
+  (check-range who buf start end)
+  (max 0 (with-engine c t 0 (rkttls_output t (ptr-add buf start) (- end start)))))
+
+(define (rkttls-engine-output-pending e)
+  (define c (engine-conn 'rkttls-engine-output-pending e))
+  (with-engine c t 0 (rkttls_output_pending t)))
+
+;; plaintext into [start, end) of buf: the number of bytes (positive), 'want-input,
+;; 'want-output, 'close-notify (the peer closed properly) or 'eof (the transport ended without
+;; close_notify: a possible truncation, RFC 8446 section 6.1); raises when the connection fails
+(define (rkttls-engine-read! e buf [start 0] [end (and (bytes? buf) (bytes-length buf))])
+  (define who 'rkttls-engine-read!)
+  (define c (engine-conn who e))
+  (check-range who buf start end)
+  (define r (if (= start end)
+                #f
+                (with-engine c t RKTTLS_ERROR (rkttls_read t (ptr-add buf start) (- end start)))))
+  (cond
+    [(not r) 0]
+    [(> r 0) r]
+    [(= r RKTTLS_WANT_READ) 'want-input]
+    [(= r RKTTLS_WANT_WRITE) 'want-output]
+    [(= r RKTTLS_CLOSED) (set-conn-status! c 'close-notify) 'close-notify]
+    [(= r RKTTLS_EOF) (set-conn-status! c 'eof) 'eof]
+    [else (raise (engine-exn who c))]))
+
+;; how many plaintext bytes of [start, end) the engine took (their ciphertext is output now), or
+;; 'want-output when it has no room until the output is sent; raises when the connection fails
+(define (rkttls-engine-write! e bs [start 0] [end (and (bytes? bs) (bytes-length bs))])
+  (define who 'rkttls-engine-write!)
+  (define c (engine-conn who e))
+  (check-range who bs start end)
+  (cond
+    [(= start end) 0]
+    [else
+     (define r (with-engine c t RKTTLS_ERROR (rkttls_write t (ptr-add bs start) (- end start))))
+     (cond
+       [(> r 0) r]
+       [(= r RKTTLS_WANT_WRITE) 'want-output]
+       [else (raise (engine-exn who c))])]))
+
+;; queue close_notify (send the output afterwards)
+(define (rkttls-engine-shutdown! e)
+  (define c (engine-conn 'rkttls-engine-shutdown! e))
+  (with-engine c t (void) (rkttls_shutdown t))
+  (void))
+
+(define (rkttls-engine-free! e)
+  (define c (engine-conn 'rkttls-engine-free! e))
+  (unless (conn-error c)
+    (set-conn-error! c "the engine was freed")
+    (set-conn-code! c 'freed))
+  (free-engine! c))
+
+;; the handshake results (alpn cipher group resumed? hello-retry?) and the status and error details,
+;; as for rkttls-port-info
+(define (rkttls-engine-info e)
+  (conn->info (engine-conn 'rkttls-engine-info e)))
+
 (define (port-conn who p)
   (or (hash-ref port->conn p #f)
       (raise-argument-error who "rkttls-port?" p)))
@@ -596,7 +758,9 @@
 
 ;; handshake results plus the current status and error details
 (define (rkttls-port-info p)
-  (define c (port-conn 'rkttls-port-info p))
+  (conn->info (port-conn 'rkttls-port-info p)))
+
+(define (conn->info c)
   (for/fold ([h (for/hasheq ([(k v) (in-hash (conn-info c))]) (values k v))])
             ([k (in-list '(status error code alert-sent alert-received))]
              [v (in-list (list (conn-status c) (conn-error c) (conn-code c)
