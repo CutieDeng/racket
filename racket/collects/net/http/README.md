@@ -360,7 +360,8 @@ racket run.rkt $BIN report.rktd            # 全部场景；也可以在后面�
 - p50 / p99 延迟（H7 后，ms）：Racket keep-alive 0 B 0.69 / 1.70，Node 0.38 / 1.08；Racket TLS keep-alive 1.11 / 2.26，Node 0.42 / 1.01。其余由 `run.rkt` 输出。
 - 明文 keep-alive 的 H7 前后差别不能算作已验证的提升：同一配置多跑几次，Racket 在 45k 到 58k 之间，Node 两轮分别是 120k 和 114k。
 - TLS keep-alive 的提升（26k 到 43k）超出波动范围，来自 engine 传输。同一台机器上 engine 传输每个请求的 CPU 在 c=2 时 25.5 µs、c=50 时 18.5 µs（`vector-set-performance-stats!`）。
-- 空闲 WebSocket：1000 个连接时服务器在保持期间共用 0.16 s CPU，全部回显成功；RSS 从空载的约 181 MiB 升到 266 MiB，即每个连接约 85 KiB。10000 个连接见缺陷 4。
+- 空闲 WebSocket：1000 个连接时服务器在保持期间共用 0.16 s CPU，全部回显成功；RSS 从空载的约 181 MiB 升到 266 MiB，即每个连接约 85 KiB（Homebrew 的 Racket CS）。10000 个连接用修复了缺陷 4 的构建跑，见下一项。
+- 空闲 WebSocket，10000 个连接（用本分支重新构建的 Racket CS，带缺陷 4 的修复）：10000 个全部打开、全部回显成功，0 个错误，服务器在保持期间共用 4.55 s CPU；保持时 RSS 1,280,960 KiB，同一构建 1000 个连接时 384,048 KiB，即从 1000 到 10000 每多一个连接约 100 KiB。这个构建从工作区的 collects 启动要 9 s、空载 RSS 约 308 MiB（推断：工作区里 Homebrew 编译的 `.zo` 没有被使用，模块在内存里重新编译），所以这里只用两次的差算每个连接的内存，不与 Homebrew 的空载值相减。
 
 明文 keep-alive 与 Node 的差距来自哪里（已验证的数字，结论是推断）：
 - net/http 每个请求 20.8 µs CPU，每个请求 2.02 次线程切换（`bench/stats-server.rkt`）。
@@ -375,7 +376,16 @@ H7 中发现的缺陷：
 4. Racket CS 在 macOS 上：fd 号为 1024 及以上的 socket 一直被当作可读。net/http 的 WebSocket 服务器在 1000 个空闲连接时 3 s 内用 1 ms CPU，2000 个时用 3209 ms；10000 个时压测里 7632 个连接回显失败（broken pipe）。与 net/http 无关，只用 `racket/tcp` 的线程也一样：`bench/idle-floor.rkt` 480 个连接（两端都在同一进程，最大 fd 966）时 3 s 内空唤醒 0 次，520 个连接（最大 fd 1046）时 465 万次，CPU 100%。
    - 原因：macOS 的 `select()` 在 nfds 大于 `FD_SETSIZE`（1024）时返回 `EINVAL`，除非用 `_DARWIN_UNLIMITED_SELECT` 编译。rktio 的 `do_poll_read_ready` 把 `select` 的 -1 当作就绪（`return r != 0`），之后的读得到 `EAGAIN`，线程再次等待，如此循环。
    - rktio 自己的 `configure.ac` 在 darwin 上加了这个宏，但 Zuo 构建（`lib.zuo` 的 `setup-rktio`）把 `cs/c` 的配置作为 `vars` 传给 rktio 的 `build.zuo`，`config-file->hash` 用 `vars` 覆盖 rktio Makefile 里的同名变量，rktio 的 `CPPFLAGS` 被换成 `cs/c` 的，宏丢了。Homebrew 的 `libracketcs.a` 引用的是 `_select`，不是 `_select$DARWIN_EXTSN`。
-   - 修复：`cs/c/configure.ac` 在 darwin 上也加这个宏。已验证：重新 configure 之后 `cs/c` 的 `CPPFLAGS` 带上了它；用它编译的 `rktio_fd.c` 引用 `_select$DARWIN_EXTSN`；fd 1203 上 `rktio_poll_read_ready` 修复前返回 1，修复后返回 0。未验证：没有用这个修复重新构建整个 Racket CS 再跑 10000 个空闲连接。
+   - 修复：`cs/c/configure.ac` 在 darwin 上也加这个宏。已验证：重新 configure 之后 `cs/c` 的 `CPPFLAGS` 带上了它；用它编译的 `rktio_fd.c` 引用 `_select$DARWIN_EXTSN`；fd 1203 上 `rktio_poll_read_ready` 修复前返回 1，修复后返回 0。
+   - 用修复重新构建整个 Racket CS（`racket/src/configure --prefix=DIR --enable-macprefix --enable-racket=/opt/homebrew/bin/racket`，然后 `make` 和 `make install`，M5 Max 上 3 min 17 s）之后，已验证：`libracketcs.a` 只引用 `_select$DARWIN_EXTSN`；`bench/idle-floor.rkt` 3 s 内的空唤醒和 CPU 如下表；`run.rkt` 的 ws-idle-10000 通过（见上面的结果）。
+
+     | 连接数（最大 fd） | Homebrew 9.3.38 | 重新构建 |
+     |---|---|---|
+     | 480（966） | 0 次，0 ms | 0 次，0 ms |
+     | 520（1046） | 4,834,293 次，2944 ms | 0 次，0 ms |
+     | 2000（4007） | 120 s 内没有结束 | 0 次，0 ms |
+     | 10000（20007） | 120 s 内没有结束 | 0 次，0 ms |
+
    - Linux 用 `poll()`，不经过这段代码。
 
 macOS 上压测要注意（已验证）：
@@ -417,7 +427,7 @@ macOS 上压测要注意（已验证）：
 | H4 | `transport`（tcp、rkttls）、`server` 组件 | 回环；用 curl、Node、`ab` 互通；优雅停止；custodian 回收（2026-12-17 提交，2026-12-19 补测试：`server-test.rkt` 14 项、`interop-test.rkt` 5 项（curl HTTP/HTTPS、Node http/https、`ab`）；14 个注入错误全部测出，其中 linger 和 pipelining 合并写出两项是补了测试之后才测出的。测试里的读有 5 s 时限、外部程序有 60 s 时限；注入 #13（内容结束时不返回 eof）让几个外部程序各自等满 60 s，整轮超过注入脚本的 240 s 上限被结束，结束前已有 3 处失败，计为测出） |
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工（2026-12-20 完成：`websocket-test.rkt` 22 项，`interop-test.rkt` 增加 Node WebSocket 客户端 ws、wss 2 项；22 个注入错误全部测出，其中客户端先关 TCP、写超时不放弃连接两项是补了测试之后才测出的；Autobahn 301 个用例 OK 291、NON-STRICT 7、INFORMATIONAL 3、FAILED 0，见「H5 的实现」） |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求（2026-12-20 完成：`route-test.rkt` 5 项、`static-test.rkt` 9 项；32 个注入错误全部测出，其中 `..` 段检查一项是补了测试之后才测出的：点文件检查、解析后路径检查和 Racket 的 `bytes->path-element` 各自也会拦住 `..`，测试改为关掉前两项再检查，见「H6 的实现」） |
-| H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告（2026-12-20：明文 keep-alive 0 B 和 1 KiB 达到 Node 的 56.1% 和 51.9%，64 KiB 是 41.5%，未达到；10000 个空闲 WebSocket 连接在 Homebrew 的 Racket CS 9.3.38 上未达到，原因是 Racket CS 在 macOS 上的构建缺陷，已改构建配置，未重新构建验证；1000 个空闲连接正常，每个约 85 KiB；`rkttls-engine-test.rkt` 11 项；24 个注入错误测出 20 个，见「H7 的实现」） |
+| H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告（2026-12-20：明文 keep-alive 0 B 和 1 KiB 达到 Node 的 56.1% 和 51.9%，64 KiB 是 41.5%，未达到；10000 个空闲 WebSocket 连接在 Homebrew 的 Racket CS 9.3.38 上未达到，原因是 Racket CS 在 macOS 上的构建缺陷；改了构建配置并重新构建后达到：10000 个全部回显，0 个错误，保持期间 CPU 4.55 s，RSS 1,280,960 KiB，每个连接约 100 KiB；`rkttls-engine-test.rkt` 11 项；24 个注入错误测出 20 个，见「H7 的实现」） |
 | H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入 |
 
 规模推断（按行数，参照 net/quic 各阶段）：
