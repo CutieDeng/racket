@@ -35,8 +35,8 @@
        (define fd (rktio_accept rktio (tcp-listener-lnr listener)))
        (cond
          [(rktio-error? fd)
+          (unsafe-uninterruptible-custodian-lock-release)
           (end-rktio)
-          (unsafe-uninterruptible-custodian-lock-acquire)
           (raise-network-error who fd "accept from listener failed")]
          [else
           (begin0

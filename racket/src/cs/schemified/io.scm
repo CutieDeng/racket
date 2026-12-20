@@ -36,7 +36,7 @@
                 (1/crypto-aead-seal! crypto-aead-seal!)
                 (1/crypto-aead-tag-size crypto-aead-tag-size)
                 (1/crypto-argon2id crypto-argon2id)
-                (crypto-blake3-init! crypto-blake3-init!)
+                (1/crypto-blake3-init! crypto-blake3-init!)
                 (1/crypto-bytes-clear! crypto-bytes-clear!)
                 (1/crypto-bytes=? crypto-bytes=?)
                 (1/crypto-digest-block-size crypto-digest-block-size)
@@ -8784,12 +8784,12 @@
                              pos_0
                              (fd-input-port-is-converted this-id_0))
                             #f)))
-                       ((this-id_0 pos74_0)
+                       ((this-id_0 pos75_0)
                         (begin
                           (temp6.1$2 this-id_0)
                           (set-file-position
                            (fd-input-port-fd this-id_0)
-                           pos74_0
+                           pos75_0
                            this-id_0)))))
                      app_2
                      app_3
@@ -8803,13 +8803,13 @@
                      (|#%name|
                       read-in/inner
                       (lambda (this-id_0
-                               dest-bstr134_0
-                               start135_0
-                               end136_0
-                               copy?137_0
-                               to-buffer?138_0)
+                               dest-bstr135_0
+                               start136_0
+                               end137_0
+                               copy?138_0
+                               to-buffer?139_0)
                         (let ((n_0
-                               (if (if to-buffer?138_0
+                               (if (if to-buffer?139_0
                                      (let ((app_9
                                             (unsafe-place-local-ref cell.1)))
                                        (|#%app|
@@ -8828,9 +8828,9 @@
                                             (unsafe-bytes-length
                                              (fd-input-port-is-converted
                                               this-id_0))
-                                            end136_0)))
+                                            end137_0)))
                                      (let ((new-is-converted_0
-                                            (make-bytes end136_0)))
+                                            (make-bytes end137_0)))
                                        (begin
                                          (if (fd-input-port-is-converted
                                               this-id_0)
@@ -8852,19 +8852,19 @@
                                         rktio_read_converted_in_r
                                         app_9
                                         app_10
-                                        dest-bstr134_0
-                                        start135_0
-                                        end136_0
+                                        dest-bstr135_0
+                                        start136_0
+                                        end137_0
                                         (fd-input-port-is-converted this-id_0)
-                                        start135_0))))
+                                        start136_0))))
                                  (let ((app_9 (unsafe-place-local-ref cell.1)))
                                    (|#%app|
                                     rktio_read_in_r
                                     app_9
                                     (fd-input-port-fd this-id_0)
-                                    dest-bstr134_0
-                                    start135_0
-                                    end136_0)))))
+                                    dest-bstr135_0
+                                    start136_0
+                                    end137_0)))))
                           (if (vector? n_0)
                             (begin
                               (begin
@@ -8889,7 +8889,7 @@
                                   (if or-part_0
                                     or-part_0
                                     (let ((app_9 (fd-input-port-fd this-id_0)))
-                                      (fd-evt41.1
+                                      (fd-evt42.1
                                        app_9
                                        1
                                        (fd-input-port-fd-refcount
@@ -8897,7 +8897,7 @@
                                 n_0))))))
                      (|#%name|
                       byte-ready/inner
-                      (lambda (this-id_0 work-done!173_0)
+                      (lambda (this-id_0 work-done!174_0)
                         (if (eqv?
                              (let ((app_9 (unsafe-place-local-ref cell.1)))
                                (|#%app|
@@ -8913,17 +8913,17 @@
                             (if or-part_0
                               or-part_0
                               (let ((app_9 (fd-input-port-fd this-id_0)))
-                                (fd-evt41.1
+                                (fd-evt42.1
                                  app_9
                                  1
                                  (fd-input-port-fd-refcount this-id_0))))))))
                      (|#%name| on-close (lambda (this-id_0) (void)))
                      (|#%name|
                       raise-read-error
-                      (lambda (this-id_0 n233_0)
+                      (lambda (this-id_0 n234_0)
                         (raise-filesystem-error
                          #f
-                         n233_0
+                         n234_0
                          "error reading from stream port"))))))))))))))
 (define open-input-fd.1
   (|#%name|
@@ -8936,7 +8936,7 @@
                 (current-custodian)
                 custodian3_0)))
          (let ((app_0 (direct2.1 #f 0 0)))
-           (let ((temp264_0
+           (let ((temp265_0
                   (create-fd-input-port
                    fd-input-port-vtable.1
                    name7_0
@@ -8959,7 +8959,7 @@
                    fd-refcount_0
                    #f
                    #f)))
-             (finish-fd-input-port.1 cust_0 temp264_0))))))))
+             (finish-fd-input-port.1 cust_0 temp265_0))))))))
 (define finish-fd-input-port.1
   (|#%name|
    finish-fd-input-port
@@ -8975,7 +8975,7 @@
               p11_0
               (register-fd-close cust_0 fd_0 fd-refcount_0 #f p11_0))
              (finish-port/count p11_0))))))))
-(define finish_2506
+(define finish_2723
   (make-struct-type-install-properties
    '(fd-output-port)
    8
@@ -8991,42 +8991,44 @@
      (lambda (p_0 pos_0)
        (begin
          (temp14.1$1 p_0 #f)
-         (let ((result_0
-                (begin
-                  (start-rktio)
-                  (begin0
-                    (let ((app_0 (unsafe-place-local-ref cell.1)))
-                      (|#%app|
-                       rktio_set_file_size
-                       app_0
-                       (fd-output-port-fd p_0)
-                       pos_0))
-                    (end-rktio)))))
-           (if (vector? result_0)
-             (begin
+         (begin
+           (check-not-closed.1 #f 'file-truncate p_0)
+           (let ((result_0
+                  (begin
+                    (start-rktio)
+                    (begin0
+                      (let ((app_0 (unsafe-place-local-ref cell.1)))
+                        (|#%app|
+                         rktio_set_file_size
+                         app_0
+                         (fd-output-port-fd p_0)
+                         pos_0))
+                      (end-rktio)))))
+             (if (vector? result_0)
                (begin
-                 (memory-order-release)
-                 (if (unsafe-struct*-cas! p_0 2 #t #f)
-                   (void)
-                   (port-unlock-slow p_0))
-                 (assert-pop-lock-level! 'port)
-                 (unsafe-end-atomic))
-               (let ((base-msg_0 "error setting file size"))
-                 (raise
-                  (let ((app_0
-                         (let ((msg_0
-                                (string-append
-                                 base-msg_0
-                                 "\n  system error: "
-                                 (format-rktio-system-error-message
-                                  result_0))))
-                           (error-message->adjusted-string
-                            'file-truncate
-                            'racket/primitive
-                            msg_0
-                            'racket/primitive))))
-                    (|#%app| exn:fail app_0 (current-continuation-marks))))))
-             (void))))))
+                 (begin
+                   (memory-order-release)
+                   (if (unsafe-struct*-cas! p_0 2 #t #f)
+                     (void)
+                     (port-unlock-slow p_0))
+                   (assert-pop-lock-level! 'port)
+                   (unsafe-end-atomic))
+                 (let ((base-msg_0 "error setting file size"))
+                   (raise
+                    (let ((app_0
+                           (let ((msg_0
+                                  (string-append
+                                   base-msg_0
+                                   "\n  system error: "
+                                   (format-rktio-system-error-message
+                                    result_0))))
+                             (error-message->adjusted-string
+                              'file-truncate
+                              'racket/primitive
+                              msg_0
+                              'racket/primitive))))
+                      (|#%app| exn:fail app_0 (current-continuation-marks))))))
+               (void)))))))
     (cons prop:file-stream (lambda (p_0) (fd-output-port-fd p_0))))
    (current-inspector)
    #f
@@ -9041,7 +9043,7 @@
    #f
    #f
    '(8 . 255)))
-(define effect_2896 (finish_2506 struct:fd-output-port))
+(define effect_2896 (finish_2723 struct:fd-output-port))
 (define create-fd-output-port
   (|#%name|
    create-fd-output-port
@@ -9124,7 +9126,7 @@
    #f
    '(3 . 0)))
 (define effect_1955 (finish_3073 struct:fd-output-port-methods.1))
-(define fd-output-port-methods21.1
+(define fd-output-port-methods22.1
   (|#%name|
    fd-output-port-methods
    (record-constructor
@@ -9209,7 +9211,7 @@
                        (lambda (out_0 v_0 bstr_0 start_0)
                          (port-count! out_0 v_0 bstr_0 start_0)))))
                  get-write-evt_0)))
-          (fd-output-port-methods21.1
+          (fd-output-port-methods22.1
            (|#%name|
             close
             (lambda (this-id_0)
@@ -9272,7 +9274,7 @@
                               (fd-output-port-end-pos this-id_0))))
                        (fx- app_4 (fd-output-port-start-pos this-id_0))))
                     #f))))
-             ((this-id_0 pos296_0)
+             ((this-id_0 pos300_0)
               (begin
                 (temp14.1$1 this-id_0 #f)
                 (if (fd-output-port-bstr this-id_0)
@@ -9280,116 +9282,152 @@
                   (check-not-closed.1 #f 'file-position this-id_0))
                 (set-file-position
                  (fd-output-port-fd this-id_0)
-                 pos296_0
+                 pos300_0
                  this-id_0)))))
            (|#%name|
             buffer-mode
             (case-lambda
              ((this-id_0) (fd-output-port-buffer-mode this-id_0))
-             ((this-id_0 mode356_0)
-              (set-fd-output-port-buffer-mode! this-id_0 mode356_0))))
+             ((this-id_0 mode362_0)
+              (set-fd-output-port-buffer-mode! this-id_0 mode362_0))))
            (|#%name|
             write-out
             (lambda (this-id_0
-                     src-bstr414_0
-                     src-start415_0
-                     src-end416_0
-                     nonbuffer/nonblock?417_0
-                     enable-break?418_0
-                     copy?419_0
-                     no-escape?420_0)
+                     src-bstr422_0
+                     src-start423_0
+                     src-end424_0
+                     nonbuffer/nonblock?425_0
+                     enable-break?426_0
+                     copy?427_0
+                     no-escape?428_0)
               (begin
                 (temp18.1$1 this-id_0)
-                (if (fx= src-start415_0 src-end416_0)
-                  (let ((or-part_0
-                         (let ((r_0 (temp13.1$1 this-id_0 no-escape?420_0)))
-                           (if r_0 (if (procedure? r_0) r_0 0) #f))))
-                    (if or-part_0
-                      or-part_0
-                      (wrap-evt
-                       (core-output-port-evt this-id_0)
-                       (lambda (v_0) #f))))
-                  (if (if (not
-                           (eq? (fd-output-port-buffer-mode this-id_0) 'none))
-                        (if (not nonbuffer/nonblock?417_0)
-                          (let ((app_4 (fd-output-port-end-pos this-id_0)))
-                            (fx<
-                             app_4
-                             (unsafe-bytes-length
-                              (fd-output-port-bstr this-id_0))))
-                          #f)
-                        #f)
-                    (let ((amt_0
-                           (let ((app_4 (fx- src-end416_0 src-start415_0)))
-                             (fxmin
-                              app_4
-                              (let ((app_5
-                                     (unsafe-bytes-length
-                                      (fd-output-port-bstr this-id_0))))
-                                (fx-
-                                 app_5
-                                 (fd-output-port-end-pos this-id_0)))))))
-                      (begin
-                        (let ((app_4 (fd-output-port-bstr this-id_0)))
-                          (let ((app_5 (fd-output-port-end-pos this-id_0)))
-                            (unsafe-bytes-copy!
-                             app_4
-                             app_5
-                             src-bstr414_0
-                             src-start415_0
-                             (fx+ src-start415_0 amt_0))))
-                        (set-fd-output-port-end-pos!
-                         this-id_0
-                         (fx+ (fd-output-port-end-pos this-id_0) amt_0))
-                        (if (eq? (fd-output-port-buffer-mode this-id_0) 'line)
-                          (temp15.1
-                           this-id_0
-                           src-bstr414_0
-                           src-start415_0
-                           src-end416_0
-                           enable-break?418_0)
-                          (void))
-                        (temp17.1$1 this-id_0 amt_0)
-                        amt_0))
-                    (if (not (temp13.1$1 this-id_0 no-escape?420_0))
-                      (wrap-evt
-                       (core-output-port-evt this-id_0)
-                       (lambda (v_0) #f))
-                      (let ((n_0
-                             (let ((app_4 (unsafe-place-local-ref cell.1)))
+                (if (not (fd-output-port-bstr this-id_0))
+                  (let ((raise-closed_0
+                         (|#%name|
+                          raise-closed
+                          (lambda ()
+                            (raise
+                             (let ((app_4
+                                    (let ((msg_0
+                                           (string-append
+                                            "output port is closed\n"
+                                            "  output port: "
+                                            (error-value->string this-id_0))))
+                                      (error-message->adjusted-string
+                                       #f
+                                       'racket/primitive
+                                       msg_0
+                                       'racket/primitive))))
                                (|#%app|
-                                rktio_write_in_r
+                                exn:fail
                                 app_4
-                                (fd-output-port-fd this-id_0)
-                                src-bstr414_0
-                                src-start415_0
-                                src-end416_0))))
-                        (if (vector? n_0)
-                          (if no-escape?420_0
-                            (lambda ()
-                              (|#%app|
-                               (fd-output-port-methods-raise-write-error.1
-                                (core-port-vtable this-id_0))
-                               this-id_0
-                               n_0))
-                            (begin
+                                (current-continuation-marks))))))))
+                    (if no-escape?428_0
+                      raise-closed_0
+                      (begin
+                        (begin
+                          (memory-order-release)
+                          (if (unsafe-struct*-cas! this-id_0 2 #t #f)
+                            (void)
+                            (port-unlock-slow this-id_0))
+                          (assert-pop-lock-level! 'port)
+                          (unsafe-end-atomic))
+                        (raise-closed_0))))
+                  (if (fx= src-start423_0 src-end424_0)
+                    (let ((or-part_0
+                           (let ((r_0 (temp13.1$1 this-id_0 no-escape?428_0)))
+                             (if r_0 (if (procedure? r_0) r_0 0) #f))))
+                      (if or-part_0
+                        or-part_0
+                        (wrap-evt
+                         (core-output-port-evt this-id_0)
+                         (lambda (v_0) #f))))
+                    (if (if (not
+                             (eq?
+                              (fd-output-port-buffer-mode this-id_0)
+                              'none))
+                          (if (not nonbuffer/nonblock?425_0)
+                            (let ((app_4 (fd-output-port-end-pos this-id_0)))
+                              (fx<
+                               app_4
+                               (unsafe-bytes-length
+                                (fd-output-port-bstr this-id_0))))
+                            #f)
+                          #f)
+                      (let ((amt_0
+                             (let ((app_4 (fx- src-end424_0 src-start423_0)))
+                               (fxmin
+                                app_4
+                                (let ((app_5
+                                       (unsafe-bytes-length
+                                        (fd-output-port-bstr this-id_0))))
+                                  (fx-
+                                   app_5
+                                   (fd-output-port-end-pos this-id_0)))))))
+                        (begin
+                          (let ((app_4 (fd-output-port-bstr this-id_0)))
+                            (let ((app_5 (fd-output-port-end-pos this-id_0)))
+                              (unsafe-bytes-copy!
+                               app_4
+                               app_5
+                               src-bstr422_0
+                               src-start423_0
+                               (fx+ src-start423_0 amt_0))))
+                          (set-fd-output-port-end-pos!
+                           this-id_0
+                           (fx+ (fd-output-port-end-pos this-id_0) amt_0))
+                          (if (eq?
+                               (fd-output-port-buffer-mode this-id_0)
+                               'line)
+                            (temp15.1
+                             this-id_0
+                             src-bstr422_0
+                             src-start423_0
+                             src-end424_0
+                             enable-break?426_0)
+                            (void))
+                          (temp17.1$1 this-id_0 amt_0)
+                          amt_0))
+                      (if (not (temp13.1$1 this-id_0 no-escape?428_0))
+                        (wrap-evt
+                         (core-output-port-evt this-id_0)
+                         (lambda (v_0) #f))
+                        (let ((n_0
+                               (let ((app_4 (unsafe-place-local-ref cell.1)))
+                                 (|#%app|
+                                  rktio_write_in_r
+                                  app_4
+                                  (fd-output-port-fd this-id_0)
+                                  src-bstr422_0
+                                  src-start423_0
+                                  src-end424_0))))
+                          (if (vector? n_0)
+                            (if no-escape?428_0
+                              (lambda ()
+                                (|#%app|
+                                 (fd-output-port-methods-raise-write-error.1
+                                  (core-port-vtable this-id_0))
+                                 this-id_0
+                                 n_0))
                               (begin
-                                (memory-order-release)
-                                (if (unsafe-struct*-cas! this-id_0 2 #t #f)
-                                  (void)
-                                  (port-unlock-slow this-id_0))
-                                (assert-pop-lock-level! 'port)
-                                (unsafe-end-atomic))
-                              (|#%app|
-                               (fd-output-port-methods-raise-write-error.1
-                                (core-port-vtable this-id_0))
-                               this-id_0
-                               n_0)))
-                          (if (fx= n_0 0)
-                            (wrap-evt
-                             (core-output-port-evt this-id_0)
-                             (lambda (v_0) #f))
-                            n_0)))))))))
+                                (begin
+                                  (memory-order-release)
+                                  (if (unsafe-struct*-cas! this-id_0 2 #t #f)
+                                    (void)
+                                    (port-unlock-slow this-id_0))
+                                  (assert-pop-lock-level! 'port)
+                                  (unsafe-end-atomic))
+                                (|#%app|
+                                 (fd-output-port-methods-raise-write-error.1
+                                  (core-port-vtable this-id_0))
+                                 this-id_0
+                                 n_0)))
+                            (if (fx= n_0 0)
+                              (wrap-evt
+                               (core-output-port-evt this-id_0)
+                               (lambda (v_0) #f))
+                              n_0))))))))))
            app_2
            app_3
            (core-output-port-methods-get-write-special-evt.1
@@ -9397,20 +9435,20 @@
            (|#%name| on-close (lambda (this-id_0) (void)))
            (|#%name|
             raise-write-error
-            (lambda (this-id_0 n484_0)
+            (lambda (this-id_0 n494_0)
               (raise-filesystem-error
                #f
-               n484_0
+               n494_0
                "error writing to stream port")))
            (|#%name|
             write-bytes-list-fully
-            (lambda (this-id_0 who514_0 bstrs515_0)
+            (lambda (this-id_0 who525_0 bstrs526_0)
               (let ((check-open_0
                      (|#%name|
                       check-open
                       (lambda ()
                         (begin
-                          (check-not-closed.1 #f who514_0 this-id_0)
+                          (check-not-closed.1 #f who525_0 this-id_0)
                           (if (fd-output-port-bstr this-id_0)
                             (void)
                             (begin
@@ -9430,7 +9468,7 @@
                                               (error-value->string
                                                this-id_0))))
                                         (error-message->adjusted-string
-                                         who514_0
+                                         who525_0
                                          'racket/primitive
                                          msg_0
                                          'racket/primitive))))
@@ -9533,12 +9571,14 @@
                                             (values fold-var_1)))))
                                    (for-loop_0 fold-var_1 rest_0))))
                              fold-var_0)))))
-                      (for-loop_0 null bstrs515_0)))))))))))))))
+                      (for-loop_0 null bstrs526_0)))))))))))))))
 (define temp17.1$1
   (|#%name|
    fast-mode!
-   (lambda (this-id_0 amt548_0)
-     (if (eq? (fd-output-port-buffer-mode this-id_0) 'block)
+   (lambda (this-id_0 amt560_0)
+     (if (if (fd-output-port-bstr this-id_0)
+           (eq? (fd-output-port-buffer-mode this-id_0) 'block)
+           #f)
        (let ((b_0 (core-port-buffer this-id_0)))
          (let ((e_0 (fd-output-port-end-pos this-id_0)))
            (begin
@@ -9551,7 +9591,7 @@
                   (unsafe-bytes-length (fd-output-port-bstr this-id_0)))
                  (let ((o_0 (core-port-offset this-id_0)))
                    (if o_0
-                     (set-core-port-offset! this-id_0 (- (+ o_0 amt548_0) e_0))
+                     (set-core-port-offset! this-id_0 (- (+ o_0 amt560_0) e_0))
                      (void))))))))
        (void)))))
 (define temp18.1$1
@@ -9578,6 +9618,15 @@
    (lambda (this-id_0) (temp14.1$1 this-id_0 #f))))
 (define temp20.1
   (|#%name|
+   drop-buffer!
+   (lambda (this-id_0)
+     (begin
+       (temp18.1$1 this-id_0)
+       (set-fd-output-port-bstr! this-id_0 #f)
+       (set-fd-output-port-start-pos! this-id_0 0)
+       (set-fd-output-port-end-pos! this-id_0 0)))))
+(define temp21.1
+  (|#%name|
    rktio-flushed?
    (lambda (this-id_0)
      (let ((or-part_0 (not (fd-output-port-bstr this-id_0))))
@@ -9591,7 +9640,7 @@
 (define temp13.1$1
   (|#%name|
    flush-buffer
-   (lambda (this-id_0 no-escape?662_0)
+   (lambda (this-id_0 no-escape?707_0)
      (begin
        (temp18.1$1 this-id_0)
        (if (not
@@ -9613,7 +9662,7 @@
              (begin
                (set-fd-output-port-start-pos! this-id_0 0)
                (set-fd-output-port-end-pos! this-id_0 0)
-               (if no-escape?662_0
+               (if no-escape?707_0
                  (lambda ()
                    (|#%app|
                     (fd-output-port-methods-raise-write-error.1
@@ -9649,7 +9698,7 @@
 (define temp14.1$1
   (|#%name|
    flush-buffer-fully
-   (lambda (this-id_0 enable-break?692_0)
+   (lambda (this-id_0 enable-break?738_0)
      (letrec*
       ((loop_0
         (|#%name|
@@ -9665,7 +9714,7 @@
                    (port-unlock-slow this-id_0))
                  (assert-pop-lock-level! 'port)
                  (unsafe-end-atomic))
-               (if enable-break?692_0
+               (if enable-break?738_0
                  (sync/enable-break (core-output-port-evt this-id_0))
                  (sync (core-output-port-evt this-id_0)))
                (begin
@@ -9681,18 +9730,18 @@
   (|#%name|
    flush-buffer-fully-if-newline
    (lambda (this-id_0
-            src-bstr722_0
-            src-start723_0
-            src-end724_0
-            enable-break?725_0)
+            src-bstr769_0
+            src-start770_0
+            src-end771_0
+            enable-break?772_0)
      (begin
        (call-with-values
         (lambda ()
           (unsafe-normalise-inputs
            unsafe-bytes-length
-           src-bstr722_0
-           src-start723_0
-           src-end724_0
+           src-bstr769_0
+           src-start770_0
+           src-end771_0
            1))
         (lambda (v*_0 start*_0 stop*_0 step*_0)
           (letrec*
@@ -9711,7 +9760,7 @@
                                (if or-part_0 or-part_0 (eqv? b_0 13))))
                           (begin
                             (if newline?_0
-                              (temp14.1$1 this-id_0 enable-break?725_0)
+                              (temp14.1$1 this-id_0 enable-break?772_0)
                               (void))
                             (if newline?_0 (values) (next-k-proc_0)))))))
                   (values))))))
@@ -9721,7 +9770,7 @@
   (|#%name|
    flush-rktio-buffer-fully
    (lambda (this-id_0)
-     (if (temp20.1 this-id_0)
+     (if (temp21.1 this-id_0)
        (void)
        (begin
          (begin
@@ -9731,7 +9780,7 @@
              (port-unlock-slow this-id_0))
            (assert-pop-lock-level! 'port)
            (unsafe-end-atomic))
-         (sync (rktio-fd-flushed-evt42.1 this-id_0))
+         (sync (rktio-fd-flushed-evt43.1 this-id_0))
          (begin
            (unsafe-start-uninterruptible)
            (assert-push-lock-level! 'port)
@@ -9743,30 +9792,30 @@
 (define open-output-fd.1
   (|#%name|
    open-output-fd
-   (lambda (buffer-mode23_0
-            custodian26_0
-            fd-refcount24_0
-            is-terminal?22_0
-            plumber25_0
-            fd32_0
-            name33_0)
+   (lambda (buffer-mode24_0
+            custodian27_0
+            fd-refcount25_0
+            is-terminal?23_0
+            plumber26_0
+            fd33_0
+            name34_0)
      (let ((fd-refcount_0
-            (if (eq? fd-refcount24_0 unsafe-undefined)
+            (if (eq? fd-refcount25_0 unsafe-undefined)
               (box 1)
-              fd-refcount24_0)))
+              fd-refcount25_0)))
        (let ((plumber_0
-              (if (eq? plumber25_0 unsafe-undefined)
+              (if (eq? plumber26_0 unsafe-undefined)
                 (current-plumber)
-                plumber25_0)))
+                plumber26_0)))
          (let ((cust_0
-                (if (eq? custodian26_0 unsafe-undefined)
+                (if (eq? custodian27_0 unsafe-undefined)
                   (current-custodian)
-                  custodian26_0)))
+                  custodian27_0)))
            (let ((app_0 (direct2.1 #f 0 0)))
-             (let ((temp786_0
+             (let ((temp835_0
                     (create-fd-output-port
                      fd-output-port-vtable.1
-                     name33_0
+                     name34_0
                      #f
                      app_0
                      #f
@@ -9777,17 +9826,17 @@
                      #f
                      #f
                      #f
-                     fd32_0
+                     fd33_0
                      fd-refcount_0
                      (make-bytes 4096)
                      0
                      0
                      #f
-                     (if (eq? buffer-mode23_0 'infer)
-                       (if is-terminal?22_0 'line 'block)
-                       buffer-mode23_0)
+                     (if (eq? buffer-mode24_0 'infer)
+                       (if is-terminal?23_0 'line 'block)
+                       buffer-mode24_0)
                      #f)))
-               (finish-fd-output-port.1 cust_0 plumber_0 temp786_0)))))))))
+               (finish-fd-output-port.1 cust_0 plumber_0 temp835_0)))))))))
 (define count-slices!
   (lambda (p_0 rem_0 n_0)
     (if (let ((or-part_0 (eqv? n_0 0))) (if or-part_0 or-part_0 (null? rem_0)))
@@ -9842,18 +9891,18 @@
 (define finish-fd-output-port.1
   (|#%name|
    finish-fd-output-port
-   (lambda (custodian36_0 plumber35_0 p39_0)
+   (lambda (custodian37_0 plumber36_0 p40_0)
      (let ((plumber_0
-            (if (eq? plumber35_0 unsafe-undefined)
+            (if (eq? plumber36_0 unsafe-undefined)
               (current-plumber)
-              plumber35_0)))
+              plumber36_0)))
        (let ((cust_0
-              (if (eq? custodian36_0 unsafe-undefined)
+              (if (eq? custodian37_0 unsafe-undefined)
                 (current-custodian)
-                custodian36_0)))
-         (let ((fd_0 (fd-output-port-fd p39_0)))
-           (let ((fd-refcount_0 (fd-output-port-fd-refcount p39_0)))
-             (let ((evt_0 (fd-evt41.1 fd_0 2 fd-refcount_0)))
+                custodian37_0)))
+         (let ((fd_0 (fd-output-port-fd p40_0)))
+           (let ((fd-refcount_0 (fd-output-port-fd-refcount p40_0)))
+             (let ((evt_0 (fd-evt42.1 fd_0 2 fd-refcount_0)))
                (let ((flush-handle_0
                       (if plumber_0
                         (plumber-add-flush!
@@ -9863,17 +9912,17 @@
                              (begin
                                (unsafe-start-uninterruptible)
                                (assert-push-lock-level! 'port)
-                               (if (unsafe-struct*-cas! p39_0 2 #f #t)
+                               (if (unsafe-struct*-cas! p40_0 2 #f #t)
                                  (void)
-                                 (port-lock-slow p39_0))
+                                 (port-lock-slow p40_0))
                                (memory-order-acquire))
                              (begin0
-                               (temp14.1$1 p39_0 #f)
+                               (temp14.1$1 p40_0 #f)
                                (begin
                                  (memory-order-release)
-                                 (if (unsafe-struct*-cas! p39_0 2 #t #f)
+                                 (if (unsafe-struct*-cas! p40_0 2 #t #f)
                                    (void)
-                                   (port-unlock-slow p39_0))
+                                   (port-unlock-slow p40_0))
                                  (assert-pop-lock-level! 'port)
                                  (unsafe-end-atomic))))))
                         #f)))
@@ -9883,14 +9932,14 @@
                          fd_0
                          fd-refcount_0
                          flush-handle_0
-                         p39_0)))
+                         p40_0)))
                    (begin
-                     (set-core-output-port-evt! p39_0 evt_0)
-                     (set-fd-output-port-flush-handle! p39_0 flush-handle_0)
+                     (set-core-output-port-evt! p40_0 evt_0)
+                     (set-fd-output-port-flush-handle! p40_0 flush-handle_0)
                      (set-fd-output-port-custodian-reference!
-                      p39_0
+                      p40_0
                       custodian-reference_0)
-                     (finish-port/count p39_0))))))))))))
+                     (finish-port/count p40_0))))))))))))
 (define 1/terminal-port?
   (|#%name|
    terminal-port?
@@ -9911,10 +9960,12 @@
            (begin0
              (let ((fd_0 (fd-port-fd cp_0)))
                (if fd_0
-                 (|#%app|
-                  rktio_fd_is_terminal
-                  (unsafe-place-local-ref cell.1)
-                  fd_0)
+                 (if (not (core-port-closed? cp_0))
+                   (|#%app|
+                    rktio_fd_is_terminal
+                    (unsafe-place-local-ref cell.1)
+                    fd_0)
+                   #f)
                  #f))
              (begin
                (memory-order-release)
@@ -10104,7 +10155,7 @@
    #f
    '(3 . 0)))
 (define effect_2660 (finish_2545 struct:fd-evt))
-(define fd-evt41.1
+(define fd-evt42.1
   (|#%name|
    fd-evt
    (record-constructor
@@ -10150,7 +10201,7 @@
          2
          s
          'fd-refcount))))))
-(define finish_2024
+(define finish_2166
   (make-struct-type-install-properties
    '(rktio-fd-flushed-evt)
    1
@@ -10172,7 +10223,7 @@
                     (port-lock-slow p_0))
                   (memory-order-acquire))
                 (begin0
-                  (temp20.1 p_0)
+                  (temp21.1 p_0)
                   (begin
                     (memory-order-release)
                     (if (unsafe-struct*-cas! p_0 2 #t #f)
@@ -10194,7 +10245,7 @@
                        (port-lock-slow p_0))
                      (memory-order-acquire))
                    (begin0
-                     (if (temp20.1 p_0)
+                     (if (temp21.1 p_0)
                        (|#%app|
                         rktio_poll_set_add_nosleep
                         (unsafe-place-local-ref cell.1)
@@ -10227,8 +10278,8 @@
    #f
    #f
    '(1 . 0)))
-(define effect_2170 (finish_2024 struct:rktio-fd-flushed-evt))
-(define rktio-fd-flushed-evt42.1
+(define effect_2170 (finish_2166 struct:rktio-fd-flushed-evt))
+(define rktio-fd-flushed-evt43.1
   (|#%name|
    rktio-fd-flushed-evt
    (record-constructor
@@ -10294,10 +10345,12 @@
                       (fd-input-port-methods-on-close.1
                        (core-port-vtable port_1))
                       port_1)
-                     (|#%app|
-                      (fd-output-port-methods-on-close.1
-                       (core-port-vtable port_1))
-                      port_1))
+                     (begin
+                       (|#%app|
+                        (fd-output-port-methods-on-close.1
+                         (core-port-vtable port_1))
+                        port_1)
+                       (temp20.1 port_1)))
                    (void (fd-close fd_0 fd-refcount_0))
                    (set-closed-state! port_1)
                    (end-rktio-sleep-relevant))
@@ -36066,44 +36119,46 @@
       ((alg_0 ctx_0) (crypto-digest-init!_0 alg_0 ctx_0 0))
       ((alg_0 ctx_0 outlen7_0)
        (crypto-digest-init!_0 alg_0 ctx_0 outlen7_0))))))
-(define crypto-blake3-init!
-  (lambda (mode_0 ctx_0 param_0)
-    (let ((mode-id_0
-           (if (eq? mode_0 'keyed)
-             1
-             (if (eq? mode_0 'derive-key)
-               2
-               (raise-argument-error
-                'crypto-blake3-init!
-                "(or/c 'keyed 'derive-key)"
-                mode_0)))))
-      (begin
-        (check-ctx 'crypto-blake3-init! ctx_0 13)
-        (if (bytes? param_0)
-          (void)
-          (raise-argument-error 'crypto-blake3-init! "bytes?" param_0))
-        (if (if (eq? mode_0 'keyed)
-              (not (eqv? 32 (unsafe-bytes-length param_0)))
-              #f)
-          (raise-arguments-error
-           'crypto-blake3-init!
-           "key is not 32 bytes long"
-           "key length"
-           (unsafe-bytes-length param_0))
-          (void))
-        (if (eqv?
-             1
-             (|#%app|
-              rktcrypto_blake3_init
-              ctx_0
-              (unsafe-bytes-length ctx_0)
-              mode-id_0
-              param_0
-              0
-              (unsafe-bytes-length param_0)))
-          (void)
-          (fail-digest 'crypto-blake3-init!))
-        (void)))))
+(define 1/crypto-blake3-init!
+  (|#%name|
+   crypto-blake3-init!
+   (lambda (mode_0 ctx_0 param_0)
+     (let ((mode-id_0
+            (if (eq? mode_0 'keyed)
+              1
+              (if (eq? mode_0 'derive-key)
+                2
+                (raise-argument-error
+                 'crypto-blake3-init!
+                 "(or/c 'keyed 'derive-key)"
+                 mode_0)))))
+       (begin
+         (check-ctx 'crypto-blake3-init! ctx_0 13)
+         (if (bytes? param_0)
+           (void)
+           (raise-argument-error 'crypto-blake3-init! "bytes?" param_0))
+         (if (if (eq? mode_0 'keyed)
+               (not (eqv? 32 (unsafe-bytes-length param_0)))
+               #f)
+           (raise-arguments-error
+            'crypto-blake3-init!
+            "key is not 32 bytes long"
+            "key length"
+            (unsafe-bytes-length param_0))
+           (void))
+         (if (eqv?
+              1
+              (|#%app|
+               rktcrypto_blake3_init
+               ctx_0
+               (unsafe-bytes-length ctx_0)
+               mode-id_0
+               param_0
+               0
+               (unsafe-bytes-length param_0)))
+           (void)
+           (fail-digest 'crypto-blake3-init!))
+         (void))))))
 (define 1/crypto-digest-update!
   (let ((crypto-digest-update!_0
          (|#%name|
@@ -38546,10 +38601,10 @@
                            1)))))
                    (|#%name|
                     raise-write-error
-                    (lambda (this-id_0 n173_0)
+                    (lambda (this-id_0 n176_0)
                       (raise-network-error
                        #f
-                       n173_0
+                       n176_0
                        "error writing to stream port")))
                    (fd-output-port-methods-write-bytes-list-fully.1
                     fd-output-port-vtable.1)))))))))))
@@ -38566,7 +38621,7 @@
                 (box 1)
                 fd-refcount11_0)))
          (let ((app_0 (direct2.1 #f 0 0)))
-           (let ((temp200_0
+           (let ((temp204_0
                   (create-tcp-output-port
                    tcp-output-port-vtable.1
                    name15_0
@@ -38589,7 +38644,7 @@
                    'block
                    #f
                    #f)))
-             (finish-fd-output-port.1 custodian_0 #f temp200_0))))))))
+             (finish-fd-output-port.1 custodian_0 #f temp204_0))))))))
 (define open-input-output-tcp.1
   (|#%name|
    open-input-output-tcp
@@ -39083,7 +39138,11 @@
                                                               (connect-progress-conn
                                                                conn-prog_0)))
                                                          (begin
-                                                           (if conn_0
+                                                           (if (if conn_0
+                                                                 (not
+                                                                  (vector?
+                                                                   conn_0))
+                                                                 #f)
                                                              (|#%app|
                                                               rktio_connect_stop
                                                               (unsafe-place-local-ref
@@ -39096,8 +39155,12 @@
                                                           (connect-progress-conn
                                                            conn-prog_0)))
                                                      (if (vector? conn_0)
-                                                       (raise-connect-error_1
-                                                        conn_0)
+                                                       (begin
+                                                         (set-connect-progress-conn!
+                                                          conn-prog_0
+                                                          #f)
+                                                         (raise-connect-error_1
+                                                          conn_0))
                                                        (letrec*
                                                         ((loop_0
                                                           (|#%name|
@@ -39613,8 +39676,8 @@
                                  (tcp-listener-lnr listener4_0)))))
                          (if (vector? fd_0)
                            (begin
+                             (unsafe-uninterruptible-custodian-lock-release)
                              (end-rktio)
-                             (unsafe-uninterruptible-custodian-lock-acquire)
                              (raise-network-error
                               who3_0
                               fd_0
