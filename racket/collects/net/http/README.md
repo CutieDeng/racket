@@ -91,6 +91,8 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 (http1-conn-send-body! c bytes start end)   ; 交给引擎一段响应体
 (http1-conn-finish! c trailers)             ; 响应结束
 (http1-conn-take-output! c)                 ; -> 待发送的字节
+(http1-conn-write-output! c write)          ; 不复制：对每一段调用 (write bytes start end)，然后清空（H9）
+(http1-conn-idle? c)                        ; 是否在两个请求之间（H9）
 (http1-conn-next-deadline c now)            ; -> 下一个超时时刻（毫秒）；到时调用 http1-conn-timeout!
 
 ;; L0：编解码（H1 已实现，见下面「H1 的实现」）
@@ -371,6 +373,7 @@ racket run.rkt $BIN report.rktd            # 全部场景；也可以在后面�
 - 同一台机器上，只用 `racket/tcp` 写的最小回显循环（读一块、写一个固定响应，不解析）每个请求 12.4 µs CPU，同样 2.02 次切换。
 - 不经网络时 net/http 的解析、路由和响应生成每个请求 4.4 µs，H7 之后 2.97 µs（`bench/micro.rkt`）。
 - 所以每个请求的 CPU 有约 60% 在 Racket CS 的 TCP 读写和线程调度上，不在 net/http 的代码里。Node 每个请求约 8.8 µs（按一个核 113k/s 推算）。要再接近 Node，需要减少每个请求的线程切换或 rktio 调用，这在 net/http 之外。
+- H9 更正：这条结论不成立。H9 用 `ps` 测进程的 CPU，最小循环用阻塞的 `read-bytes-avail!` 时每个请求 6.3 µs，与 Node 的 6.4 µs 相当；上面的 12.4 µs 来自 `stats-server.rkt` 的 floor，它每个请求做一次 `sync`（`choice-evt` 加 `alarm-evt`）。差距在 net/http 的等待方式和它自己的代码里，见「H9 的实现」。
 
 H7 中发现的缺陷：
 1. engine 接口把 `rkttls_read` 的 `RKTTLS_CLOSED`（0，收到 close_notify）当作 `want-input`。对端发 close_notify 并关闭 TCP 之后，读函数一直循环，服务器空载时 CPU 99%。现在返回 `'close-notify`；传输层在 TCP 结束之后如果 engine 还要输入，抛出 `'internal`。这是 H7 新写的代码，在提交前发现。
@@ -420,6 +423,60 @@ Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`
 - `bench/idle-floor.rkt`：520 个连接（最大 fd 1046）、2000 个（4006）、10000 个（20006），3 s 内都是 0 次空唤醒、0 ms CPU。
 - `run.rkt` ws-idle-1000：全部回显，RSS 368,996 KiB；ws-idle-10000：10000 个全部打开、全部回显，0 个错误，保持期间 CPU 5 s（Linux 的 `ps` 只给到整秒），RSS 1,195,496 KiB。从 1000 到 10000 每多一个连接约 92 KiB。
 
+### H9 的实现（2026-12-20）
+
+目标：缩小明文 keep-alive 与 Node 的差距（H7 未达到的一项）。分支 `perf/net-http`，从 `b16cf968c6`（H8）开出。
+
+结果（已验证；M5 Max，Homebrew Racket CS 9.3.38，Node 26.13.1；`bench/cpu.rkt`，50 个连接，每次测 8 s，基线、H9、Node 交替运行，各 3 次取中位数；CPU 用 `ps` 测服务器进程，三个服务端都只用一个核，所以每个请求的 CPU 决定吞吐）：
+
+| 场景 | H8（基线） | H9 | Node | H9/Node（H8/Node） |
+|---|---|---|---|---|
+| keep-alive，0 B | 81,400/s，12.0 µs | 106,472/s，9.2 µs | 173,677/s，5.8 µs | 61.3%（46.9%） |
+| keep-alive，1 KiB | 78,376/s，12.5 µs | 101,784/s，9.6 µs | 166,286/s，6.0 µs | 61.2%（47.1%） |
+| keep-alive，64 KiB | 53,432/s，18.1 µs | 67,193/s，14.6 µs | 119,087/s，8.5 µs | 56.4%（44.9%） |
+| TLS keep-alive，1 KiB | 54,451/s，18.1 µs | 56,790/s，17.3 µs | — | — |
+| 短连接，0 B | 25,897/s，34.6 µs | 28,060/s，31.7 µs | — | — |
+
+µs 是每个请求的服务器 CPU（user 加 sys）。同一配置在不同时间段相差可达 10%（例如 Node 1 KiB 在 147k 到 171k 之间），所以只比较交替运行的同一轮数字。H7 表里的数字是另一种测法（`run.rkt`，各服务端依次运行），不与这里直接比较。
+
+差距在哪里（已验证，`bench/floor-server.rkt`，1 KiB，每个请求的 user / 总 CPU，ns）：
+
+| 服务端 | user | 总计 |
+|---|---|---|
+| floor：阻塞 `read-bytes-avail!`，`write-bytes` | 1,756 | 6,288 |
+| floor，等待改为 `(sync in)` 再非阻塞读 | 2,527–2,633 | 6,594–6,748 |
+| floor，等待改为 `(sync/timeout 60 in)` | 3,053–3,094 | 7,105–7,144 |
+| floor，等待改为 `(sync/timeout 60 (choice-evt in stop))`（H8 的等待方式） | 3,541–3,627 | 7,751–7,964 |
+| 再加写用 `write-bytes-avail-evt`、每个请求查一次 stop、`with-handlers` | 4,299 | 8,808 |
+| net/http（H8） | 8,335 | 13,117 |
+| Node | 3,035 | 6,684 |
+
+- 最小的 `racket/tcp` 循环与 Node 相当；H8 等待下一个请求的方式每个请求多 1.8 µs user，其余的 4 µs 在 net/http 自己的代码里。
+- 先读、读不到再 sync（`read-bytes-avail!*` 返回 0 才等）没有改善：3,786 ns，直接 sync 是 3,611 ns。
+- 不经网络、逐请求的 `bench/micro-one.rkt`：H8 3,600–3,850 ns，H9 3,210–3,280 ns。
+
+改动：
+1. 请求之间的阻塞读（`server/component/server.rkt`，文件头注释）：
+   - 明文 TCP 连接在两个请求之间（`http1-conn-idle?`：没有收到下一个请求的任何字节，没有欠着的响应）用阻塞的 `read-bytes-avail!` 等待，不再 `sync` 输入、空闲超时和停止事件。读之前把空闲截止时间登记在连接的空闲槽里，读返回后清掉。
+   - 每个服务器有一个巡检线程：睡到最早的截止时间再加 100 ms（最多睡最短的空闲超时那么久，所以它睡着时新登记的截止时间也不会被错过），关闭过了截止时间的连接的输入端口。阻塞的读随即失败（已验证：另一个线程 `close-input-port` 之后读立刻抛出 "input port is closed"，同一连接的输出端仍然可写），连接按空闲超时结束，计入 `idle-timeout`。
+   - `http-server-stop!` 关闭所有处在空闲读里的连接的输入端口。连接先登记截止时间、再检查停止事件，所以要么它自己看到停止，要么被 `http-server-stop!` 关闭。
+   - 竞态：读刚返回时巡检线程关闭了输入。这个请求照常回应（输出端没有关），连接在下一次等待时结束；这时引擎认为超时还没到，按停止处理，不计入 `idle-timeout`。这一条是按代码推理，测试构造不出这个时序（未验证）。
+   - 空闲超时现在最多晚 100 ms 加调度延迟。TLS 连接、请求读到一半、请求内容的等待仍然用 `sync`。
+2. 输出不复制（`wire/util/buffer.rkt`、`conn/util/conn.rkt`）：`byte-buffer-add-ref!` 按引用追加，`byte-buffer-write!` 逐段写出；引擎对 16 KiB 及以上、一次交来的响应内容（Content-Length 或读到关闭为止的分帧）按引用保留，调用者在输出取走或写出之前不能改它。`http1-conn-write-output!` 不复制地写出。64 KiB 的响应少两次 64 KiB 的复制和一次分配，输出缓冲也不再长到最大响应的大小。
+3. 响应头一次扫描（`conn/util/conn.rkt`）：调用者的字段只扫一遍（分帧字段、`Connection: close`、`Date`），然后直接写进输出缓冲，不再拼中间的字段表；Content-Length 的数字直接写进缓冲（`byte-buffer-add-decimal!` 不再造列表）。
+4. 按名字查首部（`message/util/headers.rkt`）：`http-headers-ref`、`-ref*`、`-has?`、`-tokens` 改成宏，名字是 bytes 字面量时在展开时转成小写键，运行时不再规范化；其他用法（变量、字符串、作为过程值）调用原来的过程。改之前每个请求转小写 12 次，其中 8 次是这种字面量。
+5. 路由（`route/util/route.rkt`）：按优先级找到第一个接受该方法的路由就停；只有没有匹配、要回 405 时才收集全部候选。
+
+测试：`server-test.rkt` 增加 3 项（4 个连接相隔 250 ms 进入空闲，各自在 keep-alive 超时 1 s 之后 990–1400 ms 关闭，且之前没有输入；处理时间比 keep-alive 超时长的请求连续 3 个，连接不被关闭；停止时 50 个空闲连接 2 s 内全部关闭）；`wire-test.rkt` 增加按引用追加的随机测试（200 轮）；`message-test.rkt` 增加查找宏的测试。`raco test` 共 176 项，全部通过。
+
+注入错误（阻塞读和巡检线程）：7 个，测出 5 个：巡检不关闭到期连接、停止不关闭空闲连接、读返回后不清截止时间、到期一律按停止处理、巡检不按最早截止时间睡。第一轮 8 个里测出 3 个，补强两项测试后又测出 2 个（读返回后不清截止时间：原测试只发 2 个请求，第一个请求之前的截止时间是新连接的 header 超时；巡检按固定间隔睡：原测试只有一个连接，迟到与巡检的相位有关），并删掉了一项多余的检查（空闲时缓冲里不会有未处理的字节，`feed-buffered!` 已经处理完）。没测出的 2 个推断是等价变异：
+- 非空闲（请求读到一半）也用阻塞读：到期时 `expired!` 调用引擎的 `http1-conn-timeout!`，结果与 `sync` 路径相同（408 或关闭）。
+- 空闲读之前不检查停止事件：处理完请求时 `serve-request!` 已经检查过一次，只剩这两次检查之间的竞态，测试构造不出。
+
+诊断程序（`bench/`）：`cpu.rkt`（交替运行各服务端，用 `ps` 记每个请求的 user 和总 CPU，写 `.rktd`；`base=DIR` 运行另一个提交的 net/http）、`floor-server.rkt`（floor 及各种等待方式）、`micro-one.rkt`（不经网络、逐请求；设 `PROF` 时对服务线程采样）。
+
+剩下的差距（推断）：H9 每个请求 9.6 µs，Node 6.0 µs。floor 加上必要的写和异常处理约 7–8 µs；net/http 自己的代码（不经网络 3.2 µs，其中解析约三分之一）和每个请求的线程切换在其余部分里。再往下需要改 Racket CS 的 `sync` 或端口实现，或者把解析改成一次扫描整个首部。
+
 ## 2. 先决条件（C）
 
 1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
@@ -456,7 +513,8 @@ Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`
 | H5 | `websocket` 组件；`net/http-server.rkt` 便利入口（路由部分在 H6 补上） | Autobahn fuzzingclient；Node 客户端；用便利入口跑回环测试。完成后 teamchat Hub 就可以开工（2026-12-20 完成：`websocket-test.rkt` 22 项，`interop-test.rkt` 增加 Node WebSocket 客户端 ws、wss 2 项；22 个注入错误全部测出，其中客户端先关 TCP、写超时不放弃连接两项是补了测试之后才测出的；Autobahn 301 个用例 OK 291、NON-STRICT 7、INFORMATIONAL 3、FAILED 0，见「H5 的实现」） |
 | H6 | `route`、`static` | 单元测试；Range 和条件请求（2026-12-20 完成：`route-test.rkt` 5 项、`static-test.rkt` 9 项；32 个注入错误全部测出，其中 `..` 段检查一项是补了测试之后才测出的：点文件检查、解析后路径检查和 Racket 的 `bytes->path-element` 各自也会拦住 `..`，测试改为关掉前两项再检查，见「H6 的实现」） |
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告（2026-12-20：明文 keep-alive 0 B 和 1 KiB 达到 Node 的 56.1% 和 51.9%，64 KiB 是 41.5%，未达到；10000 个空闲 WebSocket 连接在 Homebrew 的 Racket CS 9.3.38 上未达到，原因是 Racket CS 在 macOS 上的构建缺陷；改了构建配置并重新构建后达到：10000 个全部回显，0 个错误，保持期间 CPU 4.55 s，RSS 1,280,960 KiB，每个连接约 100 KiB；`rkttls-engine-test.rkt` 11 项；24 个注入错误测出 20 个，见「H7 的实现」） |
-| H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入（2026-12-20 完成：`structure-test.rkt` 6 项，10 个注入错误全部测出；macOS 上 Homebrew 和本分支构建的 Racket 各 171 项、lan-11 Linux 上 166 项全部通过；Linux 上 10000 个空闲 WebSocket 连接正常；见「H8 的实现」。合入 v9.3-dev 未做） |
+| H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入（2026-12-20 完成：`structure-test.rkt` 6 项，10 个注入错误全部测出；macOS 上 Homebrew 和本分支构建的 Racket 各 171 项、lan-11 Linux 上 166 项全部通过；Linux 上 10000 个空闲 WebSocket 连接正常；见「H8 的实现」。2026-12-20 合入 v9.3-dev，合并提交 `9636856ad4`） |
+| H9 | 性能：请求之间的阻塞读和巡检线程；输出不复制；响应头、首部查找、路由的热路径 | 与 H8 交替运行对比（2026-12-20：明文 keep-alive 0 B、1 KiB、64 KiB 分别为 Node 的 61.3%、61.2%、56.4%，H8 是 46.9%、47.1%、44.9%；TLS keep-alive 和短连接没有变慢；176 项通过；7 个注入错误测出 5 个，没测出的 2 个推断是等价变异；见「H9 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -470,6 +528,7 @@ Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`
 | H6 | 约 500 | 约 300 |
 | H7 | 约 400，不含 C2 | — |
 | H8 | — | 约 200 |
+| H9 | 增 338 行、删 81 行（实测） | 测试增 113 行，诊断程序 252 行（实测） |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 
@@ -510,7 +569,7 @@ Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`
 2. 起始行和首部的扫描用 fixnum 循环，不用 `regexp-match`。
 3. 响应头写进一块重复使用的缓冲，连同不大的消息体只调用一次 `write-bytes`，每批结束时 flush 一次（pipelining 时多个响应合并写出）。
 4. `Date` 头每秒生成一次。时钟是接口值，util 仍是纯函数。
-5. 明文连接：一个连接一条线程，直接读写 TCP 端口，中间不经过 pipe。
+5. 明文连接：一个连接一条线程，直接读写 TCP 端口，中间不经过 pipe。两个请求之间用阻塞读等待，空闲超时和停止由巡检线程关闭输入端口来实现（H9）。
 6. TLS 连接：H4 先用 rkttls 端口，H7 改用 C2 的 engine 直驱（TLS keep-alive 从 26k/s 到 43k/s）。
 7. 测量：
    - 机器：macOS arm64 和 lan-11 Linux；

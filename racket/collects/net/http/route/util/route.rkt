@@ -145,20 +145,36 @@
   (cond
     [(not segs) 'bad-path]
     [else
-     ;; candidates: (cons route bound) in priority order, bound the bound segments in order
-     (define candidates (collect (router-root r) segs '()))
      (define (accepts? rt m) (or (not (route-methods rt)) (member m (route-methods rt))))
-     (define hit (or (findf (lambda (c) (accepts? (car c) method)) candidates)
-                     (and (bytes=? method #"HEAD") (findf (lambda (c) (accepts? (car c) #"GET")) candidates))))
+     ;; the first candidate in priority order that takes the method; all candidates only when none does
+     (define hit (or (first-match (router-root r) segs '() (lambda (rt) (accepts? rt method)))
+                     (and (bytes=? method #"HEAD") (first-match (router-root r) segs '() (lambda (rt) (accepts? rt #"GET"))))))
      (cond
        [hit
         (define params (bind (car hit) (cdr hit)))
         (if params (list 'match (car hit) params) 'bad-path)]
-       [(null? candidates) 'not-found]
        [else
-        (define ms (remove-duplicates (append* (map (lambda (c) (route-methods (car c))) candidates))))
-        (list 'method-not-allowed
-              (sort (if (and (member #"GET" ms) (not (member #"HEAD" ms))) (cons #"HEAD" ms) ms) bytes<?))])]))
+        ;; candidates: (cons route bound) in priority order, bound the bound segments in order
+        (define candidates (collect (router-root r) segs '()))
+        (cond
+          [(null? candidates) 'not-found]
+          [else
+           (define ms (remove-duplicates (append* (map (lambda (c) (route-methods (car c))) candidates))))
+           (list 'method-not-allowed
+                 (sort (if (and (member #"GET" ms) (not (member #"HEAD" ms))) (cons #"HEAD" ms) ms) bytes<?))])])]))
+
+;; the first of collect's candidates whose route satisfies ok?, without making the others; #f if none
+(define (first-match n segs bound ok?)
+  (or (cond
+        [(null? segs)
+         (for/first ([rt (in-list (node-ends n))] #:when (ok? rt)) (cons rt (reverse bound)))]
+        [else
+         (or (let ([next (hash-ref (node-literals n) (car segs) #f)])
+               (and next (first-match next (cdr segs) bound ok?)))
+             (and (node-param n) (first-match (node-param n) (cdr segs) (cons (car segs) bound) ok?)))])
+      (and (pair? segs)
+           (for/first ([rt (in-list (node-rests n))] #:when (ok? rt))
+             (cons rt (reverse (cons (bytes-join segs #"/") bound)))))))
 
 ;; bound: the segments bound so far, newest first
 (define (collect n segs bound)

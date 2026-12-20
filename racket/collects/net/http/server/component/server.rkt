@@ -16,8 +16,18 @@
 ;;
 ;; Stop: http-server-stop! stops accepting, lets every connection finish the requests it has (each
 ;; answers with Connection: close and closes), and after the grace period shuts down the rest.
+;;
+;; Idle wait: a plaintext TCP connection between requests (nothing of the next request received,
+;; nothing owed) waits with a blocking read instead of a sync on its input, the idle timeout and the
+;; stop event, which costs about 3 us more per request (README, "H9"). It publishes its idle deadline
+;; in its idle slot. The server's reaper thread closes the input of a connection whose deadline has
+;; passed, at most reaper-slack late, and http-server-stop! closes the input of every connection
+;; waiting this way; the blocked read then fails and the connection ends as on a timeout or a stop.
+;; Closing only the input lets a request that raced with it be answered: its response still goes out,
+;; and the connection ends at its next wait.
 
-(require "../../message/util/headers.rkt"
+(require racket/tcp
+         "../../message/util/headers.rkt"
          "../../message/util/message.rkt"
          "../../message/util/status.rkt"
          "../../wire/util/error.rkt"
@@ -69,8 +79,27 @@
       (f level message e)
       (log-message http-server-logger level 'http-server message e)))
 
+;; ---- idle slots
+
+;; One per connection of a server. deadline: the clock time when the connection, blocked in an idle
+;; read, times out, or #f when it is not in one; reason: #f, or why its input was closed ('timeout,
+;; 'stop); in: its input port while the idle read may be used (plaintext TCP), else #f.
+(struct idle-slot ([deadline #:mutable] [reason #:mutable] [in #:mutable]))
+
+(define (expire! s reason)
+  (define in (idle-slot-in s))
+  (when (and in (idle-slot-deadline s))
+    (set-idle-slot-deadline! s #f)
+    (set-idle-slot-reason! s reason)
+    (close-input-port in)))
+
+;; how late after a deadline the reaper may close a connection, so that deadlines close to each other
+;; are handled in one pass over the connections (ms)
+(define reaper-slack 100)
+
 ;; ---- the server
 
+;; threads: connection thread -> its idle-slot
 (struct http-server (config listener handler clock cust stop-sema counters slots per-address lock threads
                             [accept-thread #:mutable]))
 
@@ -91,11 +120,37 @@
   (define c (ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv) (http-server-counters srv)
                  (semaphore-peek-evt (http-server-stop-sema srv))))
   (set-http-server-accept-thread! srv (parameterize ([current-custodian (http-server-cust srv)])
+                                        (thread (lambda () (reaper srv c)))
                                         (thread (lambda () (accept-loop srv c))))))
+
+(define (idle-slots srv)
+  (call-with-semaphore (http-server-lock srv) (lambda () (hash-values (http-server-threads srv)))))
+
+;; Closes the input of connections in an idle read past their deadline. Sleeps until the earliest
+;; deadline (plus the slack) but never longer than the shortest idle timeout, so a deadline published
+;; while it sleeps is not passed by more than the slack. Ends when the server stops.
+(define (reaper srv c)
+  (define now (http-clock-now (ctx-clock c)))
+  (define t (http-conn-config-timeouts (http-server-config-conn (ctx-config c))))
+  (define longest-sleep (* 1000 (min (http-timeouts-header t) (http-timeouts-keep-alive t))))
+  (let loop ()
+    (define at (now))
+    (define next
+      (for/fold ([next (+ at longest-sleep)]) ([s (in-list (idle-slots srv))])
+        (define d (idle-slot-deadline s))
+        (cond
+          [(not d) next]
+          [(>= at d) (expire! s 'timeout) next]
+          [else (min next d)])))
+    (unless (sync/timeout (/ (+ (max 0 (- next (now))) reaper-slack) 1000.0) (ctx-stop-evt c))
+      (loop))))
 
 ;; grace: seconds the open connections get to finish
 (define (http-server-stop! srv #:grace [grace 5])
   (semaphore-post (http-server-stop-sema srv))
+  ;; a connection publishes its deadline before it checks for a stop, so it either sees the stop
+  ;; or is closed here
+  (for ([s (in-list (idle-slots srv))]) (expire! s 'stop))
   (define at (http-server-accept-thread srv))
   (when at (sync/timeout 2 (thread-dead-evt at)))
   (with-handlers ([exn:fail? void]) ((http-listener-close (http-server-listener srv))))
@@ -125,9 +180,10 @@
             (call-with-semaphore
              (http-server-lock srv)
              (lambda ()
+               (define slot (idle-slot #f #f #f))
                (define th (parameterize ([current-custodian cust])
-                            (thread (lambda () (connection-thread srv c p cust host)))))
-               (hash-set! (http-server-threads srv) th #t)))]
+                            (thread (lambda () (connection-thread srv c p cust host slot)))))
+               (hash-set! (http-server-threads srv) th slot)))]
            [else
             (add! (counters-rejected cs) 1)
             ((http-pending-connection-abandon p))
@@ -148,7 +204,7 @@
      (define n (hash-ref (http-server-per-address srv) host 0))
      (and (< n limit) (begin (hash-set! (http-server-per-address srv) host (add1 n)) #t)))))
 
-(define (connection-thread srv c p cust host)
+(define (connection-thread srv c p cust host slot)
   (dynamic-wind
    void
    (lambda ()
@@ -157,7 +213,10 @@
                                             (log! c 'debug "connection start failed" e)
                                             #f)])
                  ((http-pending-connection-start p))))
-     (when t (drive c t)))
+     (when t
+       (when (and (not (http-transport-tls t)) (tcp-port? (http-transport-in t)))
+         (set-idle-slot-in! slot (http-transport-in t)))
+       (drive c t slot)))
    (lambda ()
      (call-with-semaphore
       (http-server-lock srv)
@@ -178,7 +237,8 @@
     (close-input-port in)
     (with-handlers ([exn:fail? void]) (close-output-port out)))
   (drive (ctx config handler clock (make-counters) stop-evt)
-         (http-transport in out close-both close-both #f #f #f)))
+         (http-transport in out close-both close-both #f #f #f)
+         #f))
 
 ;; ---- the connection driver
 
@@ -202,7 +262,8 @@
                                           (http-conn-body-error-status ev) (http-conn-body-error-kind ev)))]
     [else (void)]))
 
-(define (drive c t)
+;; slot: the connection's idle-slot, or #f
+(define (drive c t slot)
   (define cfg (ctx-config c))
   (define conn-cfg (http-server-config-conn cfg))
   (define clock (ctx-clock c))
@@ -283,9 +344,36 @@
 
       (define (can-progress?) (or (http1-conn-reading? e) (http1-conn-next-deadline e (now))))
 
-      ;; progress-evt with stop? for the wait between requests, without making evts:
-      ;; sync/timeout instead of an alarm
+      ;; the wait for input, a timeout or a stop (between requests, or inside one)
       (define (wait!)
+        (if (and slot (idle-slot-in slot) (not stopped?) (http1-conn-idle? e))
+            (idle-read!)
+            (sync-wait!)))
+
+      ;; the blocking read between requests (see the top of this file)
+      (define (idle-read!)
+        (set-idle-slot-deadline! slot (http1-conn-next-deadline e (now)))
+        (cond
+          [(or (idle-slot-reason slot) (sync/timeout 0 (ctx-stop-evt c)))
+           (set-idle-slot-deadline! slot #f)
+           (expired!)]
+          [else
+           (define n (with-handlers ([exn:fail? values]) (read-bytes-avail! buf in bend)))
+           (set-idle-slot-deadline! slot #f)
+           (cond
+             [(exact-integer? n) (set! bend (+ bend n)) (feed-buffered!)]
+             [(and (exn? n) (idle-slot-reason slot)) (expired!)]
+             [else (dispatch! (http1-conn-eof! e (now)))])]))
+
+      ;; the input was closed by the reaper or the stop, or a stop is seen. A timeout that the
+      ;; engine does not find due (the connection served a request after the reaper's decision)
+      ;; ends the connection like a stop: its input is gone.
+      (define (expired!)
+        (define evs (if (eq? (idle-slot-reason slot) 'timeout) (http1-conn-timeout! e (now)) '()))
+        (if (pair? evs) (dispatch! evs) (stop!)))
+
+      ;; progress-evt with stop? without making evts: sync/timeout instead of an alarm
+      (define (sync-wait!)
         (define d (http1-conn-next-deadline e (now)))
         (define v (sync/timeout (and d (/ (max 0 (- d (now))) 1000.0))
                                 (cond
@@ -297,12 +385,11 @@
           [(eq? v 'stop) (stop!)]
           [else (read-input!)]))
 
-      (define (write-all! bs)
-        (define n (bytes-length bs))
-        (let loop ([i 0])
-          (when (< i n)
+      (define (write-all! bs start end)
+        (let loop ([i start])
+          (when (< i end)
             (define k (with-handlers ([exn:fail? (lambda (x) (abort 'write-failed))])
-                        (sync/timeout write-timeout (write-bytes-avail-evt bs out i n))))
+                        (sync/timeout write-timeout (write-bytes-avail-evt bs out i end))))
             (unless k
               (count-error! cs 'write-timeout)
               (abort 'write-timeout))
@@ -310,7 +397,7 @@
 
       (define (flush!)
         (when (or (http1-conn-output-pending? e) (eq? (http1-conn-state e) 'closing))
-          (write-all! (http1-conn-take-output! e))))
+          (http1-conn-write-output! e write-all!)))
 
       ;; the next request event, or #f when the connection can carry no more
       (define (next-request!)

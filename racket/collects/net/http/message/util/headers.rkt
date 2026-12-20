@@ -7,7 +7,8 @@
 ;; (name a token, value free of CR, LF, NUL and other controls), so a table built through them cannot
 ;; split a message when written. fields->http-headers takes fields the parser already checked.
 
-(require "syntax.rkt")
+(require (for-syntax racket/base)
+         "syntax.rkt")
 
 (provide (struct-out http-field)
          http-headers?
@@ -81,9 +82,12 @@
 
 (define (http-headers-count h) (length (http-headers-fields h)))
 
+;; Lookups by name. When the name is a literal byte string the macros below lower-case it at
+;; expansion, so a lookup such as (http-headers-ref* h #"content-length") does not normalize its
+;; key at run time; any other use calls the procedure.
+
 ;; the value of the first field named name
-(define (http-headers-ref h name [default #f])
-  (define k (http-name->key name))
+(define (ref/key h k default)
   (let loop ([fs (http-headers-fields h)])
     (cond
       [(null? fs) default]
@@ -91,14 +95,57 @@
       [else (loop (cdr fs))])))
 
 ;; the values of every field named name, in order
-(define (http-headers-ref* h name)
-  (define k (http-name->key name))
-  (for/list ([f (in-list (http-headers-fields h))] #:when (bytes=? (http-field-key f) k))
-    (http-field-value f)))
+(define (ref*/key h k)
+  (let loop ([fs (http-headers-fields h)])
+    (cond
+      [(null? fs) '()]
+      [(bytes=? (http-field-key (car fs)) k) (cons (http-field-value (car fs)) (loop (cdr fs)))]
+      [else (loop (cdr fs))])))
 
-(define (http-headers-has? h name)
-  (define k (http-name->key name))
-  (for/or ([f (in-list (http-headers-fields h))]) (bytes=? (http-field-key f) k)))
+(define (has?/key h k)
+  (let loop ([fs (http-headers-fields h)])
+    (and (pair? fs) (or (bytes=? (http-field-key (car fs)) k) (loop (cdr fs))))))
+
+;; the elements of every field named name taken as a comma-separated list, lower-cased (for fields
+;; whose elements are case-insensitive tokens: Connection, Transfer-Encoding, Upgrade, Expect)
+(define (tokens/key h k)
+  (let loop ([fs (http-headers-fields h)])
+    (cond
+      [(null? fs) '()]
+      [(bytes=? (http-field-key (car fs)) k)
+       (append (map ascii-downcase/shared (http-list-elements (http-field-value (car fs)))) (loop (cdr fs)))]
+      [else (loop (cdr fs))])))
+
+(define ref-proc (let ([http-headers-ref (lambda (h name [default #f]) (ref/key h (http-name->key name) default))])
+                   http-headers-ref))
+(define ref*-proc (let ([http-headers-ref* (lambda (h name) (ref*/key h (http-name->key name)))]) http-headers-ref*))
+(define has?-proc (let ([http-headers-has? (lambda (h name) (has?/key h (http-name->key name)))]) http-headers-has?))
+(define tokens-proc (let ([http-headers-tokens (lambda (h name) (tokens/key h (http-name->key name)))]) http-headers-tokens))
+
+(begin-for-syntax
+  ;; (name-stx arg ...) -> the key procedure applied to the lower-cased literal, or #f
+  (define (literal-key stx)
+    (define v (syntax-e stx))
+    (and (bytes? v)
+         (datum->syntax stx (bytes->immutable-bytes
+                             (apply bytes (for/list ([b (in-bytes v)]) (if (<= 65 b 90) (+ b 32) b)))))))
+  (define ((keyed key-proc proc) stx)
+    (syntax-case stx ()
+      [(_ h name . more)
+       (literal-key #'name)
+       (with-syntax ([k (literal-key #'name)] [key-proc key-proc])
+         (syntax/loc stx (key-proc h k . more)))]
+      [(_ . args) (with-syntax ([proc proc]) (syntax/loc stx (proc . args)))]
+      [_ (identifier? stx) proc])))
+
+(define-syntax http-headers-ref
+  (lambda (stx)
+    (syntax-case stx ()
+      [(_ h name) (syntax/loc stx (http-headers-ref h name #f))]
+      [_ ((keyed #'ref/key #'ref-proc) stx)])))
+(define-syntax http-headers-ref* (keyed #'ref*/key #'ref*-proc))
+(define-syntax http-headers-has? (keyed #'has?/key #'has?-proc))
+(define-syntax http-headers-tokens (keyed #'tokens/key #'tokens-proc))
 
 ;; the field lines named name combined into one value, joined by ", " (RFC 9110 §5.3); #f when there
 ;; is none. Not meaningful for Set-Cookie (RFC 9110 §5.3).
@@ -108,13 +155,6 @@
     [(null? vs) #f]
     [(null? (cdr vs)) (car vs)]
     [else (apply bytes-append (car vs) (for*/list ([v (in-list (cdr vs))] [x (in-list (list #", " v))]) x))]))
-
-;; the elements of every field named name taken as a comma-separated list, lower-cased (for fields
-;; whose elements are case-insensitive tokens: Connection, Transfer-Encoding, Upgrade, Expect)
-(define (http-headers-tokens h name)
-  (for*/list ([v (in-list (http-headers-ref* h name))]
-              [e (in-list (http-list-elements v))])
-    (ascii-downcase/shared e)))
 
 ;; list of (cons name value), names as received or given
 (define (http-headers->list h)

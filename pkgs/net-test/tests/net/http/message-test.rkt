@@ -89,6 +89,24 @@
   (check-exn exn:fail:contract? (λ () (http-headers-add empty-http-headers #"a" #"b\r\n")))
   (check-exn exn:fail:contract? (λ () (http-headers-set empty-http-headers #"a b" #"c"))))
 
+(test-case "headers: a literal name is lower-cased at expansion; other names at run time"
+  (define h (make-http-headers '((#"Content-Type" . #"a") (#"X-Two" . #"1") (#"x-two" . #"2") (#"Connection" . #"Keep-Alive, CLOSE"))))
+  (define name #"CONTENT-TYPE")
+  (check-equal? (http-headers-ref h #"CONTENT-type") #"a")
+  (check-equal? (http-headers-ref h name) #"a")
+  (check-equal? (http-headers-ref h "content-type") #"a")
+  (check-equal? (http-headers-ref h #"missing") #f)
+  (check-equal? (http-headers-ref h #"missing" 'none) 'none)
+  (check-equal? (http-headers-ref* h #"X-TWO") '(#"1" #"2"))
+  (check-true (http-headers-has? h #"x-Two"))
+  (check-false (http-headers-has? h #"x-three"))
+  (check-equal? (http-headers-tokens h #"CONNECTION") '(#"keep-alive" #"close"))
+  ;; as values
+  (check-equal? (map (lambda (f) (f h 'connection)) (list http-headers-ref* http-headers-tokens))
+                '((#"Keep-Alive, CLOSE") (#"keep-alive" #"close")))
+  (check-equal? (object-name http-headers-has?) 'http-headers-has?)
+  (check-exn exn:fail:contract? (lambda () (http-headers-ref h 42))))
+
 (test-case "headers: token lists"
   (define h (make-http-headers '((#"Connection" . #"Keep-Alive, Upgrade") (#"connection" . #" ,TE"))))
   (check-equal? (http-headers-tokens h #"connection") '(#"keep-alive" #"upgrade" #"te")))

@@ -1,8 +1,8 @@
 #lang racket/base
 ;; net/http/transport and net/http/server components over loopback TCP, rkttls and pipes: requests
 ;; and responses of every body kind, keep-alive and pipelining, request content through the body port,
-;; 100-continue, errors from handlers and content, Upgrade, connection limits, timeouts, the write
-;; timeout, graceful stop, statistics.
+;; 100-continue, errors from handlers and content, Upgrade, connection limits, timeouts, the idle
+;; read between requests and its reaper, the write timeout, graceful stop, statistics.
 (require rackunit
          racket/tcp
          racket/port
@@ -316,6 +316,67 @@
      (check-equal? (hash-ref errs 'header-timeout) 1)
      (check-equal? (hash-ref errs 'idle-timeout) 2)
      (check-equal? (hash-ref errs 'body-timeout) 1))))
+
+;; plaintext connections between requests wait in a blocking read; the reaper closes them
+(test-case* "idle read: the keep-alive timeout is neither early nor much late, for connections idle at different times"
+  ;; the reaper sleeps until the earliest deadline: four connections that go idle 250 ms apart each
+  ;; close within the timeout plus the slack (100 ms) and scheduling, whatever the reaper's phase
+  (with-server
+   echo
+   #:config (make-http-server-config #:timeouts (make-http-timeouts #:header 5 #:keep-alive 1))
+   (lambda (srv port)
+     (define results (make-vector 4 #f))
+     (define threads
+       (for/list ([k 4])
+         (thread
+          (lambda ()
+            (sync/timeout (* k 0.25) never-evt)
+            (define-values (in out) (connect port))
+            (for ([i 3])
+              (send! out (rq #"GET" #"/"))
+              (check-equal? (status-of (car (read-responses in '(#"GET")))) 200))
+            (define t0 (current-inexact-milliseconds))
+            (define early? (sync/timeout 0.8 in))
+            (define end (next-byte in))
+            (vector-set! results k (list early? end (- (current-inexact-milliseconds) t0)))
+            (close-output-port out)))))
+     (for-each thread-wait threads)
+     (for ([r (in-vector results)] [k (in-naturals)])
+       (check-false (car r) (format "connection ~a: input before the timeout" k))
+       (check-true (eof-object? (cadr r)) (format "connection ~a: ~s" k (cadr r)))
+       (check-true (<= 990 (caddr r) 1400) (format "connection ~a closed after ~a ms" k (caddr r))))
+     (check-true (wait-until (lambda () (= 0 (http-stats-active (http-server-stats srv))))))
+     (check-equal? (hash-ref (http-stats-errors (http-server-stats srv)) 'idle-timeout) 4))))
+
+(test-case* "idle read: a handler slower than the keep-alive timeout keeps its connection"
+  (with-server
+   (lambda (req) (sync/timeout 0.6 never-evt) (http-response 200 '() #"slow"))
+   #:config (make-http-server-config #:timeouts (make-http-timeouts #:header 0.3 #:keep-alive 0.3))
+   (lambda (srv port)
+     (define-values (in out) (connect port))
+     ;; each request is handled for longer than the idle timeout that ran before it
+     (for ([i 3])
+       (send! out (rq #"GET" #"/"))
+       (define r (car (read-responses in '(#"GET"))))
+       (check-equal? (body-of r) #"slow")
+       (check-false (field r #"Connection")))
+     (close-output-port out)
+     (close-input-port in))))
+
+(test-case* "idle read: a stop closes every idle connection at once"
+  (define srv (start echo))
+  (define port (http-server-port srv))
+  (define conns (for/list ([i 50])
+                  (define-values (in out) (connect port))
+                  (send! out (rq #"GET" #"/"))
+                  (check-equal? (status-of (car (read-responses in '(#"GET")))) 200)
+                  (cons in out)))
+  (define t0 (current-inexact-milliseconds))
+  (http-server-stop! srv #:grace 5)
+  (check-true (< (- (current-inexact-milliseconds) t0) 2000))
+  (for ([c (in-list conns)])
+    (check-true (eof-object? (next-byte (car c))))
+    (close-output-port (cdr c))))
 
 (test-case* "TCP close with unread input: the write side closes first and what the peer still sends is read"
   (with-server

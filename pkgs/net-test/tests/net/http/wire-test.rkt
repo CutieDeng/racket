@@ -468,6 +468,38 @@
     (define-values (head used) (http1-parse-response-head (http1-response-head->bytes status '((#"A" . #"b")))))
     (check-equal? (http-response-head-status head) status)))
 
+(test-case "buffer: byte strings added by reference keep their order, without being copied"
+  (random-seed 23)
+  (for ([round (in-range 200)])
+    (define b (make-byte-buffer 4))
+    (define parts
+      (for/list ([i (in-range (random 8))])
+        (define bs (apply bytes (for/list ([k (in-range (random 40))]) (random 256))))
+        (if (zero? (random 2))
+            (begin (byte-buffer-add! b bs) bs)
+            (begin (byte-buffer-add-ref! b bs) bs))))
+    (define all (apply bytes-append #"" parts))
+    (check-equal? (byte-buffer-size b) (bytes-length all))
+    (check-equal? (byte-buffer->bytes b) all)
+    (define written '())
+    (byte-buffer-write! b (lambda (bs s e) (set! written (cons (subbytes bs s e) written))))
+    (check-equal? (apply bytes-append #"" (reverse written)) all)
+    (check-equal? (byte-buffer-size b) 0)
+    ;; reused after write!
+    (byte-buffer-add! b #"x")
+    (check-equal? (byte-buffer-take! b) #"x"))
+  ;; a referenced string is the same object, not a copy
+  (define b (make-byte-buffer))
+  (define big (make-bytes 100 65))
+  (byte-buffer-add! b #"head")
+  (byte-buffer-add-ref! b big)
+  (byte-buffer-add! b #"tail")
+  (define seen '())
+  (byte-buffer-write! b (lambda (bs s e) (set! seen (cons (list bs s e) seen))))
+  (check-eq? (car (cadr seen)) big)
+  (check-equal? (for/list ([x (in-list (reverse seen))]) (subbytes (car x) (cadr x) (caddr x)))
+                (list #"head" big #"tail")))
+
 (test-case "buffer: growth, decimal and hex"
   (define b (make-byte-buffer 1))
   (for ([i 100]) (byte-buffer-add! b #"abc"))
