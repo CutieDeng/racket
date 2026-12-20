@@ -1536,9 +1536,16 @@
 
 (define (swisstable-iterate-next st i
         ) ; end swisstable-iterate-next
-  (next-full st (fx+ i 1
-                ) ; end fx+
-  ) ; end next-full
+  ;; 与内核一致: i 不小于容量时没有下一项, 返回 #f;
+  ;; 否则 (most-positive-fixnum) 会让 fx+ 报 non-fixnum 结果错误
+  (if (fx>= i (swisstable-capacity st
+              ) ; end swisstable-capacity
+      ) ; end fx>=
+      #f
+      (next-full st (fx+ i 1
+                    ) ; end fx+
+      ) ; end next-full
+  ) ; end if
 ) ; end define
 
 (define (valid-index? st i
