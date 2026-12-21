@@ -69,6 +69,13 @@
 ;; finite-field DH (RFC 4253 §8); the public values are mpints
 (define-message kex-dh-init 30 (public mpint-bytes))
 (define-message kex-dh-reply 31 (host-key string) (public mpint-bytes) (signature string))
+;; the group exchange (RFC 4419): a size is asked for, a group comes back, and the exchange then runs
+;; as finite-field DH over it. 30 is the superseded one-number request, which this library only reads.
+(define-message kex-dh-gex-request-old 30 (preferred u32))
+(define-message kex-dh-gex-group 31 (prime mpint-bytes) (generator mpint-bytes))
+(define-message kex-dh-gex-init 32 (public mpint-bytes))
+(define-message kex-dh-gex-reply 33 (host-key string) (public mpint-bytes) (signature string))
+(define-message kex-dh-gex-request 34 (min u32) (preferred u32) (max u32))
 
 ;; ---- authentication (RFC 4252, 4256, 4462)
 (define-message userauth-request 50 (user text) (service text) (method text) (data rest))

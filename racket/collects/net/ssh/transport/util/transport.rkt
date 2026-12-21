@@ -47,6 +47,7 @@
          transport?
          transport-role
          user-signature-names
+         advertised-signature-names
          transport-receive!
          transport-next!
          transport-accept-host-key!
@@ -81,8 +82,12 @@
 (struct transport-ready (algorithms) #:transparent)
 (struct transport-disconnected (code description) #:transparent)
 
-;; the agreed names; c2s and s2c separately, a MAC is #f when the cipher authenticates
-(struct algorithms (kex host-key cipher-c2s cipher-s2c mac-c2s mac-s2c compression-c2s compression-s2c) #:transparent)
+;; the agreed names; c2s and s2c separately, a MAC is #f when the cipher authenticates. group-bits is the
+;; size of the prime the group exchange settled on, and #f for every other exchange, whose group, if it
+;; has one, its name fixes; it is known only once the exchange is through, so it is #f until then.
+(struct algorithms (kex host-key cipher-c2s cipher-s2c mac-c2s mac-s2c compression-c2s compression-s2c
+                        [group-bits #:mutable])
+  #:transparent)
 
 ;; in[in-start, in-end): received and not yet processed. peer-version, own-version: identification
 ;; lines without the line end. phase:
@@ -109,6 +114,7 @@
    [skip-guess? #:mutable]              ; ignore the next key exchange message: the peer guessed wrong
    [agreed #:mutable] [next-algorithms #:mutable]
    [private #:mutable] [public #:mutable]     ; our values in the running exchange
+   [gex #:mutable]                      ; gex-state while a group exchange runs, else #f
    [next-recv #:mutable]                ; procedure -> direction, for the peer's NEWKEYS
    [next-host-key #:mutable] [accepted #:mutable]     ; ssh-public: awaiting the caller, accepted
    [next-send #:mutable]                ; procedure -> direction, for our NEWKEYS
@@ -128,9 +134,14 @@
   (define t (transport role config crypto identities
                        (make-bytes 4096) 0 0 0 '() 0 '() 0 version #f 'version
                        (plain-direction crypto) (plain-direction crypto) 0 0 0 #f
-                       #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f (hash) #f #f #f now now #f))
+                       #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f (hash) #f #f #f now now #f))
   (emit! t (bytes-append version #"\r\n"))
   t)
+
+;; A group exchange in progress (RFC 4419): the sizes the client asked for, the group the server served
+;; (#f until its SSH_MSG_KEX_DH_GEX_GROUP), and whether the request was the superseded one-number form,
+;; which the exchange hash records as that number alone.
+(struct gex-state (min preferred max [prime #:mutable] [generator #:mutable] old?))
 
 (define (server? t) (eq? 'server (transport-role t)))
 (define (protocol-error fmt . args) (apply ssh-fail DISCONNECT-PROTOCOL-ERROR fmt args))
@@ -338,6 +349,8 @@
         (cond
           [(transport-skip-guess? t) (set-transport-skip-guess?! t #f) #f]
           [(not (eq? phase 'exchange)) (protocol-error "unexpected key exchange message ~a" n)]
+          [(eq? 'gex (kex-method-style (kex-method-of (algorithms-kex (transport-next-algorithms t)))))
+           (handle-gex! t n payload now)]
           [(server? t) (handle-client-value! t payload now) #f]
           [else (handle-reply! t payload now)])]
        [(or first? peer-exchanging?) (protocol-error "message ~a during a key exchange" n)]
@@ -435,7 +448,7 @@
   (define-values (comp-c2s comp-s2c) (both "compression" msg:kexinit-compression-c2s msg:kexinit-compression-s2c))
   (set-transport-next-algorithms! t (algorithms kex host-key cipher-c2s cipher-s2c
                                                 (mac cipher-c2s msg:kexinit-mac-c2s) (mac cipher-s2c msg:kexinit-mac-s2c)
-                                                comp-c2s comp-s2c))
+                                                comp-c2s comp-s2c #f))
   ;; RFC 4253 §7: a guess is wrong when the first methods or the first host key algorithms differ
   (define (head l) (and (pair? l) (car l)))
   (set-transport-skip-guess?! t (and (msg:kexinit-guess-follows? peer)
@@ -443,16 +456,42 @@
                                                (equal? (head (msg:kexinit-host-key c)) (head (msg:kexinit-host-key s)))))))
   (set-transport-peer-kexinit! t payload)
   (set-transport-phase! t 'exchange)
+  (set-transport-gex! t #f)
   (unless (server? t)
     (define m (kex-method-of kex))
-    (define-values (priv pub) ((ssh-crypto-kex-generate (transport-crypto t)) (kex-method-exchange m)))
-    (set-transport-private! t priv)
-    (set-transport-public! t pub)
-    (send-packet! t (encode-message (if (eq? 'dh (kex-method-style m)) (msg:kex-dh-init pub) (msg:kex-ecdh-init pub))))))
+    (cond
+      ;; the group exchange has no value to send yet: the group it will run over is asked for first
+      [(eq? 'gex (kex-method-style m))
+       (define bits (transport-config-gex-bits (transport-cfg t)))
+       (set-transport-gex! t (gex-state (car bits) (cadr bits) (caddr bits) #f #f #f))
+       (send-packet! t (encode-message (msg:kex-dh-gex-request (car bits) (cadr bits) (caddr bits))))]
+      [else
+       (define-values (priv pub) ((ssh-crypto-kex-generate (transport-crypto t)) (kex-method-exchange m)))
+       (set-transport-private! t priv)
+       (set-transport-public! t pub)
+       (send-packet! t (encode-message (if (eq? 'dh (kex-method-style m)) (msg:kex-dh-init pub) (msg:kex-ecdh-init pub))))])))
 
-(define (encode-public m v) (if (eq? 'dh (kex-method-style m)) (mpint-bytes v) (sstring v)))
+(define (encode-public m v) (if (memq (kex-method-style m) '(dh gex)) (mpint-bytes v) (sstring v)))
 (define (encode-secret m k) (if (eq? 'hybrid (kex-method-style m)) (sstring k) (mpint-bytes k)))
 (define (bad-value) (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "invalid key exchange value"))
+
+;; what ssh-crypto's exchange procedures take: a name, or the group itself for a group exchange
+(define (exchange-of t m)
+  (if (eq? 'gex (kex-method-style m))
+      (let ([st (transport-gex t)]) (list 'gex (gex-state-prime st) (gex-state-generator st)))
+      (kex-method-exchange m)))
+
+;; the sizes asked for and the group served, as the exchange hash carries them (RFC 4419 3); empty for
+;; every other exchange, whose group its name fixes
+(define (gex-hash-part t m)
+  (cond
+    [(eq? 'gex (kex-method-style m))
+     (define st (transport-gex t))
+     (bytes-append (if (gex-state-old? st)
+                       (u32 (gex-state-preferred st))
+                       (bytes-append (u32 (gex-state-min st)) (u32 (gex-state-preferred st)) (u32 (gex-state-max st))))
+                   (mpint-bytes (gex-state-prime st)) (mpint-bytes (gex-state-generator st)))]
+    [else #""]))
 
 (define (hash-exchange t m host-key-blob client-public server-public secret)
   (define-values (v-c v-s i-c i-s)
@@ -461,16 +500,105 @@
         (values (transport-own-version t) (transport-peer-version t) (transport-own-kexinit t) (transport-peer-kexinit t))))
   (exchange-hash (transport-crypto t) (kex-method-hash m)
                  #:client-version v-c #:server-version v-s #:client-kexinit i-c #:server-kexinit i-s #:host-key host-key-blob
+                 #:group (gex-hash-part t m)
                  #:client-public (encode-public m client-public) #:server-public (encode-public m server-public)
                  #:secret secret))
+
+;; ---- the group exchange's two extra messages (RFC 4419)
+
+;; the sizes this server will serve, narrowed to what the client asked for -> prime size, or #f
+(define (gex-choose t lo pref hi)
+  (define bits (transport-config-gex-bits (transport-cfg t)))
+  (define low (max lo (car bits)))
+  (define high (min hi (caddr bits)))
+  (define fits (sort (filter (lambda (b) (<= low b high)) gex-group-sizes) <))
+  (and (pair? fits)
+       ;; the smallest group that meets what the client preferred, else the largest that fits at all
+       (or (for/first ([b (in-list fits)] #:when (>= b pref)) b) (last fits))))
+
+;; server: the client asked for a group size
+(define (handle-gex-request! t n payload)
+  ;; one request to an exchange: a second would leave the two hashes describing different requests,
+  ;; and answering it costs a group each time
+  (when (transport-gex t) (protocol-error "a second group exchange request"))
+  (define-values (lo pref hi old?)
+    (if (= n 34)
+        (let ([r (decode-msg:kex-dh-gex-request payload)])
+          (define lo (msg:kex-dh-gex-request-min r))
+          (define pref (msg:kex-dh-gex-request-preferred r))
+          (define hi (msg:kex-dh-gex-request-max r))
+          (unless (<= lo pref hi) (protocol-error "the group exchange's sizes do not rise"))
+          (values lo pref hi #f))
+        ;; RFC 4419 5: the superseded form carries one size and says nothing about bounds, so the
+        ;; bounds are this server's own and the size is only what the client would rather have. The
+        ;; size goes into the exchange hash as it came, so it is not narrowed here; gex-choose serves
+        ;; the smallest group that reaches it, or the largest group it has.
+        (let ([r (decode-msg:kex-dh-gex-request-old payload)]
+              [bits (transport-config-gex-bits (transport-cfg t))])
+          (values (car bits) (msg:kex-dh-gex-request-old-preferred r) (caddr bits) #t))))
+  (define size (gex-choose t lo pref hi))
+  (define-values (p g) (if size ((ssh-crypto-dh-group (transport-crypto t)) size) (values #f #f)))
+  (unless p
+    (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "no group between ~a and ~a bits" lo hi))
+  (define st (gex-state lo pref hi p g old?))
+  (set-transport-gex! t st)
+  (set-algorithms-group-bits! (transport-next-algorithms t) (integer-length (bytes->nat p)))
+  (send-packet! t (encode-message (msg:kex-dh-gex-group (gex-state-prime st) (gex-state-generator st)))))
+
+;; client: is the group the server served one we asked for and can use? p must be of a size we asked
+;; for and odd, and g a generator candidate in range. Whether p is prime is the server's word: the
+;; signature over the exchange hash covers p and g, so a server that lies here is a server the client
+;; has already authenticated, which OpenSSH relies on as well.
+(define (gex-group-ok? st p g)
+  (define pn (bytes->nat p))
+  (define gn (bytes->nat g))
+  (and (<= (gex-state-min st) (integer-length pn) (gex-state-max st))
+       (odd? pn)
+       (<= 2 gn (- pn 2))))
+
+;; client: the group came, so the exchange can start over it
+(define (handle-gex-group! t payload)
+  (define st (transport-gex t))
+  (unless (and st (not (gex-state-prime st))) (protocol-error "unexpected group exchange group"))
+  (define r (decode-msg:kex-dh-gex-group payload))
+  (define p (msg:kex-dh-gex-group-prime r))
+  (define g (msg:kex-dh-gex-group-generator r))
+  (unless (gex-group-ok? st p g)
+    (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "the server's group is not one this client asked for"))
+  (set-gex-state-prime! st p)
+  (set-gex-state-generator! st g)
+  (set-algorithms-group-bits! (transport-next-algorithms t) (integer-length (bytes->nat p)))
+  (define m (kex-method-of (algorithms-kex (transport-next-algorithms t))))
+  (define-values (priv pub) ((ssh-crypto-kex-generate (transport-crypto t)) (exchange-of t m)))
+  (set-transport-private! t priv)
+  (set-transport-public! t pub)
+  (send-packet! t (encode-message (msg:kex-dh-gex-init pub))))
+
+;; the message number says which step this is, the same numbers meaning other things in other exchanges
+(define (handle-gex! t n payload now)
+  (define (ours? want) (unless (eq? want (server? t)) (protocol-error "group exchange message ~a from the wrong side" n)))
+  ;; the value and the reply can only follow a group that is settled, on either side
+  (define (settled)
+    (define st (transport-gex t))
+    (unless (and st (gex-state-prime st)) (protocol-error "group exchange message ~a before the group" n)))
+  (case n
+    [(30 34) (ours? #t) (handle-gex-request! t n payload) #f]
+    [(31) (ours? #f) (handle-gex-group! t payload) #f]
+    [(32) (ours? #t) (settled) (handle-client-value! t payload now) #f]
+    [(33) (ours? #f) (settled) (handle-reply! t payload now)]
+    [else (protocol-error "unexpected group exchange message ~a" n)]))
 
 ;; server: the client's value came
 (define (handle-client-value! t payload now)
   (define a (transport-next-algorithms t))
   (define m (kex-method-of (algorithms-kex a)))
-  (define dh? (eq? 'dh (kex-method-style m)))
-  (define value (if dh? (msg:kex-dh-init-public (decode-msg:kex-dh-init payload)) (msg:kex-ecdh-init-public (decode-msg:kex-ecdh-init payload))))
-  (define-values (pub k) ((ssh-crypto-kex-respond (transport-crypto t)) (kex-method-exchange m) value))
+  (define style (kex-method-style m))
+  (define value
+    (case style
+      [(dh) (msg:kex-dh-init-public (decode-msg:kex-dh-init payload))]
+      [(gex) (msg:kex-dh-gex-init-public (decode-msg:kex-dh-gex-init payload))]
+      [else (msg:kex-ecdh-init-public (decode-msg:kex-ecdh-init payload))]))
+  (define-values (pub k) ((ssh-crypto-kex-respond (transport-crypto t)) (exchange-of t m) value))
   (unless k (bad-value))
   (define identity
     (for/first ([i (in-list (transport-identities t))]
@@ -480,7 +608,10 @@
   (define secret (encode-secret m k))
   (define h (hash-exchange t m blob value pub secret))
   (define signature ((host-identity-sign identity) (algorithms-host-key a) h))
-  (send-packet! t (encode-message (if dh? (msg:kex-dh-reply blob pub signature) (msg:kex-ecdh-reply blob pub signature))))
+  (send-packet! t (encode-message (case style
+                                    [(dh) (msg:kex-dh-reply blob pub signature)]
+                                    [(gex) (msg:kex-dh-gex-reply blob pub signature)]
+                                    [else (msg:kex-ecdh-reply blob pub signature)])))
   (prepare-keys! t m secret h)
   (send-newkeys! t now))
 
@@ -489,18 +620,23 @@
   (define a (transport-next-algorithms t))
   (define m (kex-method-of (algorithms-kex a)))
   (define-values (blob value signature)
-    (if (eq? 'dh (kex-method-style m))
-        (let ([r (decode-msg:kex-dh-reply payload)])
-          (values (msg:kex-dh-reply-host-key r) (msg:kex-dh-reply-public r) (msg:kex-dh-reply-signature r)))
-        (let ([r (decode-msg:kex-ecdh-reply payload)])
-          (values (msg:kex-ecdh-reply-host-key r) (msg:kex-ecdh-reply-public r) (msg:kex-ecdh-reply-signature r)))))
+    (case (kex-method-style m)
+      [(dh)
+       (let ([r (decode-msg:kex-dh-reply payload)])
+         (values (msg:kex-dh-reply-host-key r) (msg:kex-dh-reply-public r) (msg:kex-dh-reply-signature r)))]
+      [(gex)
+       (let ([r (decode-msg:kex-dh-gex-reply payload)])
+         (values (msg:kex-dh-gex-reply-host-key r) (msg:kex-dh-gex-reply-public r) (msg:kex-dh-gex-reply-signature r)))]
+      [else
+       (let ([r (decode-msg:kex-ecdh-reply payload)])
+         (values (msg:kex-ecdh-reply-host-key r) (msg:kex-ecdh-reply-public r) (msg:kex-ecdh-reply-signature r)))]))
   (define pub (parse-public-blob blob))
   (unless (eq? (and (ssh-public-cert pub) #t) (algorithm-certificate? (algorithms-host-key a)))
     (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "the host key is not of the agreed kind"))
   (define bits (public-rsa-bits pub))
   (when (and bits (< bits (transport-config-min-rsa-bits (transport-cfg t))))
     (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "the server's RSA key has only ~a bits" bits))
-  (define k ((ssh-crypto-kex-shared (transport-crypto t)) (kex-method-exchange m) (transport-private t) value))
+  (define k ((ssh-crypto-kex-shared (transport-crypto t)) (exchange-of t m) (transport-private t) value))
   (unless k (bad-value))
   (define secret (encode-secret m k))
   (define h (hash-exchange t m blob (transport-public t) value secret))
@@ -550,13 +686,21 @@
   (set-transport-phase! t 'newkeys)
   ;; RFC 8308 §2.4: right after the server's first NEWKEYS
   (when (and first? (server? t) (member "ext-info-c" (msg:kexinit-kex (decode-msg:kexinit (transport-peer-kexinit t)))))
-    (send-packet! t (encode-message (msg:ext-info 1 (bytes-append (sstring "server-sig-algs") (name-list user-signature-names))))))
+    (send-packet! t (encode-message (msg:ext-info 1 (bytes-append (sstring "server-sig-algs") (name-list advertised-signature-names))))))
   (flush-queue! t))
 
 ;; signature algorithms the server accepts from users
 (define user-signature-names
   '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384" "ssh-ed25519" "sk-ssh-ed25519@openssh.com" "ecdsa-sha2-nistp256" "ecdsa-sha2-nistp384" "ecdsa-sha2-nistp521"
-    "sk-ecdsa-sha2-nistp256@openssh.com" "rsa-sha2-512" "rsa-sha2-256"))
+    "sk-ecdsa-sha2-nistp256@openssh.com" "sk-ecdsa-sha2-nistp384@openssh.com"
+    ;; a security key enrolled in a browser signs over WebAuthn's clientData; the key is an sk-ecdsa one
+    "webauthn-sk-ecdsa-sha2-nistp256@openssh.com" "webauthn-sk-ecdsa-sha2-nistp384@openssh.com"
+    "rsa-sha2-512" "rsa-sha2-256"))
+;; RFC 8308 §3.1: the certificate form of each is accepted as well -- auth/util/server.rkt checks the plain
+;; name and the certificate separately -- so server-sig-algs names it too, or a client that offers only what
+;; the list names would never try a certificate.
+(define advertised-signature-names
+  (append user-signature-names (map algorithm-certificate user-signature-names)))
 
 (define (install-recv! t now)
   (define first? (not (transport-open? t)))

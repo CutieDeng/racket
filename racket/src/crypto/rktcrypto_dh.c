@@ -160,7 +160,7 @@ int rktcrypto_ffdhe_derive(int group, const unsigned char *priv, intptr_t privle
 
 /* ---- caller-supplied group (see rktcrypto_ffc.h) ---- */
 
-#define DH_MAX_BYTES 512   /* 4096-bit primes: BN_LIMBS has headroom for the products */
+#define DH_MAX_BYTES 1024  /* 8192-bit primes: BN_LIMBS has headroom for the products */
 
 int rktcrypto_dh_keygen(const unsigned char *p, intptr_t plen,
                         const unsigned char *g, intptr_t glen, int privbits,

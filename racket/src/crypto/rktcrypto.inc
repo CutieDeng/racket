@@ -23,6 +23,7 @@ Sforeign_symbol("rktcrypto_argon2id", (void *)rktcrypto_argon2id);
 Sforeign_symbol("rktcrypto_pbkdf2", (void *)rktcrypto_pbkdf2);
 Sforeign_symbol("rktcrypto_scrypt", (void *)rktcrypto_scrypt);
 Sforeign_symbol("rktcrypto_hmac", (void *)rktcrypto_hmac);
+Sforeign_symbol("rktcrypto_umac", (void *)rktcrypto_umac);
 Sforeign_symbol("rktcrypto_hkdf_extract", (void *)rktcrypto_hkdf_extract);
 Sforeign_symbol("rktcrypto_hkdf_expand", (void *)rktcrypto_hkdf_expand);
 Sforeign_symbol("rktcrypto_hkdf", (void *)rktcrypto_hkdf);

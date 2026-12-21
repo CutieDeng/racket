@@ -2,7 +2,8 @@
 ;; Private keys in OpenSSH's own format (PROTOCOL.key), encrypted or not. The PEM formats are read by
 ;; key/component/file.rkt.
 
-(require (only-in net/base64 base64-decode)
+(require racket/string
+         (only-in net/base64 base64-decode)
          "composite.rkt"
          "public.rkt"
          "signer.rkt"
@@ -121,8 +122,9 @@
      (define n (rd-mpint r)) (define e (rd-mpint r)) (define d (rd-mpint r)) (define iqmp (rd-mpint r)) (define p (rd-mpint r)) (define q (rd-mpint r))
      (unless (and (> p 1) (> q 1) (= n (* p q))) (fail "damaged"))
      (values (cons 'rsa (der-sequence (map der-integer (list 0 n e d p q (modulo d (sub1 p)) (modulo d (sub1 q)) iqmp)))) #f)]
-    [("sk-ssh-ed25519@openssh.com" "sk-ecdsa-sha2-nistp256@openssh.com")
-     (when (equal? type "sk-ecdsa-sha2-nistp256@openssh.com") (same! (rd-string r) #"nistp256"))
+    [("sk-ssh-ed25519@openssh.com" "sk-ecdsa-sha2-nistp256@openssh.com" "sk-ecdsa-sha2-nistp384@openssh.com")
+     (when (string-prefix? type "sk-ecdsa-")
+       (same! (rd-string r) (if (string-prefix? type "sk-ecdsa-sha2-nistp256") #"nistp256" #"nistp384")))
      (same! (rd-string r) (point)) (same! (rd-string r) (ssh-public-application public))
      (define flags (rd-u8 r)) (define handle (rd-string r)) (rd-string r)
      (values #f (list flags handle))]

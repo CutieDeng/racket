@@ -260,6 +260,85 @@
   (values code s))
 (define (server-code . parts) (let-values ([(code s) (apply server-gets parts)]) code))
 
+(test-case "the group exchange"
+  (define gex '("diffie-hellman-group-exchange-sha256"))
+  ;; the size the two sides settle on, from what the client asks for and what the server will serve
+  (define (settled client-bits server-bits)
+    (define p (run! (make-pair #:client (make-transport-config #:kex gex #:gex-bits client-bits)
+                               #:server (make-transport-config #:kex gex #:gex-bits server-bits))))
+    (define r (ready p))
+    (and (andmap transport-ready? r)
+         (let ([a (transport-ready-algorithms (first r))])
+           (check-equal? (algorithms-group-bits a) (algorithms-group-bits (transport-ready-algorithms (second r))))
+           (algorithms-group-bits a))))
+  ;; the smallest group that meets what the client preferred
+  (check-equal? (settled '(2048 2048 8192) '(2048 3072 8192)) 2048)
+  (check-equal? (settled '(2048 3072 8192) '(2048 3072 8192)) 3072)
+  (check-equal? (settled '(2048 4096 8192) '(2048 3072 8192)) 4096)
+  (check-equal? (settled '(2048 8192 8192) '(2048 3072 8192)) 8192)
+  ;; the client's bounds and the server's both hold, and the largest that fits is served when nothing
+  ;; reaches the size the client preferred
+  (check-equal? (settled '(2048 3072 3072) '(2048 3072 8192)) 3072)
+  (check-equal? (settled '(2048 8192 8192) '(2048 3072 4096)) 4096)
+  ;; a size no group of this library has: the server answers with the next one up, or the largest
+  (check-equal? (settled '(2048 5000 8192) '(2048 3072 8192)) 8192)
+  (check-equal? (settled '(2048 4000 4096) '(2048 3072 8192)) 4096)
+  (check-equal? (settled '(4096 4096 8192) '(2048 3072 8192)) 4096)
+  ;; no size satisfies both sides: the exchange fails rather than falling back
+  (check-equal? (code-of (lambda () (settled '(4096 4096 8192) '(2048 2048 3072)))) 3)
+  ;; a group that is not what the client asked for is refused, whatever the server says it is
+  (define (client-takes? prime generator #:bits [bits '(3072 3072 4096)])
+    (define c (make-transport 'client (make-transport-config #:kex gex #:gex-bits bits) crypto 0))
+    (define code
+      (code-of (lambda ()
+                 (transport-receive! c #"SSH-2.0-test\r\n")
+                 (transport-receive! c (raw-packet (kexinit #:kex gex)))
+                 (let loop () (when (transport-next! c 0) (loop)))
+                 (transport-receive! c (raw-packet (encode-message (msg:kex-dh-gex-group prime generator))))
+                 (let loop () (when (transport-next! c 0) (loop))))))
+    (check-not-false (memv code '(#f 3)) (format "unexpected code ~a" code))
+    (not code))
+  (define (odd-number bits) (nat->bytes (sub1 (expt 2 bits))))
+  (check-true (client-takes? (odd-number 3072) (bytes 2)))
+  (check-true (client-takes? (odd-number 4096) (bytes 2)))
+  (check-true (client-takes? (odd-number 3072) (bytes 5)))
+  (check-false (client-takes? (odd-number 2048) (bytes 2)))        ; under the size asked for
+  (check-false (client-takes? (odd-number 8192) (bytes 2)))        ; over it
+  (check-false (client-takes? (nat->bytes (expt 2 3072)) (bytes 2)))   ; even
+  (check-false (client-takes? (odd-number 3072) (bytes 1)))        ; not a generator
+  (check-false (client-takes? (odd-number 3072) #""))
+  (check-false (client-takes? (odd-number 3072) (nat->bytes (- (sub1 (expt 2 3072)) 1))))  ; p-1
+  ;; a message that can only follow the group, before it: a protocol error and not a Racket one
+  (define (server-gex-code . parts)
+    (define s (make-transport 'server (make-transport-config #:kex gex) crypto 0 #:identities identities))
+    (code-of (lambda () (for ([p parts]) (transport-receive! s p) (let loop () (when (transport-next! s 0) (loop)))))))
+  (define v #"SSH-2.0-test\r\n")
+  (define (gex-request lo pref hi) (raw-packet (encode-message (msg:kex-dh-gex-request lo pref hi))))
+  (check-equal? (server-gex-code v (raw-packet (kexinit #:kex gex))
+                                 (raw-packet (encode-message (msg:kex-dh-gex-init (bytes 2))))) 2)
+  (check-equal? (code-of (lambda ()
+                           (define c (make-transport 'client (make-transport-config #:kex gex) crypto 0))
+                           (transport-receive! c v)
+                           (transport-receive! c (raw-packet (kexinit #:kex gex)))
+                           (let loop () (when (transport-next! c 0) (loop)))
+                           (transport-receive! c (raw-packet (encode-message (msg:kex-dh-gex-reply (ssh-public-blob (host-identity-public (car identities))) (bytes 2) #"x"))))
+                           (let loop () (when (transport-next! c 0) (loop)))))
+                2)
+  ;; a request answers once; a second one is a protocol error, not another group
+  (check-equal? (server-gex-code v (raw-packet (kexinit #:kex gex)) (gex-request 2048 3072 8192)) #f)
+  (check-equal? (server-gex-code v (raw-packet (kexinit #:kex gex)) (gex-request 2048 3072 8192) (gex-request 2048 3072 8192)) 2)
+  ;; sizes that do not rise, and a range with no group in it
+  (check-equal? (server-gex-code v (raw-packet (kexinit #:kex gex)) (gex-request 3072 2048 8192)) 2)
+  (check-equal? (server-gex-code v (raw-packet (kexinit #:kex gex)) (gex-request 5000 5000 6000)) 3)
+  ;; the superseded form carries one size and no bounds, so any size is served a group: the smallest
+  ;; that reaches it, or the largest there is
+  (for ([n '(1 1024 2048 3000 3072 8192 100000 4294967295)])
+    (check-equal? (server-gex-code v (raw-packet (kexinit #:kex gex)) (raw-packet (encode-message (msg:kex-dh-gex-request-old n)))) #f (format "old form, ~a bits" n)))
+
+  ;; and the group's size is reported only for this exchange
+  (define p (run! (make-pair #:client (make-transport-config #:kex '("curve25519-sha256")))))
+  (check-false (algorithms-group-bits (transport-ready-algorithms (first (ready p))))))
+
 (test-case "openings"
   (define v #"SSH-2.0-test\r\n")
   (check-equal? (server-code #"GET / HTTP/1.1\r\n") 2)

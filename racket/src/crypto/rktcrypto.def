@@ -23,6 +23,7 @@ rktcrypto_argon2id
 rktcrypto_pbkdf2
 rktcrypto_scrypt
 rktcrypto_hmac
+rktcrypto_umac
 rktcrypto_hkdf_extract
 rktcrypto_hkdf_expand
 rktcrypto_hkdf

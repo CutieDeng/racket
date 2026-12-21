@@ -327,7 +327,7 @@
   (write-key-files! (crypto) k path (and passphrase (->bytes passphrase)))
   (ssh-private-public k))
 ;; The same with the private half in a security key: the file is useless without the device.
-;; device: from security-key-devices; type: 'ed25519 or 'p256; the rest as for make-security-key -> ssh-public
+;; device: from security-key-devices; type: 'ed25519, 'p256 or 'p384; the rest as for make-security-key -> ssh-public
 (define (ssh-generate-security-key path device #:type [type 'ed25519] #:passphrase [passphrase #f] #:comment [comment ""] #:application [application "ssh:"]
                                    #:user [user "ssh"] #:resident? [resident? #f] #:touch? [touch? #t] #:verify? [verify? #f]
                                    #:pin [pin (lambda (device) #f)] #:on-touch [on-touch void])

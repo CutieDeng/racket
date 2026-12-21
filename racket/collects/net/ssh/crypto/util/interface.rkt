@@ -21,6 +21,7 @@
   (random-bytes     ; n -> bytes
    digest           ; hash bytes -> bytes
    hmac             ; hash key bytes -> bytes
+   umac             ; bits (64 or 128) key nonce bytes -> tag of bits/8 bytes
    equal?           ; bytes bytes -> boolean, in constant time for equal lengths
    ;; packet protection
    gcm-seal         ; key nonce aad bytes start end -> ciphertext and 16-byte tag
@@ -34,6 +35,7 @@
    kex-generate     ; exchange -> (values private public)
    kex-shared       ; exchange private peer-public -> secret or #f
    kex-respond      ; exchange peer-public -> (values public secret), or (values #f #f): the server's side
+   dh-group         ; bits -> (values prime generator) of a finite-field group it has, or (values #f #f)
    ;; signatures
    public-key       ; private-key -> public key
    sign             ; scheme private-key bytes -> signature

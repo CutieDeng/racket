@@ -28,20 +28,25 @@
         "aes128-ctr" (cipher 'ctr 16 16)
         "aes192-ctr" (cipher 'ctr 24 16)
         "aes256-ctr" (cipher 'ctr 32 16)))
-;; name -> (cons hash length)
+;; How a MAC name's tag is computed: kind 'hmac takes `algorithm` as the hash, kind 'umac as the tag's
+;; bits (RFC 4418's UMAC-64 and UMAC-128). tag and key are lengths in bytes; they differ for UMAC.
+(struct mac (kind algorithm tag key))
 (define macs
-  (hash "hmac-sha2-256-etm@openssh.com" '(sha256 . 32)
-        "hmac-sha2-512-etm@openssh.com" '(sha512 . 64)))
+  (hash "hmac-sha2-256-etm@openssh.com" (mac 'hmac 'sha256 32 32)
+        "hmac-sha2-512-etm@openssh.com" (mac 'hmac 'sha512 64 64)
+        "umac-64-etm@openssh.com" (mac 'umac 64 8 16)
+        "umac-128-etm@openssh.com" (mac 'umac 128 16 16)))
 
 ;; in order of preference
 (define cipher-names '("chacha20-poly1305@openssh.com" "aes256-gcm@openssh.com" "aes128-gcm@openssh.com"
                        "aes256-ctr" "aes192-ctr" "aes128-ctr"))
-(define mac-names '("hmac-sha2-256-etm@openssh.com" "hmac-sha2-512-etm@openssh.com"))
+(define mac-names '("umac-128-etm@openssh.com" "umac-64-etm@openssh.com"
+                    "hmac-sha2-256-etm@openssh.com" "hmac-sha2-512-etm@openssh.com"))
 
 (define (cipher-needs-mac? name) (eq? 'ctr (cipher-kind (hash-ref ciphers name))))
 (define (cipher-key-length name) (cipher-key (hash-ref ciphers name)))
 (define (cipher-iv-length name) (cipher-iv (hash-ref ciphers name)))
-(define (mac-key-length name) (cdr (hash-ref macs name)))
+(define (mac-key-length name) (mac-key (hash-ref macs name)))
 
 ;; kind: #f before the first key exchange. iv: 'gcm the 12-byte initial nonce, 'ctr the initial counter
 ;; as a number. used: 'gcm packets, 'ctr blocks under this key. packets, bytes: totals under this key.
@@ -57,7 +62,7 @@
 (define (direction-overhead d)
   (case (direction-kind d)
     [(#f) 0]
-    [(ctr) (cdr (direction-mac d))]
+    [(ctr) (mac-tag (direction-mac d))]
     [else 16]))
 
 ;; what padding must round up to, and whether the length field counts in it
@@ -98,8 +103,15 @@
   (count! d (if (eq? 'ctr (direction-kind d)) (quotient body-length 16) 1) end)
   out)
 
+;; Both forms cover the same bytes -- the packet's length field and its ciphertext, this being
+;; encrypt-then-MAC -- and bind the sequence number: HMAC by hashing it first, UMAC as its nonce.
 (define (packet-mac d seq sealed)
-  ((ssh-crypto-hmac (direction-crypto d)) (car (direction-mac d)) (direction-mac-key d) (bytes-append (u32 seq) sealed)))
+  (define m (direction-mac d))
+  (case (mac-kind m)
+    [(hmac) ((ssh-crypto-hmac (direction-crypto d)) (mac-algorithm m) (direction-mac-key d)
+             (bytes-append (u32 seq) sealed))]
+    [(umac) ((ssh-crypto-umac (direction-crypto d)) (mac-algorithm m) (direction-mac-key d)
+             (integer->integer-bytes seq 8 #f #t) sealed)]))
 
 ;; the packet_length announced by the 4 bytes at start
 (define (direction-length d seq bs start)

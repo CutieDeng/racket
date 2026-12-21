@@ -244,9 +244,10 @@
     (define data (hash-ref r 2 #f)) (define signature (hash-ref r 3 #f))
     (unless (and (bytes? data) (bytes? signature) (>= (bytes-length data) 37)) (fail 'transport "the device's answer is malformed"))
     (define raw
-      (if (equal? (ssh-public-type public) "sk-ssh-ed25519@openssh.com")
-          (and (= 64 (bytes-length signature)) signature)
-          (der->ecdsa-blob signature)))
+      (case (ssh-public-type public)
+        [("sk-ssh-ed25519@openssh.com") (and (= 64 (bytes-length signature)) signature)]
+        [("sk-ecdsa-sha2-nistp384@openssh.com") (der->ecdsa-blob signature 48)]
+        [else (der->ecdsa-blob signature)]))
     (unless raw (fail 'transport "the device's signature is malformed"))
     ;; the plain name, also with a certificate
     (bytes-append (sstring (ssh-public-type public)) (sstring raw) (subbytes data 32 37)))
@@ -254,7 +255,7 @@
 
 ;; ================================ making keys
 
-;; type: 'ed25519 or 'p256; application: "ssh:" or "ssh:something"; user: name that the device shows for a resident key
+;; type: 'ed25519, 'p256 or 'p384 (few devices make a P-384 key); application: "ssh:" or "ssh:something"; user: name that the device shows for a resident key
 ;; resident?: keep the key's handle in the device; it can then be read back with resident-keys
 ;; touch?, verify?: whether signing needs a touch, and the PIN
 ;; -> ssh-private, whose file is useless without the device
@@ -264,7 +265,7 @@
   (define who 'make-security-key)
   (unless (regexp-match? #rx"^ssh:" application) (raise-arguments-error who "the application must start with \"ssh:\"" "application" application))
   (define challenge ((ssh-crypto-random-bytes c) 32))
-  (define algorithm (case type [(ed25519) -8] [(p256) -7] [else (raise-argument-error who "(or/c 'ed25519 'p256)" type)]))
+  (define algorithm (case type [(ed25519) -8] [(p256) -7] [(p384) -35] [else (raise-argument-error who "(or/c 'ed25519 'p256 'p384)" type)]))
   (call-with-session
    c device on-touch touch-time
    (lambda (s)
@@ -284,13 +285,17 @@
      (define data (hash-ref r 2 #f))
      (define-values (rp-hash flags counter cred) (if (bytes? data) (with-handlers ([exn:fail:cbor? (lambda (e) (values #f #f #f #f))]) (auth-data data)) (values #f #f #f #f)))
      (unless (and cred (equal? rp-hash ((ssh-crypto-digest c) 'sha256 (string->bytes/utf-8 application)))
-                  (equal? (credential-type cred) (if (eq? type 'ed25519) "sk-ssh-ed25519@openssh.com" "sk-ecdsa-sha2-nistp256@openssh.com")))
+                  (equal? (credential-type cred) (case type
+                                                   [(ed25519) "sk-ssh-ed25519@openssh.com"]
+                                                   [(p256) "sk-ecdsa-sha2-nistp256@openssh.com"]
+                                                   [else "sk-ecdsa-sha2-nistp384@openssh.com"])))
        (fail 'transport "the device's answer is malformed"))
      (credential->private cred application (bitwise-ior (if touch? 1 0) (if verify? 4 0) (if resident? #x20 0)) comment))))
 
 (define (credential->private cred application flags comment)
   (define type (credential-type cred))
-  (define blob (bytes-append (sstring type) (if (regexp-match? #rx"ecdsa" type) (sstring "nistp256") #"") (sstring (cadr (credential-key cred))) (sstring application)))
+  (define curve (cond [(regexp-match? #rx"nistp256" type) (sstring "nistp256")] [(regexp-match? #rx"nistp384" type) (sstring "nistp384")] [else #""]))
+  (define blob (bytes-append (sstring type) curve (sstring (cadr (credential-key cred))) (sstring application)))
   (ssh-private (parse-public-blob blob) #f (list flags (credential-id cred)) comment))
 
 ;; The SSH keys that the device keeps -> list of ssh-private. Always needs the PIN.
