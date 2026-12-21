@@ -984,7 +984,9 @@
   (check _string/utf-8 "heλλo" (lambda () (string-append "he" "λλo")))
   (check _string/utf-16 "heλλo" (lambda () (string-append "he" "λλo")))
   (check _string/ucs-4 "heλλo" (lambda () (string-append "he" "λλo")))
-  (check _bytes #"hello" (lambda () (bytes-append #"hel" #"lo"))))
+  ;; `_bytes` passes the byte string itself, and reading it back stops at
+  ;; the first 0 byte, so the stored string must end with one
+  (check _bytes #"hello" (lambda () (bytes-append #"hel" #"lo" #"\0"))))
 
 ;; check async:
 (when test-async?
