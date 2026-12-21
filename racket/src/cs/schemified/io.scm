@@ -42563,26 +42563,39 @@
           'unsafe-socket->port
           "exact-integer?"
           system-fd_0))
-       (if (bytes? name_0)
-         (void)
-         (raise-argument-error 'unsafe-socket->port "bytes?" name_0))
-       (if (list? mode_0)
-         (void)
-         (raise-argument-error
-          'unsafe-socket->port
-          "(listof (or/c 'no-close))"
-          mode_0))
-       (unsafe-start-atomic)
-       (begin0
-         (let ((temp14_0 (string->symbol (1/bytes->string/utf-8 name_0))))
-           (let ((temp15_0 (not (memq 'no-close mode_0))))
-             (let ((temp14_1 temp14_0))
-               (open-input-output-tcp.1
-                temp15_0
-                unsafe-undefined
-                system-fd_0
-                temp14_1))))
-         (unsafe-end-atomic))))))
+       (begin
+         (if (bytes? name_0)
+           (void)
+           (raise-argument-error 'unsafe-socket->port "bytes?" name_0))
+         (begin
+           (if (list? mode_0)
+             (void)
+             (raise-argument-error
+              'unsafe-socket->port
+              "(listof (or/c 'no-close))"
+              mode_0))
+           (begin
+             (start-rktio)
+             (let ((fd_0
+                    (|#%app|
+                     rktio_system_fd
+                     (unsafe-place-local-ref cell.1)
+                     system-fd_0
+                     131)))
+               (begin
+                 (end-rktio)
+                 (unsafe-start-atomic)
+                 (begin0
+                   (let ((temp14_0
+                          (string->symbol (1/bytes->string/utf-8 name_0))))
+                     (let ((temp15_0 (not (memq 'no-close mode_0))))
+                       (let ((temp14_1 temp14_0))
+                         (open-input-output-tcp.1
+                          temp15_0
+                          unsafe-undefined
+                          fd_0
+                          temp14_1))))
+                   (unsafe-end-atomic)))))))))))
 (define 1/unsafe-port->file-descriptor
   (|#%name|
    unsafe-port->file-descriptor

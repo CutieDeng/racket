@@ -1,0 +1,178 @@
+#lang racket/base
+;; net/ssh/sftp: the client against this server, against the system's sftp-server, and this server
+;; against the system's sftp program (when there are any).
+
+(require rackunit racket/file racket/list racket/port racket/string racket/system racket/runtime-path
+         net/ssh/sftp/component/client net/ssh/sftp/component/server net/ssh/sftp/component/local
+         net/ssh/sftp/util/codec net/ssh/sftp/util/interface net/ssh/sftp/util/listing
+         net/ssh/sock/util/interface net/ssh/wire/util/codec)
+
+(define (pipe-stream in out) (define (fin) (close-output-port out) (close-input-port in)) (ssh-stream in out fin fin #f))
+(define (serve-here fs)
+  (define-values (a b) (make-pipe 1000000)) (define-values (c d) (make-pipe 1000000))
+  (define errors '())
+  (thread (lambda () (sftp-serve a d fs #:on-error (lambda (e) (eprintf "server: ~a\n" (exn-message e)))) (close-output-port d)))
+  (pipe-stream c b))
+
+(define dir (make-temporary-file "rktsftp~a" 'directory))
+(define (in-dir . l) (apply build-path dir l))
+(define (code-of thunk) (with-handlers ([exn:fail:sftp? exn:fail:sftp-code]) (thunk) 'none))
+(define-syntax-rule (check-code code e) (check-equal? (code-of (lambda () e)) code))
+(define big (let ([b (make-bytes 5000001)]) (for ([i (in-range 0 5000001 97)]) (bytes-set! b i (bitwise-and i 255))) b))
+
+(define (exercise c where)
+  (define (p s) (string-append where "/" s))
+  (check-equal? (sftp-realpath c (p "././")) (string->bytes/utf-8 where))
+  (sftp-make-directory c (p "d"))
+  (check-code FX-FAILURE (sftp-make-directory c (p "d")))
+  (check-equal? (sftp-put-bytes c #"hello" (p "d/a")) 5)
+  (check-equal? (sftp-get-bytes c (p "d/a")) #"hello")
+  (check-equal? (attrs-size (sftp-stat c (p "d/a"))) 5) (check-equal? (attrs-type (sftp-stat c (p "d/a"))) 'file)
+  (check-equal? (sftp-upload c (open-input-bytes big) (p "big")) (bytes-length big))
+  (check-true (equal? (sftp-get-bytes c (p "big")) big))
+  (define o (open-output-bytes)) (define seen 0)
+  (check-equal? (sftp-download c (p "big") o #:requests 3 #:progress (lambda (n) (set! seen n))) (bytes-length big))
+  (check-equal? seen (bytes-length big)) (check-true (equal? big (get-output-bytes o)))
+  (sftp-put-bytes c #"" (p "empty")) (check-equal? (sftp-get-bytes c (p "empty")) #"")
+  ;; at the same time
+  (define results (for/list ([i 8]) (define ch (make-channel)) (thread (lambda () (channel-put ch (equal? big (sftp-get-bytes c (p "big")))))) ch))
+  (check-true (for/and ([r results]) (sync/timeout 20 r)))
+  ;; open files
+  (define f (sftp-open c (p "f") '(read write create exclusive) (attrs #f #f #f #o600 #f #f)))
+  (sftp-write f 3 #"xyz") (check-equal? (sftp-read f 0 100) #"\0\0\0xyz") (check-equal? (sftp-read f 4 1) #"y")
+  (check-true (eof-object? (sftp-read f 6 1)))
+  (sftp-file-sync! f)
+  (check-equal? (bitwise-and #o777 (attrs-permissions (sftp-file-stat f))) #o600)
+  (sftp-file-close! f) (sftp-file-close! f)
+  (check-exn exn:fail:contract? (lambda () (sftp-read f 0 1)))
+  (check-code FX-FAILURE (sftp-open c (p "f") '(write create exclusive)))
+  (check-code FX-FAILURE (sftp-upload c (open-input-bytes #"") (p "f") #:exclusive? #t))
+  (check-code FX-NO-SUCH-FILE (sftp-open c (p "none") '(write)))
+  (check-code FX-NO-SUCH-FILE (sftp-get-bytes c (p "none")))
+  (define g (sftp-open c (p "f") '(write append))) (sftp-write g 0 #"end") (sftp-file-close! g)
+  (check-equal? (sftp-get-bytes c (p "f")) #"\0\0\0xyzend")
+  ;; attributes
+  (sftp-set-stat! c (p "f") (attrs 4 #f #f #o640 1000000000 1100000000))
+  (define s (sftp-stat c (p "f")))
+  (check-equal? (list (attrs-size s) (bitwise-and #o7777 (attrs-permissions s)) (attrs-atime s) (attrs-mtime s)) (list 4 #o640 1000000000 1100000000))
+  ;; links and names
+  (sftp-make-link c "d/a" (p "l")) (check-equal? (sftp-readlink c (p "l")) #"d/a")
+  (check-equal? (attrs-type (sftp-lstat c (p "l"))) 'link) (check-equal? (sftp-get-bytes c (p "l")) #"hello")
+  (check-code FX-FAILURE (sftp-rename c (p "f") (p "l")))
+  (sftp-rename c (p "f") (p "l") #:replace? #t) (check-equal? (attrs-type (sftp-lstat c (p "l"))) 'file) (check-equal? (sftp-get-bytes c (p "d/a")) #"hello")
+  (sftp-rename c (p "l") (p "n"))
+  (for ([i 250]) (sftp-put-bytes c #"" (p (format "d/~a" i))))
+  (sftp-put-bytes c #"" (p "d/ü"))
+  (check-equal? (sort (map car (sftp-list c (p "d"))) bytes<?) (sort (list* #"a" (string->bytes/utf-8 "ü") (for/list ([i 250]) (string->bytes/utf-8 (number->string i)))) bytes<?))
+  (check-code FX-FAILURE (sftp-remove-directory c (p "d")))
+  (for ([e (sftp-list c (p "d"))]) (sftp-delete c (bytes-append (string->bytes/utf-8 (p "d/")) (car e))))
+  (check-equal? (sftp-list c (p "d")) '()) (sftp-remove-directory c (p "d"))
+  (check-code FX-NO-SUCH-FILE (sftp-list c (p "d")))
+  (check-not-equal? 'none (code-of (lambda () (sftp-delete c where))) "a directory is not deleted as a file")
+  (check-true (positive? (hash-ref (sftp-statvfs c where) 'block-size)))
+  (for ([n '("big" "empty" "n")]) (sftp-delete c (p n)))
+  (check-equal? (sftp-list c where) '()))
+
+(define (real-dir) (define p (make-temporary-file "t~a" 'directory dir)) (path->string (normalize-path* p)))
+(define (normalize-path* p) (define c (sftp-start (serve-here (make-local-fs)))) (begin0 (bytes->path (sftp-realpath c (path->bytes p))) (sftp-close! c)))
+
+(test-case "the client with this server"
+  (define where (real-dir))
+  (define c (sftp-start (serve-here (make-local-fs))))
+  (exercise c where)
+  (sftp-close! c)
+  (check-equal? (code-of (lambda () (sftp-stat c where))) #f "closed"))
+
+(test-case "below a root"
+  (define root (in-dir "root")) (make-directory root) (make-directory (build-path root "in"))
+  (call-with-output-file (in-dir "secret") (lambda (o) (write-string "secret" o)))
+  (define c (sftp-start (serve-here (make-local-fs #:root root))))
+  (exercise c "/in")
+  (check-equal? (sftp-realpath c ".") #"/")
+  (check-equal? (sftp-realpath c "/../../..") #"/")
+  (sftp-put-bytes c #"mine" "secret")
+  (for ([p '("../secret" "/../secret" "in/../../secret" "//secret")]) (check-equal? (sftp-get-bytes c p) #"mine" p))
+  ;; links that lead out of the root on this machine stay inside for the client
+  (define outside (path->string (in-dir "secret")))
+  (sftp-make-link c outside "out1") (sftp-make-link c "../secret" "out2") (sftp-make-link c "/" "in/top") (sftp-make-link c "../.." "in/up")
+  (check-code FX-NO-SUCH-FILE (sftp-get-bytes c "out1")) (check-equal? (sftp-get-bytes c "out2") #"mine")
+  (check-equal? (sftp-get-bytes c "in/top/secret") #"mine") (check-equal? (sftp-get-bytes c "in/up/secret") #"mine")
+  (check-code FX-NO-SUCH-FILE (sftp-put-bytes c #"x" "out1")) (check-equal? (file->string (in-dir "secret")) "secret")
+  (sftp-set-stat! c "out2" (attrs #f #f #f #o600 #f #f))
+  (check-equal? (file->string (in-dir "secret")) "secret")
+  (sftp-make-link c "loop" "loop") (check-not-equal? 'none (code-of (lambda () (sftp-get-bytes c "loop"))))
+  (sftp-make-link c "l2" "l1") (sftp-make-link c "l1" "l2") (check-code FX-FAILURE (sftp-get-bytes c "l1"))
+  (for ([thunk (list (lambda () (sftp-rename c "/" "/x")) (lambda () (sftp-remove-directory c "/")) (lambda () (sftp-get-bytes c #"a\0b")) (lambda () (sftp-get-bytes c "in")))])
+    (check-not-equal? 'none (code-of thunk)))
+  ;; messages do not tell where the root is
+  (check-false (regexp-match? (regexp-quote (path->string root)) (with-handlers ([exn:fail? exn-message]) (sftp-get-bytes c "none"))))
+  (sftp-close! c)
+  (define ro (sftp-start (serve-here (make-local-fs #:root root #:read-only? #t))))
+  (check-equal? (sftp-get-bytes ro "secret") #"mine")
+  (for ([thunk (list (lambda () (sftp-put-bytes ro #"" "new")) (lambda () (sftp-delete ro "secret")) (lambda () (sftp-rename ro "secret" "s2")) (lambda () (sftp-make-directory ro "nd"))
+                     (lambda () (sftp-set-stat! ro "secret" (attrs 0 #f #f #f #f #f))) (lambda () (sftp-make-link ro "a" "b")) (lambda () (sftp-remove-directory ro "in")) (lambda () (sftp-open ro "secret" '(read truncate))))])
+    (check-equal? (code-of thunk) FX-PERMISSION-DENIED))
+  (sftp-close! ro))
+
+(test-case "malformed input to the server"
+  (define fs (make-local-fs #:root dir))
+  (define (talk . packets)
+    (define o (open-output-bytes))
+    (sftp-serve (open-input-bytes (apply bytes-append (map sstring (cons (bytes-append (u8 1) (u32 3)) packets)))) o fs)
+    (define in (open-input-bytes (get-output-bytes o)))
+    (cdr (let loop () (define h (read-bytes 4 in)) (if (eof-object? h) '() (let ([p (read-bytes (integer-bytes->integer h #f #t) in)]) (cons p (loop)))))))
+  (define (code p) (and (= (bytes-ref p 0) FXP-STATUS) (integer-bytes->integer p #f #t 5 9)))
+  (check-equal? (map code (talk (bytes-append (u8 99) (u32 7)) (bytes-append (u8 FXP-OPEN) (u32 8) (u32 5)) (bytes-append (u8 FXP-READ) (u32 1) (sstring #"nohandle") (u64 0) (u32 1))
+                                (bytes-append (u8 FXP-CLOSE) (u32 1) (sstring #"")) (bytes-append (u8 FXP-EXTENDED) (u32 1) (sstring #"no@such"))))
+                (list FX-OP-UNSUPPORTED FX-BAD-MESSAGE FX-FAILURE FX-FAILURE FX-OP-UNSUPPORTED))
+  (check-equal? (talk (bytes 3)) '())
+  (define open-dir (bytes-append (u8 FXP-OPENDIR) (u32 1) (sstring #"/")))
+  (define o (open-output-bytes))
+  (sftp-serve (open-input-bytes (apply bytes-append (sstring (bytes-append (u8 1) (u32 3))) (for/list ([i 5]) (sstring open-dir)))) o fs #:max-handles 3)
+  (check-equal? (length (regexp-match* #rx#"too many open files" (get-output-bytes o))) 2))
+
+(test-case "malformed answers to the client"
+  (define hello (sstring (bytes-append (u8 FXP-VERSION) (u32 3))))
+  (define (against . bs) (define-values (i o) (make-pipe)) (write-bytes (apply bytes-append bs) o) (close-output-port o)
+    (with-handlers ([exn:fail:sftp? (lambda (e) 'error)]) (define c (sftp-start (pipe-stream i (open-output-nowhere)))) (sftp-stat c "/x")))
+  (for ([l (list (list) (list #"\0\0") (list (sstring (bytes-append (u8 FXP-VERSION) (u32 2)))) (list #"\377\377\377\377") (list hello) (list hello (sstring (bytes-append (u8 FXP-ATTRS) (u32 77) (u32 0))))
+                 (list hello (sstring (bytes FXP-ATTRS))) (list hello #"\0\0\0\0"))])
+    (check-equal? (sync/timeout 5 (let ([ch (make-channel)]) (thread (lambda () (channel-put ch (apply against l)))) ch)) 'error (format "~s" l))))
+
+(test-case "listing"
+  (check-equal? (mode-string #o104755) "-rwsr-xr-x") (check-equal? (mode-string #o041777) "drwxrwxrwt") (check-equal? (mode-string #o120644) "lrw-r--r--")
+  (check-true (regexp-match? #rx#"^-rw-r--r--    1      501       20        5 Sep  9  2001 a b$" (long-name #"a b" (attrs 5 501 20 #o100644 0 1000000000)))))
+
+(define theirs (for/or ([p '("/usr/libexec/sftp-server" "/usr/lib/openssh/sftp-server" "/usr/libexec/openssh/sftp-server" "/usr/lib/ssh/sftp-server")]) (and (file-exists? p) p)))
+(when theirs
+  (test-case "the client with the system's sftp-server"
+    (define-values (sp out in err) (subprocess #f #f (open-output-file (in-dir "log")) theirs))
+    (define c (sftp-start (pipe-stream out in)))
+    (exercise c (real-dir))
+    (sftp-close! c)
+    (sync/timeout 5 sp) (subprocess-kill sp #t)))
+
+(define-runtime-path here ".")
+(define sftp (find-executable-path "sftp"))
+(define (racket-exe) (define p (find-system-path 'exec-file)) (path->string (if (absolute-path? p) p (or (find-executable-path p) (path->complete-path p (find-system-path 'orig-dir))))))
+(when sftp
+  (test-case "the system's sftp with this server"
+    (define root (in-dir "r2")) (make-directory root)
+    (define up (in-dir "up")) (call-with-output-file up (lambda (o) (write-bytes big o)))
+    (define main (in-dir "serve.rkt"))
+    (call-with-output-file main (lambda (o) (write-string "#lang racket/base\n(require net/ssh/sftp/component/server net/ssh/sftp/component/local)\n(sftp-serve (current-input-port) (current-output-port) (make-local-fs #:root " o) (write (path->string root) o) (write-string "))\n" o)))
+    (define script (in-dir "server.sh"))
+    (call-with-output-file script (lambda (o) (fprintf o "#!/bin/sh\nexec '~a' '~a'\n" (racket-exe) main)) #:permissions #o755)
+    (define batch (format "mkdir a\nput ~a a/big\nput -p ~a a/kept\nget a/big ~a\nls -l a\nrename a/big a/b2\nsymlink b2 a/ln\nls -1 a\nchmod 600 a/b2\ndf .\nrm a/kept\ncd a\npwd\nmkdir sub\nrmdir sub\n" up up (in-dir "down")))
+    (define o (open-output-string))
+    (define ok (parameterize ([current-output-port o] [current-error-port o] [current-input-port (open-input-string batch)])
+                 (system* sftp "-b" "-" "-D" (path->string script))))
+    (check-true ok (get-output-string o))
+    (check-true (equal? big (file->bytes (in-dir "down"))))
+    (check-true (equal? big (file->bytes (build-path root "a" "b2"))))
+    (check-equal? (map path->string (directory-list (build-path root "a"))) '("b2" "ln"))
+    (check-equal? (file-or-directory-permissions (build-path root "a" "b2") 'bits) #o600)
+    (check-true (regexp-match? #rx"5000001.*a/big|5000001.* big" (get-output-string o)) (get-output-string o))
+    (check-true (regexp-match? #rx"Remote working directory: /a" (get-output-string o)) (get-output-string o))))
+
+(delete-directory/files dir)

@@ -1475,5 +1475,29 @@
            (close-output-port o)])))))
 
 ;; --------------------------------------------------
+;; `unsafe-socket->port` on a file descriptor that did not come from Racket
+
+(when (memq (system-type) '(unix macosx))
+  (define socketpair (get-ffi-obj 'socketpair #f (_fun _int _int _int _pointer -> _int)))
+  (define AF_UNIX 1)
+  (define SOCK_STREAM 1)
+  (define fds (malloc 'atomic-interior _int 2))
+  (when (zero? (socketpair AF_UNIX SOCK_STREAM 0 fds))
+    (define-values (i1 o1) (unsafe-socket->port (ptr-ref fds _int 0) #"one" '()))
+    (define-values (i2 o2) (unsafe-socket->port (ptr-ref fds _int 1) #"two" '()))
+    (test 'one object-name i1)
+    (test (ptr-ref fds _int 0) unsafe-port->socket i1)
+    (write-bytes #"hello" o1)
+    (flush-output o1)
+    (test #"hello" read-bytes 5 i2)
+    (write-bytes #"back" o2)
+    (close-output-port o2)
+    (close-input-port i2)
+    (test #"back" read-bytes 4 i1)
+    (test eof read-bytes 1 i1)
+    (close-input-port i1)
+    (close-output-port o1)))
+
+;; --------------------------------------------------
 
 (report-errs)

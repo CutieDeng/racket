@@ -155,6 +155,35 @@
 (define-rkt rktcrypto_rsa_sign_msg
   (_fun _int _int _bytes _intptr _bytes _intptr _bytes -> _intptr))
 
+;; ---- SSH (net/ssh/crypto/component/rktcrypto.rkt) ----
+;; the _pointer arguments take addresses inside byte strings (ptr-add)
+(define-rkt rktcrypto_aes_ctr
+  (_fun _bytes _intptr _bytes _pointer _bytes _intptr -> _void))
+(define-rkt rktcrypto_ssh_chachapoly_length
+  (_fun _bytes _uint32 _bytes _intptr _bytes -> _void))
+(define-rkt rktcrypto_ssh_chachapoly_seal
+  (_fun _bytes _uint32 _bytes _intptr _intptr _bytes _intptr -> _int))
+(define-rkt rktcrypto_ssh_chachapoly_open
+  (_fun _bytes _uint32 _bytes _intptr _intptr _bytes _intptr -> _int))
+(define-rkt rktcrypto_bcrypt_pbkdf
+  (_fun _bytes _intptr _bytes _intptr _int _bytes _intptr -> _int))
+
+;; ML-DSA with a context string (the hybrid signature keys)
+(define-rkt rktcrypto_mldsa44_keypair_derand (_fun _bytes _bytes _bytes -> _int))
+(define-rkt rktcrypto_mldsa87_keypair_derand (_fun _bytes _bytes _bytes -> _int))
+(define-rkt rktcrypto_mldsa44_sign_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+(define-rkt rktcrypto_mldsa87_sign_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+(define-rkt rktcrypto_mldsa44_verify_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+(define-rkt rktcrypto_mldsa87_verify_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+
+
+;; sntrup761, the KEM of the sntrup761x25519-sha512 key exchange
+(define-rkt rktcrypto_sntrup761_keypair (_fun _bytes _bytes -> _int))
+(define-rkt rktcrypto_sntrup761_encaps (_fun _bytes _bytes _bytes -> _int))
+(define-rkt rktcrypto_sntrup761_decaps (_fun _bytes _bytes _bytes -> _int))
+(define-rkt rktcrypto_sntrup761_keypair_derand (_fun _bytes _bytes _bytes _intptr -> _int))
+(define-rkt rktcrypto_sntrup761_enc_derand (_fun _bytes _bytes _bytes _bytes -> _int))
+
 ;; ---- PEM / base64 ----
 (define-rkt rktcrypto_base64_decode (_fun _bytes _intptr _bytes -> _intptr))
 

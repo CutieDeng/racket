@@ -72,6 +72,7 @@
       "rktcrypto_aes_modes.c"
       "rktcrypto_aead.c"
       "rktcrypto_ccm.c"
+      "rktcrypto_ssh.c"
       ;; asmp-generated AArch64/Apple CCM bulk kernels (CTR+CBC-MAC, inline AES;
       ;; self-disables via #if guard on other targets -> portable path).
       "rktcrypto_ccm_asm.S"
@@ -99,6 +100,7 @@
       "rktcrypto_mlkem.c"
       "rktcrypto_mlkem512.c"
       "rktcrypto_mlkem1024.c"
+      "rktcrypto_sntrup761.c"
       "rktcrypto_mldsa.c"
       "rktcrypto_mldsa44.c"
       "rktcrypto_mldsa87.c"

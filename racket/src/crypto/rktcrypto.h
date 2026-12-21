@@ -389,6 +389,44 @@ RKTCRYPTO_EXTERN_NOERR void rktcrypto_rc2_cbc(const unsigned char *key, intptr_t
                                               const unsigned char *in, unsigned char *out,
                                               intptr_t nblk, int encrypt);
 
+/* AES-CTR (SP 800-38A), 128/192/256-bit keys: xors the keystream that
+   starts at counter block `iv` (16 bytes, incremented as a 128-bit
+   big-endian number) into in[0..len). Used by SSH (RFC 4344) and by
+   encrypted OpenSSH private keys. */
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_aes_ctr(const unsigned char *key, intptr_t keylen,
+                                              const unsigned char *iv,
+                                              const unsigned char *in, unsigned char *out,
+                                              intptr_t len);
+
+/*************************************************/
+/* SSH                                           */
+
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_ssh_chachapoly_length(const unsigned char *key, uint32_t seq,
+                                                            const unsigned char *in, intptr_t in_start,
+                                                            unsigned char *out);
+/* chacha20-poly1305@openssh.com: decrypts the 4-byte packet length at
+   in[in_start] into out[0..4), before the packet can be authenticated.
+   key is 64 bytes; seq is the packet sequence number. */
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_ssh_chachapoly_seal(const unsigned char *key, uint32_t seq,
+                                                         const unsigned char *in, intptr_t in_start, intptr_t in_end,
+                                                         unsigned char *out, intptr_t out_start);
+/* Encrypts the packet in[in_start..in_end), its 4-byte length field
+   included, and appends the 16-byte tag. Returns 1, or 0 for a packet
+   shorter than its length field. */
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_ssh_chachapoly_open(const unsigned char *key, uint32_t seq,
+                                                         const unsigned char *in, intptr_t in_start, intptr_t in_end,
+                                                         unsigned char *out, intptr_t out_start);
+/* The inverse, over the encrypted length, encrypted body and tag. Writes
+   the body only (in_end - in_start - 20 bytes). Returns 0, writing
+   nothing, if authentication fails. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_bcrypt_pbkdf(const unsigned char *pass, intptr_t passlen,
+                                                  const unsigned char *salt, intptr_t saltlen, int rounds,
+                                                  unsigned char *out, intptr_t outlen);
+/* OpenBSD's bcrypt_pbkdf. outlen is 1..1024, saltlen 1..1024, passlen and
+   rounds at least 1. Returns 1, or 0 on bad arguments. */
+
+/*************************************************/
 /* X25519 key exchange (RFC 7748)                */
 
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_x25519(unsigned char *out,
@@ -613,6 +651,45 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_mlkem768_enc_derand(unsigned char *ct, unsi
    known-answer tests. Returns 1. */
 
 /*************************************************/
+/* sntrup761 (Streamlined NTRU Prime)            */
+
+#define RKTCRYPTO_SNTRUP761_PUBLICKEYBYTES  1158
+#define RKTCRYPTO_SNTRUP761_SECRETKEYBYTES  1763
+#define RKTCRYPTO_SNTRUP761_CIPHERTEXTBYTES 1039
+#define RKTCRYPTO_SNTRUP761_BYTES           32
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_keypair(unsigned char *pk, unsigned char *sk);
+/* Generates an sntrup761 keypair using the built-in CSPRNG. pk is 1158
+   bytes, sk is 1763 bytes. Returns 1, or 0 on RNG failure. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_encaps(unsigned char *ct, unsigned char *ss,
+                                                      const unsigned char *pk);
+/* Encapsulates to public key pk, writing a 1039-byte ciphertext to ct
+   and the 32-byte shared secret to ss. Any 1158 bytes are accepted as
+   pk. Returns 1, or 0 on RNG failure. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_decaps(unsigned char *ss,
+                                                      const unsigned char *ct,
+                                                      const unsigned char *sk);
+/* Decapsulates ciphertext ct with secret key sk, writing the 32-byte
+   shared secret to ss. Uses implicit rejection, so a malformed
+   ciphertext yields a pseudorandom secret rather than an error.
+   Constant-time in the secret. Returns 1. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_keypair_derand(unsigned char *pk, unsigned char *sk,
+                                                              const unsigned char *coins, intptr_t coins_len);
+/* Deterministic keygen from coins, for known-answer tests: 3044 bytes
+   for g, 3044 for f, 191 for rho, and 3044 more for each retry (needed
+   only if g is not invertible, which no known input causes). Returns 1,
+   or 0 if the coins run out. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_enc_derand(unsigned char *ct, unsigned char *ss,
+                                                          const unsigned char *pk,
+                                                          const unsigned char *coins);
+/* Deterministic encapsulation from 3044 bytes of coins, for
+   known-answer tests. Returns 1. */
+
+/*************************************************/
 /* ML-DSA-65 (Dilithium), FIPS 204               */
 
 #define RKTCRYPTO_MLDSA44_PUBLICKEYBYTES 1312
@@ -634,6 +711,15 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_sign(unsigned char *sig, const unsi
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_verify(const unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *pk);
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_keypair_derand(unsigned char *pk, unsigned char *sk, const unsigned char *seed);
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_sign_derand(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *sk);
+
+/* With a context string (FIPS 204, 5.2) of ctxlen bytes, at most 255; the functions without one
+   use the empty context. 1 on success, 0 when it is too long or the signature is invalid. */
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa44_sign_ctx(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *sk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa44_verify_ctx(const unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *pk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa65_sign_ctx(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *sk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa65_verify_ctx(const unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *pk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_sign_ctx(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *sk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_verify_ctx(const unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *pk);
 
 #define RKTCRYPTO_MLDSA65_PUBLICKEYBYTES 1952
 #define RKTCRYPTO_MLDSA65_SECRETKEYBYTES 4032

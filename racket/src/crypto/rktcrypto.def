@@ -50,6 +50,11 @@ rktcrypto_aes_cbc_encrypt
 rktcrypto_aes_cbc_decrypt
 rktcrypto_des3_cbc
 rktcrypto_rc2_cbc
+rktcrypto_aes_ctr
+rktcrypto_ssh_chachapoly_length
+rktcrypto_ssh_chachapoly_seal
+rktcrypto_ssh_chachapoly_open
+rktcrypto_bcrypt_pbkdf
 rktcrypto_x25519
 rktcrypto_x448
 rktcrypto_x448_pubkey
@@ -107,6 +112,11 @@ rktcrypto_mlkem768_encaps
 rktcrypto_mlkem768_decaps
 rktcrypto_mlkem768_keypair_derand
 rktcrypto_mlkem768_enc_derand
+rktcrypto_sntrup761_keypair
+rktcrypto_sntrup761_encaps
+rktcrypto_sntrup761_decaps
+rktcrypto_sntrup761_keypair_derand
+rktcrypto_sntrup761_enc_derand
 rktcrypto_mldsa44_keypair
 rktcrypto_mldsa44_sign
 rktcrypto_mldsa44_verify
@@ -117,6 +127,12 @@ rktcrypto_mldsa87_sign
 rktcrypto_mldsa87_verify
 rktcrypto_mldsa87_keypair_derand
 rktcrypto_mldsa87_sign_derand
+rktcrypto_mldsa44_sign_ctx
+rktcrypto_mldsa44_verify_ctx
+rktcrypto_mldsa65_sign_ctx
+rktcrypto_mldsa65_verify_ctx
+rktcrypto_mldsa87_sign_ctx
+rktcrypto_mldsa87_verify_ctx
 rktcrypto_mldsa65_keypair
 rktcrypto_mldsa65_sign
 rktcrypto_mldsa65_verify

@@ -187,6 +187,10 @@ void rktcrypto_blowfish_ecb(const unsigned char *key, intptr_t klen, const unsig
                             unsigned char *out, intptr_t nblk, int encrypt);
 void rktcrypto_blowfish_cbc(const unsigned char *key, intptr_t klen, const unsigned char iv[8],
                             const unsigned char *in, unsigned char *out, intptr_t nblk, int encrypt);
+/* The hash of bcrypt_pbkdf (rktcrypto_ssh.c). work: the Blowfish state (18 + 4*256 words). */
+#define RKTCRYPTO_BCRYPT_WORK 1042
+void rktcrypto_bcrypt_hash(uint32_t work[RKTCRYPTO_BCRYPT_WORK], const unsigned char pass[64],
+                           const unsigned char salt[64], unsigned char out[32]);
 /* IDEA (Lai-Massey), 64-bit block, 128-bit key; interop only. */
 void rktcrypto_idea_ecb(const unsigned char key[16], const unsigned char *in, unsigned char *out,
                         intptr_t nblk, int encrypt);
