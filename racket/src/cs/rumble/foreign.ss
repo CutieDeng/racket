@@ -407,6 +407,27 @@
                          "C type" (make-unquoted-printing-string (symbol->string type-name))
                          "value" v))
 
+;; Stores the pointer `v` (an fptr) at `offset` in `dest-c`. When the
+;; destination is nonatomic memory (a reference bytevector) and `v`
+;; refers to the start of a GCable object, the store must go through
+;; `bytevector-reference-set!` to get the write barrier; otherwise, a
+;; young object stored into older memory is not traced by a minor
+;; collection, and the stored address goes stale when the object moves
+(define-syntax-rule (fptr-pointer-set! for-whom dest-c offset-expr v-expr)
+  (let ([m (cptr->fptr for-whom dest-c)]
+        [offset offset-expr]
+        [v v-expr])
+    (if (and (ftype-scheme-object-pointer? m)
+             (ftype-scheme-object-pointer? v)
+             (reference-bytevector? (ftype-scheme-object-pointer-object m))
+             (eqv? (ftype-scheme-object-pointer-offset v) 0))
+        (let ([offset (+ offset (ftype-scheme-object-pointer-offset m))])
+          (bytevector-reference-set! (ftype-scheme-object-pointer-object m) offset (ftype-scheme-object-pointer-object v)))
+        ;; maybe the caller knows that `v` is immobile
+        (ftype-any-set! ftype-pointer () m offset v))))
+
+;; For a type whose Racket-to-C conversion can produce a pointer to
+;; a GCable object (a byte string or a fresh copy)
 (define-syntax define-ctype/promote-pointer
   (syntax-rules (*)
     [(_ id basetype c->s s->c/whom)
@@ -422,7 +443,7 @@
                                                             (ftype-any-ref ftype-scheme-object-pointer () m offset)
                                                             (ftype-any-ref ftype-pointer () m offset)))))
                                   (lambda (for-whom dest-c offset s)
-                                    (ftype-any-set! ftype-pointer () (cptr->fptr for-whom dest-c) offset (s->c/whom for-whom s)))))]))
+                                    (fptr-pointer-set! for-whom dest-c offset (s->c/whom for-whom s)))))]))
 
 (define (fptr->bytevector/nul m)
   (cond
@@ -512,7 +533,9 @@
 (define-ctype _fixint integer-32 'fixint * (checker who fixnum?))
 (define-ctype _ufixint unsigned-32 'ufixint * (checker who fixnum?)) ; historically, no sign check
 
-(define-ctype _symbol ftype-pointer 'string
+;; The conversion to C is a fresh GCable copy, so `ptr-set!` and
+;; `ptr-ref` need the same treatment as `_bytes`
+(define-ctype/promote-pointer _symbol 'string
   (lambda (m) (string->symbol (utf8->string (fptr->bytevector/nul m))))
   (lambda (for-whom x) (if (symbol? x)
                            (cptr->fptr who (string->utf8 (string-append (#%symbol->string x) (string #\nul))))
@@ -527,17 +550,7 @@
   ;; fixing up some uses of `_pointer` with GCable pointers by triggering
   ;; a write barrier as suitable for a nonatomic destination
   (lambda (for-whom dest-c offset s)
-    (let ([m (cptr->fptr for-whom dest-c)]
-          [v (cptr->fptr for-whom s)])
-      (if (and (ftype-scheme-object-pointer? m)
-               (ftype-scheme-object-pointer? v)
-               (reference-bytevector? (ftype-scheme-object-pointer-object m))
-               (eqv? (ftype-scheme-object-pointer-offset v) 0))
-          ;; use `bytevector-reference-set!` to get write barrier
-          (let ([offset (+ offset (ftype-scheme-object-pointer-offset m))])
-            (bytevector-reference-set! (ftype-scheme-object-pointer-object m) offset (ftype-scheme-object-pointer-object v)))
-          ;; maybe the caller knows that `s` is immobile
-          (ftype-any-set! ftype-pointer () (cptr->fptr for-whom dest-c) offset v)))))
+    (fptr-pointer-set! for-whom dest-c offset (cptr->fptr for-whom s))))
 
 (define/who _pointer
   (create-ctype 'ftype-pointer 'ftype-pointer 'pointer 'pointer

@@ -1431,8 +1431,8 @@
                            "representation sizes of from and to types differ"
                            "size of from type" (ctype-sizeof from-type)
                            "size of to size" (ctype-sizeof to-type)))
-  (define (convert p from-type to-type)
-    (let ([p2 (malloc from-type)])
+  (define (convert p from-type to-type [mode #f])
+    (let ([p2 (if mode (malloc from-type mode) (malloc from-type))])
       (ptr-set! p2 from-type p)
       (let ([v (ptr-ref p2 to-type)])
         ;; in case there's a finalizer on `p` that could release
@@ -1489,7 +1489,14 @@
                (memcpy p2 p len)
                (loop p2)])]
            [else
-            (convert p (pointer->gcpointer from-type) (pointer->gcpointer to-type))])]
+            ;; `p` is GCable with no offset. The scratch cell must be
+            ;; GC-traced so that `p`'s address stays current if the
+            ;; object moves between the store and the read; that's the
+            ;; default for `_gcpointer` on BC, but not on CS, where
+            ;; `(malloc _gcpointer)` allocates atomic memory
+            (convert p (pointer->gcpointer from-type) (pointer->gcpointer to-type)
+                     (and (memq (ctype-coretype from-type) '(pointer gcpointer))
+                          'nonatomic))])]
         [else
          (convert p from-type to-type)]))]
    [else

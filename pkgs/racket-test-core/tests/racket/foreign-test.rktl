@@ -964,6 +964,28 @@
 (test "heλλo" cast (cast 'heλλo _symbol _gcpointer) _gcpointer _string/utf-8)
 (test (char->integer #\h) (get-ffi-obj 'grab7th test-lib  (_fun _symbol -> _int)) 'abcdefgh)
 
+;; `ptr-set!` of a young GCable object into older nonatomic memory
+;; must be traced by a minor collection (CS: write barrier)
+(let ()
+  (define (check type expect mk)
+    (define p (malloc 8 'nonatomic))
+    (collect-garbage 'major)
+    (define v (mk))
+    (ptr-set! p type v)
+    (collect-garbage 'minor)
+    (for ([i 1000]) (make-bytes 64 65))
+    (collect-garbage 'minor)
+    (test expect ptr-ref p type)
+    (void/reference-sink v))
+  ;; on BC, a `_symbol` conversion points into the symbol and must not
+  ;; be used across a GC
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (check _symbol 'heλλo (lambda () (string->symbol (string-append "he" "λλo")))))
+  (check _string/utf-8 "heλλo" (lambda () (string-append "he" "λλo")))
+  (check _string/utf-16 "heλλo" (lambda () (string-append "he" "λλo")))
+  (check _string/ucs-4 "heλλo" (lambda () (string-append "he" "λλo")))
+  (check _bytes #"hello" (lambda () (bytes-append #"hel" #"lo"))))
+
 ;; check async:
 (when test-async?
   (define (check async like)
