@@ -7,7 +7,8 @@
          net/http/message/util/headers
          net/http/message/util/message
          net/http/message/util/date
-         net/http/message/util/status)
+         net/http/message/util/status
+         net/http/server/util/message)
 
 (define (req method target [headers '()] #:version [version 'http/1.1])
   (http-request-head method target version (make-http-headers headers)))
@@ -137,6 +138,36 @@
   (check-equal? (pq #"urn:isbn:1") '(#"isbn:1" #f))
   (check-equal? (pq #"*" #"OPTIONS") '(#"*" #f))
   (check-equal? (pq #"example.com:443" #"CONNECT") '(#"example.com:443" #f)))
+
+(test-case "message: the shared path is the path; the target itself only for an origin form without a query"
+  (for ([mt (in-list '((#"GET" #"/where?q=now") (#"GET" #"/a/b") (#"GET" #"/a?") (#"GET" #"/")
+                       (#"GET" #"http://www.example.org/pub/x.html?y=1") (#"GET" #"http://www.example.org")
+                       (#"GET" #"urn:isbn:1") (#"OPTIONS" #"*") (#"CONNECT" #"example.com:443")
+                       (#"CONNECT" #"/x") (#"GET" #"")))])
+    (define h (req (car mt) (cadr mt)))
+    (check-equal? (http-request-head-path/shared h) (http-request-head-path h) (format "~s" mt)))
+  (define h (req #"GET" #"/a/b"))
+  (check-eq? (http-request-head-path/shared h) (http-request-head-target h))
+  (check-not-eq? (http-request-head-path h) (http-request-head-target h)))
+
+(test-case "response headers: a constant list is checked once; a list that can change is checked every time"
+  (define constant '((#"Content-Type" . #"text/plain") (#"X-N" . 7) (x-sym . "s")))
+  (check-eq? (http-response-headers (http-response 200 constant #""))
+             (http-response-headers (http-response 200 constant #"")))
+  (check-equal? (http-headers->list (http-response-headers (http-response 200 constant #"")))
+                '((#"Content-Type" . #"text/plain") (#"X-N" . #"7") (#"x-sym" . #"s")))
+  ;; names and string values are copied into the table: a mutable one must not be remembered
+  (define n (bytes-copy #"X-One"))
+  (define s (string-copy "one"))
+  (define changing (list (cons n s)))
+  (check-equal? (http-headers->list (http-response-headers (http-response 200 changing #""))) '((#"X-One" . #"one")))
+  (bytes-copy! n 2 #"Two")
+  (string-copy! s 0 "two")
+  (check-equal? (http-headers->list (http-response-headers (http-response 200 changing #""))) '((#"X-Two" . #"two")))
+  ;; a bad list is refused every time, not remembered
+  (define bad '((#"Bad Name" . #"x")))
+  (check-exn exn:fail:contract? (lambda () (http-response 200 bad #"")))
+  (check-exn exn:fail:contract? (lambda () (http-response 200 bad #""))))
 
 ;; ---- persistence, Expect, Upgrade
 

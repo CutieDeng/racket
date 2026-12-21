@@ -19,7 +19,8 @@
 ;; keep-alive: idle time between requests -> close
 ;; write: how long a peer may leave output unread -> abandon (enforced by the connection driver,
 ;;   which is the one that sees writes block)
-(struct http-timeouts (header body-idle keep-alive write) #:transparent)
+(struct http-timeouts (header body-idle keep-alive write) #:transparent
+  #:sealed)
 
 (define (make-http-timeouts #:header [header 10] #:body-idle [body-idle 30]
                             #:keep-alive [keep-alive 60] #:write [write 30])
@@ -32,7 +33,8 @@
 ;; limits: http-limits; timeouts: http-timeouts;
 ;; body-limit: #f, or a procedure from an http-request-head to the content bound of that request in
 ;;   bytes (it must be pure: the engine calls it once per request, at the head)
-(struct http-conn-config (limits timeouts body-limit) #:transparent)
+(struct http-conn-config (limits timeouts body-limit) #:transparent
+  #:sealed)
 
 (define (make-http-conn-config #:limits [limits default-http-limits]
                                #:timeouts [timeouts default-http-timeouts]

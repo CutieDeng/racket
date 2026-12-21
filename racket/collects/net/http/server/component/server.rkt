@@ -51,7 +51,8 @@
 
 ;; ---- counters
 
-(struct counters (accepted active rejected handshake requests responses errors lock))
+(struct counters (accepted active rejected handshake requests responses errors lock)
+  #:authentic #:sealed)
 
 (define (make-counters)
   (counters (box 0) (box 0) (box 0) (box 0) (box 0) (box 0) (make-hasheq) (make-semaphore 1)))
@@ -72,7 +73,8 @@
 
 ;; what every connection of a server shares
 ;; stopped?: a cheap check of stop-evt, without a sync (README, "H10")
-(struct ctx (config handler clock counters stop-evt stopped?))
+(struct ctx (config handler clock counters stop-evt stopped?)
+  #:authentic #:sealed)
 
 (define (log! c level message e)
   (define f (http-server-config-log (ctx-config c)))
@@ -85,7 +87,8 @@
 ;; One per connection of a server. deadline: the clock time when the connection, blocked in an idle
 ;; read, times out, or #f when it is not in one; reason: #f, or why its input was closed ('timeout,
 ;; 'stop); in: its input port while the idle read may be used (plaintext TCP), else #f.
-(struct idle-slot ([deadline #:mutable] [reason #:mutable] [in #:mutable]))
+(struct idle-slot ([deadline #:mutable] [reason #:mutable] [in #:mutable])
+  #:authentic #:sealed)
 
 (define (expire! s reason)
   (define in (idle-slot-in s))
@@ -102,7 +105,8 @@
 
 ;; threads: connection thread -> its idle-slot
 (struct http-server (config listener handler clock cust stop-sema stop-flag counters slots per-address lock
-                            threads [accept-thread #:mutable]))
+                            threads [accept-thread #:mutable])
+  #:authentic #:sealed)
 
 (define (make-http-server config #:listener listener #:handler handler #:clock clock)
   (unless (http-server-config? config) (raise-argument-error 'make-http-server "http-server-config?" config))
@@ -247,7 +251,8 @@
 ;; ---- the connection driver
 
 ;; content of the request being handled: chunks not yet read (the first from pos), its end, its error
-(struct bstate (id [chunks #:mutable] [pos #:mutable] [done? #:mutable] [error #:mutable]))
+(struct bstate (id [chunks #:mutable] [pos #:mutable] [done? #:mutable] [error #:mutable])
+  #:authentic #:sealed)
 
 (define (event-id ev)
   (cond

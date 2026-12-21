@@ -17,7 +17,8 @@
 ;; connections, connections-per-address: open connections in all and per peer address
 (struct http-limits (request-line field-line header-bytes field-count body chunk-line pipeline
                                   connections connections-per-address)
-  #:transparent)
+  #:transparent
+  #:sealed)
 
 (define (make-http-limits #:request-line [request-line 8192]
                           #:field-line [field-line 8192]

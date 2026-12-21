@@ -85,7 +85,8 @@
   (for ([f (in-list (http-headers-fields h))])
     (write-field! buf (http-field-name f) (http-field-value f))))
 
-;; one field line; name and value must already be checked (a token, a value without controls)
+;; one field line; name and value must already be checked (a token, a value without controls); value
+;; may also be an exact nonnegative integer, written in decimal
 (define (http1-write-field! buf name value) (write-field! buf name value))
 
 ;; field lines and the empty line that ends the section
@@ -100,11 +101,7 @@
     [else (raise-argument-error 'http1-write-fields! "(or/c http-headers? list?)" headers)])
   (byte-buffer-add! buf #"\r\n"))
 
-(define (write-field! buf name value)
-  (byte-buffer-add! buf name)
-  (byte-buffer-add! buf #": ")
-  (byte-buffer-add! buf value)
-  (byte-buffer-add! buf #"\r\n"))
+(define (write-field! buf name value) (byte-buffer-add-field! buf name value))
 
 ;; one chunk: size in hex, CRLF, data, CRLF; nothing for empty data (a zero size is the last chunk)
 (define (http1-write-chunk! buf bs [start 0] [end (bytes-length bs)])

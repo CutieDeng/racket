@@ -14,16 +14,19 @@
 ;; abandon: () -> void: close at once, without waiting for anything to be sent
 ;; peer-host, peer-port: the peer's address as text and its port, or #f
 ;; tls: #f, or an immutable hash with 'alpn, 'cipher, 'group, 'resumed? (values or #f)
-(struct http-transport (in out close abandon peer-host peer-port tls))
+(struct http-transport (in out close abandon peer-host peer-port tls)
+  #:sealed)
 
 ;; An accepted connection before any protocol work: the listener's accept loop decides (connection
 ;; limits) before the TLS handshake runs.
 ;; start: () -> http-transport, run in the connection's own thread (it performs the TLS handshake and
 ;;   raises when that fails); abandon: () -> void, for a connection that is refused
-(struct http-pending-connection (peer-host peer-port start abandon))
+(struct http-pending-connection (peer-host peer-port start abandon)
+  #:sealed)
 
 ;; accept-evt: an event whose result is an http-pending-connection; the ports it creates belong to the
 ;;   custodian current at the sync
 ;; close: () -> void: stop listening
 ;; port: the local port number listened on
-(struct http-listener (accept-evt close port))
+(struct http-listener (accept-evt close port)
+  #:sealed)

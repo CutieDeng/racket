@@ -31,7 +31,8 @@
 
 ;; fin?: boolean; rsv: the three RSV bits as 0..7; opcode: 0..15; mask: #f or 4 bytes;
 ;; length: payload length (may be up to 2^64-1 as sent; §5.2 requires the top bit to be 0)
-(struct ws-frame-header (fin? rsv opcode mask length) #:transparent)
+(struct ws-frame-header (fin? rsv opcode mask length) #:transparent
+  #:sealed)
 
 ;; (values header size) from buf[start, end), or (values #f 0) when the header is not all there
 (define (ws-parse-frame-header buf [start 0] [end (bytes-length buf)])

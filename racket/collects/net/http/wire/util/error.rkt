@@ -20,7 +20,8 @@
               (lambda () body ...)))])
     (if (caught? r) (handler (caught-exn r)) r)))
 
-(struct caught (exn))
+(struct caught (exn)
+  #:authentic #:sealed)
 
 (define (raise-http-error status kind fmt . args)
   (raise (exn:fail:http (format "HTTP ~a ~a: ~a" status kind (apply format fmt args))

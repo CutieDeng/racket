@@ -32,10 +32,12 @@
          check-field-value)
 
 ;; key: lower-case name; name: as received or given; value: without leading or trailing OWS
-(struct http-field (key name value) #:transparent)
+(struct http-field (key name value) #:transparent
+  #:sealed)
 
 ;; fields: list of http-field in order
-(struct http-headers (fields) #:transparent)
+(struct http-headers (fields) #:transparent
+  #:sealed)
 
 (define empty-http-headers (http-headers '()))
 

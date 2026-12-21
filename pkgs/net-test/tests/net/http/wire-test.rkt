@@ -513,6 +513,38 @@
   (byte-buffer-add-hex! b 0)
   (check-equal? (byte-buffer->bytes b) #"0 1234567890123 ff0"))
 
+(test-case "buffer: field lines with one reserve, bytes or decimal values"
+  (define b (make-byte-buffer 1))
+  (byte-buffer-add-field! b #"A" #"x y")
+  (byte-buffer-add-field! b #"Content-Length" 0)
+  (byte-buffer-add-field! b #"N" 1234567890123)
+  (byte-buffer-add-field! b #"Big" (expt 10 30))
+  (byte-buffer-add-field! b #"E" #"")
+  (check-equal? (byte-buffer->bytes b)
+                (bytes-append #"A: x y\r\nContent-Length: 0\r\nN: 1234567890123\r\n"
+                              #"Big: 1000000000000000000000000000000\r\nE: \r\n"))
+  (check-exn #rx"byte-buffer-add-field!" (lambda () (byte-buffer-add-field! b #"N" -1)))
+  (check-exn #rx"byte-buffer-add-field!" (lambda () (byte-buffer-add-field! b #"N" 1.5))))
+
+;; ---- plain heads (README, "H10", "H12")
+
+(test-case "plain heads: an HTTP/1.1 keep-alive Connection stays plain; other Connection values do not"
+  (define (plain? bs)
+    (define p (make-http1-parser 'request))
+    (define-values (evs next) (http1-parser-feed! p bs 0))
+    (check-equal? next (bytes-length bs))
+    (http1-parser-plain? p))
+  (define (head v . fields) (apply crlf (format "GET / HTTP/~a" v) (append fields (list ""))))
+  (check-true (plain? (head "1.1" "Host: a")))
+  (check-true (plain? (head "1.1" "Host: a" "Connection: keep-alive")))
+  (check-true (plain? (head "1.1" "connection:KEEP-ALIVE  " "Host: a")))
+  (check-false (plain? (head "1.0" "Host: a" "Connection: keep-alive")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: close")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keep-alive, close")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keep-alive" "Connection: close")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keep-alive" "Upgrade: websocket")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keepalive"))))
+
 ;; ---- the whole-head path against the line-by-line path (README, "H10")
 
 ;; A request head that arrives whole in one feed takes the one-pass scan. With its first byte fed
@@ -536,6 +568,10 @@
         #"GET / HTTP/1.0\r\n\r\n"
         #"GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"
         #"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\n\r\n"
+        #"GET / HTTP/1.1\r\nConnection: Keep-Alive \r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n"
         #"GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
         #"PUT /x HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\nx"
         #"GET / HTTP/1.1\r\nHost: a.b-c:8080\r\n\r\n"
@@ -586,3 +622,13 @@
           (fail (format "~s:\n whole ~s\n bytewise ~s" bs whole split)))
         1)))
   (check-equal? checked (* 2 300 (length fast-path-bases))))
+
+(test-case "whole-head path: bytes past the end it is given are never read"
+  ;; the bytes after end complete the head, so a scan past end would finish it early
+  (for* ([bs (in-list fast-path-bases)] [cut (in-range 1 (bytes-length bs))])
+    (define (feed-range buf)
+      (with-handlers ([exn:fail:http? (λ (e) (list 'error (exn:fail:http-status e)))])
+        (define p (make-http1-parser 'request))
+        (define-values (evs next) (http1-parser-feed! p buf 0 cut))
+        (list (show evs) next (http1-parser-phase p))))
+    (check-equal? (feed-range bs) (feed-range (subbytes bs 0 cut)) (format "~s cut at ~a" bs cut))))

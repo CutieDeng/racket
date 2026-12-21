@@ -8,4 +8,5 @@
 ;; requests: request heads received; responses: responses started;
 ;; errors: immutable hasheq from a kind (bad-field, header-timeout, body-too-large, handler, ...) to
 ;; a count
-(struct http-stats (accepted active rejected handshake-failures requests responses errors) #:transparent)
+(struct http-stats (accepted active rejected handshake-failures requests responses errors) #:transparent
+  #:sealed)

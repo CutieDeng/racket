@@ -84,17 +84,23 @@
 
 ;; ---- events
 
-(struct http-conn-request (id head framing) #:transparent)
-(struct http-conn-body (id bytes) #:transparent)
-(struct http-conn-request-end (id trailers) #:transparent)
-(struct http-conn-body-error (id status kind message) #:transparent)
-(struct http-conn-error (status kind message) #:transparent)
+(struct http-conn-request (id head framing) #:transparent
+  #:sealed)
+(struct http-conn-body (id bytes) #:transparent
+  #:sealed)
+(struct http-conn-request-end (id trailers) #:transparent
+  #:sealed)
+(struct http-conn-body-error (id status kind message) #:transparent
+  #:sealed)
+(struct http-conn-error (status kind message) #:transparent
+  #:sealed)
 
 ;; ---- state
 
 ;; switch?: the response may switch protocols, so parsing waits for it
 (struct req (id head keep-alive? switch? expect-continue?
-                [body-done? #:mutable] [continue-sent? #:mutable]))
+                [body-done? #:mutable] [continue-sent? #:mutable])
+  #:authentic #:sealed)
 
 (struct http1-server-conn
   (config parser out
@@ -111,7 +117,8 @@
    [head-start #:mutable]     ; ms: when the head being received started
    [body-activity #:mutable]  ; ms: last content byte
    [idle-since #:mutable]     ; ms when the connection last became idle, or 'pending (set at the next deadline query)
-   [fresh? #:mutable]))       ; no request yet: the idle timeout is the header timeout
+   [fresh? #:mutable])       ; no request yet: the idle timeout is the header timeout
+  #:authentic #:sealed)
 
 (define (make-http1-server-conn [config default-http-conn-config] [now 0])
   (unless (http-conn-config? config) (raise-argument-error 'make-http1-server-conn "http-conn-config?" config))
@@ -209,7 +216,8 @@
     [(and (exact-integer? framing) (> framing bound)) #f]
     [else
      (define id (http1-server-conn-next-id c))
-     ;; a plain head has no Connection, Upgrade or Expect (http1-parser-plain?)
+     ;; a plain head is HTTP/1.1 keep-alive or has no Connection, and has no Upgrade or Expect
+     ;; (http1-parser-plain?)
      (define plain? (http1-parser-plain? p))
      (define r (req id head
                     (if plain? (eq? (http-request-head-version head) 'http/1.1) (http-keep-alive? head))
@@ -422,10 +430,7 @@
       [(bytes=? k #"date") (values framed? close? #t)]
       [else (values framed? close? date?)])))
 
-(define (write-content-length! buf n)
-  (byte-buffer-add! buf #"Content-Length: ")
-  (byte-buffer-add-decimal! buf n)
-  (byte-buffer-add! buf #"\r\n"))
+(define (write-content-length! buf n) (http1-write-field! buf #"Content-Length" n))
 
 (define (check-resp c who)
   (unless (and (eq? (http1-server-conn-state c) 'open) (http1-server-conn-resp c))

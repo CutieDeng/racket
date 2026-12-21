@@ -13,7 +13,8 @@
 ;; read-buffer: bytes read from a connection at a time
 ;; server-header: bytes for a Server field added to responses that have none, or #f
 ;; log: #f (the server's own logger, topic 'http-server), or (level message exn-or-#f) -> void
-(struct http-server-config (conn read-buffer server-header log) #:transparent)
+(struct http-server-config (conn read-buffer server-header log) #:transparent
+  #:sealed)
 
 (define (make-http-server-config #:limits [limits default-http-limits]
                                  #:timeouts [timeouts default-http-timeouts]
@@ -34,4 +35,5 @@
 
 ;; now: () -> real, milliseconds from a monotonic origin
 ;; date: () -> bytes, the current time as an IMF-fixdate for the Date field
-(struct http-clock (now date))
+(struct http-clock (now date)
+  #:sealed)

@@ -608,6 +608,45 @@ macOS（M5 Max，kqueue，`bench/cpu.rkt`）：
 - 返回 EAGAIN 的那次 `recvfrom` 还在。读到的字节数少于缓冲区时可以推断已经读空，从而省掉它，但这样 `read-bytes-avail!*` 和 `sync/timeout 0` 就可能看不到刚到达、还没有被调度器取到事件的数据，需要端口层区分阻塞读和非阻塞读。没有做。
 - 用户态每个请求比 Go 多 9.6k 周期，在 net/http 的代码和线程切换里。
 
+### H12 的实现（2026-12-21）
+
+目标：性能报告「性能差异来源」一节的结论。net/http 与 Go 的差距全部在用户态，原因是每个请求多执行约 12k 条指令，不是缓存或分支预测。分支 `perf/net-http`，接在 H11（`4a8b6a9516`）之后，只改 net/http。
+
+结果（已验证；Racket 都是 H11 的构建；50 个连接，1 KiB 明文 keep-alive，交替运行）：
+
+| 平台 | 服务端 | 请求/s | 用户态指令/请求 | 对照 |
+|---|---|---|---|---|
+| Linux（6 次中位数） | H11 | 55,783（另一批 3 次） | 55.4k | Go 的 90% |
+| Linux（6 次中位数） | H12 | 65,682 | 39.6k | Go 的 107.0% |
+| Linux（6 次中位数） | Go（1 个 P） | 61,392 | 44.1k | — |
+| macOS（3 次中位数） | H11 | 145,291 | 95.3k（含内核） | Node 的 82.7% |
+| macOS（3 次中位数） | H12 | 161,420 | 79.3k（含内核） | Node 的 91.9%，Go 的 97.5% |
+| macOS（3 次中位数） | Node | 175,731 | 68.3k（含内核） | — |
+| macOS（3 次中位数） | Go（1 个 P） | 165,521 | 73.0k（含内核） | — |
+
+- Linux 验收线（与 Go 交替 6 次，每次不低于 Go）达到：每轮 H12 都高于同轮的 Go，比值 1.019–1.084。
+- macOS 验收线（3 次中位数不低于 Node）未达到。每个请求 H12 用户态 2,706 ns、Node 2,605 ns；内核态 3,458 ns 和 3,114 ns。差距主要在内核，系统调用计数在 macOS 上要 root 跑 dtrace，没有测，原因未确证。
+- `micro-one.rkt`（内存端口，带 `Connection: keep-alive`）每个请求从 51.8k 条指令降到 36.5k 条。
+
+改动：
+1. `Connection: keep-alive` 走 plain head（`wire/util/parser.rkt`）：压测和浏览器都发这个字段，而 H10 的快路径遇到任何 Connection 字段都退出，所以 H10 在压测里没有生效。HTTP/1.1 里它与缺省含义相同，值不分大小写等于 `keep-alive` 时仍算 plain；HTTP/1.0 里它让连接保持，仍走 `head-done!`。每个请求少 4.5k 条指令。
+2. 结构体（48 个）：都加 `#:sealed`，谓词和访问函数只比一次类型，不再沿父类型链查找。访问函数和结构类型都没有导出的 10 个再加 `#:authentic`，访问时不查 impersonator。导出了访问函数的结构体不加 `#:authentic`，用户仍能给它们加 chaperone。改变：net/http 导出的结构类型不能再派生子类型。`exn:fail:http` 和解析器内部的 `known` 不变。在 `micro-one` 上，单加 `#:sealed` 少 1.7k 条，单加 `#:authentic` 少 2.3k 条。
+3. 响应头（`wire/util/buffer.rkt`、`writer.rkt`、`conn/util/conn.rkt`）：新的 `byte-buffer-add-field!` 一次预留整行再复制，原来每行是 4 次 `byte-buffer-add!`。值为 fixnum 时直接写数字（Content-Length）。`add-digits!` 对 fixnum 用 `fxquotient`。
+4. 常量响应头（`server/util/message.rkt`）：`http-response` 记住最后一个字段列表及其检查结果，下次收到同一个（`eq?`）列表就不再检查。只有名字和值都不会变时才记住，即不可变的 bytes 或字符串、符号、整数。只记一项，不加锁，线程竞争时只是重新检查。
+5. 路由（`route/util/route.rkt`）：每个节点的字面段由 `equal?` 哈希表改为列表加 `bytes=?`。路由和 WebSocket 分派用新的 `http-request-path/shared`（以及 `http-request-head-path/shared`）：origin 形式且没有 query 时直接返回 target，不再复制，调用者不能修改返回值。`http-request-path` 仍然每次返回新的 bytes。
+6. 请求头扫描的内循环（`fast-request-head` 的 `run`）用 `unsafe-bytes-ref` 和 unsafe 的 fixnum 运算。函数入口检查一次 `0 <= start` 和 `end <= (bytes-length bs)`，每次 `run` 检查一次 `0 <= j`；循环条件 `j < end` 保证下标在范围内，字节值 0–255 作为 256 项类别表的下标不会越界。少 1.7k 条指令。没有把整个模块声明为 unsafe：在原型里那样做又少 7k 条，但解析器处理网络输入，下标出错时会从抛异常变成越界读写内存。
+
+测试（已验证）：
+- net/http 在 macOS 上 185 项、Linux 上 179 项全部通过，新增 7 项。Linux 少的 6 项是 `interop-test` 里需要 Node 的用例，lan-12 没有装 Node。
+- 注入错误 14 个，测出 13 个。没测出的是「`run` 扫到 bytes 末尾而不是 `end`」：越过 `end` 得到的下标，在后面每个判断里都和 `end` 比较后被放弃，结果不变；多读的字节仍在 bytes 范围内。推断是等价变异，新增的测试会把每个切分点的请求头放在完整 bytes 里喂入。第一轮还漏掉 2 个：缓存不看可变性（测试改的是 bytes 值，而 bytes 值本来就不复制）、负数走 fixnum 分支（两种写法都抛 contract 错误）。补了测试之后都测出。
+- 原型第一版让 HTTP/1.0 的 keep-alive 也走 plain，响应少了 `Connection: keep-alive`，被 `interop-test` 的 `ab` 测出。
+
+未验证：Racket BC。macOS 内核态差距的来源。
+
+剩下的差距：
+- macOS 上与 Node 差 8.1%，主要在内核态。
+- Linux 上与 Zig 差 59%：每个连接一个线程，这种结构的最小循环是 Zig 的 71%，要接近 Zig 需要报告里的阶段 3。
+
 ## 2. 先决条件（C）
 
 1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。例外：H11 改了 rktio（性能，不影响接口）。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
@@ -648,6 +687,7 @@ macOS（M5 Max，kqueue，`bench/cpu.rkt`）：
 | H9 | 性能：请求之间的阻塞读和巡检线程；输出不复制；响应头、首部查找、路由的热路径 | 与 H8 交替运行对比（2026-12-20：明文 keep-alive 0 B、1 KiB、64 KiB 分别为 Node 的 61.3%、61.2%、56.4%，H8 是 46.9%、47.1%、44.9%；TLS keep-alive 和短连接没有变慢；176 项通过；7 个注入错误测出 5 个，没测出的 2 个推断是等价变异；见「H9 的实现」） |
 | H10 | 性能报告的阶段 1：写出快路径、停止标志、整个请求头一遍扫描、`catch`、懒 body、plain head | 与 H9 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，macOS 为 Node 的 66.8%（H9 60.5%），Linux 为 Go 的 74.5%（H9 59.9%）；报告推断的 86% 和 98% 未达到；178 项通过；14 个注入错误测出 13 个，没测出的 1 个推断是等价变异；见「H10 的实现」） |
 | H11 | 性能报告的阶段 2：rktio 长期 poll 集保持注册、批量取事件 | 与改动前的 Racket 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，Linux 为 Go 的 88.0%（改动前 74.0%），macOS 为 Node 的 78.1%（改动前 67.8%）；最小循环每个请求 2.98 次系统调用，验收线 3.1 次达到；见「H11 的实现」） |
+| H12 | 性能：Connection: keep-alive 走快路径、sealed 结构体、响应头整行写、常量响应头只检查一次、路由不哈希、扫描内循环局部 unsafe | Linux 上与 Go 交替 6 次，每次不低于 Go；macOS 上 3 次中位数不低于 Node（2026-12-21：Linux 为 Go 的 107.0%，达到；macOS 为 Node 的 91.9%，未达到；macOS 185 项、Linux 179 项通过；14 个注入错误测出 13 个，没测出的 1 个推断是等价变异；见「H12 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -664,6 +704,7 @@ macOS（M5 Max，kqueue，`bench/cpu.rkt`）：
 | H9 | 增 338 行、删 81 行（实测） | 测试增 113 行，诊断程序 252 行（实测） |
 | H10 | 增 320 行、删 57 行（实测） | 测试增 94 行，诊断程序增 33 行、删 10 行（实测） |
 | H11 | rktio 的 C 代码增 267 行、删 176 行，io 层增 23 行、删 6 行（实测，不含生成的 `schemified/io.scm`） | 测试增 482 行、删 10 行，诊断程序增 17 行、删 2 行（实测） |
+| H12 | 增 237 行、删 75 行（实测，其中结构体选项 48 行） | 测试增 104 行、删 1 行（实测） |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 

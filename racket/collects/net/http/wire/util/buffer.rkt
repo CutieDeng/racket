@@ -17,6 +17,7 @@
          byte-buffer-add!
          byte-buffer-add-ref!
          byte-buffer-add-byte!
+         byte-buffer-add-field!
          byte-buffer-add-decimal!
          byte-buffer-add-hex!
          byte-buffer->bytes
@@ -28,7 +29,8 @@
 ;; segs, newest first, of (vector bytes start end), each a sealed part of the storage or a
 ;; referenced byte string; mark, where the unsealed part of the storage starts; ext, the referenced
 ;; byte count. The contents are the segs in order, then the storage from mark.
-(struct byte-buffer ([bytes #:mutable] [length #:mutable] [mark #:mutable] [segs #:mutable] [ext #:mutable]))
+(struct byte-buffer ([bytes #:mutable] [length #:mutable] [mark #:mutable] [segs #:mutable] [ext #:mutable])
+  #:sealed)
 
 (define (make-byte-buffer [capacity 256]) (byte-buffer (make-bytes (max capacity 16)) 0 0 '() 0))
 
@@ -48,6 +50,46 @@
   (bytes-copy! (byte-buffer-bytes b) (byte-buffer-length b) bs start end)
   (set-byte-buffer-length! b (fx+ (byte-buffer-length b) n)))
 
+;; name ": " value CRLF, with one reserve! (a response head is mostly field lines; README, "H12").
+;; value: bytes, or an exact nonnegative integer written in decimal.
+(define (byte-buffer-add-field! b name value)
+  (cond
+    [(and (fixnum? value) (fx>= value 0))
+     (define vl (fixnum-digit-count value 10))
+     (define v (field-start! b name vl))
+     (let loop ([n value] [i (fx+ v (fx- vl 1))])
+       (bytes-set! (byte-buffer-bytes b) i (bytes-ref digits (fxremainder n 10)))
+       (when (fx> i v) (loop (fxquotient n 10) (fx- i 1))))
+     (field-end! b (fx+ v vl))]
+    [(bytes? value)
+     (define v (field-start! b name (bytes-length value)))
+     (bytes-copy! (byte-buffer-bytes b) v value)
+     (field-end! b (fx+ v (bytes-length value)))]
+    [(exact-nonnegative-integer? value)
+     (byte-buffer-add! b name)
+     (byte-buffer-add! b #": ")
+     (add-digits! b value 10)
+     (byte-buffer-add! b #"\r\n")]
+    [else (raise-argument-error 'byte-buffer-add-field! "(or/c bytes? exact-nonnegative-integer?)" value)]))
+
+;; reserves a whole field line with a value of vl bytes, writes name ": "; the value's start
+(define (field-start! b name vl)
+  (define nl (bytes-length name))
+  (reserve! b (fx+ nl (fx+ vl 4)))
+  (define bs (byte-buffer-bytes b))
+  (define at (byte-buffer-length b))
+  (bytes-copy! bs at name)
+  (bytes-set! bs (fx+ at nl) 58)
+  (bytes-set! bs (fx+ at (fx+ nl 1)) 32)
+  (fx+ at (fx+ nl 2)))
+
+;; CRLF at e, already reserved
+(define (field-end! b e)
+  (define bs (byte-buffer-bytes b))
+  (bytes-set! bs e 13)
+  (bytes-set! bs (fx+ e 1) 10)
+  (set-byte-buffer-length! b (fx+ e 2)))
+
 (define (byte-buffer-add-ref! b bs [start 0] [end (bytes-length bs)])
   (when (fx< start end)
     (define fill (byte-buffer-length b))
@@ -65,8 +107,24 @@
 
 (define digits #"0123456789abcdef")
 
-;; n's digits written in place, last digit first
+;; n's digits written in place, last digit first; fixnum division when n is a fixnum
 (define (add-digits! b n base)
+  (if (fixnum? n) (add-fixnum-digits! b n base) (add-integer-digits! b n base)))
+
+(define (fixnum-digit-count n base)
+  (let loop ([n (fxquotient n base)] [k 1]) (if (fx= n 0) k (loop (fxquotient n base) (fx+ k 1)))))
+
+(define (add-fixnum-digits! b n base)
+  (define count (fixnum-digit-count n base))
+  (reserve! b count)
+  (define bs (byte-buffer-bytes b))
+  (define at (byte-buffer-length b))
+  (let loop ([n n] [i (fx+ at (fx- count 1))])
+    (bytes-set! bs i (bytes-ref digits (fxremainder n base)))
+    (when (fx> i at) (loop (fxquotient n base) (fx- i 1))))
+  (set-byte-buffer-length! b (fx+ at count)))
+
+(define (add-integer-digits! b n base)
   (define count (let loop ([n (quotient n base)] [k 1]) (if (zero? n) k (loop (quotient n base) (fx+ k 1)))))
   (reserve! b count)
   (define bs (byte-buffer-bytes b))

@@ -58,11 +58,15 @@
 ;; ---- events
 
 ;; type: 'text or 'binary
-(struct ws-message (type data) #:transparent)
-(struct ws-ping (data) #:transparent)
-(struct ws-pong (data) #:transparent)
+(struct ws-message (type data) #:transparent
+  #:sealed)
+(struct ws-ping (data) #:transparent
+  #:sealed)
+(struct ws-pong (data) #:transparent
+  #:sealed)
 ;; code: exact integer; reason: string; clean?: boolean
-(struct ws-closed (code reason clean?) #:transparent)
+(struct ws-closed (code reason clean?) #:transparent
+  #:sealed)
 
 ;; ---- state
 
@@ -86,7 +90,8 @@
                       [last-received #:mutable]
                       [next-ping #:mutable]
                       [close-deadline #:mutable]
-                      [pings #:mutable]))
+                      [pings #:mutable])
+  #:sealed)
 
 ;; role: 'server or 'client; mask-key: for a client, a procedure of no arguments returning 4 bytes
 ;; (random per frame, §5.3; the caller supplies it so that this module stays pure)

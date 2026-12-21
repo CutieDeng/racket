@@ -134,7 +134,7 @@
                       #:handler (if (zero? (hash-count ws-paths))
                                     http-handler
                                     (lambda (req)
-                                      (define proc (hash-ref ws-paths (http-request-path req) #f))
+                                      (define proc (hash-ref ws-paths (http-request-path/shared req) #f))
                                       (if proc
                                           (websocket-upgrade req (lambda (ws) (proc req ws)) #:config ws-config)
                                           (http-handler req))))))

@@ -33,6 +33,7 @@
 ;; never disagree on what a message is and errors come only from the line-by-line path.
 
 (require racket/fixnum
+         (only-in racket/unsafe/ops unsafe-bytes-ref unsafe-fx< unsafe-fx+ unsafe-fx= unsafe-fxand)
          "../../message/util/syntax.rkt"
          "../../message/util/headers.rkt"
          "../../message/util/message.rkt"
@@ -60,8 +61,10 @@
          http1-parse-request-head
          http1-parse-response-head)
 
-(struct http-body-data (bytes) #:transparent)
-(struct http-message-end (trailers) #:transparent)
+(struct http-body-data (bytes) #:transparent
+  #:sealed)
+(struct http-message-end (trailers) #:transparent
+  #:sealed)
 
 ;; state:
 ;;   'start       before a start line (leading empty lines skipped in a request)
@@ -91,8 +94,9 @@
    [body-limit #:mutable]
    [request-method #:mutable]; responses: the method of the request answered, #f for GET
    [error #:mutable]
-   [plain? #:mutable]))      ; the last head was plain (fast-fields): no content, no Connection,
-                             ; Upgrade or Expect
+   [plain? #:mutable])      ; the last head was plain (fast-fields): no content, no Connection
+                             ; but an HTTP/1.1 keep-alive, no Upgrade or Expect
+  #:sealed)
 
 ;; role: 'request (parse requests; a server) or 'response (parse responses; a client)
 (define (make-http1-parser role [limits default-http-limits])
@@ -209,9 +213,18 @@
 ;; and a value of field-vchar, SP and HTAB; CRLF line ends; every limit respected. Leaves the
 ;; parser as the line-by-line path would leave it at the empty line, and finishes with head-done!.
 (define (fast-request-head p bs i end)
+  (unless (and (fx<= 0 i) (fx<= end (bytes-length bs)))
+    (raise-arguments-error 'fast-request-head "range outside the bytes" "start" i "end" end))
+  ;; the first index from j whose byte is not in class bit, at most end. The one loop that runs per
+  ;; byte of a head, so it skips the checks the line above and the j check make redundant: every
+  ;; index is in [0, end) of bs, and a byte is an index into the 256 classes (README, "H12").
   (define (run bit j)
+    (unless (fx<= 0 j) (raise-argument-error 'fast-request-head "index" j))
     (let loop ([j j])
-      (if (and (fx< j end) (fx= bit (fxand bit (bytes-ref byte-classes (bytes-ref bs j))))) (loop (fx+ j 1)) j)))
+      (if (and (unsafe-fx< j end)
+               (unsafe-fx= bit (unsafe-fxand bit (unsafe-bytes-ref byte-classes (unsafe-bytes-ref bs j)))))
+          (loop (unsafe-fx+ j 1))
+          j)))
   (define sp1 (run 1 i))
   (define sp2 (and (fx> sp1 i) (fx< sp1 end) (fx= (bytes-ref bs sp1) 32) (run 4 (fx+ sp1 1))))
   (define v (and sp2 (fx> sp2 (fx+ sp1 1)) (fx<= (fx+ sp2 11) end) (fx= (bytes-ref bs sp2) 32) (fx+ sp2 1)))
@@ -245,7 +258,8 @@
          (or (fx= i e) (and (fx= (bytes-ref bs i) (bytes-ref c j)) (loop (fx+ i 1) (fx+ j 1)))))))
 
 ;; A head is plain when it has none of the fields that change framing or the connection
-;; (Transfer-Encoding, Content-Length, Connection, Upgrade, Expect) and one Host of letters, digits,
+;; (Transfer-Encoding, Content-Length, Upgrade, Expect, a Connection other than an HTTP/1.1
+;; keep-alive) and one Host of letters, digits,
 ;; "-" and "." with an optional port: no content, and nothing left to check (plain-head-done!).
 (define (fast-fields p bs k end run sl)
   (define l (http1-parser-limits p))
@@ -292,9 +306,16 @@
              (loop (fx+ ve0 2) (cons (http-field key name value) fields) count* total*
                    (if (eq? class 'host) (fx+ hosts 1) hosts)
                    (if (eq? class 'host) value host)
-                   (or special? (eq? class 'special)))]
+                   (or special?
+                       (eq? class 'special)
+                       (and (eq? class 'connection) (not (keep-alive-1.1? sl value)))))]
             [else #f])]
          [else #f])])))
+
+;; Connection: keep-alive in HTTP/1.1 says what the version already means, so the head stays plain
+;; (README, "H12"); in HTTP/1.0 it makes the connection persist, which head-done! works out
+(define (keep-alive-1.1? sl value)
+  (and (eq? (vector-ref sl 2) 'http/1.1) (ascii-ci=? value #"keep-alive")))
 
 ;; head-done! for a plain head (see fast-fields): framing 0, the message ends with its head
 (define (plain-head-done! p sl fields)
@@ -323,8 +344,8 @@
           (and port (<= port 65535))]
          [else #f])])))
 
-;; a field name the fast path knows: its key, its usual spelling, and its class ('host, 'special for
-;; the fields that make a head not plain, or #f); exact?: the name is spelled as name
+;; a field name the fast path knows: its key, its usual spelling, and its class ('host, 'connection,
+;; 'special for the other fields that make a head not plain, or #f); exact?: the name is spelled as name
 (struct known (key name class))
 (struct known/exact known ())
 (define (known-exact? k) (known/exact? k))
@@ -346,7 +367,8 @@
       (define key (bytes->immutable-bytes (ascii-downcase name)))
       (define class (cond
                       [(equal? key #"host") 'host]
-                      [(member key '(#"transfer-encoding" #"content-length" #"connection" #"upgrade" #"expect")) 'special]
+                      [(equal? key #"connection") 'connection]
+                      [(member key '(#"transfer-encoding" #"content-length" #"upgrade" #"expect")) 'special]
                       [else #f]))
       (define i (known-slot (bytes-length name) (bytes-ref name 0)))
       (vector-set! v i (cons (cons (known key name class) (known/exact key name class)) (vector-ref v i))))
