@@ -819,6 +819,65 @@ Linux（已验证；lan-12，`perf stat`，交替 6 轮；对照是同一份 net
 - macOS 上系统调用次数已与 Node 相同（2.06 对 2.04），每个请求的指令比 Node 少 8.3k。
 - Linux 上与 Zig 的差距主要在用户态：H15 用户态 26.1k 条指令、16.8k 个周期，Zig 是 1.2k 和 0.8k；内核态指令 20.2k 对 20.1k，已经持平。
 
+### H16 的分析（2026-12-21）
+
+目标：H15 之后，Linux 上快速通道与 Zig 的差距在用户态（每请求 26.1k 条指令对 1.2k）。H16 只做分析，把这 26.1k 逐项归到函数，不改代码。构建是 H15（`5ccd54f15b`），net/http 与 `perf/net-http` 的 HEAD 相同（md5 核对过）。
+
+结论（Linux，lan-12）：
+- 26.1k 里有 13.7k 是 Racket 运行时的下限：每个连接一个线程、只做 `read-bytes-avail!` 和 `write-bytes` 的最小循环（floor）就是 13.7k（已验证）。其余 12.4k 在 net/http 的快速通道上（两者之差）。
+- 下限的 13.7k 里，有 6.0k 是调度器每轮的三项固定开销，与请求内容无关：will executor 和 guardian 的轮询 2.4k，线程参数赋值 2.1k，fd 信号量登记 1.5k（已验证，单步跟踪的包含计数）。
+- net/http 的 12.4k 里，最大的一项是扫描 63 字节的请求头：4.9k 条，每字节 78 条（已验证）。Zig 处理同一个请求，连同它自己的循环一共 1.2k。
+
+实测（已验证；`perf stat`，快速通道、floor、Zig 交替 4 轮，取中位数；Racket 都是 H15 的构建）：
+
+| 服务端 | 请求/s | 用户态指令/请求 | 用户态周期/请求 | 内核态指令/请求 | 与同轮 Zig 之比 |
+|---|---|---|---|---|---|
+| H15 快速通道 | 93,448 | 26.1k | 17.0k | 20.1k | 0.594（0.557–0.602） |
+| floor（最小循环） | 121,858 | 13.7k | 9.2k | 19.4k | 0.771（0.760–0.781） |
+| Zig | 158,111 | 1.2k | 0.8k | 20.1k | 1.000 |
+
+- 4 轮中每个服务端的用户态指令，最大和最小相差不到 1%。
+- floor 是当前架构（每个连接一个 Racket 线程）的上限，是 Zig 的 77%。
+
+测法：
+1. 单步跟踪：`step.c` 用 ptrace 单步服务端的主线程，记下每条用户态指令的 `rip` 和 `r13`（Chez Scheme 在 x86_64 上的帧指针），每次 6M 步。函数名从 Chez 代码对象的头里读（`/proc/PID/mem`），C 代码用 `nm`。按入口计请求：快速通道数 `fast-respond!` 的入口（64 个请求），floor 数 `write-bytes` 的入口（431 个请求）。floor 的跟踪是每请求 13,712 条，与 `perf stat` 的 13.7k 一致。快速通道的跟踪是 29.0k，比 `perf stat` 多 2.9k：跟踪下服务端每秒只处理几个请求，Date 文本（每秒算一次）差不多每个请求都要重算，计到 2.6k；压测下这一项约 0.4k。
+2. 包含计数：从一个函数的入口数到它的帧弹出（之后第一条 `r13` 低于入口时的 Scheme 指令），被调用的函数也算在内。
+3. 阶段：每条指令计给栈上最内层的「锚点」函数（扫描、路由、写响应、读写端口、调度、GC 等）。
+4. 压测下的采样：`perf record` 2 次各 10 s，每请求的总数与 `perf stat` 相同（26.1k）。其中 3.4k 的采样地址在内核里（`0xffffffff8…`）：这是用户态指令，计数器溢出的中断在进入内核之后才到，所以归不到函数。
+
+运行时下限（floor，单步跟踪，每请求指令）：
+
+| 项 | 指令 | 位置 |
+|---|---|---|
+| will executor 和 guardian 的轮询：每轮 2 次 `poll-guardian`（`poll-will-executors`，927），2 次 `will-try-execute`（custodian 和 parallel-thread 的 will executor，1,471） | 2.4k | `thread/schedule.rkt` 的 `poll-and-select-thread!`，`cs/rumble/will-executor.ss` |
+| 线程参数赋值：每请求 4.07 次 `set-thread-parameter!`，每次 507 条；每次都取 tc mutex 并走一次 `dynamic-wind` | 2.1k | `ChezScheme/s/front.ss` 的 `set-thread-parameter!`；`current-thread/in-racket` 等是 `make-pthread-parameter`（`thread/parameter.rkt`），`current-future` 已是虚拟寄存器 |
+| fd 信号量登记 `fd-semaphore-update!*` | 1.5k | 线程层 |
+| 端口读写（`read-some-bytes!`、`do-read-bytes-avail!`、`write-some-bytes` 到 rktio） | 3.3k | io 层 |
+| 调度的其余部分（选线程、换入换出、continuation、锁、GC 的 dirty card 扫描） | 4.4k | 差值 |
+
+- 加锁：每请求 28.7 次 `mutex-acquire`。其中直接来自 `poll-guardian` 4.2 次，`set-thread-parameter!` 里的匿名过程 4.1 次，`will-try-execute` 2.1 次。每轮的 will 轮询都拿全局锁（`with-global-lock`：关中断、`mutex-acquire`、`pthread_mutex`），不管有没有待执行的 will。
+- guardian 里的对象只在 GC 之后才会就绪，所以两次 GC 之间的轮询都是空转（推断：依据是 Chez guardian 的语义，没有逐次核对返回值）。
+
+net/http 快速通道（单步跟踪，每请求指令）：
+
+| 项 | 指令 | 说明 |
+|---|---|---|
+| `scan-request-head!`，63 字节的请求头 | 4.9k | 每请求调用 2 次：一次 4,914 条，另一次在空缓冲上 62 条。主要是 `scan-fields` 1.0k、循环 1.0k、`run` 0.7k、`range-ci=?` 0.7k、`plain-host?` 0.4k、`version-at` 0.2k |
+| 路由和写响应（`fast-router` 生成的过程，含 `fast-respond!` 2.0k） | 2.7k | `fast-respond!` 里复制 1 KiB 响应体 `bytes-copy!` 0.4k 加 `memmove`，`add-digits!`（Content-Length）0.3k |
+| `catch`，每请求 2 次（`fast-batch!` 和读） | 1.2k | `call/1cc`、`call-with-exception-handler`、栈分段（`S_split_and_resize`） |
+| 其余：Date、截止时间、引擎状态检查、驱动，以及比 floor 多出的调度和 continuation | 3.6k | 差值 |
+
+`perf record` 的采样按函数分到同样的阶段（各函数按它在跟踪里的阶段比例分摊），结果一致：调度 10.5k、扫描 2.9k、读端口 2.2k、写响应 1.8k、写端口 1.3k、`catch` 1.0k，内核地址上的 3.4k 和没有在跟踪里出现的函数 1.3k（`memmove` 0.7k、GC）除外（推断：分摊假定压测时与跟踪时各函数的阶段比例相同）。
+
+可以去掉的部分（推断：减少量取自上面的包含计数，没有实现）：
+1. 运行时，floor 与快速通道都受益：两次 GC 之间不轮询 will executor 和 guardian（约 −2.4k）；`current-thread/in-racket` 等改为虚拟寄存器，像 `current-future` 一样（约 −2k）。合计约 −4k，floor 从 13.7k 到约 9.3k。要改 `racket/src/thread` 和 `racket/src/cs`，并重新构建 Racket。
+2. net/http：请求头扫描（4.9k）。63 字节按每字节 10 条算约 0.6k，再加字段检查，目标 1.5k 以内。
+3. net/http：每请求 2 次 `catch`（1.2k）。
+
+即使 1–3 都做到，用户态仍在 15k 左右，是 Zig 的 12 倍以上；剩下的主要是每个请求都要经过一轮线程调度。要接近 Zig，需要报告里阶段 3 的事件循环架构：一个线程服务多个连接，请求之间不换线程。
+
+分析程序在 lan-12 的 `~/a3`：`step.c`、`trace.sh`、`names.rkt`（已有），`fnc.rkt`（按函数）、`ph16.rkt`（按阶段）、`callers.rkt`（调用来源）、`incl.rkt`（包含计数）、`combine.rkt`（把采样分到阶段），本次新增；还没有放进仓库。
+
 ## 2. 先决条件（C）
 
 1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。例外：H11、H14 和 H15 改了 rktio（性能，不影响接口）。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
@@ -863,6 +922,7 @@ Linux（已验证；lan-12，`perf stat`，交替 6 轮；对照是同一份 net
 | H13 | 快速通道：编译期展开的路由和响应头、不分配内存的请求头扫描、连接驱动里成批回答并回退到引擎 | macOS 上 3 次以上中位数不低于 Node；Linux 上与 Go 交替 6 次，每次不低于 Go（2026-12-21：macOS 4 轮中位数为 Node 的 104.7%，达到，其中 1 轮为 98.1%；Linux 为 Go 的 143.7%，6 轮都高于 Go，达到，是 Zig 的 56.6%；macOS 214 项、Linux 208 项通过；17 个注入错误测出 16 个，没测出的 1 个推断是等价变异；见「H13 的实现」） |
 | H14 | 性能：rktio 在 macOS 上读写套接字改用 `read`/`write` | macOS 上每个请求的指令少于 H13（2026-12-21：少 1,994 条，3.1%，达到；请求/s 为 H13 的 1.011，在波动范围内；Linux 上 `read`/`write` 使请求/s 降到 0.963，所以只在 macOS 上改；net/http、`udp`、`tcp-wait`、`port` 测试在两个平台通过；见「H14 的实现」） |
 | H15 | 性能：rktio 在短读之后跳过下一次读 | 两个平台上每个请求少 1 次系统调用（2026-12-21：macOS 3.06 → 2.06，与 Node 的 2.04 持平，指令少 2,379 条，3.8%，请求/s 为 H14 的 1.013，在波动范围内；Linux 2.99 → 2.03，内核态指令少 1.6k，请求/s 为 H14 的 1.050，6 轮都更高，是 Go 的 1.508 倍、Zig 的 0.590；达到；net/http、`udp`、`tcp-wait`、`port` 测试和 rktio 演示程序在两个平台通过；6 个注入错误 macOS 全部测出，Linux 测出 5 个，另 1 个在 Linux 上等价；见「H15 的实现」） |
+| H16 | 分析：Linux 上快速通道与 Zig 的用户态差距，逐项归到函数，不改代码 | 26.1k 条用户态指令逐项归因（2026-12-21：13.7k 是 Racket 运行时的下限，即最小循环 floor 的实测值，其中调度器每轮的 will 轮询、线程参数赋值和 fd 信号量登记共 6.0k；12.4k 在 net/http，其中请求头扫描 4.9k；单步跟踪与 `perf stat` 在 floor 上一致；见「H16 的分析」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
