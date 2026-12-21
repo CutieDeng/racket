@@ -441,7 +441,9 @@ keys of several types; when no key of the server is known yet,
 @racket[ssh-connect] prefers certificates to plain keys, and among each
 of them the hybrid ones. Certificates that are signed with a hybrid key
 are refused by OpenSSH before version 10.6p2 unless its option
-@tt{CASignatureAlgorithms} allows them. These keys are not compatible with those of type
+@tt{CASignatureAlgorithms} allows them. A client of OpenSSH 10.6p2 that
+knows only a server's older key reports a changed host key when the
+server also has a certificate for a hybrid key. These keys are not compatible with those of type
 @tt{ssh-mldsa44-ed25519@"@"openssh.com} that OpenSSH 10.4 and 10.5 can
 make.}
 
