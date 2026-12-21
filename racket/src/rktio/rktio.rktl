@@ -75,6 +75,7 @@
 (define-constant RKTIO_LTPS_CREATE_VNODE 6)
 (define-constant RKTIO_LTPS_CHECK_VNODE 7)
 (define-constant RKTIO_LTPS_REMOVE_VNODE 8)
+(define-constant RKTIO_LTPS_CREATE_READ_KEPT 9)
 (define-constant RKTIO_LTPS_HANDLE_NONE 0)
 (define-constant RKTIO_LTPS_HANDLE_ZERO 1)
 (define-constant RKTIO_LTPS_HANDLE_FREE 2)

@@ -31,12 +31,17 @@
 # define LTPS_USE_HASH_TABLE
 #endif
 
+/* Number of events to take from the OS with one system call: */
+#define LTPS_EVENTS_COUNT 64
+
 struct rktio_ltps_t {
 #if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
   int fd;
 #else
   rktio_poll_set_t *fd_set;
 #endif
+  /* Number of handles in `fd_handles` pairs: */
+  intptr_t waiting;
   /* List of pending signaled handles: */
   struct rktio_ltps_handle_t *signaled;
 #ifdef LTPS_USE_HASH_TABLE
@@ -54,6 +59,10 @@ struct rktio_ltps_handle_t {
 typedef struct rktio_ltps_handle_pair_t {
   rktio_ltps_handle_t *read_handle;
   rktio_ltps_handle_t *write_handle;
+  /* Non-NULL => registered for `RKTIO_LTPS_CREATE_READ_KEPT`, so the pair
+     and the edge-triggered registration stay until a remove, even
+     without a handle: */
+  rktio_fd_t *kept;
 } rktio_ltps_handle_pair_t;
 
 #ifdef LTPS_USE_HASH_TABLE
@@ -72,6 +81,7 @@ rktio_ltps_handle_pair_t *make_ltps_handle_pair()
   v = malloc(sizeof(rktio_ltps_handle_pair_t));
   v->read_handle = NULL;
   v->write_handle = NULL;
+  v->kept = NULL;
   return v;
 }
 
@@ -98,6 +108,26 @@ void ltps_signal_handle(rktio_ltps_t *lt, rktio_ltps_handle_t *s)
   case RKTIO_LTPS_HANDLE_FREE:
     free(s);
     break;
+  }
+}
+
+static void ltps_signal_read(rktio_ltps_t *lt, rktio_ltps_handle_pair_t *v)
+{
+  rktio_ltps_handle_t *s = v->read_handle;
+  if (s) {
+    v->read_handle = NULL;
+    --lt->waiting;
+    ltps_signal_handle(lt, s);
+  }
+}
+
+static void ltps_signal_write(rktio_ltps_t *lt, rktio_ltps_handle_pair_t *v)
+{
+  rktio_ltps_handle_t *s = v->write_handle;
+  if (s) {
+    v->write_handle = NULL;
+    --lt->waiting;
+    ltps_signal_handle(lt, s);
   }
 }
 
@@ -130,6 +160,7 @@ rktio_ltps_t *rktio_ltps_open(rktio_t *rktio)
 #endif
 
   lt->signaled = NULL;
+  lt->waiting = 0;
 
 #ifdef LTPS_USE_HASH_TABLE
   ltps_hash_init(lt);
@@ -142,6 +173,11 @@ rktio_ltps_t *rktio_ltps_open(rktio_t *rktio)
 int rktio_ltps_get_fd(rktio_ltps_t *lt)
 {
   return lt->fd;
+}
+
+int rktio_ltps_has_waiting(rktio_ltps_t *lt)
+{
+  return (lt->waiting > 0);
 }
 #else
 rktio_poll_set_t *rktio_ltps_get_fd_set(rktio_ltps_t *lt)
@@ -197,6 +233,40 @@ static void log_kqueue_error(const char *action, int kr)
 static void log_kqueue_fd(int fd, int flags)
 {
   /* ... "expected event %d %d" ... */
+}
+#endif
+
+#ifdef HAVE_KQUEUE_SYSCALL
+static void kqueue_change(rktio_ltps_t *lt, const char *action, struct kevent *kev, int count)
+{
+  struct timespec timeout = {0, 0};
+  int kr;
+
+  do {
+    kr = kevent(lt->fd, kev, count, NULL, 0, &timeout);
+  } while ((kr == -1) && (errno == EINTR));
+  log_kqueue_error(action, kr);
+}
+#elif defined(HAVE_EPOLL_SYSCALL)
+/* Makes the registration of `fd` match `v`. For a kept registration,
+   this also makes the OS report the descriptor again if it is ready
+   now. The result is 0 if the OS doesn't support `fd`. */
+static int epoll_change(rktio_ltps_t *lt, const char *action, intptr_t fd, rktio_ltps_handle_pair_t *v,
+                        int registered)
+{
+  struct epoll_event ev;
+  int kr;
+
+  memset(&ev, 0, sizeof(ev));
+  ev.data.fd = fd;
+  ev.events = (((v->read_handle || v->kept) ? EPOLLIN : 0)
+               | (v->write_handle ? EPOLLOUT : 0)
+               | (v->kept ? EPOLLET : 0));
+  kr = epoll_ctl(lt->fd, (registered ? EPOLL_CTL_MOD : EPOLL_CTL_ADD), fd, &ev);
+  if ((kr < 0) && (errno == EPERM))
+    return 0;
+  log_kqueue_error(action, kr);
+  return 1;
 }
 #endif
 
@@ -281,23 +351,15 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
 # endif
 
   if ((mode == RKTIO_LTPS_REMOVE) || (mode == RKTIO_LTPS_REMOVE_VNODE)) {
-    s = v->read_handle;
-    if (s) ltps_signal_handle(lt, s);
-    s = v->write_handle;
-    if (s) ltps_signal_handle(lt, s);
-    ltps_hash_remove(lt, fd);
-    /* `v` is freed below */
-    s = NULL;
 # ifdef HAVE_KQUEUE_SYSCALL
     {
       struct kevent kev[2];
-      struct timespec timeout = {0, 0};
-      int kr, pos = 0;
+      int pos = 0;
       if (mode == RKTIO_LTPS_REMOVE_VNODE) {
         EV_SET(&kev[pos], fd, EVFILT_VNODE, EV_DELETE, 0, 0, NULL);
         pos++;
       } else {
-        if (v->read_handle) {
+        if (v->read_handle || v->kept) {
           EV_SET(&kev[pos], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
           pos++;
         }
@@ -306,10 +368,7 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
           pos++;
         }
       }
-      do {
-        kr = kevent(lt->fd, kev, pos, NULL, 0, &timeout);
-      } while ((kr == -1) && (errno == EINTR));
-      log_kqueue_error("remove", kr);
+      kqueue_change(lt, "remove", kev, pos);
     }
 # elif defined(HAVE_EPOLL_SYSCALL)
     {
@@ -322,56 +381,63 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
     RKTIO_FD_CLR(fd, w);
     RKTIO_FD_CLR(fd, e);
 # endif
+    ltps_signal_read(lt, v);
+    ltps_signal_write(lt, v);
+    ltps_hash_remove(lt, fd);
     free(v);
+    s = NULL;
     set_racket_error(RKTIO_ERROR_LTPS_REMOVED); /* success, not failure */
   } else if ((mode == RKTIO_LTPS_CHECK_READ)
              || (mode == RKTIO_LTPS_CREATE_READ)
+             || (mode == RKTIO_LTPS_CREATE_READ_KEPT)
              || (mode == RKTIO_LTPS_CHECK_VNODE)
              || (mode == RKTIO_LTPS_CREATE_VNODE)) {
     s = v->read_handle;
     if (!s) {
       if ((mode == RKTIO_LTPS_CREATE_READ)
+          || (mode == RKTIO_LTPS_CREATE_READ_KEPT)
           || (mode == RKTIO_LTPS_CREATE_VNODE)) {
+# if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+        int registered = (v->kept || v->write_handle);
+        /* An event for a kept registration is reported once. If one
+           was taken since the last read found nothing, or if we don't
+           know that nothing is available, then register again, which
+           reports the descriptor again if it's ready. */
+        int change = !((mode == RKTIO_LTPS_CREATE_READ_KEPT)
+                       && (v->kept == rfd)
+                       && rktio_fd_is_read_empty(rfd));
+        if (mode == RKTIO_LTPS_CREATE_READ_KEPT)
+          v->kept = rfd;
+# endif
         s = make_ltps_handle();
         v->read_handle = s;
+        lt->waiting++;
 # ifdef HAVE_KQUEUE_SYSCALL
-        {
+        if (change) {
           struct kevent kev;
-          struct timespec timeout = {0, 0};
-          int kr;
-          if (mode == RKTIO_LTPS_CREATE_READ)
-            EV_SET(&kev, fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-          else
+          (void)registered;
+          if (mode == RKTIO_LTPS_CREATE_VNODE)
             EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_ONESHOT, 
                    (NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND 
                     | NOTE_RENAME | NOTE_ATTRIB),
                    0, NULL);
-          do {
-            kr = kevent(lt->fd, &kev, 1, NULL, 0, &timeout);
-          } while ((kr == -1) && (errno == EINTR));
-	  log_kqueue_error("read", kr);
+          else
+            EV_SET(&kev, fd, EVFILT_READ, EV_ADD | (v->kept ? EV_CLEAR : EV_ONESHOT), 0, 0, NULL);
+          kqueue_change(lt, "read", &kev, 1);
         }
 # elif defined(HAVE_EPOLL_SYSCALL)
-	{
-	  struct epoll_event ev;
-	  int already = !!v->write_handle, kr;
-	  memset(&ev, 0, sizeof(ev));
-	  ev.data.fd = fd;
-	  ev.events = EPOLLIN | (already ? EPOLLOUT : 0);
-	  kr = epoll_ctl(lt->fd, 
-			 (already ? EPOLL_CTL_MOD : EPOLL_CTL_ADD), fd, &ev);
-          if ((kr < 0) && (errno == EPERM)) {
-            /* not supported on this fd */
-            v->read_handle = NULL;
-            if (!v->write_handle) {
-              ltps_hash_remove(lt, fd);
-              free(v);
-            }
-            free(s);
-            s = NULL;
-          } else
-            log_kqueue_error("read", kr);
-	}
+        if (change && !epoll_change(lt, "read", fd, v, registered)) {
+          /* not supported on this fd */
+          v->read_handle = NULL;
+          v->kept = NULL;
+          --lt->waiting;
+          if (!v->write_handle) {
+            ltps_hash_remove(lt, fd);
+            free(v);
+          }
+          free(s);
+          s = NULL;
+        }
 # else
         RKTIO_FD_SET(fd, r);
         RKTIO_FD_SET(fd, e);
@@ -384,41 +450,30 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
     s = v->write_handle;
     if (!s) {
       if (mode == RKTIO_LTPS_CREATE_WRITE) {
+# if defined(HAVE_EPOLL_SYSCALL)
+        int registered = (v->kept || v->read_handle);
+# endif
         s = make_ltps_handle();
         v->write_handle = s;
+        lt->waiting++;
 # ifdef HAVE_KQUEUE_SYSCALL
         {
           struct kevent kev;
-          struct timespec timeout = {0, 0};
-          int kr;
           EV_SET(&kev, fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-          do {
-            kr = kevent(lt->fd, &kev, 1, NULL, 0, &timeout);
-          } while ((kr == -1) && (errno == EINTR));
-	  log_kqueue_error("write", kr);
+          kqueue_change(lt, "write", &kev, 1);
         }
-
 # elif defined(HAVE_EPOLL_SYSCALL)
-	{
-	  struct epoll_event ev;
-	  int already = !!v->read_handle, kr;
-	  memset(&ev, 0, sizeof(ev));
-	  ev.data.fd = fd;
-	  ev.events = EPOLLOUT | (already ? EPOLLIN : 0);
-	  kr = epoll_ctl(lt->fd, 
-			 (already ? EPOLL_CTL_MOD : EPOLL_CTL_ADD), fd, &ev);
-          if ((kr < 0) && (errno == EPERM)) {
-            /* not supported on this fd */
-            v->write_handle = NULL;
-            if (!v->read_handle) {
-              ltps_hash_remove(lt, fd);
-              free(v);
-            }
-            free(s);
-            s = NULL;
-          } else
-            log_kqueue_error("write", kr);
-	}
+        if (!epoll_change(lt, "write", fd, v, registered)) {
+          /* not supported on this fd */
+          v->write_handle = NULL;
+          --lt->waiting;
+          if (!v->read_handle && !v->kept) {
+            ltps_hash_remove(lt, fd);
+            free(v);
+          }
+          free(s);
+          s = NULL;
+        }
 # else
         RKTIO_FD_SET(fd, w);
         RKTIO_FD_SET(fd, e);
@@ -438,124 +493,102 @@ int rktio_ltps_poll(rktio_t *rktio, rktio_ltps_t *lt)
 #ifdef RKTIO_SYSTEM_WINDOWS
   return 0;
 #elif defined(HAVE_KQUEUE_SYSCALL)
-  rktio_ltps_handle_t *s;
   rktio_ltps_handle_pair_t *v;
-  int key;
-  struct kevent kev;
+  int key, i;
+  struct kevent kev[LTPS_EVENTS_COUNT];
   struct timespec timeout = {0, 0};
-  int kr, hit = 0;
+  int kr;
+  intptr_t waiting = lt->waiting;
 
   if (lt->fd < 0)
     return 0;
 
-  /* As in the poll() and select() variants below: when no descriptor
-     is registered, nothing can be signaled, so skip the system call.
-     The scheduler polls the shared ltps once per thread quantum, and
-     a zero-timeout kevent() costs about 12 microseconds on macOS. */
-  if (rktio_hash_is_empty(lt->fd_handles))
+  /* When no handle waits, nothing can be signaled, so skip the system
+     call. The scheduler polls the shared ltps once per thread quantum,
+     and a zero-timeout kevent() costs about 12 microseconds on macOS.
+     An event of a kept registration stays with the OS meanwhile. */
+  if (!waiting)
     return 0;
 
-  while (1) {
+  do {
     do {
-      kr = kevent(lt->fd, NULL, 0, &kev, 1, &timeout);
+      kr = kevent(lt->fd, NULL, 0, kev, LTPS_EVENTS_COUNT, &timeout);
     } while ((kr == -1) && (errno == EINTR));
     log_kqueue_error("wait", kr);
- 
-    if (kr > 0) {
-      key = kev.ident;
+
+    for (i = 0; i < kr; i++) {
+      key = kev[i].ident;
       v = ltps_hash_get(lt, key);
       if (v) {
-        if ((kev.filter == EVFILT_READ) || (kev.filter == EVFILT_VNODE)) {
-          s = v->read_handle;
-          if (s) {
-            ltps_signal_handle(lt, s);
-            hit = 1;
-            v->read_handle = NULL;
-          }
-        } else if (kev.filter == EVFILT_WRITE) {
-          s = v->write_handle;
-          if (s) {
-            ltps_signal_handle(lt, s);
-            hit = 1;
-            v->write_handle = NULL;
-          }
-        }
-        if (!v->read_handle && !v->write_handle) {
+        if ((kev[i].filter == EVFILT_READ) || (kev[i].filter == EVFILT_VNODE)) {
+          if (v->kept)
+            rktio_fd_count_read_event(v->kept);
+          ltps_signal_read(lt, v);
+        } else if (kev[i].filter == EVFILT_WRITE)
+          ltps_signal_write(lt, v);
+        if (!v->read_handle && !v->write_handle && !v->kept) {
           ltps_hash_remove(lt, key);
           free(v);
         }
       } else {
-        log_kqueue_fd(kev.ident, kev.filter);
+        log_kqueue_fd(kev[i].ident, kev[i].filter);
       }
-    } else
-      break;
-  }
+    }
+  } while (kr == LTPS_EVENTS_COUNT);
 
-  return hit;
+  return (lt->waiting != waiting);
 #elif defined(HAVE_EPOLL_SYSCALL)
-  rktio_ltps_handle_t *s;
   rktio_ltps_handle_pair_t *v;
-  int key;
-  int kr, hit = 0;
-  struct epoll_event ev;
-  memset(&ev, 0, sizeof(ev));
+  int key, i;
+  int kr;
+  struct epoll_event ev[LTPS_EVENTS_COUNT];
+  intptr_t waiting = lt->waiting;
 
   if (lt->fd < 0)
     return 0;
 
-  if (rktio_hash_is_empty(lt->fd_handles))
+  /* When no handle waits, nothing can be signaled; an event of a kept
+     registration stays with the OS meanwhile */
+  if (!waiting)
     return 0;
 
-  while (1) {
-    
+  do {
     do {
-      kr = epoll_wait(lt->fd, &ev, 1, 0);
+      kr = epoll_wait(lt->fd, ev, LTPS_EVENTS_COUNT, 0);
     } while ((kr == -1) && (errno == EINTR));
     log_kqueue_error("wait", kr);
- 
-    if (kr > 0) {
-      key = ev.data.fd;
+
+    for (i = 0; i < kr; i++) {
+      key = ev[i].data.fd;
       v = ltps_hash_get(lt, key);
       if (v) {
-	if (ev.events & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-	  s = v->read_handle;
-          if (s) {
-            ltps_signal_handle(lt, s);
-            hit = 1;
-            v->read_handle = NULL;
-          }
-	}
-	if (ev.events & (EPOLLOUT | EPOLLHUP | EPOLLERR)) {
-	  s = v->write_handle;
-          if (s) {
-            ltps_signal_handle(lt, s);
-            hit = 1;
-            v->write_handle = NULL;
-          }
-	}
-        if (!v->read_handle && !v->write_handle) {
+        if (ev[i].events & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
+          if (v->kept)
+            rktio_fd_count_read_event(v->kept);
+          ltps_signal_read(lt, v);
+        }
+        if (ev[i].events & (EPOLLOUT | EPOLLHUP | EPOLLERR))
+          ltps_signal_write(lt, v);
+        if (v->kept) {
+          /* stays registered */
+        } else if (!v->read_handle && !v->write_handle) {
+          int cr;
           ltps_hash_remove(lt, key);
           free(v);
-          kr = epoll_ctl(lt->fd, EPOLL_CTL_DEL, ev.data.fd, NULL);
-          log_kqueue_error("remove*", kr);
-        } else {
-	  ev.events = ((!v->read_handle ? 0 : EPOLLIN)
-		       | (!v->write_handle ? 0 : EPOLLOUT));
-	  kr = epoll_ctl(lt->fd, EPOLL_CTL_MOD, ev.data.fd, &ev);
-	  log_kqueue_error("update", kr);
-	}
+          cr = epoll_ctl(lt->fd, EPOLL_CTL_DEL, key, NULL);
+          log_kqueue_error("remove*", cr);
+        } else
+          (void)epoll_change(lt, "update", key, v, 1);
       } else {
-        log_kqueue_fd(ev.data.fd, ev.events);
+        log_kqueue_fd(key, ev[i].events);
       }
-    } else
-      break;
-  }
+    }
+  } while (kr == LTPS_EVENTS_COUNT);
 
-  return hit;
+  return (lt->waiting != waiting);
 #elif defined(HAVE_POLL_SYSCALL)
   struct pollfd *pfd;
   intptr_t i, c;
-  rktio_ltps_handle_t *s;
   rktio_ltps_handle_pair_t *v;
   int key;
   int sr, hit = 0;
@@ -578,20 +611,16 @@ int rktio_ltps_poll(rktio_t *rktio, rktio_ltps_t *lt)
         v = ltps_hash_get(lt, key);
         if (v) {
           if (pfd[i].revents & (POLLIN | POLLHUP | POLLERR)) {
-            s = v->read_handle;
-            if (s) {
-              ltps_signal_handle(lt, s);
+            if (v->read_handle) {
+              ltps_signal_read(lt, v);
               hit = 1;
-              v->read_handle = NULL;
             }
             pfd[i].events -= (pfd[i].events & POLLIN);
           }
           if (pfd[i].revents & (POLLOUT | POLLHUP | POLLERR)) {
-            s = v->write_handle;
-            if (s) {
-              ltps_signal_handle(lt, s);
+            if (v->write_handle) {
+              ltps_signal_write(lt, v);
               hit = 1;
-              v->write_handle = NULL;
             }
             pfd[i].events -= (pfd[i].events & POLLOUT);
           }
@@ -609,7 +638,6 @@ int rktio_ltps_poll(rktio_t *rktio, rktio_ltps_t *lt)
   rktio_poll_set_t *fds;
   struct timeval time = {0, 0};
   int i, actual_limit, r, w, e, sr, hit = 0;
-  rktio_ltps_handle_t *s;
   rktio_ltps_handle_pair_t *v;
   intptr_t key;
 
@@ -646,20 +674,16 @@ int rktio_ltps_poll(rktio_t *rktio, rktio_ltps_t *lt)
         v = ltps_hash_get(lt, key);
         if (v) {
           if (r || e) {
-            s = v->read_handle;
-            if (s) {
-              ltps_signal_handle(lt, s);
+            if (v->read_handle) {
+              ltps_signal_read(lt, v);
               hit = 1;
-              v->read_handle = NULL;
             }
             RKTIO_FD_CLR(i, RKTIO_GET_FDSET(lt->fd_set, 0));
           }
           if (w || e) {
-            s = v->write_handle;
-            if (s) {
-              ltps_signal_handle(lt, s);
+            if (v->write_handle) {
+              ltps_signal_write(lt, v);
               hit = 1;
-              v->write_handle = NULL;
             }
             RKTIO_FD_CLR(i, RKTIO_GET_FDSET(lt->fd_set, 1));
           }
@@ -719,13 +743,10 @@ void rktio_ltps_remove_all(rktio_t *rktio, rktio_ltps_t *lt)
     fd = rktio_hash_get_key(lt->fd_handles, i);
     if (fd != -1) {
       rktio_ltps_handle_pair_t *v;
-      rktio_ltps_handle_t *s;
       v = ltps_hash_get(lt, fd);
       if (v) {
-        s = v->read_handle;
-        if (s) ltps_signal_handle(lt, s);
-        s = v->write_handle;
-        if (s) ltps_signal_handle(lt, s);
+        ltps_signal_read(lt, v);
+        ltps_signal_write(lt, v);
         rktio_hash_remove(lt->fd_handles, fd, 1);
         free(v);
       }

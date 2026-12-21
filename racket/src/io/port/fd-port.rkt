@@ -63,6 +63,7 @@
   [fd-refcount (box 1)] ; rktio-sleep-relevant mode serves as a lock for a refcount
   [custodian-reference #f]
   [is-converted #f]
+  [wait-mode 'read] ; 'read or 'read-kept, see `fd-semaphore-update!`
   
   #:public
   [on-close (lambda () (void))] ; lock held, in rktio and rktio-sleep-relevant mode, and with custodian lock
@@ -92,7 +93,7 @@
         (port-unlock this)
         (send fd-input-port this raise-read-error n)]
        [(eqv? n RKTIO_READ_EOF) eof]
-       [(eqv? n 0) (or (fd-semaphore-update! fd 'read)
+       [(eqv? n 0) (or (fd-semaphore-update! fd wait-mode)
                        (fd-evt fd RKTIO_POLL_READ fd-refcount))]
        [else n]))]
 
@@ -101,7 +102,7 @@
      (cond
        [(eqv? (rktio_poll_read_ready_r rktio fd) RKTIO_POLL_READY)
         #t]
-       [else (or (fd-semaphore-update! fd 'read)
+       [else (or (fd-semaphore-update! fd wait-mode)
                  (fd-evt fd RKTIO_POLL_READ fd-refcount))]))]
 
   [close
@@ -716,6 +717,7 @@
      (define input? (input-port? port))
      (define fd-dup (dup-port-fd port))
      (define name (core-port-name port))
+     (define wait-mode (and input? (fd-input-port-wait-mode port)))
      (define is-terminal? (and (not input?)
                                (rktio_fd_is_terminal rktio (unbox fd-dup))))
      (define opener (or (fd-place-message-opener-ref port #f)
@@ -726,7 +728,10 @@
      (lambda ()
        (atomically
         (define fd (claim-dup fd-dup))
-        (opener fd name)))]))
+        (define new-port (opener fd name))
+        (when wait-mode
+          (set-fd-input-port-wait-mode! new-port wait-mode))
+        new-port))]))
 
 ;; with lock held and *not* in rktio mode
 (define (dup-port-fd port)

@@ -1110,6 +1110,10 @@ intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr
 
   len = LIMIT_REQUEST_SIZE(len);
 
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+  rktio_fd_start_socket_read(rfd);
+#endif
+
   do {
     rn = recv(s, buffer, len, 0);
   } while ((rn == -1) && NOT_WINSOCK(errno == EINTR));
@@ -1120,9 +1124,12 @@ intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr
     return RKTIO_READ_EOF;
   else {
     int errv = SOCK_ERRNO();
-    if (WAS_EAGAIN(errv))
+    if (WAS_EAGAIN(errv)) {
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+      rktio_fd_socket_read_empty(rfd);
+#endif
       return 0;
-    else {
+    } else {
       do_get_socket_error(err);
       return RKTIO_READ_ERROR;
     }

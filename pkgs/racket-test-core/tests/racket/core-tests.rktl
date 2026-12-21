@@ -39,6 +39,7 @@
 (unless (or building-flat-tests? in-drscheme?)
   (load-relative "param.rktl"))
 (load-relative "port.rktl")
+(load-relative "tcp-wait.rktl")
 (load-relative "file.rktl")
 (load-relative "udp.rktl")
 (load-relative "path.rktl")

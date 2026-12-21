@@ -1273,8 +1273,11 @@ void rktio_sleep(rktio_t *rktio, float nsecs, rktio_poll_set_t *fds, rktio_ltps_
   if (fds && lt) {
 #if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
     int fd = rktio_ltps_get_fd(lt);
-    /* `fd` can be -1, because the file descriptor is created lazily */
-    if (fd != -1) {
+    /* `fd` can be -1, because the file descriptor is created lazily.
+       If no handle waits, then leave `fd` out: a kept registration
+       can have an event that no one waits for, and `rktio_ltps_poll`
+       doesn't take events when no handle waits. */
+    if ((fd != -1) && rktio_ltps_has_waiting(lt)) {
       RKTIO_FD_SET(fd, fds);
       RKTIO_FD_SET(fd, RKTIO_GET_FDSET(fds, 2));
     }

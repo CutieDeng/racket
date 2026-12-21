@@ -61,6 +61,13 @@ struct rktio_fd_t {
   rktio_result_t wres;  /* writes */
   rktio_result_t rpres; /* read-readiness polls */
   rktio_result_t wpres; /* write-readiness and flushed polls */
+
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+  /* See `rktio_fd_count_read_event` in "rktio_private.h" */
+  unsigned read_events; /* updated by an OS thread that polls, atomic */
+  unsigned read_events_seen; /* `read_events` before the last read */
+  int read_empty; /* whether the last read found nothing */
+#endif
 };
 
 struct rktio_fd_transfer_t {
@@ -403,6 +410,30 @@ int rktio_system_fd_is_terminal(rktio_t *rktio, intptr_t fd)
     return 0;
 #endif
 }
+
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+void rktio_fd_count_read_event(rktio_fd_t *rfd)
+{
+  __atomic_add_fetch(&rfd->read_events, 1, __ATOMIC_SEQ_CST);
+}
+
+void rktio_fd_start_socket_read(rktio_fd_t *rfd)
+{
+  rfd->read_empty = 0;
+  rfd->read_events_seen = __atomic_load_n(&rfd->read_events, __ATOMIC_SEQ_CST);
+}
+
+void rktio_fd_socket_read_empty(rktio_fd_t *rfd)
+{
+  rfd->read_empty = 1;
+}
+
+int rktio_fd_is_read_empty(rktio_fd_t *rfd)
+{
+  return (rfd->read_empty
+          && (rfd->read_events_seen == __atomic_load_n(&rfd->read_events, __ATOMIC_SEQ_CST)));
+}
+#endif
 
 int rktio_fd_is_terminal(rktio_t *rktio, rktio_fd_t *rfd)
 {

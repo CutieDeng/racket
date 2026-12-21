@@ -1560,7 +1560,9 @@ enum {
   /* Internal, for filesystem-change events with kqueue: */
   RKTIO_LTPS_CREATE_VNODE,
   RKTIO_LTPS_CHECK_VNODE,
-  RKTIO_LTPS_REMOVE_VNODE
+  RKTIO_LTPS_REMOVE_VNODE,
+  /* Like `RKTIO_LTPS_CREATE_READ`, but keeps `rfd` registered: */
+  RKTIO_LTPS_CREATE_READ_KEPT
 };
 
 /**
@@ -1575,6 +1577,15 @@ enum {
  * successful remove reports `RKTIO_ERROR_LTPS_REMOVED` while
  * returning NULL. A `...CHECK...` or `...REMOVE...` mode that doesn't
  * find the handle reports `RKTIO_ERROR_LTPS_NOT_FOUND`.
+ *
+ * The `RKTIO_LTPS_CREATE_READ_KEPT` mode is like
+ * `RKTIO_LTPS_CREATE_READ`, but where the OS supports it, the file
+ * descriptor stays registered with the OS after the handle is
+ * signaled, so that waiting again after `rktio_read` (or a variant)
+ * has returned 0 needs no system call. It is for a socket, and
+ * `RKTIO_LTPS_REMOVE` must be used before `rfd` is closed or
+ * forgotten. A caller must not use this mode at the same time as a
+ * read from the same `rfd`.
  */
 RKTIO_EXTERN_POLL rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t *rfd, int mode);
 

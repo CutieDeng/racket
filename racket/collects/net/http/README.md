@@ -552,9 +552,65 @@ Linux（已验证；lan-12，Racket CS 9.3.38，`linux.rkt`：服务器绑在一
 - 真实服务器每个请求的 user 时间比 floor 多约 3 µs，而 micro-one 里 net/http 自己的代码约 1.6 µs（48.8k 条指令减去端口和线程的 7.4k 条）。其余部分在 50 个连接之间的切换和冷缓存里，这一点未确证：macOS 上取不到 Racket 生成代码的符号。
 - 下一步是报告的阶段 2（rktio 持久注册加批量等待），并在 Linux 上与 Go 交替运行复核。
 
+### H11 的实现（2026-12-21）
+
+目标：性能报告的阶段 2，改 rktio 的长期 poll 集，net/http 的代码不变。分支 `perf/net-http`，接在 H10（`d7b0e6c20a`）之后。所有用 `racket/tcp` 端口读网络的程序都走这条路径。
+
+结果（已验证；两边都是从源码构建的 Racket CS 9.3.38，配置相同，只差本阶段的改动；net/http 都是 H10；50 个连接，1 KiB 明文 keep-alive，交替运行，各 3 次取中位数）。最小循环是 `floor-server.rkt plain`：不解析、只读和写。
+
+Linux（lan-12，epoll，`perf stat`）：
+
+| 服务端 | 请求/s | 周期/请求（user / 内核） | 系统调用/请求 |
+|---|---|---|---|
+| 最小循环，改动前 | 86,034 | 10,406 / 40,706 | 5.88 |
+| 最小循环，改动后 | 113,261 | 9,311 / 29,933 | 2.98 |
+| net/http，改动前 | 45,689 | 45,301 / 51,468 | 5.92 |
+| net/http，改动后 | 54,350 | 42,106 / 39,719 | 3.01 |
+| Go（1 个 P） | 61,752 | 32,543 / 39,440 | 2.94 |
+| Zig（epoll，单线程） | 158,691 | 781 / 27,237 | 1.98 |
+
+macOS（M5 Max，kqueue，`bench/cpu.rkt`）：
+
+| 服务端 | 请求/s | user / 总 CPU（ns/请求） | 指令/请求（user 加内核） |
+|---|---|---|---|
+| 最小循环，改动前 | 173,728 | 1,507 / 5,440 | 58,160 |
+| 最小循环，改动后 | 197,367 | 1,178 / 5,005 | 51,239 |
+| net/http，改动前 | 117,466 | 4,331 / 8,258 | 102,391 |
+| net/http，改动后 | 135,244 | 3,882 / 7,366 | 95,406 |
+| Node | 173,185 | 2,685 / 5,803 | 68,485 |
+| Go（1 个 P） | 163,897 | 2,967 / 6,078 | 73,043 |
+
+- net/http：Linux 多 19.0%，是 Go 的 88.0%（改动前 74.0%）；macOS 多 15.1%，是 Node 的 78.1%（改动前 67.8%）。
+- 报告给阶段 2 的验收线是最小循环在 Linux 上每个请求少于 3.1 次系统调用、内核周期低于 33k：达到（2.98 次，29.9k）。
+- 报告对阶段 2 的推断是 Linux 上约为 Go 的 117%、macOS 上与 Node 持平：都未达到。推断以阶段 1 达到 60k/s 为前提，而 H10 实测 46.9k/s。
+- Linux 上每个请求剩下的系统调用：`recvfrom` 2 次（其中一次返回 EAGAIN）、`sendto` 1 次、`epoll_wait` 0.02 次、`epoll_ctl` 0 次。
+- 与 Go 的差距现在只在用户态：net/http 42.1k 周期，Go 32.5k；内核周期两者相同（39.7k、39.4k）。
+- 其他负载（macOS，各 1 次，只用来查有没有变慢）：TLS keep-alive 59,150 → 64,267，64 KiB 75,514 → 80,865，每个请求一个新连接 30,398 → 30,278。
+
+改动：
+1. 长期注册（`rktio_ltps.c`）：新模式 `RKTIO_LTPS_CREATE_READ_KEPT`。fd 第一次等待时以边沿触发注册（epoll 用 `EPOLLET`，kqueue 用 `EV_CLEAR`），事件取到后不删除，直到 `RKTIO_LTPS_REMOVE`。原来每等一次要 ADD 和 DEL 各一次。没有 epoll 和 kqueue 的平台上，新模式等同于 `RKTIO_LTPS_CREATE_READ`。
+2. 边沿触发时的正确性：一个事件只报告一次，所以要知道「现在确实没有数据」才能不再注册就等待。
+   - `rktio_ltps_poll` 每从系统取到一个读事件，就给 `rktio_fd_t` 上的计数加一；`rktio_socket_read` 在读之前记下计数，并记下这次读是否返回 EAGAIN。
+   - 再次等待时，上次读返回 EAGAIN 并且计数没变，就不做系统调用；否则重新注册一次，系统会把当前可读的 fd 再报告一次。这覆盖了只读走一部分数据、事件在读和等待之间被别的线程取走等情况。
+3. 批量取事件：`epoll_wait`、`kevent` 每次最多取 64 个，原来每次 1 个。
+4. 没有线程在等时不取事件，睡眠时也不监视 poll 集：长期注册的 fd 可能有没人等的事件，否则睡眠会立即返回，进程空转。
+5. io 层（`io/port/fd-port.rkt`、`io/network/tcp-port.rkt`）：`racket/tcp` 的输入端口用新模式，经 place channel 传递后保持。`unsafe-socket->port` 带 `'no-close` 时仍然每次注册，因为 fd 由调用者关闭，端口来不及删除注册。输出端口的等待不变。
+
+测试（已验证）：
+- `rktio/demo.c` 增加长期注册的检查，epoll、kqueue、poll、select 四种实现都没有错误。`demo.c` 原来已经不能编译（`rktio_process_result_t` 的字段改名后没有跟着改），一并修正。它在检查失败时仍然返回 0，要看输出里有没有 `>>`。
+- 新的 `tests/racket/tcp-wait.rktl`（46 项，加进 `core-tests.rktl`）：每个等待都有上限，丢失唤醒会报失败而不是卡住。
+- 用改动后的 Racket：net/http 在 macOS 上 178 项、Linux 上 169 项（不含 `interop-test`）全部通过，net/quic 在 macOS 上 152 项全部通过；`file`、`port`、`sync`、`thread`、`parallel`、`place`、`subprocess`、`udp` 八个核心测试、`http-client` 和四个 place channel 测试在 Linux 上通过。macOS 上没有计入 `file.rktl`：它禁止访问含 `private` 的路径，而构建目录在 `/private/tmp` 下，改动前的构建有同样的失败。
+- 注入错误（改 C 代码，跑 `demo.c`）：Linux 15 个，测出 13 个；macOS 13 个，测出 11 个。其中「写等待时丢掉读注册」和「写等待时误用 ADD」是补了测试之后才测出的。没测出的 3 种：EAGAIN 不记录、不用边沿触发，这两种只多做系统调用，结果不变；kqueue 删除时不注销，推断无影响，因为随后就关闭 fd，系统会自动删除注册。
+
+未验证：Racket BC（共用 rktio，没有构建）、Windows（长期 poll 集在 Windows 上不可用，代码路径不变，没有编译）、FreeBSD 等其他 kqueue 系统。
+
+剩下的差距：
+- 返回 EAGAIN 的那次 `recvfrom` 还在。读到的字节数少于缓冲区时可以推断已经读空，从而省掉它，但这样 `read-bytes-avail!*` 和 `sync/timeout 0` 就可能看不到刚到达、还没有被调度器取到事件的数据，需要端口层区分阻塞读和非阻塞读。没有做。
+- 用户态每个请求比 Go 多 9.6k 周期，在 net/http 的代码和线程切换里。
+
 ## 2. 先决条件（C）
 
-1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
+1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。例外：H11 改了 rktio（性能，不影响接口）。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
 2. 在 openssl 集合里公开 rkttls 服务端的 engine 接口（用户 2026-12-17 同意，H7 完成；接口列表见「H7 的实现」）。
    - 背景：`rkttls-wrap-server` 每个连接用三条线程（reader、writer、sender）加 pipe（`openssl/rkttls.rkt` 文件头注释）。推断 TLS 连接的开销明显高于明文连接，H7 先实测确认。
    - 做法：C 侧的 engine 模式已经实现（`racket/src/rkttls/INTERFACE-REQUIREMENTS.md` R1），目前只在 `rkttls.rkt` 内部使用。公开之后，`transport` 的 `rkttls-engine` 组件就能在连接线程里直接驱动 TLS，省掉 pipe 和另外两条线程。
@@ -591,6 +647,7 @@ Linux（已验证；lan-12，Racket CS 9.3.38，`linux.rkt`：服务器绑在一
 | H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入（2026-12-20 完成：`structure-test.rkt` 6 项，10 个注入错误全部测出；macOS 上 Homebrew 和本分支构建的 Racket 各 171 项、lan-11 Linux 上 166 项全部通过；Linux 上 10000 个空闲 WebSocket 连接正常；见「H8 的实现」。2026-12-20 合入 v9.3-dev，合并提交 `9636856ad4`） |
 | H9 | 性能：请求之间的阻塞读和巡检线程；输出不复制；响应头、首部查找、路由的热路径 | 与 H8 交替运行对比（2026-12-20：明文 keep-alive 0 B、1 KiB、64 KiB 分别为 Node 的 61.3%、61.2%、56.4%，H8 是 46.9%、47.1%、44.9%；TLS keep-alive 和短连接没有变慢；176 项通过；7 个注入错误测出 5 个，没测出的 2 个推断是等价变异；见「H9 的实现」） |
 | H10 | 性能报告的阶段 1：写出快路径、停止标志、整个请求头一遍扫描、`catch`、懒 body、plain head | 与 H9 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，macOS 为 Node 的 66.8%（H9 60.5%），Linux 为 Go 的 74.5%（H9 59.9%）；报告推断的 86% 和 98% 未达到；178 项通过；14 个注入错误测出 13 个，没测出的 1 个推断是等价变异；见「H10 的实现」） |
+| H11 | 性能报告的阶段 2：rktio 长期 poll 集保持注册、批量取事件 | 与改动前的 Racket 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，Linux 为 Go 的 88.0%（改动前 74.0%），macOS 为 Node 的 78.1%（改动前 67.8%）；最小循环每个请求 2.98 次系统调用，验收线 3.1 次达到；见「H11 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -606,6 +663,7 @@ Linux（已验证；lan-12，Racket CS 9.3.38，`linux.rkt`：服务器绑在一
 | H8 | — | 约 200 |
 | H9 | 增 338 行、删 81 行（实测） | 测试增 113 行，诊断程序 252 行（实测） |
 | H10 | 增 320 行、删 57 行（实测） | 测试增 94 行，诊断程序增 33 行、删 10 行（实测） |
+| H11 | rktio 的 C 代码增 267 行、删 176 行，io 层增 23 行、删 6 行（实测，不含生成的 `schemified/io.scm`） | 测试增 482 行、删 10 行，诊断程序增 17 行、删 2 行（实测） |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 

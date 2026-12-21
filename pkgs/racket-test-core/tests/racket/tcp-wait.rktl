@@ -1,0 +1,276 @@
+
+(load-relative "loadtest.rktl")
+
+(Section 'tcp-wait)
+
+;; Waiting for TCP input, where the OS-level registration of a socket
+;; can outlive a single wait. Every wait is limited, so that a lost
+;; wakeup is a test failure instead of a hang.
+
+(require racket/tcp
+         ffi/unsafe/port)
+
+(define wait-limit 20)
+
+(define (tcp-pair)
+  (define l (tcp-listen 0 5 #t "127.0.0.1"))
+  (define-values (la lp ra rp) (tcp-addresses l #t))
+  (define-values (ci co) (tcp-connect "127.0.0.1" lp))
+  (define-values (si so) (tcp-accept l))
+  (tcp-close l)
+  (values ci co si so))
+
+(define (send o bstr)
+  (write-bytes bstr o)
+  (flush-output o))
+
+;; runs `thunk` in a thread; the result is a thunk for its result,
+;; or 'timeout
+(define (in-thread thunk)
+  (define result (box 'timeout))
+  (define t (thread (lambda () (set-box! result (thunk)))))
+  (lambda ()
+    (sync/timeout wait-limit t)
+    (unbox result)))
+
+(define (let-block)
+  (sync (system-idle-evt)))
+
+;; ----------------------------------------
+;; Alternating waits on both ends, each of which blocks
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (define echo
+    (thread (lambda ()
+              (define buf (make-bytes 100))
+              (let loop ()
+                (define n (read-bytes-avail! buf si))
+                (unless (eof-object? n)
+                  (write-bytes buf so 0 n)
+                  (flush-output so)
+                  (loop))))))
+  (test 2000 (in-thread
+              (lambda ()
+                (for/sum ([i (in-range 2000)])
+                  (send co #"x")
+                  (if (equal? #"x" (read-bytes 1 ci)) 1 0)))))
+  (close-output-port co)
+  (test #t thread? (sync/timeout wait-limit echo))
+  (for-each close-input-port (list ci si))
+  (close-output-port so))
+
+;; ----------------------------------------
+;; Input is visible without going through the scheduler, and a wait
+;; that is given up doesn't affect a later one
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (define buf (make-bytes 10))
+  (test 0 read-bytes-avail!* buf si)
+  (test #f sync/timeout 0.01 si)
+  (send co #"abc")
+  (test si sync/timeout wait-limit si)
+  (test si sync/timeout 0 si)
+  (test #t char-ready? si)
+  (test 1 read-bytes-avail!* buf si 0 1)
+  (test si sync/timeout wait-limit si)
+  (test 2 read-bytes-avail!* buf si)
+  (test 0 read-bytes-avail!* buf si)
+  (test #f sync/timeout 0.01 si)
+  (test #f char-ready? si)
+
+  ;; more than the port buffers, so that some input remains with the OS
+  ;; after a wakeup
+  (define big (make-bytes 100000 7))
+  (define get (in-thread (lambda () (read-bytes (bytes-length big) si))))
+  (let-block)
+  (send co big)
+  (test #t (lambda () (equal? big (get))))
+
+  ;; input that arrives while no thread waits, and time passes in sleep
+  (send co #"later")
+  (sleep 0.05)
+  (test #"later" (in-thread (lambda () (read-bytes 5 si))))
+
+  ;; many waiters on the same port
+  (define gets (for/list ([i 10]) (in-thread (lambda () (read-byte si)))))
+  (let-block)
+  (send co #"0123456789")
+  (test (bytes->list #"0123456789")
+        (lambda () (sort (map (lambda (g) (let ([v (g)]) (if (byte? v) v -1))) gets) <)))
+
+  ;; end of input while waiting
+  (define get-eof (in-thread (lambda () (read-byte si))))
+  (let-block)
+  (close-output-port co)
+  (test eof get-eof)
+  (test eof (in-thread (lambda () (read-byte si))))
+  (for-each close-input-port (list ci si))
+  (close-output-port so))
+
+;; ----------------------------------------
+;; Closing a port wakes up a thread that waits for its input
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (define get (in-thread (lambda ()
+                           (with-handlers ([exn:fail? (lambda (exn) 'closed)])
+                             (read-byte si)))))
+  (let-block)
+  (close-input-port si)
+  (test #t (lambda () (and (memq (get) (list 'closed eof)) #t)))
+  (close-output-port so)
+  (close-input-port ci)
+  (close-output-port co))
+
+;; ----------------------------------------
+;; An output port of the same socket that has to wait, while its input
+;; port also waits
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (define big (make-bytes 8000000 9))
+  (define get (in-thread (lambda () (read-byte si))))
+  (define put (in-thread (lambda () (write-bytes big so) (close-output-port so) 'done)))
+  (let-block)
+  (send co #"!")
+  (test 33 get)
+  (define got (in-thread (lambda ()
+                           (define buf (make-bytes 65536))
+                           (let loop ([n 0])
+                             (define k (read-bytes-avail! buf ci))
+                             (if (eof-object? k) n (loop (+ n k)))))))
+  (test 'done put)
+  (test (bytes-length big) got)
+  (for-each close-input-port (list ci si))
+  (close-output-port co))
+
+;; ----------------------------------------
+;; The same thread waits to read, then to write, then to read again,
+;; so that only one of the two waits at a time
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (define big (make-bytes 4000000 9))
+  (define serve (in-thread (lambda ()
+                             (for ([i (in-range 3)])
+                               (read-byte si)
+                               (write-bytes big so)
+                               (flush-output so))
+                             'done)))
+  (define got (in-thread (lambda ()
+                           (for/list ([i (in-range 3)])
+                             (let-block)
+                             (send co #"?")
+                             (let-block)
+                             (equal? big (read-bytes (bytes-length big) ci))))))
+  (test '(#t #t #t) got)
+  (test 'done serve)
+  (for-each close-input-port (list ci si))
+  (for-each close-output-port (list co so)))
+
+;; ----------------------------------------
+;; File-descriptor numbers are reused by later connections, and more
+;; connections are ready at once than the number of events that are
+;; taken from the OS at once
+
+(for ([round (in-range 3)])
+  (define cust (make-custodian))
+  (parameterize ([current-custodian cust])
+    (define l (tcp-listen 0 200 #t "127.0.0.1"))
+    (define-values (la lp ra rp) (tcp-addresses l #t))
+    (define conns (for/list ([i (in-range 150)])
+                    (define-values (ci co) (tcp-connect "127.0.0.1" lp))
+                    (define-values (si so) (tcp-accept l))
+                    (vector ci co si so)))
+    (for ([turn (in-range 3)])
+      (define gets (for/list ([c (in-list conns)])
+                     (in-thread (lambda () (read-byte (vector-ref c 2))))))
+      (let-block)
+      (for ([c (in-list conns)] [i (in-naturals)])
+        (send (vector-ref c 1) (bytes i)))
+      (test (for/list ([i (in-range 150)]) i)
+            (lambda () (for/list ([g (in-list gets)]) (g)))))
+    (if (odd? round)
+        (custodian-shutdown-all cust)
+        (for ([c (in-list conns)])
+          (close-output-port (vector-ref c 1))
+          (close-output-port (vector-ref c 3))
+          (close-input-port (vector-ref c 0))
+          (close-input-port (vector-ref c 2)))))
+  (custodian-shutdown-all cust))
+
+;; ----------------------------------------
+;; Input that no thread reads doesn't keep the process busy, whether or
+;; not another connection waits
+
+(let-values ([(ci co si so) (tcp-pair)]
+             [(ci2 co2 si2 so2) (tcp-pair)])
+  (define (idle-milliseconds)
+    (define start (current-process-milliseconds))
+    (sleep 0.5)
+    (- (current-process-milliseconds) start))
+  (test #f sync/timeout 0.01 si)
+  (send co (make-bytes 100000 1))
+  (test 1 (in-thread (lambda () (read-byte si))))
+  (test #t < (idle-milliseconds) 250)
+  (define get (in-thread (lambda () (read-byte si2))))
+  (let-block)
+  (test #t < (idle-milliseconds) 250)
+  (send co2 #"2")
+  (test 50 get)
+  (test (make-bytes 99999 1) (in-thread (lambda () (read-bytes 99999 si))))
+  (for-each close-input-port (list ci si ci2 si2))
+  (for-each close-output-port (list co so co2 so2)))
+
+;; ----------------------------------------
+;; A semaphore for the same socket, for waits that are not through the port
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (define sock (unsafe-port->socket si))
+  (when sock
+    (test #f sync/timeout 0.01 si)
+    (define s (unsafe-socket->semaphore sock 'read))
+    (when s
+      (test #f sync/timeout 0.01 s)
+      (send co #"ab")
+      (test s sync/timeout wait-limit s)
+      ;; still ready, so a new semaphore is ready, too
+      (define s2 (unsafe-socket->semaphore sock 'read))
+      (test s2 sync/timeout wait-limit s2)
+      (test #"ab" (in-thread (lambda () (read-bytes 2 si))))
+      (define get (in-thread (lambda () (read-byte si))))
+      (let-block)
+      (send co #"c")
+      (test 99 get)))
+  (for-each close-input-port (list ci si))
+  (for-each close-output-port (list co so)))
+
+;; ----------------------------------------
+;; Parallel threads that wait on their own connections
+
+(let ()
+  (define n 4)
+  (define rounds 500)
+  (define ends (for/list ([i (in-range n)])
+                 (define-values (ci co si so) (tcp-pair))
+                 (vector ci co si so)))
+  (define results (make-vector (* 2 n) 'timeout))
+  (define threads
+    (for*/list ([(e i) (in-indexed ends)]
+                [server? (in-list '(#t #f))])
+      (define in (vector-ref e (if server? 2 0)))
+      (define out (vector-ref e (if server? 3 1)))
+      (thread #:pool 'own
+              (lambda ()
+                (unless server? (send out #"p"))
+                (for ([k (in-range rounds)])
+                  (read-byte in)
+                  (send out #"p"))
+                (vector-set! results (+ (* 2 i) (if server? 1 0)) 'done)))))
+  (for ([t (in-list threads)])
+    (sync/timeout wait-limit t))
+  (test (for/list ([i (in-range (* 2 n))]) 'done) vector->list results)
+  (for ([e (in-list ends)])
+    (close-input-port (vector-ref e 0))
+    (close-input-port (vector-ref e 2))
+    (close-output-port (vector-ref e 1))
+    (close-output-port (vector-ref e 3))))
+
+(report-errs)

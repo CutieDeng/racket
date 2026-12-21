@@ -7,7 +7,9 @@
 ;; environment variable VAR=1) | base=DIR (DIR/racket-server.rkt with DIR ahead in PLTCOLLECTS: put
 ;; the net/http and net/http-server.rkt of another commit and a copy of racket-server.rkt there, so
 ;; that it is compiled against them) | node | go1 | zig (BIN/zigserver, zigserver.zig) | floor:MODE
-;; (floor-server.rkt) | rkt=FILE (racket FILE PORT)
+;; (floor-server.rkt) | rkt=FILE (racket FILE PORT) | inst=DIR (DIR/bin/racket, an installed Racket
+;; with its own net/http, running a copy of racket-server.rkt that it compiles into DIR/bench) |
+;; inst-floor=DIR (the same with floor-server.rkt plain)
 ;; Runs alternate between the servers (run 1 of each, then run 2 of each, ...), so drift of the
 ;; machine affects every server alike.
 ;; Environment: PERF_TLS=1 serves and loads over TLS; PERF_CLOSE=1 uses a new connection per request.
@@ -18,7 +20,7 @@
 ;; and prints the median of each server.
 (module test racket/base)   ; raco test: not a test
 
-(require racket/list racket/port racket/string racket/system racket/math racket/runtime-path ffi/unsafe)
+(require racket/list racket/port racket/string racket/system racket/math racket/runtime-path racket/file ffi/unsafe)
 
 (define-runtime-path here ".")
 (define (bench f) (path->string (build-path here f)))
@@ -38,6 +40,19 @@
   (cond
     [(base-dir s) (list* racket (path->string (build-path (base-dir s) "racket-server.rkt")) p tls-args)]
     [(regexp-match? #rx"^nethttp(:|$)" (symbol->string s)) (list* racket (bench "racket-server.rkt") p tls-args)]
+    [(regexp-match #rx"^inst(-floor)?=(.+)$" (symbol->string s))
+     => (lambda (m)
+          (define dir (caddr m))
+          (define file (if (cadr m) "floor-server.rkt" "racket-server.rkt"))
+          (define copy (build-path dir "bench" file))
+          (unless (file-exists? copy)
+            (make-directory* (build-path dir "bench"))
+            (copy-file (bench file) copy)
+            ;; compiler/cm, since a minimal installation has no `raco make`
+            (system* (build-path dir "bin" "racket") "-l" "racket/base" "-l" "compiler/cm" "-e"
+                     (format "(managed-compile-zo ~s)" (path->string copy))))
+          (list* (path->string (build-path dir "bin" "racket")) (path->string copy) p
+                 (if (cadr m) '("plain") tls-args)))]
     [(eq? s 'node) (list* (path->string (find-executable-path "node")) (bench "node-server.mjs") p tls-args)]
     [(eq? s 'go1) (append (list (path->string (build-path bin "goserver")) "-addr" (string-append "127.0.0.1:" p) "-procs" "1")
                           (if tls? (list "-tls" "-cert" (certs "server.crt") "-key" (certs "server.key")) '()))]
