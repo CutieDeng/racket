@@ -73606,6 +73606,53 @@
                      config_0
                      #f)
                     (wrap v_0 in_0 config_0 #f)))))))))))
+(define resolve-graph-keys
+  (lambda (datum_0)
+    (if (list? datum_0)
+      (reverse$1
+       (letrec*
+        ((for-loop_0
+          (|#%name|
+           for-loop
+           (lambda (fold-var_0 lst_0)
+             (if (pair? lst_0)
+               (let ((entry_0 (unsafe-car lst_0)))
+                 (let ((rest_0 (unsafe-cdr lst_0)))
+                   (let ((fold-var_1
+                          (let ((fold-var_1
+                                 (cons
+                                  (if (if (pair? entry_0)
+                                        (placeholder? (car entry_0))
+                                        #f)
+                                    (let ((key_0
+                                           (letrec*
+                                            ((loop_0
+                                              (|#%name|
+                                               loop
+                                               (lambda (k_0 seen_0)
+                                                 (if (not (placeholder? k_0))
+                                                   k_0
+                                                   (if (memq k_0 seen_0)
+                                                     #f
+                                                     (let ((app_0
+                                                            (placeholder-get
+                                                             k_0)))
+                                                       (loop_0
+                                                        app_0
+                                                        (cons
+                                                         k_0
+                                                         seen_0)))))))))
+                                            (loop_0 (car entry_0) '()))))
+                                      (if (exact-integer? key_0)
+                                        (cons key_0 (cdr entry_0))
+                                        entry_0))
+                                    entry_0)
+                                  fold-var_0)))
+                            (values fold-var_1))))
+                     (for-loop_0 fold-var_1 rest_0))))
+               fold-var_0)))))
+        (for-loop_0 null datum_0)))
+      datum_0)))
 (define wrap-intmap-values
   (lambda (im_0 in_0 config_0)
     (let ((n_0 (core-intmap-count im_0)))
@@ -73712,11 +73759,17 @@
             (lambda (chars_1 accum-str_1)
               (if (null? chars_1)
                 (let ((datum_0
-                       (|#%app|
-                        read-one_0
-                        #f
-                        in_0
-                        (disable-wrapping config_0))))
+                       (let ((datum_0
+                              (|#%app|
+                               read-one_0
+                               #f
+                               in_0
+                               (disable-wrapping config_0))))
+                         (if (read-config-state-graph
+                              (read-config/inner-st
+                               (read-config/outer-inner config_0)))
+                           (resolve-graph-keys datum_0)
+                           datum_0))))
                   (let ((im_0
                          (catch-and-reraise-as-reader/proc
                           in_0

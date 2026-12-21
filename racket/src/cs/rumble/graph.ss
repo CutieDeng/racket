@@ -71,12 +71,19 @@
        [(hashtable-ref ht v #f)
         => (lambda (p) p)]
        [(placeholder? v)
-        (let ([next (placeholder-val v)])
-          (when (eq? v next)
+        ;; Follow a chain of placeholders; `slow` moves at half the
+        ;; speed, so it is reached again if the chain is a cycle
+        (let chase ([next (placeholder-val v)] [slow v] [move? #f])
+          (cond
+           [(not (placeholder? next)) (loop next)]
+           [(eq? next slow)
             (raise-arguments-error who
                                    "illegal placeholder cycle in value"
-                                   "value" orig-v))
-          (loop next))]
+                                   "value" orig-v)]
+           [else
+            (chase (placeholder-val next)
+                   (if move? (placeholder-val slow) slow)
+                   (not move?))]))]
        [(pvector-placeholder? v)
         ;; A pvector is immutable, but a graph reference inside its
         ;; elements can refer back to it, so a shell is registered
@@ -127,6 +134,22 @@
                 v]
                [else
                 (core-pvector-shell-sync! shell new-v)
+                shell])))])]
+       [(core-intmap? v)
+        ;; Like a pvector: only values are resolved, since keys are
+        ;; integers, and the result has the shape of `v`
+        (cond
+         [(core-intmap-empty? v) v]
+         [else
+          (let ([shell (core-intmap-shell v)])
+            (hashtable-set! ht v shell)
+            (let ([new-v (core-intmap-map-values v loop)])
+              (cond
+               [(eq? new-v v)
+                (hashtable-set! ht v v)
+                v]
+               [else
+                (core-intmap-shell-sync! shell new-v)
                 shell])))])]
        [(pair? v)
         (let ([p (cons #f #f)])

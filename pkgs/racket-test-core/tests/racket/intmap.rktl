@@ -1056,3 +1056,93 @@
   ) ; end err/rt-test
 ) ; end let*
 ) ; end when
+
+;; ---- graph references: `#n=` and `#n#` in `#intmap`, and `make-reader-graph`
+
+(define (intmap-graph-read str)
+  (parameterize ([read-accept-graph #t])
+    (read (open-input-string str))))
+
+;; every node of an intmap of any size, with values at the root, inside, and at the leaves
+(for ([n (in-list '(1 2 3 10 1000))])
+  (define ph (make-placeholder #f))
+  (placeholder-set! ph 'done)
+  (for ([at (in-list (list 0 (quotient n 2) (sub1 n)))])
+    (define im (for/fold ([m intmap-empty]) ([i (in-range n)])
+                 (intmap-set m i (if (= i at) ph (list i)))))
+    (define r (make-reader-graph im))
+    (test 'done intmap-ref r at)
+    (test ph intmap-ref im at)          ; the argument is not changed
+    (test n intmap-count r)
+    (for ([i (in-range n)] #:unless (= i at))
+      (test #t eq? (intmap-ref im i) (intmap-ref r i)))
+    ;; the result is a normal intmap
+    (test 'new intmap-ref (intmap-set r at 'new) at)
+    (test (sub1 n) intmap-count (intmap-remove r at))))
+(let ([im (intmap 1 'a 2 (list 'b) (expt 2 100) "c")])
+  (test im make-reader-graph im)
+  (test #t eq? im (make-reader-graph im))
+  (test #t eq? intmap-empty (make-reader-graph intmap-empty)))
+;; a cycle through a mutable value, and one intmap at two places
+(let* ([b (box #f)] [ph (make-placeholder #f)] [im (intmap 1 b 2 ph)])
+  (set-box! b im)
+  (placeholder-set! ph im)
+  (define r (make-reader-graph (list im im)))
+  (test #t eq? (car r) (cadr r))
+  (test #t eq? (car r) (intmap-ref (car r) 2))
+  (test #t eq? (car r) (unbox (intmap-ref (car r) 1))))
+;; resolving the first value allocates enough for collections that move the unfinished result to an
+;; older generation before its fields are set
+(let* ([ph (make-placeholder #f)]
+       [val (make-placeholder #f)]
+       [im (intmap 1 (for/list ([i (in-range 300000)]) (list i val)) 2 ph 3 (list val))])
+  (placeholder-set! ph (vector im))
+  (placeholder-set! val 'v)
+  (define r (make-reader-graph im))
+  (collect-garbage 'minor)
+  (collect-garbage 'minor)
+  (test #t eq? r (vector-ref (intmap-ref r 2) 0))
+  (test '(v) intmap-ref r 3)
+  (test '(299999 v) list-ref (intmap-ref r 1) 299999)
+  (collect-garbage)
+  (test '(v) intmap-ref (vector-ref (intmap-ref r 2) 0) 3))
+
+(when intmap-literals?
+  (let ([r (intmap-graph-read "(#0=(a) #intmap((1 . #0#) (2 . (x #0#))))")])
+    (test '(a) car r)
+    (test #t eq? (car r) (intmap-ref (cadr r) 1))
+    (test #t eq? (car r) (cadr (intmap-ref (cadr r) 2))))
+  (let ([r (intmap-graph-read "#0=#intmap((1 . #&#0#) (2 . b))")])
+    (test #t eq? r (unbox (intmap-ref r 1)))
+    ;; write and read back
+    (define o (open-output-string))
+    (parameterize ([print-graph #t]) (write r o))
+    (define r2 (intmap-graph-read (get-output-string o)))
+    (test #t eq? r2 (unbox (intmap-ref r2 1)))
+    (test 'b intmap-ref r2 2))
+  ;; directly, without a mutable value
+  (let ([r (intmap-graph-read "#0=#intmap((1 . #0#))")])
+    (test #t eq? r (intmap-ref r 1)))
+  ;; a reference to a definition that comes later in the intmap's own values
+  (let ([r (intmap-graph-read "#intmap((1 . #0=(a)) (2 . #0#))")])
+    (test #t eq? (intmap-ref r 1) (intmap-ref r 2)))
+  (let ([r (intmap-graph-read "(#0=#intmap((1 . x)) #pvector(#0#) #hash((k . #0#)) #intmap((5 . #0#)))")])
+    (test #t eq? (car r) (intmap-ref (cadddr r) 5))
+    (test #t eq? (car r) (hash-ref (caddr r) 'k)))
+  ;; placeholders that lead only to each other
+  (for ([str (in-list '("#0=#1=#0#" "#intmap((1 . #0=#1=#0#))" "#intmap((#0=#1=#0# . 1))"
+                        "(#0=#1=#2=#1#)" "#hash((1 . #0=#1=#0#))"))])
+    (err/rt-test (intmap-graph-read str) exn:fail?))
+  ;; keys
+  (test (list 5 (intmap 5 1)) intmap-graph-read "(#0=5 #intmap((#0# . 1)))")
+  (test (intmap 5 5) intmap-graph-read "#intmap((#0=5 . #0#))")
+  (test (list 5 (intmap 4 'a 5 'b 6 'c)) intmap-graph-read "(#0=5 #intmap((4 . a) (#0# . b) (6 . c)))")
+  (test (list 5 5 (intmap 5 1)) intmap-graph-read "(#0=5 #1=#0# #intmap((#1# . 1)))")
+  (for ([str (in-list '("(#0=5 #intmap((6 . a) (#0# . b)))"         ; not increasing
+                        "(#0=5 #intmap((#0# . a) (#0# . b)))"       ; duplicate
+                        "(#0=x #intmap((#0# . 1)))"                 ; not an integer
+                        "#0=#intmap((#0# . 1))"                     ; not known yet
+                        "#0=#intmap(#0#)"))])
+    (err/rt-test (intmap-graph-read str) exn:fail:read?))
+  (parameterize ([read-accept-intmap-unordered #t])
+    (test (list 5 (intmap 5 'b 6 'a)) intmap-graph-read "(#0=5 #intmap((6 . a) (#0# . b)))")))

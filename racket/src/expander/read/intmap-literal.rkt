@@ -97,6 +97,28 @@
     [else
      (wrap v in config #f)]))
 
+;; A key can be a graph definition or reference, as in `#hash`. Keys are
+;; needed to build the intmap, so they are resolved here; values are left
+;; for `make-reader-graph`. A key that is not an integer, or not known yet
+;; because its definition is still being read, stays as it is and is
+;; reported by the constructor.
+(define (resolve-graph-keys datum)
+  (if (list? datum)
+      (for/list ([entry (in-list datum)])
+        (cond
+          [(and (pair? entry) (placeholder? (car entry)))
+           (define key
+             (let loop ([k (car entry)] [seen '()])
+               (cond
+                 [(not (placeholder? k)) k]
+                 [(memq k seen) #f] ; as in `#0=#1=#0#`
+                 [else (loop (placeholder-get k) (cons k seen))])))
+           (if (exact-integer? key)
+               (cons key (cdr entry))
+               entry)]
+          [else entry]))
+      datum))
+
 (define (wrap-intmap-values im in config)
   (define n (core-intmap-count im))
   (if (zero? n)
@@ -135,7 +157,11 @@
   (let loop ([chars chars] [accum-str accum-str])
     (cond
       [(null? chars)
-       (define datum (read-one #f in (disable-wrapping config)))
+       (define datum
+         (let ([datum (read-one #f in (disable-wrapping config))])
+           (if (read-config-state-graph (read-config-st config))
+               (resolve-graph-keys datum)
+               datum)))
        (define im
          (catch-and-reraise-as-reader
           in

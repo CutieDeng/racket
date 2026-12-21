@@ -1754,7 +1754,7 @@ graph, where at most one copy is created for any given value.
 
 Since the copied values can be immutable, and since the copy is also
 immutable, @racket[make-reader-graph] can create cycles involving only
-immutable pairs, vectors, boxes, and hash tables.
+immutable pairs, vectors, boxes, hash tables, pvectors, and intmaps.
 
 Only the following kinds of values are copied and traversed to detect
 placeholders:
@@ -1768,6 +1768,8 @@ placeholders:
  @item{boxes, both mutable and immutable}
 
  @item{hash tables, both mutable and immutable}
+
+ @item{pvectors and intmaps}
 
  @item{instances of a @techlink{prefab} structure type}
 
