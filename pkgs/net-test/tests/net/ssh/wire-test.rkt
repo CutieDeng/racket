@@ -54,6 +54,22 @@
   (check-equal? (decode-msg:kexinit (encode-message k)) k)
   (check-equal? (encode-message (msg:newkeys)) (bytes 21))
   (check-equal? (encode-message (msg:channel-data 3 #"hi")) (hex "5e 00000003 00000002 6869"))
+  ;; the data path does not go through the derived encoder: it builds the payload in one buffer, from
+  ;; a range of the caller's read buffer. The two must agree byte for byte, here and at every width of
+  ;; recipient and length, at an offset into the source, and for extended data of every code.
+  (check-equal? (encode-channel-data 3 #"xxhiyy" 2 4 #f) (hex "5e 00000003 00000002 6869"))
+  (check-equal? (encode-channel-data 3 #"xxhiyy" 2 4 1) (hex "5f 00000003 00000001 00000002 6869"))
+  (for* ([recipient (in-list '(0 1 255 256 65535 16777216 4294967295))]
+         [len (in-list '(0 1 4 255 256 32768))]
+         [offset (in-list '(0 1 7))]
+         [code (in-list '(#f 0 1 255 4294967295))])
+    (define data (list->bytes (for/list ([i (in-range len)]) (modulo (+ i len) 256))))
+    (define source (bytes-append (make-bytes offset 171) data (make-bytes 3 205)))
+    (check-equal? (encode-channel-data recipient source offset (+ offset len) code)
+                  (if code
+                      (encode-message (msg:channel-extended-data recipient code data))
+                      (encode-message (msg:channel-data recipient data)))
+                  (format "recipient ~a, ~a bytes at ~a, code ~a" recipient len offset code)))
   (define r (msg:channel-request 1 "exec" #t (sstring "ls")))
   (check-equal? (encode-message r) (hex "62 00000001 00000004 65786563 01 00000002 6c73"))
   (check-equal? (decode-msg:channel-request (encode-message r)) r)

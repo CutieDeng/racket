@@ -734,7 +734,7 @@ in bytes.}
                               [#:keepalive-count keepalive-count exact-positive-integer? 3]
                               [#:window window (integer-in 32768 2147483647) 2097152]
                               [#:max-channels max-channels exact-positive-integer? 1000]
-                              [#:output-buffer output-buffer exact-positive-integer? 131072]
+                              [#:output-buffer output-buffer exact-positive-integer? 262144]
                               [#:output-limit output-limit exact-positive-integer? 1048576]
                               [#:linger linger (>=/c 0) 5])
          any/c]{

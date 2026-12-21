@@ -8,6 +8,7 @@
          "error.rkt")
 
 (provide encode-message
+         encode-channel-data
          message-number)
 
 (define-values (prop:encoder has-encoder? encoder-of) (make-struct-type-property 'ssh-message))
@@ -108,3 +109,19 @@
 (define-message channel-request 98 (recipient u32) (name text) (reply? bool) (data rest))
 (define-message channel-success 99 (recipient u32))
 (define-message channel-failure 100 (recipient u32))
+
+;; The one message bulk transfer sends, built in a single buffer. Going through the derived encoder
+;; copies the data three times -- the slice the caller cuts from its read buffer, the join sstring
+;; makes of the length and the data, and the join around the whole message -- and none of the three is
+;; needed, since the size is known before anything is written. code: #f for CHANNEL_DATA, or the kind
+;; of extended data (1 for standard error).
+(define (encode-channel-data recipient bs start end code)
+  (define n (- end start))
+  (define head (if code 13 9))
+  (define out (make-bytes (+ head n)))
+  (bytes-set! out 0 (if code MSG-CHANNEL-EXTENDED-DATA MSG-CHANNEL-DATA))
+  (integer->integer-bytes recipient 4 #f #t out 1)
+  (when code (integer->integer-bytes code 4 #f #t out 5))
+  (integer->integer-bytes n 4 #f #t out (- head 4))
+  (bytes-copy! out head bs start end)
+  out)
