@@ -46,8 +46,14 @@
   (check who exact-integer? system-fd)
   (check who bytes? name)
   (check who list? #:contract "(listof (or/c 'no-close))" mode)
+  (start-rktio)
+  (define fd (rktio_system_fd rktio system-fd
+                              (bitwise-ior RKTIO_OPEN_READ
+                                           RKTIO_OPEN_WRITE
+                                           RKTIO_OPEN_SOCKET)))
+  (end-rktio)
   (atomically
-   (open-input-output-tcp system-fd (string->symbol (bytes->string/utf-8 name))
+   (open-input-output-tcp fd (string->symbol (bytes->string/utf-8 name))
                           #:close? (not (memq 'no-close mode)))))
 
 (define (unsafe-port->file-descriptor p)
