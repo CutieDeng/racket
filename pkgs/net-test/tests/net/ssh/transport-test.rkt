@@ -46,7 +46,7 @@
     (define e (transport-next! t (pair-now p)))
     (when e
       (set-got! p (cons e (got p)))
-      (when (and (transport-host-key? e) (pair-accept? p)) (transport-accept-host-key! t))
+      (when (and (transport-host-key? e) (pair-accept? p)) (transport-accept-host-key! t (pair-now p)))
       (when (and (transport-ready? e) (pair-auth? p)) (transport-authenticated! t))
       (loop))))
 ;; one flight each way; -> whether anything moved
@@ -112,10 +112,17 @@
   (check-equal? (ssh-public-type (transport-host-key-public (first (pair-c-got p)))) "ssh-ed25519")
   (check-equal? (payloads (pair-s-got p)) '())
   (check-true (positive? (transport-queued (pair-client p))))
-  (transport-accept-host-key! (pair-client p))
+  ;; mid-exchange nothing of it is told yet: the offers appear with the algorithms they produced, not before
+  (check-false (transport-algorithms (pair-client p)))
+  (check-false (transport-own-offer (pair-client p)))
+  (check-false (transport-peer-offer (pair-client p)))
+  (transport-accept-host-key! (pair-client p) (pair-now p))
   (run! p)
   (check-equal? (payloads (pair-s-got p)) (list (bytes-append (bytes 50) #"secret")))
   (check-equal? (transport-queued (pair-client p)) 0)
+  (check-not-false (transport-algorithms (pair-client p)))
+  (check-pred bytes? (transport-own-offer (pair-client p)))
+  (check-pred bytes? (transport-peer-offer (pair-client p)))
   (check-true (hash-has-key? (transport-peer-extensions (pair-client p)) "server-sig-algs")))
 
 (test-case "what the peer can make us keep"

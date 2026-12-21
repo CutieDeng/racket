@@ -5,7 +5,7 @@
 ;;
 ;; hash: 'sha1 | 'sha256 | 'sha384 | 'sha512
 ;;   ('sha1 only for hashed host names in known_hosts and for Kerberos, never for signatures)
-;; exchange: 'mlkem768x25519 | 'x25519 | 'p256 | 'p384 | 'p521 | 'modp2048 | 'modp4096
+;; exchange: 'mlkem768x25519 | 'sntrup761x25519 | 'x25519 | 'p256 | 'p384 | 'p521 | 'modp2048 | 'modp4096
 ;; private key: (cons type data), as openssl/private/rktcrypto-x509.rkt loads them:
 ;;   'ed25519 seed | 'p256 'p384 'p521 scalar | 'rsa PKCS#1 DER |
 ;;   'mldsa44-ed25519 two seeds of 32 bytes | 'mldsa87-p384 seed and scalar, joined

@@ -651,6 +651,45 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_mlkem768_enc_derand(unsigned char *ct, unsi
    known-answer tests. Returns 1. */
 
 /*************************************************/
+/* sntrup761 (Streamlined NTRU Prime)            */
+
+#define RKTCRYPTO_SNTRUP761_PUBLICKEYBYTES  1158
+#define RKTCRYPTO_SNTRUP761_SECRETKEYBYTES  1763
+#define RKTCRYPTO_SNTRUP761_CIPHERTEXTBYTES 1039
+#define RKTCRYPTO_SNTRUP761_BYTES           32
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_keypair(unsigned char *pk, unsigned char *sk);
+/* Generates an sntrup761 keypair using the built-in CSPRNG. pk is 1158
+   bytes, sk is 1763 bytes. Returns 1, or 0 on RNG failure. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_encaps(unsigned char *ct, unsigned char *ss,
+                                                      const unsigned char *pk);
+/* Encapsulates to public key pk, writing a 1039-byte ciphertext to ct
+   and the 32-byte shared secret to ss. Any 1158 bytes are accepted as
+   pk. Returns 1, or 0 on RNG failure. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_decaps(unsigned char *ss,
+                                                      const unsigned char *ct,
+                                                      const unsigned char *sk);
+/* Decapsulates ciphertext ct with secret key sk, writing the 32-byte
+   shared secret to ss. Uses implicit rejection, so a malformed
+   ciphertext yields a pseudorandom secret rather than an error.
+   Constant-time in the secret. Returns 1. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_keypair_derand(unsigned char *pk, unsigned char *sk,
+                                                              const unsigned char *coins, intptr_t coins_len);
+/* Deterministic keygen from coins, for known-answer tests: 3044 bytes
+   for g, 3044 for f, 191 for rho, and 3044 more for each retry (needed
+   only if g is not invertible, which no known input causes). Returns 1,
+   or 0 if the coins run out. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_sntrup761_enc_derand(unsigned char *ct, unsigned char *ss,
+                                                          const unsigned char *pk,
+                                                          const unsigned char *coins);
+/* Deterministic encapsulation from 3044 bytes of coins, for
+   known-answer tests. Returns 1. */
+
+/*************************************************/
 /* ML-DSA-65 (Dilithium), FIPS 204               */
 
 #define RKTCRYPTO_MLDSA44_PUBLICKEYBYTES 1312

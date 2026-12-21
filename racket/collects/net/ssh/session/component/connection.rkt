@@ -12,12 +12,15 @@
          (only-in racket/list take)
          (only-in racket/port peek-bytes-avail!-evt)
          "../util/config.rkt"
+         "../util/details.rkt"
          "../util/error.rkt"
          "../../auth/util/event.rkt"
          "../../conn/util/conn.rkt"
          "../../conn/util/mux.rkt"
+         "../../key/util/public.rkt"
          "../../sock/util/interface.rkt"
          "../../transport/util/transport.rkt"
+         (only-in "../../wire/util/message.rkt" decode-msg:kexinit)
          "../../wire/util/error.rkt")
 
 (provide start-connection
@@ -27,6 +30,9 @@
          connection-info
          connection-peer
          connection-algorithms
+         connection-details
+         connection-method
+         connection-notes
          connection-peer-version
          connection-closed-evt
          connection-failure
@@ -55,7 +61,7 @@
 ;; auth-success; failure: the exception for those who still use it, once ended
 ;; on-channel: type data -> accept-channel or refuse-channel; on-global: name data -> bytes or #f
 (struct connection (engine stream config custodian verify-key on-channel on-global on-banner on-note
-                    [loop #:mutable] logged-in done [user #:mutable] [info #:mutable] [failure #:mutable]
+                    [loop #:mutable] logged-in done [user #:mutable] [info #:mutable] [method #:mutable] [failure #:mutable]
                     channels                     ; L: id -> channel
                     calls                        ; L: serial runner for on-global
                     [pending #:mutable] [pending-start #:mutable]      ; L: output being written
@@ -118,7 +124,7 @@
   (parameterize ([current-custodian cust])
    (parameterize-break #f
     (define c (connection (make-engine (now)) stream config cust verify-key on-channel on-global on-banner on-note
-                          #f (make-semaphore 0) (make-semaphore 0) #f #f #f (make-hasheqv) (make-runner)
+                          #f (make-semaphore 0) (make-semaphore 0) #f #f #f #f (make-hasheqv) (make-runner)
                           #f 0 0 (now) '() '() '() 0))
     (define started (make-semaphore 0))
     (set-connection-loop! c (thread (lambda () (semaphore-wait started) (run c))))
@@ -141,6 +147,32 @@
 (define (connection-peer c) (ssh-stream-peer (connection-stream c)))
 (define (connection-algorithms c) (transport-algorithms (conn-transport (connection-engine c))))
 (define (connection-peer-version c) (transport-peer-version (conn-transport (connection-engine c))))
+;; A snapshot of everything this connection has agreed and learned; see session/util/details.rkt. Reading it
+;; does not disturb the connection, and the values in it do not change afterwards. The transport goes on reading
+;; the contents of the session id, the version strings and the host key blob at every later exchange, so the
+;; snapshot holds copies that cannot be written to; what it says about the two directions is not one instant,
+;; as transport-counters explains.
+(define (frozen bs) (and bs (bytes->immutable-bytes bs)))
+(define (frozen-key p)
+  (and p (struct-copy ssh-public p [blob (frozen (ssh-public-blob p))])))
+(define (connection-details c)
+  (define t (conn-transport (connection-engine c)))
+  (define-values (sent-bytes sent-packets sent-keyed-at received-bytes received-packets received-keyed-at)
+    (transport-counters t))
+  (define a (transport-algorithms t))
+  (define (offer payload) (and payload (decode-msg:kexinit payload)))
+  (ssh-details (ssh-stream-peer (connection-stream c))
+               (frozen (transport-own-version t)) (frozen (transport-peer-version t))
+               (offer (transport-own-offer t)) (offer (transport-peer-offer t))
+               a
+               (frozen-key (transport-accepted-key t)) (and a (algorithms-host-key a))
+               (frozen (transport-session-id t))
+               (for/hash ([(k v) (in-hash (transport-peer-extensions t))]) (values k (if (bytes? v) (frozen v) v)))
+               (transport-strict? t)
+               (transport-configuration t)
+               (connection-user c) (connection-method c) (connection-info c) (connection-notes c)
+               (ssh-traffic sent-bytes sent-packets sent-keyed-at
+                            received-bytes received-packets received-keyed-at (now))))
 
 ;; runs proc in the loop; when the connection has ended, nothing happens
 (define (tell! c proc) (thread-send (connection-loop c) proc void) (void))
@@ -413,7 +445,7 @@
     [(transport-host-key? e)
      (aside c (lambda () ((connection-verify-key c) (transport-host-key-public e) (transport-host-key-algorithm e)))
             (lambda (r)
-              (cond [(eq? r #t) (conn-accept-host-key! engine)]
+              (cond [(eq? r #t) (conn-accept-host-key! engine (now))]
                     [else (define text (if (exn? r) (exn-message r) "the server's host key was not accepted"))
                           (raise (stop DISCONNECT-HOST-KEY-NOT-VERIFIABLE "host key not accepted" (if (exn? r) r (closed-exn text #:code DISCONNECT-HOST-KEY-NOT-VERIFIABLE))))])))]
     [(auth-ask? e) (aside c (auth-ask-run e) (lambda (r) (conn-auth-answer! engine r)))]
@@ -424,6 +456,7 @@
     [(auth-success? e)
      (set-connection-user! c (auth-success-user e))
      (set-connection-info! c (auth-success-info e))
+     (set-connection-method! c (auth-success-method e))
      (semaphore-post (connection-logged-in c))]
     [(auth-failure? e)
      (raise (stop DISCONNECT-NO-MORE-AUTH-METHODS "no credential was accepted"

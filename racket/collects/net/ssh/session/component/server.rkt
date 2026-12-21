@@ -18,7 +18,7 @@
          make-ssh-services
          ssh-serve-stream
          ssh-session?
-         ssh-session-user ssh-session-info ssh-session-command ssh-session-env ssh-session-pty
+         ssh-session-user ssh-session-info ssh-session-details ssh-session-rekey! ssh-session-command ssh-session-env ssh-session-pty
          ssh-session-in ssh-session-out ssh-session-err
          ssh-session-peer ssh-session-agent? ssh-session-x11 ssh-session-connection
          set-ssh-session-on-signal! set-ssh-session-on-resize!
@@ -55,6 +55,8 @@
 (struct ssh-session (connection channel command env [pty #:mutable] agent? x11 [on-signal #:mutable] [on-resize #:mutable]))
 (define (ssh-session-user s) (connection-user (ssh-session-connection s)))
 (define (ssh-session-info s) (connection-info (ssh-session-connection s)))
+(define (ssh-session-details s) (connection-details (ssh-session-connection s)))
+(define (ssh-session-rekey! s) (connection-rekey! (ssh-session-connection s)))
 (define (ssh-session-peer s) (connection-peer (ssh-session-connection s)))
 (define (ssh-session-in s) (channel-in (ssh-session-channel s)))
 (define (ssh-session-out s) (channel-out (ssh-session-channel s)))

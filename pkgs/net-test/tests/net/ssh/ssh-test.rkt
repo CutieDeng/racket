@@ -3,7 +3,7 @@
 
 (require rackunit racket/file racket/list racket/port racket/string net/ssh
          net/ssh/crypto/component/rktcrypto net/ssh/key/util/authorize net/ssh/key/util/known-hosts net/ssh/key/util/public net/ssh/key/util/private
-         net/ssh/key/util/signer net/ssh/key/component/file net/ssh/wire/util/codec (rename-in net/ssh/transport/util/config [make-transport-config make-transport-config*]) compiler/find-exe racket/system net/ssh/sock/component/unix net/ssh/sock/util/interface)
+         net/ssh/key/util/signer net/ssh/key/component/file net/ssh/wire/util/codec (only-in net/ssh/crypto/util/packet cipher-names) (only-in net/ssh/transport/util/transport user-signature-names) (rename-in net/ssh/transport/util/config [make-transport-config make-transport-config*]) compiler/find-exe racket/system net/ssh/sock/component/unix net/ssh/sock/util/interface)
 
 (define c (make-rktcrypto-ssh-crypto))
 (define dir (make-temporary-file "/tmp/rktssh~a" 'directory))
@@ -81,6 +81,80 @@
   (check-exn exn:fail:ssh:auth? (lambda () (connect #:keys '("locked") #:pass "wrong")))
   (ssh-client-close! (connect #:user "pw" #:keys '() #:password "right"))
   (check-exn exn:fail:ssh:auth? (lambda () (connect #:user "pw" #:keys '() #:password "wrong"))))
+
+(test-case "what a connection says about itself"
+  ;; every level of this connection, for an application that judges it: the agreed names, what each side
+  ;; offered, the host key, the session id, the extensions, who logged in and how, and the traffic so far
+  (define cl (connect))
+  (void (call-with-values (lambda () (ssh-run cl "true")) list))
+  (define d (ssh-client-details cl))
+  (check-equal? (ssh-details-peer d) (cons "127.0.0.1" port))
+  (check-equal? (ssh-details-own-version d) #"SSH-2.0-Racket_net_ssh")
+  (check-equal? (ssh-details-peer-version d) #"SSH-2.0-Racket_net_ssh")
+  (define a (ssh-details-algorithms d))
+  (check-equal? (algorithms-kex a) (car kex-names))
+  (check-equal? (algorithms-host-key a) "ssh-ed25519")
+  (check-equal? (ssh-details-host-key-algorithm d) "ssh-ed25519")
+  (for ([f (list algorithms-cipher-c2s algorithms-cipher-s2c)]) (check-equal? (f a) (car cipher-names)))
+  (for ([f (list algorithms-compression-c2s algorithms-compression-s2c)]) (check-equal? (f a) "none"))
+  (check-equal? (ssh-fingerprint (ssh-details-host-key d)) (ssh-fingerprint host-public))
+  (check-equal? (bytes-length (ssh-details-session-id d)) 32)
+  (check-true (ssh-details-strict? d))
+  ;; the extension's value is the server's list of signature algorithms, as the protocol sends it
+  (check-equal? (string-split (bytes->string/utf-8 (hash-ref (ssh-details-extensions d) "server-sig-algs")) ",")
+                user-signature-names)
+  (check-equal? (ssh-details-user d) "me")
+  (check-equal? (ssh-details-method d) "publickey")
+  ;; what the peer offered, not only what was agreed
+  (check-equal? (msg:kexinit-kex (ssh-details-peer-offer d)) (append kex-names '("kex-strict-s-v00@openssh.com")))
+  (check-equal? (msg:kexinit-cipher-c2s (ssh-details-own-offer d)) cipher-names)
+  (check-equal? (msg:kexinit-compression-c2s (ssh-details-own-offer d)) '("none"))
+  (check-equal? (transport-config-rekey-bytes (ssh-details-config d)) (expt 2 30))
+  (define t (ssh-details-traffic d))
+  (for ([f (list ssh-traffic-sent-bytes ssh-traffic-sent-packets ssh-traffic-received-bytes ssh-traffic-received-packets)])
+    (check-true (positive? (f t)) "something was sent and received under these keys"))
+  (check-true (>= (ssh-traffic-at t) (ssh-traffic-received-keyed-at t)))
+  (check-true (>= (ssh-traffic-at t) (ssh-traffic-sent-keyed-at t)))
+  ;; the snapshot cannot be written back into the connection
+  (check-true (immutable? (ssh-details-session-id d)))
+  (check-true (immutable? (ssh-details-peer-version d)))
+  (check-true (immutable? (ssh-public-blob (ssh-details-host-key d))))
+  ;; the server sees the same connection from its side, with no host key of its own to check
+  (define them (for/or ([conn (ssh-server-connections s)]) (and (equal? (ssh-details-user (ssh-connection-details conn)) "me") (ssh-connection-details conn))))
+  (check-not-false them)
+  (when them
+    (check-equal? (ssh-details-method them) "publickey")
+    (check-false (ssh-details-host-key them))
+    (check-equal? (algorithms-kex (ssh-details-algorithms them)) (car kex-names))
+    (check-equal? (ssh-details-session-id them) (ssh-details-session-id d)))
+  (ssh-client-close! cl))
+
+(test-case "a key exchange on demand"
+  ;; the caller decides when, from the counters, rather than only the configured limits
+  (define cl (connect))
+  (void (call-with-values (lambda () (ssh-run cl "true")) list))
+  (define before (ssh-details-traffic (ssh-client-details cl)))
+  (check-true (positive? (ssh-traffic-sent-packets before)))
+  (ssh-client-rekey! cl)
+  (void (call-with-values (lambda () (ssh-run cl "true")) list))
+  (define after (ssh-details-traffic (ssh-client-details cl)))
+  (check-true (> (ssh-traffic-received-keyed-at after) (ssh-traffic-received-keyed-at before)) "new keys are in use")
+  (check-true (> (ssh-traffic-sent-keyed-at after) (ssh-traffic-sent-keyed-at before)) "both directions")
+  (check-true (< (ssh-traffic-sent-packets after) (ssh-traffic-sent-packets before)) "the count starts again")
+  ;; and the connection still works, with the offers of the new exchange recorded
+  (check-not-false (ssh-details-peer-offer (ssh-client-details cl)))
+  (define-values (st out err) (ssh-run cl "echo again"))
+  (check-equal? (list st out) '(0 #"again\n"))
+  (ssh-client-close! cl))
+
+(test-case "every key exchange, end to end"
+  ;; each name on its own, so that a new one is exercised by this file too
+  (for ([k kex-names])
+    (define cl (ssh-connect "127.0.0.1" #:port port #:user "me" #:identities (list (path "me")) #:agent #f
+                            #:known-hosts (list kh) #:new-host 'add
+                            #:transport-config (make-transport-config* #:kex (list k))))
+    (check-equal? (algorithms-kex (ssh-details-algorithms (ssh-client-details cl))) k)
+    (ssh-client-close! cl)))
 
 (test-case "hybrid keys for the host and the user"
   (define keys

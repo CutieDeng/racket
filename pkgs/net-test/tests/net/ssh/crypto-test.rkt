@@ -3,21 +3,27 @@
 ;; protection for every cipher and MAC (round trip, tampering, counters), key derivation, bcrypt.
 
 (require rackunit
+         racket/runtime-path
          net/ssh/crypto/util/interface
          net/ssh/crypto/util/packet
          net/ssh/crypto/util/kdf
          net/ssh/crypto/component/rktcrypto
          net/ssh/wire/util/codec
-         net/ssh/wire/util/error)
+         net/ssh/wire/util/error
+         (only-in openssl/private/rktcrypto-ffi
+                  rktcrypto_sntrup761_keypair_derand rktcrypto_sntrup761_enc_derand rktcrypto_sntrup761_decaps))
 
 (define c (make-rktcrypto-ssh-crypto))
 (define random-bytes (ssh-crypto-random-bytes c))
 (define (hex s) (apply bytes (for/list ([i (in-range 0 (string-length s) 2)]) (string->number (substring s i (+ i 2)) 16))))
 
 (define (bytes-fill! bs v s e) (for ([i (in-range s e)]) (bytes-set! bs i v)))
+(define-runtime-path sntrup761-vector "sntrup761-vector.rktd")
+;; the coins of sntrup761-vector.rktd: byte i is (7 i + 11) mod 256
+(define (build-coins n) (apply bytes (for/list ([i (in-range n)]) (modulo (+ (* 7 i) 11) 256))))
 
 (test-case "key exchanges agree; invalid peer values are refused"
-  (for ([x '(mlkem768x25519 x25519 p256 p384 p521 modp2048 modp4096)])
+  (for ([x '(mlkem768x25519 sntrup761x25519 x25519 p256 p384 p521 modp2048 modp4096)])
     (for ([i (if (eq? x 'modp4096) 1 4)])
       (define-values (priv pub) ((ssh-crypto-kex-generate c) x))
       (define-values (pub2 s2) ((ssh-crypto-kex-respond c) x pub))
@@ -33,6 +39,11 @@
     (case x
       [(x25519) (refused (make-bytes 32 0) (bytes-append #"\1" (make-bytes 31 0)))]
       [(modp2048 modp4096) (refused #"\1" #"\0\1") (refused (make-bytes (bytes-length pub) 255) (make-bytes (add1 (bytes-length pub)) 1))]
+      [(sntrup761x25519)
+       ;; the X25519 half must still be refused; a damaged ciphertext is not (see the next case)
+       (define low (bytes-copy pub)) (bytes-fill! low 0 1158 1190)
+       (define low2 (bytes-copy pub2)) (bytes-fill! low2 0 1039 1071)
+       (refused low low2)]
       [(mlkem768x25519)
        (define low (bytes-copy pub)) (bytes-fill! low 0 1184 1216)
        (define low2 (bytes-copy pub2)) (bytes-fill! low2 0 1088 1120)
@@ -43,6 +54,44 @@
       [else (define off (bytes-copy pub)) (bytes-set! off 40 (bitwise-xor 1 (bytes-ref off 40)))   ; not on the curve
             (define off2 (bytes-copy pub2)) (bytes-set! off2 40 (bitwise-xor 1 (bytes-ref off2 40)))
             (refused off off2)])))
+
+(test-case "sntrup761, as OpenSSH computes it"
+  ;; the vector was made with OpenSSH's own sntrup761.c; ours must give the same bytes from the same coins
+  (define v (with-input-from-file sntrup761-vector read))
+  (define (field name) (cadr (assq name v)))
+  (define coins (hex (field 'encaps-coins)))
+  (define expected-pk (hex (field 'public-key)))
+  (define expected-sk (hex (field 'secret-key)))
+  (define pk (make-bytes 1158)) (define sk (make-bytes 1763))
+  ;; the key pair takes the coins three times over: g, f, rho
+  (define keypair-coins (subbytes (build-coins 6279) 0 6279))
+  (check-equal? (rktcrypto_sntrup761_keypair_derand pk sk keypair-coins 6279) 1)
+  (check-equal? pk expected-pk "public key")
+  (check-equal? sk expected-sk "secret key")
+  (define ct (make-bytes 1039)) (define ss (make-bytes 32))
+  (check-equal? (rktcrypto_sntrup761_enc_derand ct ss pk coins) 1)
+  (check-equal? ct (hex (field 'ciphertext)) "ciphertext")
+  (check-equal? ss (hex (field 'shared-secret)) "shared secret")
+  (define back (make-bytes 32))
+  (check-equal? (rktcrypto_sntrup761_decaps back ct sk) 1)
+  (check-equal? back ss "decapsulated")
+  ;; too few coins, rather than silently taking fewer
+  (check-equal? (rktcrypto_sntrup761_keypair_derand pk sk keypair-coins 6278) 0))
+
+(test-case "sntrup761 refuses a damaged ciphertext at the exchange hash"
+  ;; the KEM answers a damaged ciphertext with an unpredictable secret instead of an error, so what the two
+  ;; sides derive differs and the exchange fails where the signature over the hash is checked
+  (define-values (priv pub) ((ssh-crypto-kex-generate c) 'sntrup761x25519))
+  (define-values (reply secret) ((ssh-crypto-kex-respond c) 'sntrup761x25519 pub))
+  (check-equal? ((ssh-crypto-kex-shared c) 'sntrup761x25519 priv reply) secret)
+  (check-equal? (bytes-length pub) 1190) (check-equal? (bytes-length reply) 1071)
+  (check-equal? (bytes-length secret) 64)                 ; SHA-512 of both secrets
+  (for ([i (list 0 500 1038)])                            ; in the KEM part only; the X25519 part is checked
+    (define bad (bytes-copy reply))
+    (bytes-set! bad i (bitwise-xor 1 (bytes-ref bad i)))
+    (define other ((ssh-crypto-kex-shared c) 'sntrup761x25519 priv bad))
+    (check-not-false other)
+    (check-not-equal? other secret (format "byte ~a" i))))
 
 (test-case "signatures"
   (for ([type '(ed25519 p256 p384 p521)])

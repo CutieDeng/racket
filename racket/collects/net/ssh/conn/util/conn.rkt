@@ -96,7 +96,7 @@
       i))
   (set-conn-events! c (append (conn-events c) events)))
 
-(define (conn-accept-host-key! c) (transport-accept-host-key! (conn-transport c)))
+(define (conn-accept-host-key! c now) (transport-accept-host-key! (conn-transport c) now))
 ;; v: the result of the last auth-ask's procedure, or the exception it raised
 (define (conn-auth-answer! c v)
   (auth-items! c (if (client? c) (auth-client-answer! (conn-auth c) v) (auth-server-answer! (conn-auth c) v))))

@@ -9,7 +9,7 @@
 | 方面 | 内容 | 依据 |
 |---|---|---|
 | 角色 | 客户端与服务端，共用一个引擎 | RFC 4253 |
-| 密钥交换 | mlkem768x25519-sha256、curve25519-sha256（及 @libssh.org 别名）、ecdh-sha2-nistp256/384/521、diffie-hellman-group14-sha256、group16-sha512；strict KEX；ext-info（server-sig-algs） | RFC 4253 §7–8、5656、8268、8308、8731，OpenSSH PROTOCOL |
+| 密钥交换 | mlkem768x25519-sha256、sntrup761x25519-sha512（及 @openssh.com 别名）、curve25519-sha256（及 @libssh.org 别名）、ecdh-sha2-nistp256/384/521、diffie-hellman-group14-sha256、group16-sha512；strict KEX；ext-info（server-sig-algs） | RFC 4253 §7–8、5656、8268、8308、8731，draft-ietf-sshm-ntruprime-ssh，OpenSSH PROTOCOL |
 | 加密 | chacha20-poly1305@openssh.com、aes128/256-gcm@openssh.com、aes128/192/256-ctr 配 hmac-sha2-256/512-etm@openssh.com | RFC 4344、5647，OpenSSH PROTOCOL |
 | 压缩 | none、zlib@openssh.com（登录之后才启用），默认关 | RFC 1950/1951 |
 | 密钥 | ssh-mldsa44-ed25519、ssh-mldsa87-p384（后量子与椭圆曲线混合签名）；ssh-ed25519、ecdsa-sha2-nistp256/384/521、RSA（rsa-sha2-256/512）、sk-ssh-ed25519、sk-ecdsa-sha2-nistp256；读 OpenSSH 格式（含口令加密）、PKCS#1/8、SEC1 | draft-ietf-sshm-composite-sigs-01，RFC 8332、8709，PROTOCOL.key、PROTOCOL.u2f |
@@ -18,6 +18,8 @@
 | 通道 | session（exec、shell、subsystem、pty-req、env、signal、window-change）、direct-tcpip、forwarded-tcpip、x11、auth-agent@openssh.com、direct-streamlocal@openssh.com | RFC 4254 |
 | agent | ssh-agent 协议的客户端，agent 转发 | draft-ietf-sshm-ssh-agent |
 | SFTP | 版本 3，客户端与服务端，含 posix-rename、fsync、statvfs、limits 扩展 | draft-ietf-secsh-filexfer-02 |
+| 连接操作 | 由调用方决定、不由库替它决定的动作：随时发起换密钥（`ssh-client-rekey!` 等）、关闭某条连接、设定算法表与各项上限 | RFC 4253 §9 |
+| 连接信息 | 每条连接的协议事实：双方版本串、双方 KEXINIT 的完整列表、协商结果（分方向）、主机密钥与其算法名、session id、ext-info、strict KEX、登录的用户与方法、当前密钥下的收发字节与包数。只给事实，不给建议 | RFC 4253 §7 |
 | 终端 | 本地 raw 模式、窗口大小变化；服务端 PTY | — |
 | FIDO | CTAP2 over HID：用设备签名 | CTAP 2.1 |
 | GSSAPI | Kerberos 5 机制，从票据缓存与 keytab 开始，纯 Racket | RFC 4120、4121、3962、8009 |
@@ -64,6 +66,11 @@
 11. **PIN 只发给一把安全密钥。** 需要 PIN 的密钥在拿到 PIN 之前不承认自己存在。插着多把有 PIN 的设备时，先让用户触碰选定一把，再把 PIN 发给它；只有一把时直接发，发错会消耗一次尝试次数。
 12. **后量子签名密钥对齐 OpenSSH 主干。** 一份签名由 ML-DSA 与 Ed25519（或 ECDSA P-384）各签一次组成，两份都有效才算有效，所以只要其中一种没有被攻破就不能伪造。名称、字节布局、默认文件名都照 OpenSSH；默认次序上，混合类型排在同类（证书、普通主机密钥、用户密钥文件）的最前，也与主干相同，其余算法的次序是本库自己的。`ssh-mldsa44-ed25519` 自 10.6 起正式启用，`ssh-mldsa87-p384` 目前只在主干。证书名是 `<类型>-cert`，没有 `-v01@openssh.com`。不支持 10.4、10.5 的实验类型 `ssh-mldsa44-ed25519@openssh.com`：10.6 已废弃它，要求重新生成密钥。用混合密钥做 CA 时，10.6p2 起的 OpenSSH 默认接受，10.6p1 要设 `CASignatureAlgorithms`。混合密钥的两半在 `ssh-crypto` 接口上只是拼接的定长字节，SSH 的编码集中在 `key/util/composite.rkt`。默认生成的仍是 Ed25519，因为 10.6 之前的对端不认识新类型。
 13. **策略可配置**：超时、窗口、包长上限、换密钥阈值、算法表、登录尝试次数、并发数都由上层传入，默认值写在配置结构里。
+14. **只给事实，不给建议。** `ssh-details` 把这条连接的协议事实整个交出去：双方的版本串、双方 KEXINIT 的全部列表（含对端报了而本库没实现的名字）、分方向的协商结果、主机密钥与证书的全部字段、session id、ext-info、strict KEX、登录的用户与方法、当前密钥下的收发字节与包数。本库不判定哪种算法"弱"、不打印警告、不替调用方降级或拒绝；要不要据此拒绝，由调用方自己决定；要不要现在换密钥，也由调用方按这些计数自己定（`ssh-client-rekey!`）。三处取舍：
+    - 两个 KEXINIT 报文一直留到连接结束，按原样留字节、取用时才解码（解码后约 17.7× 于线上字节），上限由 `max-packet` 配置。
+    - `own-offer`/`peer-offer` 与 `algorithms` 在同一时刻（本端装上新接收密钥时）一起换，三者永远描述同一次交换。
+    - 收发两个方向换密钥的时刻本就不同，所以各报各的时间；同一方向的两个计数一次读出，但封包过程中读会少算该包的字节。版本串、session id、主机密钥 blob 交出的是不可写副本——传输层之后每次交换还要读它们的内容。
+15. **sntrup761 的密文不报错。** 该 KEM 用隐式拒绝：密文被改过时解封装给出一个无法预测的密钥，而不是错误。于是两端导出的交换哈希不同，失败发生在校验主机签名那一步。
 
 ## 3. 安全要求
 
@@ -86,6 +93,7 @@
 | `rktcrypto_ssh_chachapoly_length` / `_seal` / `_open` | chacha20-poly1305@openssh.com 的认证数据排法与 RFC 8439 不同 |
 | `rktcrypto_bcrypt_pbkdf` | 口令加密的 OpenSSH 私钥 |
 | `rktcrypto_mldsa44/65/87_sign_ctx` / `_verify_ctx` | 带上下文串的 ML-DSA（FIPS 204 §5.2），混合签名用 |
+| `rktcrypto_sntrup761_keypair` / `_encaps` / `_decaps` / `_keypair_derand` / `_enc_derand` | sntrup761（Streamlined NTRU Prime），sntrup761x25519-sha512 用；`_derand` 两个只给已知答案测试 |
 
 曲线点校验已在 C 里（P-256 见 `rktcrypto_p256_ecdh`，P-384/521 见 `rktcrypto_ecc.c`），不需要另做。
 
@@ -112,9 +120,18 @@
 - 混合签名密钥：
   - 公钥与私钥的编码：与草案给出的两把示例密钥逐字节相同。
   - 签名：两种类型都与 OpenSSL 4.1 双向互验，OpenSSL 分别签、验两半。
-  - 与认识正式名称的 OpenSSH 互通：10.6p2（发行包，GPG 签名有效，SHA-256 9ae44872…ae29d5b）与主干（提交 2998435b，2026-12-21），在容器里从源码构建，全用 OpenSSH 的默认设置，三组（10.6p2 与主干的 `ssh-mldsa44-ed25519`、主干的 `ssh-mldsa87-p384`）共 58 项全过：双方的密钥文件互读（含口令加密）、`ssh-keygen -l/-y`；对方 CA 签的用户证书与主机证书（CA 默认即被接受）；对方 ssh 与 ssh-agent 登录本服务端；本客户端登录对方 sshd；没有已知主机时本客户端选混合主机密钥；10.6p2 不认识 `ssh-mldsa87-p384`，面对同时有它和 Ed25519 的本服务端时用 Ed25519。脚本没有入库。
+  - 与认识正式名称的 OpenSSH 互通：10.6p2（发行包，GPG 签名有效，SHA-256 9ae44872…ae29d5b）与主干（提交 2998435b，2026-12-21），在容器里从源码构建，全用 OpenSSH 的默认设置，三组（10.6p2 与主干的 `ssh-mldsa44-ed25519`、主干的 `ssh-mldsa87-p384`）共 58 项全过：双方的密钥文件互读（含口令加密）、`ssh-keygen -l/-y`；对方 CA 签的用户证书与主机证书（CA 默认即被接受）；对方 ssh 与 ssh-agent 登录本服务端；本客户端登录对方 sshd；没有已知主机时本客户端选混合主机密钥；10.6p2 不认识 `ssh-mldsa87-p384`，面对同时有它和 Ed25519 的本服务端时用 Ed25519。这组检查的脚本没有入库；之后在宿主机（macOS arm64，OpenSSL 3.6.3）上构建同样两个版本，用入库的 `openssh-test.rkt` 再测：其中的混合密钥用例覆盖上述大部分方向（未含 10.6p2 不认识类型时的回退、各自默认的选择次序只测本客户端一侧），连同原有的 scp、sftp、agent 等用例，对两个版本都 0 失败。放回 3 种破坏互通的错误，都被抓到。
+  - 运行方法：`PLT_SSH_TEST_OPENSSH=<OpenSSH 的安装前缀> racket pkgs/net-test/tests/net/ssh/openssh-test.rkt`。不设时用系统的 OpenSSH；它不认识混合类型时，相应用例跳过。主干源码缺 `aclocal.m4`，没有 automake 时可写一行 `m4_include([m4/openssh.m4])` 代替，再运行 `autoconf`、`autoheader`。
   - 10.6p2 客户端的一个行为（主干没有）：服务端同时有 Ed25519 主机密钥和混合密钥的主机证书，而客户端只知道 Ed25519 密钥、不知道该 CA 时，它先选证书，然后报“主机密钥已变更”。连 OpenSSH 自己的 sshd 也一样。
   - `ssh-mldsa44-ed25519` 的登录：与 OpenSSH 10.5 双向互通 20 项，含主机与用户证书、CA、agent、加密的私钥文件。10.5 只有实验名称，所以用的是把名称改成实验名称的库副本；两者的字节构造相同。
+- sntrup761 与 sntrup761x25519-sha512（2026-12-21，macOS arm64，验收报告 `scratchpad/reports/sntrup761.rktd`，27 项全过）：
+  - 与 OpenSSH 自己的 `sntrup761.c` 逐字节对拍，同一组随机字节喂给两边，500 组 0 处不同：密钥对、封装、解封装、密文被改时的隐式拒绝、任意字节当公钥、任意字节当密文。另在 ASan/UBSan 下跑过。
+  - 秘密不留在栈上：乘法的累加器（6 KB / 3 KB，是两个因子的函数）原本没清，painting 1 MiB 栈窗口后每次 API 调用能原样捞回 96/190 个 32 字节块；现在两个 `*_mult` 出口都 `rktcrypto_secure_clear`。其余秘密缓冲区本来就在 API 边界 0/N 可恢复。
+  - 仓库里的 `sntrup761-vector.rktd` 由 OpenSSH 的实现算出，测试用固定的 coins 复算，公钥、私钥、密文、共享密钥四项逐字节相同。
+  - 速度（同一个二进制里先后测，-O3，取中位数）：OpenSSH / 本库 = 密钥对 1.10、封装 1.37、解封装 1.72，即三项都不慢于 OpenSSH。手法：两处求逆的移位改成滑动窗口（两端的 memmove 每次调用共 4.6 MB，去掉后各快 2.0×），乘法一趟取 g 的四个系数（累加器的读写摊到四次乘法，快 2.4×）。封装那项从 1.52 降到 1.37 是清零乘法累加器（每次 6 KB，volatile 逐字节）的代价，留着。
+  - 掩码没有退化成分支（objdump 复核 arm64 与 x86-64 两个目标的 -O3 目标文件）：解封装的权重检查与隐式拒绝的替换，clang 原本把两者各编成两条路径加一次条件跳转，等于给出判定密文是否有效的时间旁路。现在这两处的掩码过一道 `opaque()`（`__asm__("" : "+r"(x))`，非 GNU 编译器走 volatile 变量），编出来是 `csetm` 加向量选择，没有条件跳转。该屏障只加在这两处：放进掩码函数会让 divstep 的循环失去向量化，密钥对慢 3 倍（实测 0.33×）。
+  - 与三个版本的 OpenSSH 双向互通，逐个算法名：系统 10.5、本机构建的 10.6p2 与主干。`openssh-test.rkt` 取双方都认的交换名（`ssh -Q kex` 与本库的 `kex-names` 求交），对每个名字各连一次。注意 OpenSSH 的 sshd 默认不提供任何有限域 DH，所以测试自己的 sshd_config 里写明了 KexAlgorithms。
+- 连接信息接口 `ssh-details`：`ssh-test.rkt` 端到端核对每个字段（协商结果、双方 KEXINIT、主机密钥指纹、session id 两端一致、ext-info 与本库自己的签名算法表一致、登录的用户与方法、收发计数为正）。
 - 与 MIT KDC、OpenSSH 9.6 的 gssapi-with-mic（双向，4 种加密类型）和 Dropbear 双向互通：`interop/`，需要 Docker，不随测试套件运行。
 - FIDO：软件模拟的认证器；它签出的登录请求被系统 `sshd` 接受。
 
@@ -123,7 +140,7 @@
 
 - 混合签名密钥的复审：一份独立复审，没有查出认证绕过，6 条问题（1 中 5 低）已全部修掉；修复本身没有再做独立复审，依据是回归测试和 8 处变异检查，其中 7 处被测试抓到。漏掉的一处是去掉签名总长检查：结果仍是拒绝，但 C 侧会越界读，普通测试看不出来。
 
-未验证：`openssh-test.rkt` 里认识正式名称的 OpenSSH 才跑的用例（本机 OpenSSH 10.5 会跳过）；真实的 FIDO 设备（IOKit 与 hidraw 的收发只读过代码）；x86_64 Linux；Windows；BC。
+未验证：真实的 FIDO 设备（IOKit 与 hidraw 的收发只读过代码）；x86_64 Linux；Windows；BC。
 
 ## 7. 已知限制
 

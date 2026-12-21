@@ -112,6 +112,12 @@
 (define MLKEM-DK 2400)
 (define MLKEM-CT 1088)
 (define (hybrid-secret a b) (digest SHA256 (bytes-append a b)))
+
+;; sntrup761 with X25519, likewise, but the secret is the SHA-512 of both (draft-ietf-sshm-ntruprime-ssh)
+(define NTRU-PK 1158)
+(define NTRU-SK 1763)
+(define NTRU-CT 1039)
+(define (ntru-secret a b) (digest SHA512 (bytes-append a b)))
 ;; FIPS 203 §7.2: every 12-bit coefficient of the peer's key must be below q
 (define (mlkem-key-ok? bs)
   (for/and ([i (in-range 0 1152 3)])
@@ -127,6 +133,11 @@
      (define-values (ek dk) (mlkem768-generate-key))
      (define priv (random-bytes 32))
      (values (bytes-append dk priv) (bytes-append ek (x25519-public priv)))]
+    [(sntrup761x25519)
+     (define pk (make-bytes NTRU-PK)) (define sk (make-bytes NTRU-SK))
+     (unless (eqv? 1 (rktcrypto_sntrup761_keypair pk sk)) (error 'kex-generate "no random bytes"))
+     (define priv (random-bytes 32))
+     (values (bytes-append sk priv) (bytes-append pk (x25519-public priv)))]
     [else (raise-argument-error 'kex-generate "an exchange name" x)]))
 
 (define (kex-shared x priv peer)
@@ -138,10 +149,29 @@
      (and (= (bytes-length peer) (+ MLKEM-CT 32))
           (let ([b (x25519-shared (subbytes priv MLKEM-DK) (subbytes peer MLKEM-CT))])
             (and b (hybrid-secret (mlkem768-decaps (subbytes peer 0 MLKEM-CT) (subbytes priv 0 MLKEM-DK)) b))))]
+    [(sntrup761x25519)
+     (and (= (bytes-length peer) (+ NTRU-CT 32))
+          (let ([b (x25519-shared (subbytes priv NTRU-SK) (subbytes peer NTRU-CT))])
+            (and b
+                 (let ([a (make-bytes 32)])
+                   ;; a wrong ciphertext gives an unpredictable secret here, and the exchange fails at the hash
+                   (rktcrypto_sntrup761_decaps a (subbytes peer 0 NTRU-CT) (subbytes priv 0 NTRU-SK))
+                   (begin0 (ntru-secret a b) (bytes-fill! a 0))))))]
     [else (raise-argument-error 'kex-shared "an exchange name" x)]))
 
 (define (kex-respond x peer)
   (case x
+    [(sntrup761x25519)
+     (cond
+       [(= (bytes-length peer) (+ NTRU-PK 32))
+        (define priv (random-bytes 32))
+        (define b (x25519-shared priv (subbytes peer NTRU-PK)))
+        (cond
+          [b (define ct (make-bytes NTRU-CT)) (define a (make-bytes 32))
+             (unless (eqv? 1 (rktcrypto_sntrup761_encaps ct a (subbytes peer 0 NTRU-PK))) (error 'kex-respond "no random bytes"))
+             (begin0 (values (bytes-append ct (x25519-public priv)) (ntru-secret a b)) (bytes-fill! a 0))]
+          [else (values #f #f)])]
+       [else (values #f #f)])]
     [(mlkem768x25519)
      (cond
        [(and (= (bytes-length peer) (+ MLKEM-EK 32)) (mlkem-key-ok? peer))

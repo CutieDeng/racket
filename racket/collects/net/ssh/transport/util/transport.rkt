@@ -46,6 +46,7 @@
          make-transport
          transport?
          transport-role
+         user-signature-names
          transport-receive!
          transport-next!
          transport-accept-host-key!
@@ -60,7 +61,13 @@
          transport-authenticated!
          transport-session-id
          transport-algorithms
+         transport-configuration
+         transport-own-version
          transport-peer-version
+         transport-own-offer
+         transport-peer-offer
+         transport-accepted-key
+         transport-counters
          transport-peer-extensions
          transport-full?
          transport-strict?
@@ -98,6 +105,7 @@
    [recv-seq #:mutable] [send-seq #:mutable] [last-seq #:mutable]
    [body-length #:mutable]              ; of the packet being received, once known
    [own-kexinit #:mutable] [peer-kexinit #:mutable]
+   [own-offer #:mutable] [peer-offer #:mutable]   ; the two payloads of the exchange in force, kept for the caller
    [skip-guess? #:mutable]              ; ignore the next key exchange message: the peer guessed wrong
    [agreed #:mutable] [next-algorithms #:mutable]
    [private #:mutable] [public #:mutable]     ; our values in the running exchange
@@ -108,7 +116,8 @@
    [strict? #:mutable]
    [extensions #:mutable]
    [authenticated? #:mutable] [deflater #:mutable] [inflater #:mutable]
-   [keyed-at #:mutable]
+   [keyed-at #:mutable]                 ; when the receive direction took its keys; the rekey limits go by it
+   [send-keyed-at #:mutable]            ; when the send direction took its: our NEWKEYS, which is a different moment
    [closed? #:mutable]))
 
 ;; identities: a server's host-identity list
@@ -119,7 +128,7 @@
   (define t (transport role config crypto identities
                        (make-bytes 4096) 0 0 0 '() 0 '() 0 version #f 'version
                        (plain-direction crypto) (plain-direction crypto) 0 0 0 #f
-                       #f #f #f #f #f #f #f #f #f #f #f #f #f #f (hash) #f #f #f now #f))
+                       #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f (hash) #f #f #f now now #f))
   (emit! t (bytes-append version #"\r\n"))
   t)
 
@@ -128,6 +137,23 @@
 
 ;; the algorithms in use, or #f before the first exchange is complete
 (define (transport-algorithms t) (transport-agreed t))
+
+;; ---- what this connection is made of, for an application that judges it (session/util/details.rkt)
+
+(define (transport-configuration t) (transport-cfg t))
+;; transport-own-offer, transport-peer-offer: the KEXINIT payload each side sent for the keys in force, as it came,
+;; or #f before the first exchange; they change when the algorithms they produced do, not when the exchange starts
+;; transport-accepted-key: the host key this side accepted, or #f (a server does not check one)
+(define (transport-accepted-key t) (transport-accepted t))
+;; What the keys in force have carried, as the cipher counted it, and when each direction took them. Each direction
+;; is read once, so its two counts belong together; the cipher counts a packet before its bytes, so a read while one
+;; is being sealed is that packet's bytes behind. The two directions change keys at different moments (RFC 4253 §7.3),
+;; so each has its own time and the pair can straddle an exchange.
+(define (transport-counters t)
+  (define s (transport-send t))
+  (define r (transport-recv t))
+  (values (direction-bytes s) (direction-packets s) (transport-send-keyed-at t)
+          (direction-bytes r) (direction-packets r) (transport-keyed-at t)))
 
 ;; ================================ output
 
@@ -312,8 +338,8 @@
         (cond
           [(transport-skip-guess? t) (set-transport-skip-guess?! t #f) #f]
           [(not (eq? phase 'exchange)) (protocol-error "unexpected key exchange message ~a" n)]
-          [(server? t) (handle-client-value! t payload) #f]
-          [else (handle-reply! t payload)])]
+          [(server? t) (handle-client-value! t payload now) #f]
+          [else (handle-reply! t payload now)])]
        [(or first? peer-exchanging?) (protocol-error "message ~a during a key exchange" n)]
        [(= n 7) (handle-ext-info! t payload) #f]
        ;; services (5, 6) and everything from 50 on belong to the layers above
@@ -439,7 +465,7 @@
                  #:secret secret))
 
 ;; server: the client's value came
-(define (handle-client-value! t payload)
+(define (handle-client-value! t payload now)
   (define a (transport-next-algorithms t))
   (define m (kex-method-of (algorithms-kex a)))
   (define dh? (eq? 'dh (kex-method-style m)))
@@ -456,10 +482,10 @@
   (define signature ((host-identity-sign identity) (algorithms-host-key a) h))
   (send-packet! t (encode-message (if dh? (msg:kex-dh-reply blob pub signature) (msg:kex-ecdh-reply blob pub signature))))
   (prepare-keys! t m secret h)
-  (send-newkeys! t))
+  (send-newkeys! t now))
 
 ;; client: the server's value, key and signature came -> transport-host-key, or #f for the known key
-(define (handle-reply! t payload)
+(define (handle-reply! t payload now)
   (define a (transport-next-algorithms t))
   (define m (kex-method-of (algorithms-kex a)))
   (define-values (blob value signature)
@@ -483,18 +509,18 @@
     (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "the host key signature is invalid"))
   (prepare-keys! t m secret h)
   (cond
-    [(and (transport-accepted t) (equal? blob (ssh-public-blob (transport-accepted t)))) (send-newkeys! t) #f]
+    [(and (transport-accepted t) (equal? blob (ssh-public-blob (transport-accepted t)))) (send-newkeys! t now) #f]
     [else
      (set-transport-next-host-key! t pub)
      (set-transport-phase! t 'host-key)
      (transport-host-key pub (algorithms-host-key a))]))
 
 ;; the caller trusts the key of the last transport-host-key event
-(define (transport-accept-host-key! t)
+(define (transport-accept-host-key! t now)
   (unless (eq? 'host-key (transport-phase t)) (raise-arguments-error 'transport-accept-host-key! "no host key is waiting for an answer"))
   (set-transport-accepted! t (transport-next-host-key t))
   (set-transport-next-host-key! t #f)
-  (send-newkeys! t))
+  (send-newkeys! t now))
 
 (define (prepare-keys! t m secret h)
   (define c (transport-crypto t))
@@ -510,11 +536,12 @@
   (set-transport-next-send! t (if (server? t) s2c c2s))
   (set-transport-next-recv! t (if (server? t) c2s s2c)))
 
-(define (send-newkeys! t)
+(define (send-newkeys! t now)
   (define first? (not (transport-agreed t)))
   (define a (transport-next-algorithms t))
   (send-packet! t (encode-message (msg:newkeys)))
   (set-transport-send! t (transport-next-send t))
+  (set-transport-send-keyed-at! t now)
   (set-transport-next-send! t #f)
   (when (transport-strict? t) (set-transport-send-seq! t 0))
   ;; RFC 4253 §6.2: compression starts afresh after each key exchange
@@ -540,6 +567,9 @@
   (when (transport-authenticated? t)
     (set-transport-inflater! t (and (compressed? (if (server? t) (algorithms-compression-c2s a) (algorithms-compression-s2c a))) (make-inflater))))
   (set-transport-agreed! t a)
+  ;; the payloads go on holding the offers, which is why they are not dropped here
+  (set-transport-own-offer! t (transport-own-kexinit t))
+  (set-transport-peer-offer! t (transport-peer-kexinit t))
   (set-transport-own-kexinit! t #f)
   (set-transport-peer-kexinit! t #f)
   (set-transport-keyed-at! t now)

@@ -13,6 +13,8 @@
 (struct kex-method (exchange hash style))
 (define methods
   (hash "mlkem768x25519-sha256" (kex-method 'mlkem768x25519 'sha256 'hybrid)
+        "sntrup761x25519-sha512" (kex-method 'sntrup761x25519 'sha512 'hybrid)
+        "sntrup761x25519-sha512@openssh.com" (kex-method 'sntrup761x25519 'sha512 'hybrid)
         "curve25519-sha256" (kex-method 'x25519 'sha256 'ec)
         "curve25519-sha256@libssh.org" (kex-method 'x25519 'sha256 'ec)
         "ecdh-sha2-nistp256" (kex-method 'p256 'sha256 'ec)
@@ -22,7 +24,8 @@
         "diffie-hellman-group14-sha256" (kex-method 'modp2048 'sha256 'dh)))
 (define (kex-method-of name) (hash-ref methods name))
 
-(define kex-names '("mlkem768x25519-sha256" "curve25519-sha256" "curve25519-sha256@libssh.org"
+(define kex-names '("mlkem768x25519-sha256" "sntrup761x25519-sha512" "sntrup761x25519-sha512@openssh.com"
+                    "curve25519-sha256" "curve25519-sha256@libssh.org"
                     "ecdh-sha2-nistp256" "ecdh-sha2-nistp384" "ecdh-sha2-nistp521"
                     "diffie-hellman-group16-sha512" "diffie-hellman-group14-sha256"))
 (define host-key-names

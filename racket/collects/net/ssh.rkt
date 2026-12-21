@@ -42,6 +42,7 @@
          "ssh/session/component/relay.rkt"
          "ssh/session/component/server.rkt"
          "ssh/session/util/config.rkt"
+         "ssh/session/util/details.rkt"
          "ssh/session/util/error.rkt"
          "ssh/sftp/component/client.rkt"
          "ssh/sftp/component/local.rkt"
@@ -53,6 +54,7 @@
          "ssh/sock/util/interface.rkt"
          "ssh/term/component/tty.rkt"
          "ssh/term/util/modes.rkt"
+         (only-in "ssh/wire/util/message.rkt" msg:kexinit msg:kexinit? msg:kexinit-cookie msg:kexinit-kex msg:kexinit-host-key msg:kexinit-cipher-c2s msg:kexinit-cipher-s2c msg:kexinit-mac-c2s msg:kexinit-mac-s2c msg:kexinit-compression-c2s msg:kexinit-compression-s2c msg:kexinit-language-c2s msg:kexinit-language-s2c msg:kexinit-guess-follows? msg:kexinit-reserved)
          "ssh/transport/util/config.rkt"
          "ssh/transport/util/transport.rkt"
          "ssh/wire/util/error.rkt"
@@ -62,6 +64,7 @@
 (provide ;; client
          ssh-connect
          ssh-client? ssh-client-close!
+         ssh-client-details ssh-client-rekey!
          ssh-run ssh-shell
          ssh-client-run
          ssh-process? ssh-process-in ssh-process-out ssh-process-err ssh-process-wait ssh-process-done-evt ssh-process-signal! ssh-process-resize!
@@ -83,7 +86,9 @@
          ;; server
          ssh-serve
          ssh-server? ssh-server-stop! ssh-server-address ssh-server-connections
-         ssh-session? ssh-session-user ssh-session-info ssh-session-command ssh-session-env ssh-session-pty
+         (rename-out [connection? ssh-connection?] [connection-details ssh-connection-details]
+                     [connection-rekey! ssh-connection-rekey!] [connection-close! ssh-connection-close!])
+         ssh-session? ssh-session-user ssh-session-info ssh-session-details ssh-session-rekey! ssh-session-command ssh-session-env ssh-session-pty
          ssh-session-in ssh-session-out ssh-session-err ssh-session-peer ssh-session-closed-evt
          set-ssh-session-on-signal! set-ssh-session-on-resize!
          (struct-out exit-status-signal)
@@ -95,6 +100,16 @@
          ssh-fingerprint
          read-public-key-file
          (struct-out key-credential) (struct-out password-credential) (struct-out interactive-credential) (struct-out gss-credential)
+         ;; what a connection is made of, for an application that judges it itself
+         (struct-out ssh-details) (struct-out ssh-traffic)
+         ;; read-only: a configuration is built by make-transport-config, which checks the names
+         (except-out (struct-out algorithms) algorithms struct:algorithms)
+         (except-out (struct-out transport-config) transport-config struct:transport-config)
+         ;; the KEXINIT both sides sent, as net/ssh/wire/util/message defines it
+         msg:kexinit? msg:kexinit-cookie msg:kexinit-kex msg:kexinit-host-key msg:kexinit-cipher-c2s msg:kexinit-cipher-s2c msg:kexinit-mac-c2s msg:kexinit-mac-s2c msg:kexinit-compression-c2s msg:kexinit-compression-s2c msg:kexinit-language-c2s msg:kexinit-language-s2c msg:kexinit-guess-follows? msg:kexinit-reserved
+         ssh-public? ssh-public-type ssh-public-blob ssh-public-key ssh-public-application ssh-public-cert
+         ssh-cert? ssh-cert-serial ssh-cert-kind ssh-cert-id ssh-cert-principals ssh-cert-after ssh-cert-before
+         ssh-cert-critical ssh-cert-extensions ssh-cert-ca ssh-cert-signed ssh-cert-signature
          ;; terminals, configuration
          (struct-out pty-spec) make-pty-spec
          make-transport-config make-session-config

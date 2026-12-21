@@ -13,6 +13,8 @@
 (provide ssh-client-start
          ssh-client?
          ssh-client-connection
+         ssh-client-details
+         ssh-client-rekey!
          ssh-client-close!
          ssh-client-set-handler!
          ;; commands
@@ -75,6 +77,10 @@
     (connection-ready c))
   (ssh-client c handlers listeners))
 
+;; what this connection agreed and learned, as session/util/details.rkt describes it
+(define (ssh-client-details cl) (connection-details (ssh-client-connection cl)))
+;; asks for a key exchange now, whatever the limits in the configuration say; it returns before it is done
+(define (ssh-client-rekey! cl) (connection-rekey! (ssh-client-connection cl)))
 (define (ssh-client-close! cl) (connection-close! (ssh-client-connection cl)))
 ;; for channels that the server opens, such as "x11"; proc: data -> accept-channel or refuse-channel, or #f to
 ;; refuse the type again

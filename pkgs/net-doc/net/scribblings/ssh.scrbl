@@ -778,6 +778,161 @@ preference, and when to exchange new keys. Compression is off by default;
 that have it.}
 
 @deftogether[(
+@defproc[(ssh-client-details [client ssh-client?]) ssh-details?]
+@defproc[(ssh-session-details [session ssh-session?]) ssh-details?]
+@defproc[(ssh-connection-details [connection ssh-connection?]) ssh-details?]
+@defstruct*[ssh-details ([peer @#,elem{SSH address}]
+                         [own-version bytes?] [peer-version (or/c #f bytes?)]
+                         [own-offer (or/c #f msg:kexinit?)] [peer-offer (or/c #f msg:kexinit?)]
+                         [algorithms (or/c #f algorithms?)]
+                         [host-key (or/c #f ssh-public?)] [host-key-algorithm (or/c #f string?)]
+                         [session-id (or/c #f bytes?)] [extensions (hash/c string? bytes?)]
+                         [strict? boolean?] [config any/c]
+                         [user (or/c #f string?)] [method (or/c #f string?)] [auth-info any/c]
+                         [notes (listof string?)] [traffic ssh-traffic?])]
+@defstruct*[ssh-traffic ([sent-bytes exact-nonnegative-integer?] [sent-packets exact-nonnegative-integer?]
+                         [sent-keyed-at real?]
+                         [received-bytes exact-nonnegative-integer?] [received-packets exact-nonnegative-integer?]
+                         [received-keyed-at real?] [at real?])]
+@defproc[(algorithms? [v any/c]) boolean?]
+@defproc[(algorithms-kex [a algorithms?]) string?]
+@defproc[(algorithms-host-key [a algorithms?]) string?]
+@defproc[(algorithms-cipher-c2s [a algorithms?]) string?]
+@defproc[(algorithms-cipher-s2c [a algorithms?]) string?]
+@defproc[(algorithms-mac-c2s [a algorithms?]) (or/c #f string?)]
+@defproc[(algorithms-mac-s2c [a algorithms?]) (or/c #f string?)]
+@defproc[(algorithms-compression-c2s [a algorithms?]) string?]
+@defproc[(algorithms-compression-s2c [a algorithms?]) string?]
+)]{
+
+What a connection is made of, as the protocol itself states it, so that a
+program can judge the connection and decide for itself what to do with it.
+Nothing here is advice, and nothing is held back as too detailed.
+
+@racket[algorithms] is what was agreed, each direction on its own, and
+@racket[mac-c2s] or @racket[mac-s2c] is @racket[#f] where the cipher
+authenticates by itself. @racket[own-offer] and @racket[peer-offer] are the
+@tt{SSH_MSG_KEXINIT} messages that produced it, so a caller can also see
+what the other end offered but did not get. Both are @racket[#f] until the
+first key exchange, and they are replaced at every later one, at the moment
+@racket[algorithms] is, so the three always describe one exchange. Keeping
+them costs the two messages themselves for as long as the connection lasts,
+which @racket[transport-config-max-packet] bounds.
+
+@racket[host-key] is the key the server identified itself with, as read by
+@racket[read-public-key-file], or @racket[#f] on the server's own side;
+@racket[host-key-algorithm] is the name it was agreed under, which for a
+certificate differs from the key's own type. @racket[session-id] is the
+exchange hash of the first key exchange, which the signatures of the session
+are bound to. @racket[extensions] is what the peer sent in
+@tt{SSH_MSG_EXT_INFO}. @racket[strict?] tells whether both sides agreed to
+strict key exchange.
+
+A connection from @racket[ssh-server-connections] can be younger than its
+first packet: there @racket[peer-version] is @racket[#f] until the peer's
+identification line arrives, as @racket[own-offer], @racket[peer-offer],
+@racket[algorithms] and @racket[session-id] are until the exchange.
+
+@racket[user] and @racket[method] are who logged in and by which method, as
+the protocol names it, or @racket[#f] before that; @racket[auth-info] is
+what the server's check of that method returned, and with more than one
+method the list of @racket[(cons method info)] with the last one first.
+
+@racket[traffic] counts what the ciphers in force have carried, each way,
+as the cipher counted it, and when each direction took those keys: a side
+sends @tt{SSH_MSG_NEWKEYS} when it is ready and receives the peer's when the
+peer is, so the two times differ and the two halves of the count can belong
+to different exchanges. @racket[(- at received-keyed-at)] is how long the
+receiving keys have been in use. Within one direction the two counts are
+read together; a read while a packet is being sealed is that packet's bytes
+behind. The limits that
+decide the next exchange are in @racket[config], which is read with
+@racket[transport-config?] and the accessors
+@racket[transport-config-software], @racket[-kex], @racket[-host-keys],
+@racket[-ciphers], @racket[-macs], @racket[-compression],
+@racket[-max-packet], @racket[-banner-limit], @racket[-max-inflated],
+@racket[-min-rsa-bits], @racket[-rekey-bytes], @racket[-rekey-packets] and
+@racket[-rekey-seconds]. A configuration is made by
+@racket[make-transport-config], which checks the names; there is no other
+constructor, and the same holds for @racket[algorithms]. Reading any of this
+does not disturb the connection.
+
+@racket[ssh-server-connections] gives the connections of a server, for
+@racket[ssh-connection-details]. The version strings, the session id and the
+host key's blob are copies that cannot be written to, because the transport
+reads what they hold at every later key exchange.}
+
+@deftogether[(
+@defproc[(ssh-public? [v any/c]) boolean?]
+@defproc[(ssh-public-type [p ssh-public?]) string?]
+@defproc[(ssh-public-blob [p ssh-public?]) bytes?]
+@defproc[(ssh-public-key [p ssh-public?]) any/c]
+@defproc[(ssh-public-application [p ssh-public?]) (or/c #f string?)]
+@defproc[(ssh-public-cert [p ssh-public?]) (or/c #f ssh-cert?)]
+@defproc[(ssh-cert? [v any/c]) boolean?]
+@defproc[(ssh-cert-serial [c ssh-cert?]) exact-nonnegative-integer?]
+@defproc[(ssh-cert-kind [c ssh-cert?]) (or/c 'user 'host)]
+@defproc[(ssh-cert-id [c ssh-cert?]) string?]
+@defproc[(ssh-cert-principals [c ssh-cert?]) (listof string?)]
+@defproc[(ssh-cert-after [c ssh-cert?]) exact-nonnegative-integer?]
+@defproc[(ssh-cert-before [c ssh-cert?]) exact-nonnegative-integer?]
+@defproc[(ssh-cert-critical [c ssh-cert?]) (hash/c string? bytes?)]
+@defproc[(ssh-cert-extensions [c ssh-cert?]) (hash/c string? bytes?)]
+@defproc[(ssh-cert-ca [c ssh-cert?]) ssh-public?]
+@defproc[(ssh-cert-signed [c ssh-cert?]) bytes?]
+@defproc[(ssh-cert-signature [c ssh-cert?]) bytes?]
+)]{
+
+A public key as the protocol sends it: @racket[type] is the algorithm name
+it came under, @racket[blob] the bytes that were signed over,
+@racket[key] the key itself for this library's cryptography, and
+@racket[application] the origin a @tt{sk} key was made for. These are what
+@racket[read-public-key-file] returns and what @racket[ssh-details-host-key]
+holds.
+
+@racket[cert] is the certificate, where the key came with one. Its validity
+window is @racket[after] inclusive to @racket[before] exclusive, in seconds
+since 1970; @racket[principals] are the names it is good for, empty for any;
+@racket[critical] and @racket[extensions] are its two option tables;
+@racket[ca] is the key that signed it and @racket[signature] that signature,
+over @racket[signed].}
+
+@deftogether[(
+@defproc[(ssh-client-rekey! [client ssh-client?]) void?]
+@defproc[(ssh-session-rekey! [session ssh-session?]) void?]
+@defproc[(ssh-connection-rekey! [connection ssh-connection?]) void?]
+@defproc[(ssh-connection-close! [connection ssh-connection?] [#:wait? wait? any/c #t]) void?]
+)]{
+
+Asks for a key exchange now, whatever the limits given to
+@racket[make-transport-config] say, and returns before it is done; what
+@racket[ssh-details-traffic] counts starts again when the new keys come into
+use. A request before login, or on a connection that has ended, does
+nothing. @racket[ssh-connection-close!] ends a connection of a server.}
+
+@deftogether[(
+@defproc[(msg:kexinit? [v any/c]) boolean?]
+@defproc[(msg:kexinit-cookie [m msg:kexinit?]) bytes?]
+@defproc[(msg:kexinit-kex [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-host-key [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-cipher-c2s [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-cipher-s2c [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-mac-c2s [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-mac-s2c [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-compression-c2s [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-compression-s2c [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-language-c2s [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-language-s2c [m msg:kexinit?]) (listof string?)]
+@defproc[(msg:kexinit-guess-follows? [m msg:kexinit?]) boolean?]
+@defproc[(msg:kexinit-reserved [m msg:kexinit?]) exact-nonnegative-integer?]
+)]{
+
+An @tt{SSH_MSG_KEXINIT} message: what one side offered. Each list is in
+that side's order of preference, and a name it sent that this library does
+not implement is in the list all the same. The two @tt{mac} lists also
+cover the ciphers that authenticate by themselves, which ignore them.}
+
+@deftogether[(
 @defstruct*[(exn:fail:ssh exn:fail) ([code any/c])]
 @defstruct*[(exn:fail:ssh:closed exn:fail) ([code (or/c #f exact-integer?)] [by-peer? boolean?])]
 @defstruct*[(exn:fail:ssh:auth exn:fail) ([methods (listof string?)] [notes (listof string?)])]
