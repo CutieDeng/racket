@@ -50,6 +50,11 @@ rktcrypto_aes_cbc_encrypt
 rktcrypto_aes_cbc_decrypt
 rktcrypto_des3_cbc
 rktcrypto_rc2_cbc
+rktcrypto_aes_ctr
+rktcrypto_ssh_chachapoly_length
+rktcrypto_ssh_chachapoly_seal
+rktcrypto_ssh_chachapoly_open
+rktcrypto_bcrypt_pbkdf
 rktcrypto_x25519
 rktcrypto_x448
 rktcrypto_x448_pubkey

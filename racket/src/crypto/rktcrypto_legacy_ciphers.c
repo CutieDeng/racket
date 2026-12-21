@@ -1356,3 +1356,38 @@ void rktcrypto_camellia_cbc(const unsigned char *key,intptr_t keylen,const unsig
       for(j=0;j<16;j++) out[16*i+j]=tmp[j]^prev[j]; memcpy(prev,c,16); }
   }
 }
+
+/* ---- bcrypt core of bcrypt_pbkdf (OpenBSD); the KDF itself is in rktcrypto_ssh.c ---- */
+
+/* the next 32 bits of `data` read as an endless repetition, big endian */
+static uint32_t bf_stream_word(const unsigned char *data, int len, int *pos){
+  uint32_t w=0; int i, j=*pos;
+  for(i=0;i<4;i++){ if(j>=len) j=0; w=(w<<8)|data[j++]; }
+  *pos=j; return w;
+}
+/* mixes `key` into the state; `salt` (or NULL for all zeros) is xored into
+   the block that the schedule keeps encrypting */
+static void bf_expand_state(bf_ctx *b, const unsigned char *salt, int saltlen, const unsigned char *key, int klen){
+  int i,s,j=0; uint32_t L=0,R=0;
+  for(i=0;i<18;i++) b->P[i]^=bf_stream_word(key,klen,&j);
+  j=0;
+  for(i=0;i<18;i+=2){
+    if(salt){ L^=bf_stream_word(salt,saltlen,&j); R^=bf_stream_word(salt,saltlen,&j); }
+    bf_block(b,&L,&R,1); b->P[i]=L; b->P[i+1]=R; }
+  for(s=0;s<4;s++) for(i=0;i<256;i+=2){
+    if(salt){ L^=bf_stream_word(salt,saltlen,&j); R^=bf_stream_word(salt,saltlen,&j); }
+    bf_block(b,&L,&R,1); b->S[s][i]=L; b->S[s][i+1]=R; }
+}
+/* `work` holds the Blowfish state, so that the caller can clear it once */
+void rktcrypto_bcrypt_hash(uint32_t work[RKTCRYPTO_BCRYPT_WORK], const unsigned char pass[64],
+                           const unsigned char salt[64], unsigned char out[32]){
+  static const char magic[]="OxychromaticBlowfishSwatDynamite";
+  bf_ctx *b=(bf_ctx *)work; uint32_t c[8]; int i,j=0;
+  memcpy(b->P,BF_P_INIT,sizeof BF_P_INIT); memcpy(b->S,BF_S_INIT,sizeof BF_S_INIT);
+  bf_expand_state(b,salt,64,pass,64);
+  for(i=0;i<64;i++){ bf_expand_state(b,NULL,0,salt,64); bf_expand_state(b,NULL,0,pass,64); }
+  for(i=0;i<8;i++) c[i]=bf_stream_word((const unsigned char *)magic,32,&j);
+  for(i=0;i<64;i++) for(j=0;j<8;j+=2) bf_block(b,&c[j],&c[j+1],1);
+  for(i=0;i<8;i++){ out[4*i]=(unsigned char)c[i]; out[4*i+1]=(unsigned char)(c[i]>>8);
+    out[4*i+2]=(unsigned char)(c[i]>>16); out[4*i+3]=(unsigned char)(c[i]>>24); }
+}

@@ -155,6 +155,19 @@
 (define-rkt rktcrypto_rsa_sign_msg
   (_fun _int _int _bytes _intptr _bytes _intptr _bytes -> _intptr))
 
+;; ---- SSH (net/ssh/crypto/component/rktcrypto.rkt) ----
+;; the _pointer arguments take addresses inside byte strings (ptr-add)
+(define-rkt rktcrypto_aes_ctr
+  (_fun _bytes _intptr _bytes _pointer _bytes _intptr -> _void))
+(define-rkt rktcrypto_ssh_chachapoly_length
+  (_fun _bytes _uint32 _bytes _intptr _bytes -> _void))
+(define-rkt rktcrypto_ssh_chachapoly_seal
+  (_fun _bytes _uint32 _bytes _intptr _intptr _bytes _intptr -> _int))
+(define-rkt rktcrypto_ssh_chachapoly_open
+  (_fun _bytes _uint32 _bytes _intptr _intptr _bytes _intptr -> _int))
+(define-rkt rktcrypto_bcrypt_pbkdf
+  (_fun _bytes _intptr _bytes _intptr _int _bytes _intptr -> _int))
+
 ;; ---- PEM / base64 ----
 (define-rkt rktcrypto_base64_decode (_fun _bytes _intptr _bytes -> _intptr))
 

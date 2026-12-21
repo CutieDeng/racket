@@ -389,6 +389,44 @@ RKTCRYPTO_EXTERN_NOERR void rktcrypto_rc2_cbc(const unsigned char *key, intptr_t
                                               const unsigned char *in, unsigned char *out,
                                               intptr_t nblk, int encrypt);
 
+/* AES-CTR (SP 800-38A), 128/192/256-bit keys: xors the keystream that
+   starts at counter block `iv` (16 bytes, incremented as a 128-bit
+   big-endian number) into in[0..len). Used by SSH (RFC 4344) and by
+   encrypted OpenSSH private keys. */
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_aes_ctr(const unsigned char *key, intptr_t keylen,
+                                              const unsigned char *iv,
+                                              const unsigned char *in, unsigned char *out,
+                                              intptr_t len);
+
+/*************************************************/
+/* SSH                                           */
+
+RKTCRYPTO_EXTERN_NOERR void rktcrypto_ssh_chachapoly_length(const unsigned char *key, uint32_t seq,
+                                                            const unsigned char *in, intptr_t in_start,
+                                                            unsigned char *out);
+/* chacha20-poly1305@openssh.com: decrypts the 4-byte packet length at
+   in[in_start] into out[0..4), before the packet can be authenticated.
+   key is 64 bytes; seq is the packet sequence number. */
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_ssh_chachapoly_seal(const unsigned char *key, uint32_t seq,
+                                                         const unsigned char *in, intptr_t in_start, intptr_t in_end,
+                                                         unsigned char *out, intptr_t out_start);
+/* Encrypts the packet in[in_start..in_end), its 4-byte length field
+   included, and appends the 16-byte tag. Returns 1, or 0 for a packet
+   shorter than its length field. */
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_ssh_chachapoly_open(const unsigned char *key, uint32_t seq,
+                                                         const unsigned char *in, intptr_t in_start, intptr_t in_end,
+                                                         unsigned char *out, intptr_t out_start);
+/* The inverse, over the encrypted length, encrypted body and tag. Writes
+   the body only (in_end - in_start - 20 bytes). Returns 0, writing
+   nothing, if authentication fails. */
+
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_bcrypt_pbkdf(const unsigned char *pass, intptr_t passlen,
+                                                  const unsigned char *salt, intptr_t saltlen, int rounds,
+                                                  unsigned char *out, intptr_t outlen);
+/* OpenBSD's bcrypt_pbkdf. outlen is 1..1024, saltlen 1..1024, passlen and
+   rounds at least 1. Returns 1, or 0 on bad arguments. */
+
+/*************************************************/
 /* X25519 key exchange (RFC 7748)                */
 
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_x25519(unsigned char *out,
