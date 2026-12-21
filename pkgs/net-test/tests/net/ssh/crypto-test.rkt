@@ -1,0 +1,108 @@
+#lang racket/base
+;; net/ssh crypto on the rktcrypto component: key exchanges between both sides, signatures, packet
+;; protection for every cipher and MAC (round trip, tampering, counters), key derivation, bcrypt.
+
+(require rackunit
+         net/ssh/crypto/util/interface
+         net/ssh/crypto/util/packet
+         net/ssh/crypto/util/kdf
+         net/ssh/crypto/component/rktcrypto
+         net/ssh/wire/util/codec
+         net/ssh/wire/util/error)
+
+(define c (make-rktcrypto-ssh-crypto))
+(define random-bytes (ssh-crypto-random-bytes c))
+(define (hex s) (apply bytes (for/list ([i (in-range 0 (string-length s) 2)]) (string->number (substring s i (+ i 2)) 16))))
+
+(define (bytes-fill! bs v s e) (for ([i (in-range s e)]) (bytes-set! bs i v)))
+
+(test-case "key exchanges agree; invalid peer values are refused"
+  (for ([x '(mlkem768x25519 x25519 p256 p384 p521 modp2048 modp4096)])
+    (for ([i (if (eq? x 'modp4096) 1 4)])
+      (define-values (priv pub) ((ssh-crypto-kex-generate c) x))
+      (define-values (pub2 s2) ((ssh-crypto-kex-respond c) x pub))
+      (check-equal? ((ssh-crypto-kex-shared c) x priv pub2) s2 (format "~a" x)))
+    (define-values (priv pub) ((ssh-crypto-kex-generate c) x))
+    (define-values (pub2 s2) ((ssh-crypto-kex-respond c) x pub))
+    (define (refused bad-init bad-reply)
+      (define-values (p s) ((ssh-crypto-kex-respond c) x bad-init))
+      (check-false s (format "~a respond" x))
+      (check-false ((ssh-crypto-kex-shared c) x priv bad-reply) (format "~a shared" x)))
+    (refused #"" #"")
+    (unless (memq x '(modp2048 modp4096)) (refused (subbytes pub 1) (subbytes pub2 1)))
+    (case x
+      [(x25519) (refused (make-bytes 32 0) (bytes-append #"\1" (make-bytes 31 0)))]
+      [(modp2048 modp4096) (refused #"\1" #"\0\1") (refused (make-bytes (bytes-length pub) 255) (make-bytes (add1 (bytes-length pub)) 1))]
+      [(mlkem768x25519)
+       (define low (bytes-copy pub)) (bytes-fill! low 0 1184 1216)
+       (define low2 (bytes-copy pub2)) (bytes-fill! low2 0 1088 1120)
+       (refused low low2)
+       (define big (bytes-copy pub)) (bytes-copy! big 0 #"\377\377\377")   ; coefficients >= q
+       (define-values (p s) ((ssh-crypto-kex-respond c) x big))
+       (check-false s)]
+      [else (define off (bytes-copy pub)) (bytes-set! off 40 (bitwise-xor 1 (bytes-ref off 40)))   ; not on the curve
+            (define off2 (bytes-copy pub2)) (bytes-set! off2 40 (bitwise-xor 1 (bytes-ref off2 40)))
+            (refused off off2)])))
+
+(test-case "signatures"
+  (for ([type '(ed25519 p256 p384 p521)])
+    (define priv
+      (if (eq? type 'ed25519) (random-bytes 32) (let-values ([(k p) ((ssh-crypto-kex-generate c) type)]) k)))
+    (define key (cons type priv))
+    (define pub ((ssh-crypto-public-key c) key))
+    (define scheme (if (eq? type 'ed25519) 'ed25519 'ecdsa))
+    (define sig ((ssh-crypto-sign c) scheme key #"message"))
+    (define verify (ssh-crypto-verify c))
+    (check-true (verify scheme pub #"message" sig))
+    (check-false (verify scheme pub #"messagf" sig))
+    (check-false (verify scheme pub #"message" (subbytes sig 1)))
+    (check-false (verify scheme pub #"message" (make-bytes (bytes-length sig) 0)))
+    (check-false (verify scheme (list 'rsa #"\1\0\1" (make-bytes 256 255)) #"message" sig))))
+
+(test-case "packet protection"
+  (for* ([name cipher-names] [mac (if (cipher-needs-mac? name) mac-names '(#f))])
+    (define key (random-bytes (cipher-key-length name)))
+    (define iv (let ([v (random-bytes (cipher-iv-length name))])
+                 (for ([i (in-range (min 4 (bytes-length v)) (bytes-length v))]) (bytes-set! v i 255))   ; counters wrap
+                 v))
+    (define mk (and mac (random-bytes (mac-key-length mac))))
+    (define (make) (make-direction c name key iv mac mk))
+    (define out (make)) (define in (make))
+    (for ([n '(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 31 100 1000 32768)] [seq (in-naturals #xFFFFFFF0)])
+      (define s (bitwise-and seq #xFFFFFFFF))
+      (define payload (random-bytes n))
+      (define p (bytes-append #"xyz" (direction-seal! out s payload)))
+      (define len (direction-length in s p 3))
+      (check-equal? (bytes-length p) (+ 3 4 len (direction-overhead in)))
+      (check-equal? (direction-open! in s p 3 len) payload (format "~a ~a ~a" name mac n)))
+    (check-equal? (direction-packets out) 22)
+    ;; any changed byte after the length, a wrong sequence number (where it counts), a replay
+    (define p (direction-seal! (make) 5 #"payload"))
+    (define len (direction-length (make) 5 p 0))
+    (for ([i (in-range 4 (bytes-length p))])
+      (define q (bytes-copy p)) (bytes-set! q i (bitwise-xor 128 (bytes-ref q i)))
+      (check-exn (lambda (e) (and (exn:fail:ssh? e) (= 5 (exn:fail:ssh-code e)))) (lambda () (direction-open! (make) 5 q 0 len))))
+    (define d (make))
+    (check-equal? (direction-open! d 5 p 0 len) #"payload")
+    (check-exn exn:fail:ssh? (lambda () (direction-open! d 6 p 0 len)))
+    ;; the length is authenticated: the same bytes read under another length fail
+    (when (> len 16) (check-exn exn:fail:ssh? (lambda () (direction-open! (make) 5 p 0 (- len 16)))))))
+
+(test-case "plain packets"
+  (define d (plain-direction c))
+  (for ([n 40])
+    (define p (direction-seal! d 0 (make-bytes n 1)))
+    (check-equal? (modulo (bytes-length p) 8) 0)
+    (check-true (>= (bytes-length p) 16))
+    (check-equal? (direction-open! d 0 p 0 (direction-length d 0 p 0)) (make-bytes n 1)))
+  (for ([bad '(#"\0\0\0\14\3aaaaaaaaaaa" #"\0\0\0\14\14aaaaaaaaaaa" #"\0\0\0\13\4aaaaaaaaaa" #"\0\0\0\4\4aaa")])
+    (check-exn exn:fail:ssh? (lambda () (direction-open! d 0 bad 0 (direction-length d 0 bad 0))))))
+
+(test-case "bcrypt_pbkdf and key derivation"
+  (check-equal? ((ssh-crypto-bcrypt-pbkdf c) #"password" #"salt" 4 32)
+                (hex "5bbf0cc293587f1c3635555c27796598d47e579071bf427e9d8fbe842aba34d9"))
+  (define sha (lambda (b) ((ssh-crypto-digest c) 'sha256 b)))
+  (define k1 (sha #"KHAS"))
+  (define k2 (sha (bytes-append #"KH" k1)))
+  (check-equal? (derive-key c 'sha256 #"K" #"H" #"A" #"S" 64) (bytes-append k1 k2))
+  (check-equal? (derive-key c 'sha256 #"K" #"H" #"A" #"S" 12) (subbytes k1 0 12)))
