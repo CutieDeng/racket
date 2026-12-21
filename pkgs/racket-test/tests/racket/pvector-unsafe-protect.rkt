@@ -60,6 +60,7 @@
     (submod racket/pvector unsafe)
     racket/stream
     racket/private/pvector-runtime-adapter
+    racket/private/pvector-walk
     racket/private/intmap-runtime-adapter
     racket/private/swisstable-runtime-adapter))
 
@@ -96,6 +97,14 @@
                                pvector-literal-emit!
                                pvector-install-struct-property!))])
      (protected-ref 'racket/private/pvector-runtime-adapter name))
+   ;; the walk of a pvector sequence does not check its arguments
+   (list (protected-ref 'racket/private/pvector-walk 'make-pvector-walk)
+         '(let ()
+            (local-require (only-in racket/private/pvector-walk pvector-walk-ref))
+            (pvector-walk-ref 0 #f 0 #f))
+         '(let ()
+            (local-require (only-in racket/private/pvector-walk pvector-walk-length?))
+            (pvector-walk-length? 100)))
    (list (protected-ref 'racket/private/intmap-runtime-adapter 'intmap-install-struct-property!)
          (protected-ref 'racket/private/swisstable-runtime-adapter 'swisstable-install-struct-property!))
    (for/list ([name (in-list '(unsafe-pvector-ref unsafe-pvector-length unsafe-in-pvector))])
@@ -103,6 +112,21 @@
 
 (for ([form (in-list protected-refs)])
   (check-exn #rx"protected" (lambda () (weak-eval form)) (format "~s" form)))
+
+;; a loop over a pvector still works in code that has the weaker
+;; inspector: the references to the protected operations come from
+;; the expansion of the sequence forms
+(for ([form (in-list
+             '((for/list ([x (in-pvector (for/pvector ([i (in-range 100)]) i))] [i (in-naturals)]) (+ x i))
+               (for/list ([x (in-pvector-reverse (for/pvector ([i (in-range 100)]) i))] [i (in-naturals)]) (+ x i))
+               (for/list ([x (for/pvector ([i (in-range 100)]) i)]) x)
+               (for/fold ([a 0] [b 0]) ([x (in-pvector (for/pvector ([i (in-range 100)]) i))]) (values (+ a x) (add1 b)))))])
+  (check-equal? (call-with-values (lambda () (weak-eval `(let () (local-require racket/pvector) ,form))) list)
+                (call-with-values (lambda ()
+                                    (eval `(let () (local-require racket/pvector) ,form)
+                                          (namespace-anchor->namespace anchor)))
+                                  list)
+                (format "~s" form)))
 
 ;; `racket/unsafe/ops` re-exports '#%unsafe, but not its core internals
 (let-values ([(vars stxes) (module->exports 'racket/unsafe/ops)])

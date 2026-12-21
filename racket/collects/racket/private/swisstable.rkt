@@ -24,6 +24,7 @@
 (require racket/fixnum
          (only-in racket/private/dict gen:dict
          ) ; end only-in
+         "swisstable-hash.rkt"
 ) ; end require
 
 (provide make-swisstable
@@ -162,54 +163,13 @@
         ) ; end lambda
         (lambda (a recur
                 ) ; end lambda args
-          (let loop ([i (swisstable-iterate-first a
-                        ) ; end swisstable-iterate-first
-                     ] ; end i
-                     [acc (recur (swisstable-kind a
-                                 ) ; end swisstable-kind
-                          ) ; end recur
-                     ] ; end acc
-                    ) ; end loop args
-            (if i
-                (loop (swisstable-iterate-next a i
-                      ) ; end swisstable-iterate-next
-                      (+ acc (bitwise-xor (* 3 (recur (swisstable-iterate-key a i dead
-                                                      ) ; end swisstable-iterate-key
-                                               ) ; end recur
-                                          ) ; end *
-                                          (recur (swisstable-iterate-value a i dead
-                                                 ) ; end swisstable-iterate-value
-                                          ) ; end recur
-                             ) ; end bitwise-xor
-                      ) ; end +
-                ) ; end loop
-                acc
-            ) ; end if
-          ) ; end let
+          (swisstable-entry-hash a recur
+          ) ; end swisstable-entry-hash
         ) ; end lambda
         (lambda (a recur
                 ) ; end lambda args
-          (let loop ([i (swisstable-iterate-first a
-                        ) ; end swisstable-iterate-first
-                     ] ; end i
-                     [acc 43
-                     ] ; end acc
-                    ) ; end loop args
-            (if i
-                (loop (swisstable-iterate-next a i
-                      ) ; end swisstable-iterate-next
-                      (+ acc (recur (swisstable-iterate-key a i dead
-                                    ) ; end swisstable-iterate-key
-                             ) ; end recur
-                             (* 5 (recur (swisstable-iterate-value a i dead
-                                         ) ; end swisstable-iterate-value
-                                  ) ; end recur
-                             ) ; end *
-                      ) ; end +
-                ) ; end loop
-                acc
-            ) ; end if
-          ) ; end let
+          (swisstable-entry-hash2 a recur
+          ) ; end swisstable-entry-hash2
         ) ; end lambda
   ) ; end list
   #:methods gen:dict
@@ -295,6 +255,37 @@
    ) ; end define
   ] ; end methods
 ) ; end struct
+
+;; The hash procedures of prop:equal+hash above.  The iteration
+;; functions are defined further down, so they are reached through
+;; lambdas.
+(define-values (swisstable-entry-hash swisstable-entry-hash2)
+  (make-swisstable-hash-procs swisstable-kind
+                              (lambda (a
+                                      ) ; end lambda args
+                                (swisstable-count a
+                                ) ; end swisstable-count
+                              ) ; end lambda
+                              (lambda (a
+                                      ) ; end lambda args
+                                (swisstable-iterate-first a
+                                ) ; end swisstable-iterate-first
+                              ) ; end lambda
+                              (lambda (a i
+                                      ) ; end lambda args
+                                (swisstable-iterate-next a i
+                                ) ; end swisstable-iterate-next
+                              ) ; end lambda
+                              (lambda (a i
+                                      ) ; end lambda args
+                                (values (swisstable-iterate-key a i dead
+                                        ) ; end swisstable-iterate-key
+                                        (swisstable-iterate-value a i dead
+                                        ) ; end swisstable-iterate-value
+                                ) ; end values
+                              ) ; end lambda
+  ) ; end make-swisstable-hash-procs
+) ; end define-values
 
 (define (hash-code kind key
         ) ; end hash-code

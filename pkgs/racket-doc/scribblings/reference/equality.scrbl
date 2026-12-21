@@ -322,7 +322,7 @@ indexing and comparison operations, especially in the implementation of
    equality predicate of its parent, if any.}
 
  @item{@racket[_hash-proc :
-               (any/c (any/c . -> . exact-integer?) . -> . exact-integer?)] ---
+               (any/c (->* (any/c) (any/c) exact-integer?) . -> . exact-integer?)] ---
    computes a hash code for the given structure, like @racket[equal-hash-code].
    The first argument is an instance of the structure type (or one of its
    subtypes) to which the generic interface is associated.
@@ -330,6 +330,33 @@ indexing and comparison operations, especially in the implementation of
    The second argument is an @racket[equal-hash-code]-like procedure to use for
    recursive hash-code computation; use the given procedure instead of
    @racket[equal-hash-code] to ensure that data cycles are handled properly.
+
+   The given procedure also accepts a second argument. Its calls with
+   one argument, or with @racket[#f] as the second argument, share one
+   budget for nested data, so a value that is hashed after a large one
+   can contribute less to the result than it would have contributed
+   before it. When the second argument is true, the value is hashed as
+   an entry of an unordered collection instead: calls with a true
+   second argument that follow each other, with no call of the other
+   kind between them, all get the same budget, whatever their order
+   (so the key and the value of an entry are hashed with two calls
+   that do not affect each other).
+   This is how the entries of a @tech{hash table} are hashed, and the
+   budget is the one that the entries of a hash table would get in
+   the place of the first of these calls: the work that was spent
+   before that call counts twice against it. The calls that are made
+   after them go on with that budget. So content that is hashed this
+   way stops contributing when the structure is nested deeply in
+   other data, sooner than content that is hashed with one argument,
+   and it leaves less of the budget to the content that is hashed
+   after it. The given procedure is meant to be called by the
+   procedure that received it, before that procedure returns; in
+   particular, it should not be made part of the data that it is
+   applied to. A structure whose content
+   has no order should hash its content with a true second argument
+   and combine the results with an operation that does not depend on
+   their order, such as @racket[hash-code-combine-unordered], so that
+   instances that are @racket[equal?] get the same hash code.
 
    Although the result of @racket[_hash-proc] can be any exact
    integer, it will be truncated for most purposes to a @tech{fixnum}
@@ -343,7 +370,7 @@ indexing and comparison operations, especially in the implementation of
    range of bits that fit within a fixnum.}
 
  @item{@racket[_hash2-proc :
-               (any/c (any/c . -> . exact-integer?) . -> . exact-integer?)] ---
+               (any/c (->* (any/c) (any/c) exact-integer?) . -> . exact-integer?)] ---
    computes a secondary hash code for the given structure. This procedure is
    like @racket[_hash-proc], but analogous to
    @racket[equal-secondary-hash-code].}]
@@ -427,7 +454,10 @@ indexing and comparison operations, especially in the implementation of
  @history[#:changed "8.7.0.5"
           @elem{Added a check so that omitting any of
                 @racket[_equal-proc], @racket[_hash-proc], and @racket[_hash2-proc]
-                is now a syntax error.}]}
+                is now a syntax error.}
+          #:changed "9.3.40"
+          @elem{The procedure given to @racket[_hash-proc] and @racket[_hash2-proc]
+                accepts a second argument.}]}
 
 
 @defthing[gen:equal-mode+hash any/c]{
@@ -446,7 +476,7 @@ indexing and comparison operations, especially in the implementation of
    @racket[chaperone-of?] comparison.}
 
  @item{@racket[_hash-mode-proc :
-               (any/c (any/c . -> . exact-integer?) boolean? . -> . exact-integer?)] ---
+               (any/c (->* (any/c) (any/c) exact-integer?) boolean? . -> . exact-integer?)] ---
    the first argument is the value to compute a hash code for, the second
    argument is a hashing function to use for recursive hashing, and the last
    argument is the mode: @racket[#t] for @racket[equal?] hashing or @racket[#f]
@@ -489,7 +519,10 @@ indexing and comparison operations, especially in the implementation of
          #:changed "8.7.0.5"
          @elem{Added a check so that omitting either
                @racket[_equal-mode-proc] or @racket[_hash-mode-proc]
-               is now a syntax error.}]}
+               is now a syntax error.}
+         #:changed "9.3.40"
+         @elem{The procedure given to @racket[_hash-mode-proc]
+               accepts a second argument, as for @racket[gen:equal+hash].}]}
 
 
 @defthing[prop:equal+hash struct-type-property?]{
@@ -512,9 +545,9 @@ indexing and comparison operations, especially in the implementation of
          @itemlist[
            @item{@racket[_equal-proc : (any/c any/c (any/c any/c . -> . boolean?)  . -> . any/c)]}
 
-           @item{@racket[_hash-proc : (any/c (any/c . -> . exact-integer?) . -> . exact-integer?)]}
+           @item{@racket[_hash-proc : (any/c (->* (any/c) (any/c) exact-integer?) . -> . exact-integer?)]}
 
-           @item{@racket[_hash2-proc : (any/c (any/c . -> . exact-integer?) . -> . exact-integer?)]}
+           @item{@racket[_hash2-proc : (any/c (->* (any/c) (any/c) exact-integer?) . -> . exact-integer?)]}
         ]}
 
   @item{The two-procedure case corresponds to the procedures of
@@ -523,7 +556,7 @@ indexing and comparison operations, especially in the implementation of
        @itemlist[
          @item{@racket[_equal-mode-proc : (any/c any/c (any/c any/c . -> . boolean?) boolean? . -> . any/c)]}
 
-          @item{@racket[_hash-mode-proc : (any/c (any/c . -> . exact-integer?) boolean? . -> . exact-integer?)]}
+          @item{@racket[_hash-mode-proc : (any/c (->* (any/c) (any/c) exact-integer?) boolean? . -> . exact-integer?)]}
 
         ]}
 
@@ -534,7 +567,11 @@ When implementing these methods, follow the guidelines in
 methods should only access mutable data if the struct is
 declared mutable or the mode is true.
 
-@history[#:changed "8.5.0.3" @elem{Added support for two-procedure values to customize @racket[equal-always?].}]}
+The procedure that a hash procedure receives accepts a second
+argument, as described for @racket[gen:equal+hash].
+
+@history[#:changed "8.5.0.3" @elem{Added support for two-procedure values to customize @racket[equal-always?].}
+         #:changed "9.3.40" @elem{The procedure given to a hash procedure accepts a second argument.}]}
 
 @section[#:tag "Honest_Custom_Equality"]{Honest Custom Equality}
 
@@ -804,14 +841,14 @@ they shouldn't:
          (hash-code-combine (eq-hash-code struct:flip-triple)
                             (rec (flip-triple-mid self))
                             (hash-code-combine-unordered
-                             (rec (flip-triple-left self))
-                             (rec (flip-triple-right self)))))
+                             (rec (flip-triple-left self) #t)
+                             (rec (flip-triple-right self) #t))))
        (define (hash2-proc self rec)
          (hash-code-combine (eq-hash-code struct:flip-triple)
                             (rec (flip-triple-mid self))
                             (hash-code-combine-unordered
-                             (rec (flip-triple-left self))
-                             (rec (flip-triple-right self)))))])
+                             (rec (flip-triple-left self) #t)
+                             (rec (flip-triple-right self) #t))))])
     (equal? (flip-triple 'A 'B 'C) (flip-triple 'A 'B 'C))
     (= (equal-hash-code (flip-triple 'A 'B 'C))
        (equal-hash-code (flip-triple 'A 'B 'C)))
@@ -835,9 +872,9 @@ they shouldn't:
                (rec (rotate-triple-paper self) (rotate-triple-rock other))
                (rec (rotate-triple-scissors self) (rotate-triple-paper other)))))
        (define (hash-proc self rec)
-         (define r (rec (rotate-triple-rock self)))
-         (define p (rec (rotate-triple-paper self)))
-         (define s (rec (rotate-triple-scissors self)))
+         (define r (rec (rotate-triple-rock self) #t))
+         (define p (rec (rotate-triple-paper self) #t))
+         (define s (rec (rotate-triple-scissors self) #t))
          (hash-code-combine
           (eq-hash-code struct:rotate-triple)
           (hash-code-combine-unordered
@@ -845,9 +882,9 @@ they shouldn't:
            (hash-code-combine p s)
            (hash-code-combine s r))))
        (define (hash2-proc self rec)
-         (define r (rec (rotate-triple-rock self)))
-         (define p (rec (rotate-triple-paper self)))
-         (define s (rec (rotate-triple-scissors self)))
+         (define r (rec (rotate-triple-rock self) #t))
+         (define p (rec (rotate-triple-paper self) #t))
+         (define s (rec (rotate-triple-scissors self) #t))
          (hash-code-combine
           (eq-hash-code struct:rotate-triple)
           (hash-code-combine-unordered

@@ -1386,5 +1386,759 @@
   ) ; end for
 ) ; end let
 
+;; tables that are `equal?` have the same hash codes, whatever order
+;; their entries were added in, so a table works as a key
+(for ([make (in-list (list make-swisstable make-swisstable-eqv make-swisstable-eq
+                     ) ; end list
+            ) ; end in-list
+      ] ; end make
+     ) ; end clauses
+  (define keys (for/list ([i (in-range 300
+                             ) ; end in-range
+                          ] ; end i
+                         ) ; end clauses
+                 i
+               ) ; end for/list
+  ) ; end define
+  (define (fill order
+          ) ; end fill
+    (define t (make
+              ) ; end make
+    ) ; end define
+    (for ([k (in-list order
+             ) ; end in-list
+          ] ; end k
+         ) ; end clauses
+      (swisstable-set! t k (list k (number->string k
+                                   ) ; end number->string
+                           ) ; end list
+      ) ; end swisstable-set!
+    ) ; end for
+    t
+  ) ; end define
+  (define a (fill keys
+            ) ; end fill
+  ) ; end define
+  (define b (fill (reverse keys
+                  ) ; end reverse
+            ) ; end fill
+  ) ; end define
+  (define c (fill (cdr keys
+                  ) ; end cdr
+            ) ; end fill
+  ) ; end define
+  (test #t equal? a b
+  ) ; end test
+  (test (equal-hash-code a) equal-hash-code b
+  ) ; end test
+  (test (equal-secondary-hash-code a) equal-secondary-hash-code b
+  ) ; end test
+  (test #f equal? a c
+  ) ; end test
+  (test #f = (equal-hash-code a) (equal-hash-code c
+                                 ) ; end equal-hash-code
+  ) ; end test
+  (test 'found hash-ref (hash a 'found) b #f
+  ) ; end test
+  (test 'found hash-ref (make-hash (list (cons a 'found
+                                         ) ; end cons
+                                   ) ; end list
+                        ) ; end make-hash
+        b #f
+  ) ; end test
+  (let ([outer (make-swisstable
+               ) ; end make-swisstable
+        ] ; end outer
+       ) ; end let args
+    (swisstable-set! outer a 'found
+    ) ; end swisstable-set!
+    (test 'found swisstable-ref outer b #f
+    ) ; end test
+  ) ; end let
+) ; end for
+
+;; a table that is a key or a value of itself has a hash code; as for
+;; a hash table, the work grows fast with the number of times that a
+;; table holds itself, so there are few of them here
+(let ([t (make-swisstable
+         ) ; end make-swisstable
+      ] ; end t
+     ) ; end let args
+  (swisstable-set! t t 'key
+  ) ; end swisstable-set!
+  (for ([i (in-range 2
+           ) ; end in-range
+        ] ; end i
+       ) ; end clauses
+    (swisstable-set! t i t
+    ) ; end swisstable-set!
+  ) ; end for
+  (test #t fixnum? (equal-hash-code t
+                   ) ; end equal-hash-code
+  ) ; end test
+  (test #t fixnum? (equal-secondary-hash-code t
+                   ) ; end equal-secondary-hash-code
+  ) ; end test
+) ; end let
+
+;; keys of an `eq?`-based table are compared by identity, so changing
+;; a key does not change the table's hash code
+(let ([t (make-swisstable-eq
+         ) ; end make-swisstable-eq
+      ] ; end t
+      [k (make-vector 3 0
+         ) ; end make-vector
+      ] ; end k
+     ) ; end let args
+  (swisstable-set! t k 'v
+  ) ; end swisstable-set!
+  (let ([code (equal-hash-code t
+              ) ; end equal-hash-code
+        ] ; end code
+       ) ; end let args
+    (vector-set! k 0 'changed
+    ) ; end vector-set!
+    (test code equal-hash-code t
+    ) ; end test
+  ) ; end let
+) ; end let
+
+;; nested tables: equal tables have equal hash codes whatever order
+;; the nested tables were filled in, for nested tables that are small
+;; and for ones that are large
+(let ()
+  (define (nested order size
+          ) ; end nested
+    (define outer (make-swisstable
+                  ) ; end make-swisstable
+    ) ; end define
+    (for ([k (in-list order
+             ) ; end in-list
+          ] ; end k
+         ) ; end clauses
+      (define inner (make-swisstable
+                    ) ; end make-swisstable
+      ) ; end define
+      (for ([j (in-list (if (even? k
+                            ) ; end even?
+                            (build-list size values
+                            ) ; end build-list
+                            (reverse (build-list size values
+                                     ) ; end build-list
+                            ) ; end reverse
+                        ) ; end if
+               ) ; end in-list
+            ] ; end j
+           ) ; end clauses
+        (swisstable-set! inner j (+ j k
+                                 ) ; end +
+        ) ; end swisstable-set!
+      ) ; end for
+      (swisstable-set! outer k inner
+      ) ; end swisstable-set!
+    ) ; end for
+    outer
+  ) ; end define
+  (for ([size (in-list '(0 1 5 8 9 100
+                        ) ; end quote
+              ) ; end in-list
+        ] ; end size
+       ) ; end clauses
+    (define a (nested '(1 2 3 4 5 6) size
+              ) ; end nested
+    ) ; end define
+    (define b (nested '(6 5 4 3 2 1) size
+              ) ; end nested
+    ) ; end define
+    (test #t equal? a b
+    ) ; end test
+    (test (equal-hash-code a) equal-hash-code b
+    ) ; end test
+    (test (equal-secondary-hash-code a) equal-secondary-hash-code b
+    ) ; end test
+    (test 'found hash-ref (hash a 'found) b #f
+    ) ; end test
+  ) ; end for
+) ; end let
+
+;; the hash code of a table does not depend on the thread that asks,
+;; and not on what was hashed before
+(let ([t (make-swisstable
+         ) ; end make-swisstable
+      ] ; end t
+      [inner (make-swisstable
+             ) ; end make-swisstable
+      ] ; end inner
+     ) ; end let args
+  (for ([i (in-range 50
+           ) ; end in-range
+        ] ; end i
+       ) ; end clauses
+    (swisstable-set! inner i (number->string i
+                             ) ; end number->string
+    ) ; end swisstable-set!
+  ) ; end for
+  (swisstable-set! t 'inner inner
+  ) ; end swisstable-set!
+  (define code (equal-hash-code inner
+               ) ; end equal-hash-code
+  ) ; end define
+  (test code 'after-outer (begin
+                            (equal-hash-code t
+                            ) ; end equal-hash-code
+                            (equal-hash-code inner
+                            ) ; end equal-hash-code
+                          ) ; end begin
+  ) ; end test
+  (test code 'in-thread (let ([result #f
+                              ] ; end result
+                             ) ; end let args
+                          (thread-wait (thread (lambda (
+                                                       ) ; end lambda args
+                                                 (set! result (equal-hash-code inner
+                                                              ) ; end equal-hash-code
+                                                 ) ; end set!
+                                               ) ; end lambda
+                                       ) ; end thread
+                          ) ; end thread-wait
+                          result
+                        ) ; end let
+  ) ; end test
+  ;; an escape from the hash procedure of a value leaves no depth behind
+  (let ()
+    (struct raises ()
+      #:property prop:equal+hash
+      (list (lambda (a b recur
+                    ) ; end lambda args
+              #t
+            ) ; end lambda
+            (lambda (a recur
+                    ) ; end lambda args
+              (raise 'escaped
+              ) ; end raise
+            ) ; end lambda
+            (lambda (a recur
+                    ) ; end lambda args
+              (raise 'escaped
+              ) ; end raise
+            ) ; end lambda
+      ) ; end list
+    ) ; end struct
+    (define bad (make-swisstable-eq
+                ) ; end make-swisstable-eq
+    ) ; end define
+    (swisstable-set! bad 'k (raises
+                            ) ; end raises
+    ) ; end swisstable-set!
+    (test 'escaped 'escape (with-handlers ([symbol? values
+                                           ] ; end symbol?
+                                          ) ; end handlers
+                             (equal-hash-code bad
+                             ) ; end equal-hash-code
+                           ) ; end with-handlers
+    ) ; end test
+    (test code equal-hash-code inner
+    ) ; end test
+  ) ; end let
+) ; end let
+
+;; hashing ends for a table that is reached again through a value
+;; whose hash procedure installs a continuation prompt, and for a
+;; table that has one table as each of its values
+(let ()
+  (struct via-prompt (table)
+    #:property prop:equal+hash
+    (list (lambda (a b recur
+                  ) ; end lambda args
+            (recur (via-prompt-table a
+                   ) ; end via-prompt-table
+                   (via-prompt-table b
+                   ) ; end via-prompt-table
+            ) ; end recur
+          ) ; end lambda
+          (lambda (a recur
+                  ) ; end lambda args
+            (call-with-continuation-prompt
+             (lambda (
+                     ) ; end lambda args
+               (recur (via-prompt-table a
+                      ) ; end via-prompt-table
+               ) ; end recur
+             ) ; end lambda
+            ) ; end call-with-continuation-prompt
+          ) ; end lambda
+          (lambda (a recur
+                  ) ; end lambda args
+            (call-with-continuation-prompt
+             (lambda (
+                     ) ; end lambda args
+               (recur (via-prompt-table a
+                      ) ; end via-prompt-table
+               ) ; end recur
+             ) ; end lambda
+            ) ; end call-with-continuation-prompt
+          ) ; end lambda
+    ) ; end list
+  ) ; end struct
+  (define (finishes? thunk
+          ) ; end finishes?
+    (define th (thread thunk
+               ) ; end thread
+    ) ; end define
+    (define done? (and (sync/timeout 60 th
+                       ) ; end sync/timeout
+                       #t
+                  ) ; end and
+    ) ; end define
+    (kill-thread th
+    ) ; end kill-thread
+    done?
+  ) ; end define
+  (define cyclic (make-swisstable
+                 ) ; end make-swisstable
+  ) ; end define
+  (for ([i (in-range 4
+           ) ; end in-range
+        ] ; end i
+       ) ; end clauses
+    (swisstable-set! cyclic i (via-prompt cyclic
+                              ) ; end via-prompt
+    ) ; end swisstable-set!
+  ) ; end for
+  (test #t finishes? (lambda (
+                             ) ; end lambda args
+                       (equal-hash-code cyclic
+                       ) ; end equal-hash-code
+                       (equal-secondary-hash-code cyclic
+                       ) ; end equal-secondary-hash-code
+                     ) ; end lambda
+  ) ; end test
+  (define large (make-swisstable
+                ) ; end make-swisstable
+  ) ; end define
+  (for ([i (in-range 300
+           ) ; end in-range
+        ] ; end i
+       ) ; end clauses
+    (swisstable-set! large i i
+    ) ; end swisstable-set!
+  ) ; end for
+  (define shares (make-swisstable
+                 ) ; end make-swisstable
+  ) ; end define
+  (for ([i (in-range 300
+           ) ; end in-range
+        ] ; end i
+       ) ; end clauses
+    (swisstable-set! shares i large
+    ) ; end swisstable-set!
+  ) ; end for
+  (test #t finishes? (lambda (
+                             ) ; end lambda args
+                       (for ([i (in-range 20
+                                ) ; end in-range
+                             ] ; end i
+                            ) ; end clauses
+                         (equal-hash-code shares
+                         ) ; end equal-hash-code
+                         (equal-hash-code large
+                         ) ; end equal-hash-code
+                       ) ; end for
+                     ) ; end lambda
+  ) ; end test
+) ; end let
+
+;; the hash code of a table is the same when it is asked for while
+;; another table is being hashed: a value that records the hash code
+;; of its table from inside its own hash procedure gets the code that
+;; the table has on its own
+(let ()
+  (define seen '()
+  ) ; end define
+  (struct recorder (table)
+    #:property prop:equal+hash
+    (list (lambda (a b recur
+                  ) ; end lambda args
+            (recur (recorder-table a
+                   ) ; end recorder-table
+                   (recorder-table b
+                   ) ; end recorder-table
+            ) ; end recur
+          ) ; end lambda
+          (lambda (a recur
+                  ) ; end lambda args
+            (set! seen (cons (equal-hash-code (recorder-table a
+                                              ) ; end recorder-table
+                             ) ; end equal-hash-code
+                             seen
+                       ) ; end cons
+            ) ; end set!
+            1
+          ) ; end lambda
+          (lambda (a recur
+                  ) ; end lambda args
+            2
+          ) ; end lambda
+    ) ; end list
+  ) ; end struct
+  (for ([size (in-list '(1 8 9 40)
+              ) ; end in-list
+        ] ; end size
+       ) ; end for clauses
+    (define inner (make-swisstable
+                  ) ; end make-swisstable
+    ) ; end define
+    (for ([i (in-range size
+             ) ; end in-range
+          ] ; end i
+         ) ; end for clauses
+      (swisstable-set! inner i (list i
+                               ) ; end list
+      ) ; end swisstable-set!
+    ) ; end for
+    (define alone (equal-hash-code inner
+                  ) ; end equal-hash-code
+    ) ; end define
+    (define outer (make-swisstable
+                  ) ; end make-swisstable
+    ) ; end define
+    (swisstable-set! outer 'in (list (recorder inner
+                                     ) ; end recorder
+                               ) ; end list
+    ) ; end swisstable-set!
+    (define middle (make-swisstable
+                   ) ; end make-swisstable
+    ) ; end define
+    (swisstable-set! middle 'outer outer
+    ) ; end swisstable-set!
+    (set! seen '()
+    ) ; end set!
+    (equal-hash-code outer
+    ) ; end equal-hash-code
+    (equal-hash-code middle
+    ) ; end equal-hash-code
+    (test #t pair? seen
+    ) ; end test
+    (test #t andmap (lambda (code
+                            ) ; end lambda args
+                      (eqv? code alone
+                      ) ; end eqv?
+                    ) ; end lambda
+          seen
+    ) ; end test
+  ) ; end for
+) ; end let
+
+;; tables that differ in a nested table get different hash codes, also
+;; when the nested tables have many entries
+(let ()
+  (define (holder n
+          ) ; end holder
+    (define inner (make-swisstable
+                  ) ; end make-swisstable
+    ) ; end define
+    (for ([i (in-range 12
+             ) ; end in-range
+          ] ; end i
+         ) ; end for clauses
+      (swisstable-set! inner i (+ n i
+                               ) ; end +
+      ) ; end swisstable-set!
+    ) ; end for
+    (define outer (make-swisstable
+                  ) ; end make-swisstable
+    ) ; end define
+    (swisstable-set! outer 'a inner
+    ) ; end swisstable-set!
+    outer
+  ) ; end define
+  (define codes (make-hasheqv
+                ) ; end make-hasheqv
+  ) ; end define
+  (for ([n (in-range 500
+           ) ; end in-range
+        ] ; end n
+       ) ; end for clauses
+    (hash-set! codes (equal-hash-code (holder n
+                                      ) ; end holder
+                     ) ; end equal-hash-code
+               #t
+    ) ; end hash-set!
+  ) ; end for
+  (test #t < 400 (hash-count codes
+                 ) ; end hash-count
+  ) ; end test
+) ; end let
+
+;; values with parts: equal tables have equal hash codes whatever
+;; order they were filled in, when there are more such values than
+;; contribute to the hash code, and when the keys of all of them have
+;; the same hash code
+(let ()
+  (struct same-hash (n)
+    #:property prop:equal+hash
+    (list (lambda (a b recur
+                  ) ; end lambda args
+            (eqv? (same-hash-n a
+                  ) ; end same-hash-n
+                  (same-hash-n b
+                  ) ; end same-hash-n
+            ) ; end eqv?
+          ) ; end lambda
+          (lambda (a recur
+                  ) ; end lambda args
+            5
+          ) ; end lambda
+          (lambda (a recur
+                  ) ; end lambda args
+            6
+          ) ; end lambda
+    ) ; end list
+  ) ; end struct
+  (define (filled order key-of
+          ) ; end filled
+    (define t (make-swisstable
+              ) ; end make-swisstable
+    ) ; end define
+    (for ([i (in-list order
+             ) ; end in-list
+          ] ; end i
+         ) ; end for clauses
+      (swisstable-set! t
+                       (key-of i
+                       ) ; end key-of
+                       (vector i (list i
+                                 ) ; end list
+                       ) ; end vector
+      ) ; end swisstable-set!
+    ) ; end for
+    t
+  ) ; end define
+  (define up (for/list ([i (in-range 100
+                           ) ; end in-range
+                        ] ; end i
+                       ) ; end for/list clauses
+               i
+             ) ; end for/list
+  ) ; end define
+  (define mixed (append (filter odd? (reverse up
+                                     ) ; end reverse
+                        ) ; end filter
+                        (filter even? up
+                        ) ; end filter
+                ) ; end append
+  ) ; end define
+  (for ([key-of (in-list (list values same-hash number->string
+                         ) ; end list
+                ) ; end in-list
+        ] ; end key-of
+       ) ; end for clauses
+    (define a (filled up key-of
+              ) ; end filled
+    ) ; end define
+    (define b (filled (reverse up
+                      ) ; end reverse
+                      key-of
+              ) ; end filled
+    ) ; end define
+    (define c (filled mixed key-of
+              ) ; end filled
+    ) ; end define
+    (test #t equal? a b
+    ) ; end test
+    (test #t equal? a c
+    ) ; end test
+    (test (equal-hash-code a
+          ) ; end equal-hash-code
+          equal-hash-code b
+    ) ; end test
+    (test (equal-hash-code a
+          ) ; end equal-hash-code
+          equal-hash-code c
+    ) ; end test
+    (test (equal-secondary-hash-code a
+          ) ; end equal-secondary-hash-code
+          equal-secondary-hash-code b
+    ) ; end test
+    (test (equal-secondary-hash-code a
+          ) ; end equal-secondary-hash-code
+          equal-secondary-hash-code c
+    ) ; end test
+  ) ; end for
+) ; end let
+
+;; the hash codes of the variants and of the pure-Racket backend:
+;; equal tables have equal hash codes whatever order they were filled
+;; in, and tables that differ in one value have different hash codes
+(let ()
+  (define keys (list 1 2.5 (expt 2 70
+                           ) ; end expt
+                     1/3 #\a "s" 'sym (list 1 2
+                                      ) ; end list
+               ) ; end list
+  ) ; end define
+  (define (check-maker make set
+          ) ; end check-maker
+    (define (fill order last-value
+            ) ; end fill
+      (let ([t (make
+               ) ; end make
+            ] ; end t
+           ) ; end let args
+        (for ([k (in-list order
+                 ) ; end in-list
+              ] ; end k
+             ) ; end clauses
+          (set t k (if (eq? k 'sym
+                       ) ; end eq?
+                       last-value
+                       (list k 0.5
+                       ) ; end list
+                   ) ; end if
+          ) ; end set
+        ) ; end for
+        t
+      ) ; end let
+    ) ; end define
+    (define a (fill keys 'v
+              ) ; end fill
+    ) ; end define
+    (define b (fill (reverse keys
+                    ) ; end reverse
+                    'v
+              ) ; end fill
+    ) ; end define
+    (define c (fill keys 'w
+              ) ; end fill
+    ) ; end define
+    (test #t equal? a b
+    ) ; end test
+    (test (equal-hash-code a
+          ) ; end equal-hash-code
+          equal-hash-code b
+    ) ; end test
+    (test (equal-secondary-hash-code a
+          ) ; end equal-secondary-hash-code
+          equal-secondary-hash-code b
+    ) ; end test
+    (test #f equal? a c
+    ) ; end test
+    (test #f = (equal-hash-code a
+               ) ; end equal-hash-code
+          (equal-hash-code c
+          ) ; end equal-hash-code
+    ) ; end test
+  ) ; end define
+  (for ([make (in-list (list make-swisstable make-swisstable-eqv make-swisstable-eq
+                             make-swisstable-weak make-swisstable-weak-eqv
+                             make-swisstable-weak-eq make-swisstable-ephemeron
+                       ) ; end list
+              ) ; end in-list
+        ] ; end make
+       ) ; end clauses
+    (check-maker make swisstable-set!
+    ) ; end check-maker
+  ) ; end for
+  (for ([kind (in-list '(equal eqv eq)
+              ) ; end in-list
+        ] ; end kind
+       ) ; end clauses
+    (check-maker (lambda ()
+                   (fb:make-swisstable kind 'strong 0
+                   ) ; end fb:make-swisstable
+                 ) ; end lambda
+                 fb:swisstable-set!
+    ) ; end check-maker
+  ) ; end for
+  ;; the keys are still referenced here, for the weak tables
+  (test 8 length keys
+  ) ; end test
+) ; end let
+
+;; tables that differ only in a number that is a value, or in which
+;; value goes with which key, get different hash codes
+(let ()
+  (define (table . kvs
+          ) ; end table
+    (let ([t (make-swisstable
+             ) ; end make-swisstable
+          ] ; end t
+         ) ; end let args
+      (let loop ([l kvs
+                 ] ; end l
+                ) ; end loop args
+        (unless (null? l
+                ) ; end null?
+          (swisstable-set! t (car l
+                             ) ; end car
+                           (cadr l
+                           ) ; end cadr
+          ) ; end swisstable-set!
+          (loop (cddr l
+                ) ; end cddr
+          ) ; end loop
+        ) ; end unless
+      ) ; end let
+      t
+    ) ; end let
+  ) ; end define
+  (define (distinct-codes hash-code value-of n
+          ) ; end distinct-codes
+    (let ([codes (make-hasheqv
+                 ) ; end make-hasheqv
+          ] ; end codes
+         ) ; end let args
+      (for ([i (in-range n
+               ) ; end in-range
+            ] ; end i
+           ) ; end clauses
+        (hash-set! codes
+                   (hash-code (table 'price (value-of i
+                                            ) ; end value-of
+                              ) ; end table
+                   ) ; end hash-code
+                   #t
+        ) ; end hash-set!
+      ) ; end for
+      (hash-count codes
+      ) ; end hash-count
+    ) ; end let
+  ) ; end define
+  (define (halves i
+          ) ; end halves
+    (* 0.5 i
+    ) ; end *
+  ) ; end define
+  (define (large i
+          ) ; end large
+    (expt 2 (+ 40 i
+            ) ; end +
+    ) ; end expt
+  ) ; end define
+  (test #t < 990 (distinct-codes equal-hash-code halves 1000
+                 ) ; end distinct-codes
+  ) ; end test
+  (test #t < 990 (distinct-codes equal-secondary-hash-code halves 1000
+                 ) ; end distinct-codes
+  ) ; end test
+  (test #t < 190 (distinct-codes equal-hash-code large 200
+                 ) ; end distinct-codes
+  ) ; end test
+  (test #f = (equal-hash-code (table 1 10 2 20
+                              ) ; end table
+             ) ; end equal-hash-code
+        (equal-hash-code (table 1 20 2 10
+                         ) ; end table
+        ) ; end equal-hash-code
+  ) ; end test
+  (test #f = (equal-secondary-hash-code (table 1 10 2 20
+                                        ) ; end table
+             ) ; end equal-secondary-hash-code
+        (equal-secondary-hash-code (table 1 20 2 10
+                                   ) ; end table
+        ) ; end equal-secondary-hash-code
+  ) ; end test
+) ; end let
+
 (report-errs
 ) ; end report-errs

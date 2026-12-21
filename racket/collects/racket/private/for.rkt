@@ -8,6 +8,7 @@
              "sort.rkt"
              "performance-hint.rkt"
              "promise.rkt"
+             "pvector-walk.rkt"
              '#%unsafe
              '#%flfxnum
              (for-syntax '#%kernel
@@ -566,7 +567,7 @@
               s))
            s)))))
 
-  (define core-pvector-cursor-min-length 32768)
+  (define core-pvector-walk-min-length 32768)
 
   (define core-pvector-procs
     (vector core-pvector?
@@ -678,37 +679,25 @@
       (cond
         [(and (unsafe-vector-ref procs 5)
               (unsafe-vector-ref procs 8)
-              (unsafe-fx>= len core-pvector-cursor-min-length))
-         ;; a cursor stands on an element and `value+next` reads it
-         ;; and moves on, returning the cursor or #f past the end; the
-         ;; state holds the element read ahead and the moved cursor
-         (let ([value+next (unsafe-vector-ref procs 8)])
-           (define (read-ahead! state cursor)
-             (if cursor
-                 (let-values ([(value next) (value+next cursor)])
-                   (unsafe-vector-set! state 1 value)
-                   (unsafe-vector-set! state 2 next))
-                 (begin
-                   (unsafe-vector-set! state 1 #f)
-                   (unsafe-vector-set! state 2 #f)))
-             state)
-           (let ([state (read-ahead! (vector 0 #f #f) ((unsafe-vector-ref procs 5) v #f))])
-             (values
-              (lambda (state) (unsafe-vector-ref state 1))
-              #f
-              (lambda (state)
-                (unsafe-vector-set! state 0
-                                    (unsafe-fx+ (unsafe-vector-ref state 0) 1))
-                (read-ahead! state (unsafe-vector-ref state 2)))
-              state
-              (lambda (state) (unsafe-fx< (unsafe-vector-ref state 0) len))
-              #f
-              #f)))]
+              (unsafe-fx>= len core-pvector-walk-min-length)
+              (pvector-walk-length? len))
+         ;; the position is the index, so that it is a value; a walk
+         ;; beside it makes a step constant-time (see
+         ;; "pvector-walk.rkt")
+         (let ([walk (make-pvector-walk)])
+           (values
+            (lambda (index) (pvector-walk-ref walk v index #f))
+            #f
+            add1
+            0
+            (lambda (index) (unsafe-fx< index len))
+            #f
+            #f))]
         [else
          (values
           (lambda (index) ((unsafe-vector-ref procs 3) v index))
           #f
-          (lambda (index) (unsafe-fx+ index 1))
+          add1
           0
           (lambda (index) (unsafe-fx< index len))
           #f
@@ -1828,12 +1817,6 @@
       [(bind ...) #`(letrec-syntax (bind ...)
                       #,body)]))
 
-  (define-for-syntax static-core-unsafe-pvector-for-each?
-    (identifier-binding #'core-unsafe-pvector-for-each))
-
-  (define-for-syntax static-core-unsafe-pvector-fold-left?
-    (identifier-binding #'core-unsafe-pvector-fold-left))
-
   (define-for-syntax (direct-pvector-rest-supported? rest)
     (let loop ([rest rest])
       (syntax-case rest ()
@@ -1856,306 +1839,246 @@
         (and (identifier? inner-recur)
              (free-identifier=? inner-recur #'inner-recur/fold))))
 
-  (define-for-syntax (direct-pvector-fold-values rest body next-k done final?)
-    (let loop ([rest rest])
-      (syntax-case rest ()
-        [()
-         #`(let () . #,body)]
-        [(#:do (form ...) . more)
-         #`(let ()
-             form ...
-             #,(loop #'more))]
-        [(#:when expr . more)
-         #`(if expr
-               #,(loop #'more)
-               #,next-k)]
-        [(#:unless expr . more)
-         #`(if expr
-               #,next-k
-               #,(loop #'more))]
-        [(#:break expr . more)
-         #`(if expr
-               (call-with-values (lambda () #,next-k) #,done)
-               #,(loop #'more))]
-        [(#:final expr . more)
-         #`(let ([final-value (or expr #,final?)])
-             (set! #,final? final-value)
-             #,(loop #'more))]
-        [_ #`(let () . #,body)])))
+  ;; Whether an iteration can stop the loop: `rest` or `body` has
+  ;; `#:break` or `#:final`, or an enclosing `#:final` may be pending
+  ;; in `final?-id`
+  (define-for-syntax (direct-pvector-escapes? rest body final?-id)
+    (or (and (syntax-e final?-id) #t)
+        (let loop ([rest rest])
+          (syntax-case rest ()
+            [() #f]
+            [(#:do (form ...) . more)
+             (loop #'more)]
+            [(kw expr . more)
+             (or (eq? (syntax-e #'kw) '#:break)
+                 (eq? (syntax-e #'kw) '#:final)
+                 (loop #'more))]
+            [_ #f]))
+        (let ([forms (syntax->list body)])
+          (and forms
+               (let loop ([forms forms])
+                 (cond
+                   [(null? forms) #f]
+                   [(memq (syntax-e (car forms)) '(#:break #:final)) #t]
+                   [else (loop (cdr forms))]))))))
 
-  (define-for-syntax (direct-pvector-loop-step fold-bind direct-values next-k done final? continue)
-    (syntax-case fold-bind ()
-      [()
-       #`(let ([#,final? #f])
-           (call-with-values
-            (lambda () #,direct-values)
-            (lambda results
-              (when #,final?
-                (call-with-values
-                 (lambda () #,next-k)
-                 #,done))
-              #,continue)))]
-      [([int-var fold-var] ...)
-       #`(let ([#,final? #f])
-           (let-values ([(fold-var ...) #,direct-values])
-             (set! int-var fold-var) ...
-             (when #,final?
-               (call-with-values
-                (lambda () #,next-k)
-                #,done))
-             #,continue))]))
+  ;; Whether a `#:final` can be pending when the body of an iteration
+  ;; is done: `rest` or `body` has `#:final`, or an enclosing one may
+  ;; be pending in `final?-id`. A loop that stops only by `#:break`
+  ;; has no such state to pass along.
+  (define-for-syntax (direct-pvector-finals? rest body final?-id)
+    (or (and (syntax-e final?-id) #t)
+        (let loop ([rest rest])
+          (syntax-case rest ()
+            [() #f]
+            [(#:do (form ...) . more)
+             (loop #'more)]
+            [(kw expr . more)
+             (or (eq? (syntax-e #'kw) '#:final)
+                 (loop #'more))]
+            [_ #f]))
+        (let ([forms (syntax->list body)])
+          (and forms
+               (let loop ([forms forms])
+                 (cond
+                   [(null? forms) #f]
+                   [(eq? (syntax-e (car forms)) '#:final) #t]
+                   [else (loop (cdr forms))]))))))
 
-  (define-for-syntax (direct-pvector-inline-traversal fold-bind
-                                                      bind-init
-                                                      pv-id
-                                                      elem
-                                                      direct-values
-                                                      next-k
-                                                      done
-                                                      final?
-                                                      fallback)
-    (with-syntax ([(direct-pv direct-procs direct-len direct-ref direct-cursor-start
-                                  direct-cursor-value+next direct-index
-                                  direct-cursor direct-next-cursor
-                                  direct-index-loop direct-cursor-loop)
-                   (generate-temporaries
-                    #'(direct-pv direct-procs direct-len direct-ref direct-cursor-start
-                                    direct-cursor-value+next direct-index
-                                    direct-cursor direct-next-cursor
-                                    direct-index-loop direct-cursor-loop))]
-                  [pv-id pv-id]
-                  [elem elem])
-      (with-syntax ([index-step
-                     (direct-pvector-loop-step
-                      fold-bind
-                      direct-values
-                      next-k
-                      done
-                      final?
-                      #'(direct-index-loop (unsafe-fx+ direct-index 1)))]
-                    [cursor-step
-                     (direct-pvector-loop-step
-                      fold-bind
-                      direct-values
-                      next-k
-                      done
-                      final?
-                      #'(direct-cursor-loop direct-next-cursor))])
-        ;; `direct-pv` is checked and then used by unsafe operations, so it
-        ;; must be a variable that user code (such as `bind-init`) cannot set
-        #`(let* ([direct-pv pv-id]
-                 [direct-procs (core-pvector-procs-for direct-pv)])
-            (if direct-procs
-                #,(wrap-init
-                   bind-init
-                   #`(let ()
-                       (let/ec #,done
-                         (let ([direct-len
-                                ((unsafe-vector-ref direct-procs 2) direct-pv)]
-                               [direct-ref
-                                (unsafe-vector-ref direct-procs 3)]
-                               [direct-cursor-start
-                                (unsafe-vector-ref direct-procs 5)]
-                               [direct-cursor-value+next
-                                (unsafe-vector-ref direct-procs 8)])
-                           (if (and direct-cursor-start
-                                    direct-cursor-value+next)
-                               (let direct-cursor-loop
-                                   ([direct-cursor
-                                     (direct-cursor-start direct-pv #f)])
-                                 (if direct-cursor
-                                     (let-values ([(elem direct-next-cursor)
-                                                   (direct-cursor-value+next
-                                                    direct-cursor)])
-                                       cursor-step)
-                                     #,next-k))
-                               (let direct-index-loop ([direct-index 0])
-                                 (if (unsafe-fx< direct-index direct-len)
-                                     (let ([elem (direct-ref direct-pv direct-index)])
-                                       index-step)
-                                     #,next-k)))))))
-                #,fallback)))))
+  ;; An expression for the values of one element: the new
+  ;; accumulators, followed by whether the loop stops after this
+  ;; element when `finals?` is true. `int-vars` are the current
+  ;; accumulators, `fold-vars` are names to bind the new ones to, and
+  ;; `break` leaves the loop with the current ones. `final` is an
+  ;; expression for whether an enclosing `#:final` is pending. That
+  ;; state is passed along as a value and not kept in a variable that
+  ;; is assigned, so that a continuation captured between the clauses
+  ;; and entered again goes on from the state it captured.
+  ;;
+  ;; As in the generic expansion, a `#:when` that skips the body goes
+  ;; on with the next element even if a `#:final` is pending, a
+  ;; `#:unless` that skips the body stops the loop in that case, and
+  ;; the body can have `#:break` and `#:final` between its forms.
+  (define-for-syntax (direct-pvector-fold-values rest body int-vars fold-vars break final finals?)
+    (letrec ([skip
+              (lambda (final)
+                (if finals?
+                    #`(values #,@int-vars #,final)
+                    #`(values #,@int-vars)))]
+             [body-loop
+              (lambda (forms pre final)
+                (cond
+                  [(null? forms)
+                   (if finals?
+                       #`(let-values ([(#,@fold-vars) (let () #,@(reverse pre))])
+                           (values #,@fold-vars #,final))
+                       #`(let () #,@(reverse pre)))]
+                  [(and (eq? (syntax-e (car forms)) '#:break)
+                        (pair? (cdr forms)))
+                   #`(let-values ()
+                       #,@(reverse pre)
+                       (if #,(cadr forms)
+                           #,break
+                           #,(body-loop (cddr forms) null final)))]
+                  [(and (eq? (syntax-e (car forms)) '#:final)
+                        (pair? (cdr forms)))
+                   #`(let-values ()
+                       #,@(reverse pre)
+                       (let ([final-value (or #,(cadr forms) #,final)])
+                         #,(body-loop (cddr forms) null #'final-value)))]
+                  [else
+                   (body-loop (cdr forms) (cons (car forms) pre) final)]))])
+      (let loop ([rest rest] [final final])
+        (syntax-case rest ()
+          [(#:do (form ...) . more)
+           #`(let ()
+               form ...
+               #,(loop #'more final))]
+          [(#:when expr . more)
+           #`(if expr
+                 #,(loop #'more final)
+                 #,(skip #'#f))]
+          [(#:unless expr . more)
+           #`(if expr
+                 #,(skip final)
+                 #,(loop #'more final))]
+          [(#:break expr . more)
+           #`(if expr
+                 #,break
+                 #,(loop #'more final))]
+          [(#:final expr . more)
+           #`(let ([final-value (or expr #,final)])
+               #,(loop #'more #'final-value))]
+          [_
+           (body-loop (or (syntax->list body) (list body)) null final)]))))
 
-  (define-for-syntax (direct-pvector-for-each-step fold-bind rest body direct-values next-k done final?)
-    (syntax-case rest ()
-      [()
-       (syntax-case fold-bind ()
-         [()
-          #`(let ()
-              (let () . #,body)
-              (void))]
-         [([int-var fold-var])
-          #`(let ()
-              (set! int-var (let () . #,body))
-              (void))]
-         [_ (direct-pvector-loop-step
-             fold-bind
-             direct-values
-             next-k
-             done
-             final?
-             #'(void))])]
-      [_ (direct-pvector-loop-step
-          fold-bind
-          direct-values
-          next-k
-          done
-          final?
-          #'(void))]))
-
-  (define-for-syntax (direct-pvector-for-each-traversal fold-bind
-                                                        bind-init
-                                                        rest
-                                                        body
-                                                        pv-id
-                                                        elem
-                                                        direct-values
-                                                        next-k
-                                                        done
-                                                        final?
-                                                        fallback)
-    (with-syntax ([(direct-pv direct-procs direct-for-each)
-                   (generate-temporaries
-                    #'(direct-pv direct-procs direct-for-each))]
-                  [pv-id pv-id]
-                  [elem elem])
-      (with-syntax ([direct-step
-                     (direct-pvector-for-each-step
-                      fold-bind
-                      rest
-                      body
-                      direct-values
-                      next-k
-                      done
-                      final?)]
-                    [inline-fallback
-                     (direct-pvector-inline-traversal
-                      fold-bind
-                      bind-init
-                      #'direct-pv
-                      #'elem
-                      direct-values
-                      next-k
-                      done
-                      final?
-                      fallback)])
-        ;; see `direct-pv` in `direct-pvector-inline-traversal`
-        #`(let* ([direct-pv pv-id]
-                 [direct-procs (core-pvector-procs-for direct-pv)])
-            (if direct-procs
-                #,(if static-core-unsafe-pvector-for-each?
-                      (wrap-init
-                       bind-init
-                       #`(let ()
-                           (let/ec #,done
-                             (core-unsafe-pvector-for-each
-                              direct-pv
-                              (lambda (elem)
-                                direct-step))
-                             #,next-k)))
-                      #`(let ([direct-for-each
-                               (or (unsafe-vector-ref direct-procs 10)
-                                   (unsafe-vector-ref direct-procs 7))])
-                          (if direct-for-each
-                              #,(wrap-init
-                                 bind-init
-                                 #`(let ()
-                                     (let/ec #,done
-                                       (direct-for-each
-                                        direct-pv
-                                        (lambda (elem)
-                                          direct-step))
-                                       #,next-k)))
-                              inline-fallback)))
-                #,fallback)))))
-
-  (define-for-syntax (direct-pvector-fold-left-traversal bind-init
-                                                         body
-                                                         pv-id
-                                                         elem
-                                                         int-var
-                                                         fold-var
-                                                         next-k
-                                                         fallback)
-    (with-syntax ([(direct-pv direct-procs direct-fold-left)
-                   (generate-temporaries
-                    #'(direct-pv direct-procs direct-fold-left))]
-                  [pv-id pv-id]
-                  [elem elem]
-                  [int-var int-var]
-                  [fold-var fold-var]
-                  [(body ...) body])
-      ;; see `direct-pv` in `direct-pvector-inline-traversal`
-      #`(let* ([direct-pv pv-id]
-               [direct-procs (core-pvector-procs-for direct-pv)])
-          (if direct-procs
-              #,(if static-core-unsafe-pvector-fold-left?
-                    (wrap-init
-                     bind-init
-                     #`(let ()
-                         (set! int-var
-                               (core-unsafe-pvector-fold-left
-                                direct-pv
-                                int-var
-                                (lambda (fold-var elem)
-                                  body ...)))
-                         #,next-k))
-                    #`(let ([direct-fold-left
-                             (or (unsafe-vector-ref direct-procs 11)
-                                 (unsafe-vector-ref direct-procs 9))])
-                        (if direct-fold-left
-                            #,(wrap-init
-                               bind-init
-                               #`(let ()
-                                   (set! int-var
-                                         (direct-fold-left
-                                          direct-pv
-                                          int-var
-                                          (lambda (fold-var elem)
-                                            body ...)))
-                                   #,next-k))
-                            #,fallback)))
-              #,fallback))))
-
+  ;; A `for` clause that steps through a kernel pvector and has no
+  ;; other clause beside it runs the kernel's traversal of the
+  ;; pvector. The accumulators are the accumulator of the kernel's
+  ;; fold (two of them in a pair, more in a vector), so an
+  ;; iteration starts from values and not from variables that other
+  ;; iterations assign: a continuation that is captured in the body
+  ;; and entered again goes on from the element and the accumulators
+  ;; that it captured, as it does for a list.
+  ;;
+  ;; `next-k` continues after the last element and `break-k` stops the
+  ;; whole `for`; both refer to the accumulators as the `int-var`s.
+  ;; Either can be a call that goes on with an enclosing loop, so when
+  ;; an iteration can stop the loop, the traversal produces a thunk to
+  ;; call in tail position, and an iteration that stops escapes with
+  ;; one.
   (define-for-syntax (direct-pvector-traversal fold-bind
                                                bind-init
                                                rest
                                                body
                                                pv-id
                                                elem
-                                               direct-values
                                                next-k
-                                               done
-                                               final?
+                                               break-k
+                                               final?-id
                                                fallback)
-    (let ([for-each-loop
-           (direct-pvector-for-each-traversal
-            fold-bind
-            bind-init
-            rest
-            body
-            pv-id
-            elem
-            direct-values
-            next-k
-            done
-            final?
-            fallback)])
-      (syntax-case rest ()
-        [()
-         (syntax-case fold-bind ()
-           [([int-var fold-var])
-            (direct-pvector-fold-left-traversal
-             bind-init
-             body
-             pv-id
-             elem
-             #'int-var
-             #'fold-var
-             next-k
-             for-each-loop)]
-           [_ for-each-loop])]
-        [_ for-each-loop])))
+    (with-syntax ([(direct-pv direct-accums direct-done direct-final?)
+                   (generate-temporaries
+                    #'(direct-pv direct-accums direct-done direct-final?))]
+                  [([int-var fold-var] ...) fold-bind]
+                  [pv-id pv-id]
+                  [elem elem]
+                  [next-k next-k]
+                  [break-k break-k]
+                  [final?-id final?-id])
+      (let* ([int-vars (syntax->list #'(int-var ...))]
+             [fold-vars (syntax->list #'(fold-var ...))]
+             [count (length int-vars)]
+             [escapes? (direct-pvector-escapes? rest body #'final?-id)]
+             [finals? (direct-pvector-finals? rest body #'final?-id)])
+        (with-syntax ([(index ...)
+                       (let loop ([i 0])
+                         (if (= i count)
+                             '()
+                             (cons i (loop (add1 i)))))]
+                      [fold-values
+                       (direct-pvector-fold-values
+                        rest
+                        body
+                        int-vars
+                        fold-vars
+                        #'(direct-done (lambda () break-k))
+                        #'final?-id
+                        finals?)])
+          (with-syntax ([;; the accumulators as one value
+                         packed-int-vars
+                         (cond
+                           [(= count 1) (car int-vars)]
+                           [(= count 2) #'(cons int-var ...)]
+                           [else #'(vector int-var ...)])]
+                        [packed-fold-vars
+                         (cond
+                           [(= count 0) #'(void)]
+                           [(= count 1) (car fold-vars)]
+                           [(= count 2) #'(cons fold-var ...)]
+                           [else #'(vector fold-var ...)])]
+                        ;; binds the `int-var`s from that value
+                        [accums-id
+                         (if (= count 1)
+                             (car int-vars)
+                             #'direct-accums)]
+                        [(unpack-binding ...)
+                         (cond
+                           [(= count 1) #'()]
+                           [(= count 2)
+                            (with-syntax ([(int-var1 int-var2) int-vars])
+                              #'([int-var1 (unsafe-car direct-accums)]
+                                 [int-var2 (unsafe-cdr direct-accums)]))]
+                           [else
+                            #'([int-var (unsafe-vector-ref direct-accums index)] ...)])])
+            (with-syntax ([step
+                           (cond
+                             [finals?
+                              #'(let-values ([(fold-var ... direct-final?) fold-values])
+                                  (if direct-final?
+                                      (let ([int-var fold-var] ...)
+                                        (direct-done (lambda () break-k)))
+                                      packed-fold-vars))]
+                             [(= count 1) #'fold-values]
+                             [else
+                              #'(let-values ([(fold-var ...) fold-values])
+                                  packed-fold-vars)])])
+              (with-syntax ([after-traversal
+                             (if (= count 0)
+                                 ;; no accumulators: nothing to allocate or pass along
+                                 #'(begin
+                                     (core-unsafe-pvector-for-each
+                                      direct-pv
+                                      (lambda (elem)
+                                        step))
+                                     next-k)
+                                 #'(let ([accums-id
+                                          (core-unsafe-pvector-fold-left
+                                           direct-pv
+                                           packed-int-vars
+                                           (lambda (accums-id elem)
+                                             (let (unpack-binding ...)
+                                               step)))])
+                                     (let (unpack-binding ...)
+                                       next-k)))])
+                ;; `direct-pv` is checked and then used by an unsafe
+                ;; operation, so it must be a variable that user code
+                ;; (such as `bind-init`) cannot set
+                #`(let ([direct-pv pv-id])
+                    (if (core-pvector? direct-pv)
+                        #,(wrap-init
+                           bind-init
+                           (if escapes?
+                               ;; `next-k` moves under a `lambda`, so that it is
+                               ;; called after the escape continuation is gone
+                               (syntax-case #'after-traversal ()
+                                 [(form ... last)
+                                  #'(let ()
+                                      ((let/ec direct-done
+                                         (form ... (lambda () last)))))])
+                               #'(let ()
+                                   after-traversal)))
+                        #,fallback)))))))))
 
   ;; For checking that parallel sequences end together; `state` for each sequence
   ;; got to `#f` when it has terminated
@@ -2410,45 +2333,6 @@
                            post-guard
                            (loop-arg ...))
                           (syntax-case #'fold-bind ()
-                            [()
-                             (with-syntax ([generic-bind
-                                            #'(()
-                                               (begin)
-                                               (loop-binding ...)
-                                               pos-guard
-                                               ([(elem elem-extra ...) inner-rhs] inner-binding ...)
-                                               inner-check
-                                               pre-guard
-                                               post-guard
-                                               (loop-arg ...))]
-                                           [(direct-done direct-final?)
-                                            (generate-temporaries
-                                             #'(direct-done direct-final?))])
-                               (with-syntax ([direct-values
-                                              (direct-pvector-fold-values
-                                               #'rest
-                                               #'body
-                                               #'next-k
-                                               #'direct-done
-                                               #'direct-final?)])
-                                 (with-syntax ([direct-loop
-                                               (direct-pvector-traversal
-                                                 #'()
-                                                 #'bind-init
-                                                 #'rest
-                                                 #'body
-                                                 #'pv-id
-                                                 #'elem
-                                                 #'direct-values
-                                                 #'next-k
-                                                 #'direct-done
-                                                 #'direct-final?
-                                                 #'(for/foldX/derived [orig-stx inner-recur nested? #t (generic-bind) ragged]
-                                                     fold-bind bind-init next-k break-k final?-id rest . body))])
-                                   (quasisyntax/loc #'orig-stx
-                                     (let-values ([(pv-id) pv-rhs] outer-binding ...)
-                                       outer-check
-                                       direct-loop)))))]
                             [([int-var fold-var] ...)
                              (with-syntax ([generic-bind
                                             #'(()
@@ -2459,35 +2343,24 @@
                                                inner-check
                                                pre-guard
                                                post-guard
-                                               (loop-arg ...))]
-                                           [(direct-done direct-final?)
-                                            (generate-temporaries
-                                             #'(direct-done direct-final?))])
-                               (with-syntax ([direct-values
-                                              (direct-pvector-fold-values
+                                               (loop-arg ...))])
+                               (with-syntax ([direct-loop
+                                              (direct-pvector-traversal
+                                               #'fold-bind
+                                               #'bind-init
                                                #'rest
                                                #'body
+                                               #'pv-id
+                                               #'elem
                                                #'next-k
-                                               #'direct-done
-                                               #'direct-final?)])
-                                 (with-syntax ([direct-loop
-                                               (direct-pvector-traversal
-                                                 #'([int-var fold-var] ...)
-                                                 #'bind-init
-                                                 #'rest
-                                                 #'body
-                                                 #'pv-id
-                                                 #'elem
-                                                 #'direct-values
-                                                 #'next-k
-                                                 #'direct-done
-                                                 #'direct-final?
-                                                 #'(for/foldX/derived [orig-stx inner-recur nested? #t (generic-bind) ragged]
-                                                     fold-bind bind-init next-k break-k final?-id rest . body))])
-                                   (quasisyntax/loc #'orig-stx
-                                     (let-values ([(pv-id) pv-rhs] outer-binding ...)
-                                       outer-check
-                                       direct-loop)))))]
+                                               #'break-k
+                                               #'final?-id
+                                               #'(for/foldX/derived [orig-stx inner-recur nested? #t (generic-bind) ragged]
+                                                   fold-bind bind-init next-k break-k final?-id rest . body))])
+                                 (quasisyntax/loc #'orig-stx
+                                   (let-values ([(pv-id) pv-rhs] outer-binding ...)
+                                     outer-check
+                                     direct-loop))))]
                             [_ generic-r])]
                          [_ generic-r])
                        generic-r)]

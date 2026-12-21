@@ -15,6 +15,7 @@
          (only-in racket/pretty pretty-write)
          (only-in racket/vector vector-copy)
          racket/unsafe/ops
+         "private/pvector-walk.rkt"
          (for-syntax racket/base))
 
 (provide pvector-apply
@@ -327,13 +328,18 @@
 (define (pvector-gen-sequence pv)
   (define tree (pvector-tree/unsafe pv))
   (cond
-    [direct-raw-cursor?
+    [(and direct-raw-cursor?
+          (pvector-walk-length? (pvector-length/unsafe pv)))
+     ;; the position is the index, so that it is a value; see
+     ;; "private/pvector-walk.rkt"
+     (define len (pvector-length/unsafe pv))
+     (define walk (make-pvector-walk))
      (values
-      raw:pvector-cursor-value/fast
+      (lambda (index) (pvector-walk-ref walk tree index #f))
       #f
-      raw:pvector-cursor-next/fast
-      (raw:pvector-cursor-start/fast tree #f)
-      (lambda (cursor) cursor)
+      add1
+      0
+      (lambda (index) (unsafe-fx< index len))
       #f
       #f)]
     [direct-raw-sequence?
@@ -341,7 +347,7 @@
      (values
       (lambda (index) (raw:pvector-ref/fast tree index))
       #f
-      (lambda (index) (unsafe-fx+ index 1))
+      add1
       0
       (lambda (index) (unsafe-fx< index len))
       #f
@@ -352,7 +358,7 @@
      (values
       (lambda (index) (unsafe-vector-ref vec index))
       #f
-      (lambda (index) (unsafe-fx+ index 1))
+      add1
       0
       (lambda (index) (unsafe-fx< index len))
       #f
@@ -1455,65 +1461,71 @@
 
 (define (raw-tree-in-pvector/proc tree len)
   (cond
-    [direct-raw-cursor?
+    [(and direct-raw-cursor?
+          (pvector-walk-length? len))
+     ;; the position is the index, so that it is a value; see
+     ;; "private/pvector-walk.rkt"
      (make-do-sequence
       (lambda ()
-        (values raw:pvector-cursor-value/fast
-                raw:pvector-cursor-next/fast
-                (raw:pvector-cursor-start/fast tree #f)
-                (lambda (cursor) cursor)
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]
+        (define walk (make-pvector-walk))
+        (values (lambda (index) (pvector-walk-ref walk tree index #f))
+                add1
+                0
+                (lambda (index) (unsafe-fx< index len))
+                #f
+                #f)))]
     [direct-raw-sequence?
       (make-do-sequence
        (lambda ()
          (values (lambda (index) (raw:pvector-ref/fast tree index))
-                 (lambda (index) (unsafe-fx+ index 1))
+                 add1
                  0
                  (lambda (index) (unsafe-fx< index len))
-                 (lambda (elem) #t)
-                 (lambda (pos elem) #t))))]
+                 #f
+                 #f)))]
     [else
       (let ([vec (raw:pvector->vector tree)])
         (make-do-sequence
          (lambda ()
            (values (lambda (index) (unsafe-vector-ref vec index))
-                   (lambda (index) (unsafe-fx+ index 1))
+                   add1
                    0
                    (lambda (index) (unsafe-fx< index len))
-                   (lambda (elem) #t)
-                   (lambda (pos elem) #t)))))]))
+                   #f
+                   #f))))]))
 
 (define (raw-tree-in-pvector-reverse/proc tree len)
   (cond
-    [direct-raw-cursor?
+    [(and direct-raw-cursor?
+          (pvector-walk-length? len))
      (make-do-sequence
       (lambda ()
-        (values raw:pvector-cursor-value/fast
-                raw:pvector-cursor-next/fast
-                (raw:pvector-cursor-start/fast tree #t)
-                (lambda (cursor) cursor)
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]
+        (define walk (make-pvector-walk))
+        (values (lambda (index) (pvector-walk-ref walk tree index #t))
+                sub1
+                (unsafe-fx- len 1)
+                (lambda (index) (unsafe-fx>= index 0))
+                #f
+                #f)))]
     [direct-raw-sequence?
       (make-do-sequence
        (lambda ()
          (values (lambda (index) (raw:pvector-ref/fast tree index))
-                 (lambda (index) (unsafe-fx- index 1))
+                 sub1
                  (unsafe-fx- len 1)
                  (lambda (index) (unsafe-fx>= index 0))
-                 (lambda (elem) #t)
-                 (lambda (pos elem) #t))))]
+                 #f
+                 #f)))]
     [else
       (let ([vec (raw:pvector->vector tree)])
         (make-do-sequence
          (lambda ()
            (values (lambda (index) (unsafe-vector-ref vec index))
-                   (lambda (index) (unsafe-fx- index 1))
+                   sub1
                    (unsafe-fx- len 1)
                    (lambda (index) (unsafe-fx>= index 0))
-                   (lambda (elem) #t)
-                   (lambda (pos elem) #t)))))]))
+                   #f
+                   #f))))]))
 
 (define (in-pvector/proc pv)
   (if (pvector? pv)
@@ -1550,22 +1562,20 @@
                     pv
                     (check-pvector 'in-pvector pv)))
               (define tree (pvector-tree/unsafe pv*))
-              (define use-cursor? direct-raw-cursor?)
-              (define len (and (not use-cursor?) (pvector-length/unsafe pv*))))
-            ([elem-pos (if use-cursor?
-                           (raw:pvector-cursor-start/fast tree #f)
-                           0)])
-            (if use-cursor?
-                elem-pos
-                (unsafe-fx< elem-pos len))
-            ([(elem next-elem-pos)
-              (if use-cursor?
-                  (raw:pvector-cursor-value+next/fast elem-pos)
-                  (values (raw:pvector-ref/fast tree elem-pos)
-                          (unsafe-fx+ elem-pos 1)))])
+              (define len (pvector-length/unsafe pv*))
+              (define use-walk? (and direct-raw-cursor? (pvector-walk-length? len)))
+              ;; the position is the index, so that it is a value; see
+              ;; "private/pvector-walk.rkt"
+              (define walk (and use-walk? (make-pvector-walk))))
+            ([elem-pos 0])
+            (unsafe-fx< elem-pos len)
+            ([(elem)
+              (if use-walk?
+                  (pvector-walk-ref walk tree elem-pos #f)
+                  (raw:pvector-ref/fast tree elem-pos))])
             #t
             #t
-            (next-elem-pos))]
+            ((unsafe-fx+ elem-pos 1)))]
         'pvector-direct-fold
         #t)]
       [_ #f])))
@@ -1584,22 +1594,20 @@
                    pv
                    (check-pvector 'in-pvector-reverse pv)))
              (define tree (pvector-tree/unsafe pv*))
-             (define use-cursor? direct-raw-cursor?)
-             (define len (and (not use-cursor?) (pvector-length/unsafe pv*))))
-           ([elem-pos (if use-cursor?
-                          (raw:pvector-cursor-start/fast tree #t)
-                          (unsafe-fx- len 1))])
-           (if use-cursor?
-               elem-pos
-               (unsafe-fx>= elem-pos 0))
-           ([(elem next-elem-pos)
-             (if use-cursor?
-                 (raw:pvector-cursor-value+next/fast elem-pos)
-                 (values (raw:pvector-ref/fast tree elem-pos)
-                         (unsafe-fx- elem-pos 1)))])
+             (define len (pvector-length/unsafe pv*))
+             (define use-walk? (and direct-raw-cursor? (pvector-walk-length? len)))
+             ;; the position is the index, so that it is a value; see
+             ;; "private/pvector-walk.rkt"
+             (define walk (and use-walk? (make-pvector-walk))))
+           ([elem-pos (unsafe-fx- len 1)])
+           (unsafe-fx>= elem-pos 0)
+           ([(elem)
+             (if use-walk?
+                 (pvector-walk-ref walk tree elem-pos #t)
+                 (raw:pvector-ref/fast tree elem-pos))])
            #t
            #t
-           (next-elem-pos))]]
+           ((unsafe-fx- elem-pos 1)))]]
       [_ #f])))
 
 (define exported-pvector?
@@ -1998,22 +2006,20 @@
               ([(pv) pv-expr])
               (begin
                (define tree (unsafe-tree pv))
-               (define use-cursor? direct-raw-cursor?)
-               (define len (and (not use-cursor?) (pvector-length/unsafe pv))))
-             ([elem-pos (if use-cursor?
-                            (raw:pvector-cursor-start/fast tree #f)
-                            0)])
-             (if use-cursor?
-                 elem-pos
-                 (unsafe-fx< elem-pos len))
-             ([(elem next-elem-pos)
-               (if use-cursor?
-                   (raw:pvector-cursor-value+next/fast elem-pos)
-                   (values (raw:pvector-ref/fast tree elem-pos)
-                           (unsafe-fx+ elem-pos 1)))])
+               (define len (pvector-length/unsafe pv))
+               (define use-walk? (and direct-raw-cursor? (pvector-walk-length? len)))
+               ;; the position is the index, so that it is a value; see
+               ;; "private/pvector-walk.rkt"
+               (define walk (and use-walk? (make-pvector-walk))))
+             ([elem-pos 0])
+             (unsafe-fx< elem-pos len)
+             ([(elem)
+               (if use-walk?
+                   (pvector-walk-ref walk tree elem-pos #f)
+                   (raw:pvector-ref/fast tree elem-pos))])
              #t
              #t
-             (next-elem-pos))]]
+             ((unsafe-fx+ elem-pos 1)))]]
         [_ #f])))
 
   (define-sequence-syntax unsafe-in-pvector-reverse
@@ -2026,22 +2032,20 @@
               ([(pv) pv-expr])
               (begin
                (define tree (unsafe-tree pv))
-               (define use-cursor? direct-raw-cursor?)
-               (define len (and (not use-cursor?) (pvector-length/unsafe pv))))
-             ([elem-pos (if use-cursor?
-                            (raw:pvector-cursor-start/fast tree #t)
-                            (unsafe-fx- len 1))])
-             (if use-cursor?
-                 elem-pos
-                 (unsafe-fx>= elem-pos 0))
-             ([(elem next-elem-pos)
-               (if use-cursor?
-                   (raw:pvector-cursor-value+next/fast elem-pos)
-                   (values (raw:pvector-ref/fast tree elem-pos)
-                           (unsafe-fx- elem-pos 1)))])
+               (define len (pvector-length/unsafe pv))
+               (define use-walk? (and direct-raw-cursor? (pvector-walk-length? len)))
+               ;; the position is the index, so that it is a value; see
+               ;; "private/pvector-walk.rkt"
+               (define walk (and use-walk? (make-pvector-walk))))
+             ([elem-pos (unsafe-fx- len 1)])
+             (unsafe-fx>= elem-pos 0)
+             ([(elem)
+               (if use-walk?
+                   (pvector-walk-ref walk tree elem-pos #t)
+                   (raw:pvector-ref/fast tree elem-pos))])
              #t
              #t
-             (next-elem-pos))]]
+             ((unsafe-fx- elem-pos 1)))]]
         [_ #f]))))
 
 (define (pvector-match-tail->list tree start end)

@@ -1184,8 +1184,9 @@ static intptr_t do_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buf
     
     if (WAS_EAGAIN(errid))
       return 0;
-    else if (SEND_BAD_MSG_SIZE(errid) && (len > 1)) {
-      /* split the message and try again: */
+    else if (SEND_BAD_MSG_SIZE(errid) && (len > 1) && !rktio_fd_is_udp(rktio, rfd)) {
+      /* split the message and try again; a datagram is sent whole
+         or not at all, so a UDP socket reports the error, instead */
       len >>= 1;
     } else {
       do_get_socket_error(err);

@@ -9,6 +9,7 @@
          racket/match
          racket/pretty
          racket/pvector
+         racket/sequence
          (prefix-in raw: racket/private/pvector-runtime-adapter
          ) ; end prefix-in
 ) ; end require
@@ -3093,6 +3094,404 @@
      ) ; end bindings
   (test (pvector->list pv) pvector-apply list pv)
   (test (apply + (pvector->list pv)) pvector-apply + 0 pv)
+) ; end let
+
+;; ----------------------------------------
+;; The position of a pvector sequence is a value: a continuation that
+;; is captured in a loop body and entered again after the loop has
+;; finished goes on from the element that it captured, with the
+;; accumulators that it captured, as it does for a list.
+
+;; Runs `loop` on `seq` and a procedure to call with each element.
+;; The procedure captures a continuation at element 10, and that
+;; continuation is entered once after the loop is done. The result
+;; lists the number of calls and the loop's result for each of the
+;; two times that it finishes.
+(define (run-with-reentry seq loop)
+  (call-with-continuation-prompt
+   (lambda ()
+     (define k #f)
+     (define calls 0)
+     (define results '())
+     (define entered? #f)
+     (define (visit x)
+       (set! calls (add1 calls))
+       (when (eqv? x 10)
+         (let/cc c
+           (unless k
+             (set! k c)
+           ) ; end unless
+         ) ; end let/cc
+       ) ; end when
+     ) ; end define
+     (define r (call-with-values (lambda () (loop seq visit)) list))
+     (set! results (cons r results))
+     (unless entered?
+       (set! entered? #t)
+       (k (void))
+     ) ; end unless
+     (list calls results)
+   ) ; end lambda
+  ) ; end call-with-continuation-prompt
+) ; end define
+
+(define-syntax-rule (test-reentry n list-loop pvector-loop)
+  (test (run-with-reentry (for/list ([i (in-range n)]) i) list-loop)
+        run-with-reentry (for/pvector ([i (in-range n)]) i) pvector-loop
+  ) ; end test
+) ; end define-syntax-rule
+
+;; 40000 elements is past the length where a generic sequence over a
+;; pvector uses a walk
+(for ([n (in-list '(11 100 40000))])
+  ;; the pvector as a sequence, without `in-pvector`
+  (let ([loop (lambda (s v) (for ([x s]) (v x)))])
+    (test-reentry n loop loop)
+  ) ; end let
+  (let ([loop (lambda (s v) (for/list ([x s]) (v x) x))])
+    (test-reentry n loop loop)
+  ) ; end let
+  (let ([loop (lambda (s v) (for/fold ([a 0] [b 1]) ([x s]) (v x) (values (+ a x) (- b x))))])
+    (test-reentry n loop loop)
+  ) ; end let
+  (let ([loop (lambda (s v) (sequence-for-each v s))])
+    (test-reentry n loop loop)
+  ) ; end let
+  ;; `in-pvector` as a `for` clause
+  (test-reentry n
+                (lambda (s v) (for ([x (in-list s)]) (v x)))
+                (lambda (s v) (for ([x (in-pvector s)]) (v x)))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list s)]) (v x) x))
+                (lambda (s v) (for/list ([x (in-pvector s)]) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list s)] #:when (even? x)) (v x) x))
+                (lambda (s v) (for/list ([x (in-pvector s)] #:when (even? x)) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list s)] #:break (eqv? x 30)) (v x) x))
+                (lambda (s v) (for/list ([x (in-pvector s)] #:break (eqv? x 30)) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list s)] #:final (eqv? x 30)) (v x) x))
+                (lambda (s v) (for/list ([x (in-pvector s)] #:final (eqv? x 30)) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/fold ([a 0]) ([x (in-list s)]) (v x) (+ a x)))
+                (lambda (s v) (for/fold ([a 0]) ([x (in-pvector s)]) (v x) (+ a x)))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v)
+                  (for/fold ([a 0] [b '()]) ([x (in-list s)]) (v x) (values (+ a x) (cons x b))))
+                (lambda (s v)
+                  (for/fold ([a 0] [b '()]) ([x (in-pvector s)]) (v x) (values (+ a x) (cons x b))))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v)
+                  (for/fold ([a 0] [b 0]) ([x (in-list s)] #:unless (eqv? x 7)) (v x) (values (+ a x) (add1 b))))
+                (lambda (s v)
+                  (for/fold ([a 0] [b 0]) ([x (in-pvector s)] #:unless (eqv? x 7)) (v x) (values (+ a x) (add1 b))))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list s)] [j (in-naturals)]) (v x) (+ x j)))
+                (lambda (s v) (for/list ([x (in-pvector s)] [j (in-naturals)]) (v x) (+ x j)))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for*/list ([q (in-range 2)] [x (in-list s)]) (v x) (+ x q)))
+                (lambda (s v) (for*/list ([q (in-range 2)] [x (in-pvector s)]) (v x) (+ x q)))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list (reverse s))]) (v x) x))
+                (lambda (s v) (for/list ([x (in-pvector-reverse s)]) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list (reverse s))] [j (in-naturals)]) (v x) (+ x j)))
+                (lambda (s v) (for/list ([x (in-pvector-reverse s)] [j (in-naturals)]) (v x) (+ x j)))
+  ) ; end test-reentry
+  ;; `in-pvector` as a procedure
+  (test-reentry n
+                (lambda (s v) (for/list ([x (values (in-list s))]) (v x) x))
+                (lambda (s v) (for/list ([x (values (in-pvector s))]) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (values (in-list (reverse s)))]) (v x) x))
+                (lambda (s v) (for/list ([x (values (in-pvector-reverse s))]) (v x) x))
+  ) ; end test-reentry
+  ;; the same, in the runtime adapter
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list s)] [j (in-naturals)]) (v x) (+ x j)))
+                (lambda (s v) (for/list ([x (raw:in-pvector s)] [j (in-naturals)]) (v x) (+ x j)))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (in-list (reverse s))]) (v x) x))
+                (lambda (s v) (for/list ([x (raw:in-pvector-reverse s)]) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (values (in-list s))]) (v x) x))
+                (lambda (s v) (for/list ([x (values (raw:in-pvector s))]) (v x) x))
+  ) ; end test-reentry
+  (test-reentry n
+                (lambda (s v) (for/list ([x (values (in-list (reverse s)))]) (v x) x))
+                (lambda (s v) (for/list ([x (values (raw:in-pvector-reverse s))]) (v x) x))
+  ) ; end test-reentry
+) ; end for
+
+;; a position can be used more than once, and in any order
+(for ([n (in-list '(1 2 100 40000))])
+  (define pv (for/pvector ([i (in-range n)]) (* 3 i)))
+  (for ([seq (in-list (list pv (in-pvector pv) (raw:in-pvector pv)))])
+    (define-values (vals next) (sequence-generate* seq))
+    (test '(0) values vals)
+    (define-values (vals-a next-a) (next))
+    (define-values (vals-b next-b) (next))
+    (test vals-a values vals-b)
+    (when (> n 2)
+      (define-values (vals-a2 next-a2) (next-a))
+      (define-values (vals-a3 next-a3) (next-a2))
+      (define-values (vals-b2 next-b2) (next-b))
+      (define-values (vals-a2-again next-a2-again) (next-a))
+      (test '(6) values vals-a2)
+      (test '(9) values vals-a3)
+      (test '(6) values vals-b2)
+      (test '(6) values vals-a2-again)
+    ) ; end when
+  ) ; end for
+  (for ([seq (in-list (list (in-pvector-reverse pv) (raw:in-pvector-reverse pv)))])
+    (define-values (vals next) (sequence-generate* seq))
+    (test (list (* 3 (sub1 n))) values vals)
+    (define-values (vals-a next-a) (next))
+    (define-values (vals-b next-b) (next))
+    (test vals-a values vals-b)
+  ) ; end for
+) ; end for
+
+;; sequences over the same pvector, stepped in turns
+(let* ([n 40000]
+       [pv (for/pvector ([i (in-range n)]) i)]
+       [seq (in-pvector pv)])
+  (test (for/list ([i (in-range n)]) (list i i (- n i 1)))
+        values
+        (for/list ([x seq] [y seq] [z (in-pvector-reverse pv)]) (list x y z))
+  ) ; end test
+  (test (* n 3)
+        values
+        (for*/sum ([x (in-pvector (pvector 1 2 3))] [y seq]) 1)
+  ) ; end test
+) ; end let
+
+;; every length up to a few levels of the tree, in both directions
+(for ([n (in-range 0 300)])
+  (define pv (for/pvector ([i (in-range n)]) i))
+  (define lst (for/list ([i (in-range n)]) i))
+  (test lst values (for/list ([x pv]) x))
+  (test lst values (for/list ([x (in-pvector pv)]) x))
+  (test lst values (for/list ([x (in-pvector pv)] [j (in-naturals)]) x))
+  (test (reverse lst) values (for/list ([x (in-pvector-reverse pv)]) x))
+  (test (reverse lst) values (for/list ([x (values (in-pvector-reverse pv))]) x))
+  (test lst sequence->list (in-pvector pv))
+) ; end for
+
+;; ----------------------------------------
+;; A `for` form over `in-pvector` gives the result that it gives over
+;; `in-list`, for each way of combining the clause with `#:when`,
+;; `#:unless`, `#:break`, `#:final`, `#:do` and other clauses.
+
+;; `expr` uses `IN` as a sequence form and `d` as its argument
+(define-syntax-rule (test-list=pvector IN d expr)
+  (test (let ([d (list 0 1 2 3 4)])
+          (let-syntax ([IN (make-rename-transformer #'in-list)])
+            (call-with-values (lambda () expr) list)
+          ) ; end let-syntax
+        ) ; end let
+        values
+        (let ([d (pvector 0 1 2 3 4)])
+          (let-syntax ([IN (make-rename-transformer #'in-pvector)])
+            (call-with-values (lambda () expr) list)
+          ) ; end let-syntax
+        ) ; end let
+  ) ; end test
+) ; end define-syntax-rule
+
+;; stopping the loop from the pvector clause, alone and after other clauses
+(test-list=pvector IN d (for/list ([x (IN d)] #:break (= x 2)) x))
+(test-list=pvector IN d (for/list ([x (IN d)] #:final (= x 2)) x))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:when #t [x (IN d)] #:break (= x 2)) (list y x)))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:when #t [x (IN d)] #:final (= x 2)) (list y x)))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:when #t [x (IN d)] #:break (= (+ x y) 5)) (list y x)))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:when #t [x (IN d)] #:when (odd? x) #:break #f) (list y x)))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:when #t [x (IN d)] #:unless (odd? x) #:final #f) (list y x)))
+;; a `#:final` or `#:break` before the pvector clause
+(test-list=pvector IN d (for/list ([y '(1 2)] #:final (= y 1) [x (IN d)]) (list y x)))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:final (= y 2) [x (IN d)] #:when (odd? x)) (list y x)))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:final (= y 1) [x (IN d)] #:unless (even? x)) (list y x)))
+(test-list=pvector IN d (for/list ([y '(1 2)] #:break (= y 2) [x (IN d)]) (list y x)))
+;; a `#:final` followed by a clause that skips the body
+(test-list=pvector IN d (for/list ([x (IN d)] #:final (= x 1) #:when (odd? x)) x))
+(test-list=pvector IN d (for/list ([x (IN d)] #:final (= x 1) #:when (even? x)) x))
+(test-list=pvector IN d (for/list ([x (IN d)] #:final (= x 1) #:unless (odd? x)) x))
+(test-list=pvector IN d (for/list ([x (IN d)] #:final (= x 1) #:unless (even? x)) x))
+(test-list=pvector IN d (for/list ([x (IN d)] #:when (odd? x) #:final (= x 1)) x))
+(test-list=pvector IN d (for/list ([x (IN d)] #:final (= x 1) #:break (= x 3)) x))
+;; accumulators
+(test-list=pvector IN d (for/fold ([a 0] [b '()]) ([x (IN d)]) (values (+ a x) (cons x b))))
+(test-list=pvector IN d (for/fold ([a 0] [b '()] [c 1]) ([x (IN d)] #:when (odd? x)) (values (+ a x) (cons x b) (* c 2))))
+(test-list=pvector IN d (for/fold ([a 0] [b '()]) ([y '(1 2)] #:when #t [x (IN d)] #:break (= x 3))
+                          (values (+ a x) (cons y b))))
+(test-list=pvector IN d (for/fold ([a 0] [b '()]) ([x (IN d)] #:unless (= x 2) #:final (= x 3))
+                          (values (+ a x) (cons x b))))
+(test-list=pvector IN d (for/fold ([a 0] [b '()] #:result (list b a)) ([x (IN d)] #:break (= x 4))
+                          (values (+ a x) (cons x b))))
+(test-list=pvector IN d (for/fold () ([x (IN d)]) (values)))
+(test-list=pvector IN d (for/fold () ([x (IN d)] #:break (= x 2)) (values)))
+(test-list=pvector IN d (for/fold ([a 0]) ([x (IN d)]) (set! a (+ a 1)) (+ a x)))
+(test-list=pvector IN d (for/fold ([a 0] [b 0]) ([x (IN d)] #:when (odd? x)) (set! b (+ b 10)) (values (+ a x) b)))
+(test-list=pvector IN d (for/list ([x (IN d)] #:do [(define z (* x x))] #:when (odd? z)) z))
+(test-list=pvector IN d (for/list ([y '(1 2 3)] #:when (odd? y) [x (IN d)] #:when (even? x)) (cons y x)))
+;; forms that are defined with `for/fold`
+(test-list=pvector IN d (for/or ([x (IN d)]) (and (= x 3) 'found)))
+(test-list=pvector IN d (for/or ([x (IN d)]) (and (= x 30) 'found)))
+(test-list=pvector IN d (for/and ([x (IN d)]) (and (< x 3) x)))
+(test-list=pvector IN d (for/and ([x (IN d)]) (and (< x 30) x)))
+(test-list=pvector IN d (for/first ([x (IN d)] #:when (> x 2)) x))
+(test-list=pvector IN d (for/last ([x (IN d)] #:when (< x 2)) x))
+(test-list=pvector IN d (for/sum ([x (IN d)] #:unless (= x 1)) x))
+(test-list=pvector IN d (for/product ([x (IN d)] #:unless (= x 0)) x))
+(test-list=pvector IN d (for/vector ([x (IN d)] #:break (= x 3)) x))
+(test-list=pvector IN d (for/hash ([x (IN d)] #:final (= x 3)) (values x (* x x))))
+(test-list=pvector IN d (for/lists (a b) ([x (IN d)] #:when (odd? x)) (values x (- x))))
+(test-list=pvector IN d (let ([n 0]) (for ([x (IN d)] #:break (= x 3)) (set! n (+ n x))) n))
+(test-list=pvector IN d (let ([n 0]) (for ([y '(1 2)] #:when #t [x (IN d)] #:final (= x 3)) (set! n (+ n x y))) n))
+(test-list=pvector IN d (for*/list ([y '(1 2)] [x (IN d)] #:break (= x 1)) (list y x)))
+(test-list=pvector IN d (for*/fold ([a 0] [b 0]) ([y '(1 2)] [x (IN d)] #:final (= x 3)) (values (+ a x) (+ b y))))
+(err/rt-test (for/fold ([a 0] [b 0]) ([x (in-pvector (pvector 1 2))]) a) exn:fail:contract:arity?)
+
+;; an outer loop that the pvector clause goes back to many times
+(test 300000
+      values
+      (for/fold ([n 0]) ([y (in-range 100000)] #:when #t [x (in-pvector (pvector 1 2 3))] #:break #f)
+        (add1 n)
+      ) ; end for/fold
+) ; end test
+
+;; `#:break` and `#:final` between the body forms
+(test-list=pvector IN d (for/list ([x (IN d)]) #:break (= x 2) x))
+(test-list=pvector IN d (for/list ([x (IN d)]) #:final (= x 2) x))
+(test-list=pvector IN d (for/list ([x (IN d)]) (define y (* x 2)) #:break (= y 6) (define z (+ y 1)) #:final (= z 5) z))
+(test-list=pvector IN d (for/fold ([a 0] [b '()]) ([x (IN d)] #:when (odd? x)) #:break (= x 3) (values (+ a x) (cons x b))))
+(test-list=pvector IN d (for/fold ([a 0]) ([y '(1 2)] #:when #t [x (IN d)]) #:final (= x 3) (+ a x y)))
+(test-list=pvector IN d (let ([n 0]) (for ([x (IN d)]) #:break (= x 3) (set! n (+ n x))) n))
+(test-list=pvector IN d (let ([n 0]) (for ([y '(1 2)] #:when #t [x (IN d)]) #:final (= x 3) (set! n (+ n x y))) n))
+(test-list=pvector IN d (for/first ([x (IN d)]) #:break (= x 0) x))
+(test-list=pvector IN d (for/vector ([x (IN d)] #:final (= x 3)) #:break (= x 4) x))
+
+;; a continuation captured in a guard that follows a `#:final`, and
+;; entered again when the guard has another result
+(let ()
+  (define-syntax-rule (final-reentry IN d)
+    (call-with-continuation-prompt
+     (lambda ()
+       (define k #f)
+       (define flag #f)
+       (define results '())
+       (define r
+         (for/list ([x (IN d)]
+                    #:final (= x 1)
+                    #:when (begin
+                             (when (= x 1)
+                               (let/cc c (unless k (set! k c)))
+                             ) ; end when
+                             (or flag (not (= x 1)))
+                           ) ; end begin
+                   ) ; end clauses
+           x
+         ) ; end for/list
+       ) ; end define
+       (set! results (cons r results))
+       (unless flag
+         (set! flag #t)
+         (k (void))
+       ) ; end unless
+       results
+     ) ; end lambda
+    ) ; end call-with-continuation-prompt
+  ) ; end define-syntax-rule
+  (test (final-reentry in-list (list 0 1 2 3 4))
+        'final-reentry
+        (final-reentry in-pvector (pvector 0 1 2 3 4))
+  ) ; end test
+) ; end let
+
+;; the positions of a pvector sequence are values: each one keeps
+;; giving its element, in whatever order the positions are used
+(for ([make-seq (in-list (list values
+                               (lambda (pv) (in-pvector pv))
+                               (lambda (pv) (in-pvector-reverse pv))
+                               (lambda (pv) (in-parallel (in-pvector pv) (in-naturals)))
+                         ) ; end list
+                ) ; end in-list
+      ] ; end make-seq
+      [reverse? (in-list '(#f #f #t #f))]
+     ) ; end clauses
+  (for ([n (in-list '(1 8 9 31 32 33 40 64 65 127 128 129 200 1000 5000 40000))])
+    (define pv (for/pvector ([i (in-range n)]) i))
+    (define expected (if reverse?
+                         (for/list ([i (in-range (sub1 n) -1 -1)]) i)
+                         (for/list ([i (in-range n)]) i)
+                     ) ; end if
+    ) ; end define
+    ;; every state of the sequence, first to last
+    (define states
+      (let loop ([state (call-with-values (lambda () (sequence-generate* (make-seq pv))) cons)])
+        (if (car state)
+            (cons state (loop (call-with-values (cdr state) cons)))
+            '()
+        ) ; end if
+      ) ; end let
+    ) ; end define
+    (test expected map caar states)
+    ;; go on from each state again: last to first, every 7th, first to last
+    (define (following state)
+      (define next (call-with-values (cdr state) cons))
+      (and (car next) (caar next))
+    ) ; end define
+    (define expected-following (append (cdr expected) (list #f)))
+    (test (reverse expected-following) map following (reverse states))
+    (test (for/list ([e (in-list expected-following)] [i (in-naturals)] #:when (zero? (modulo i 7))) e)
+          'every-7th
+          (for/list ([s (in-list states)] [i (in-naturals)] #:when (zero? (modulo i 7))) (following s))
+    ) ; end test
+    (test expected-following map following states)
+  ) ; end for
+) ; end for
+
+;; one sequence state used from several threads at once
+(let ()
+  (define n 5000)
+  (define pv (for/pvector ([i (in-range n)]) i))
+  (define-values (first-vals first-next) (sequence-generate* (in-parallel (in-pvector pv) (in-naturals))))
+  (define (collect)
+    (let loop ([vals first-vals] [next first-next] [acc '()])
+      (if vals
+          (let-values ([(new-vals new-next) (next)])
+            (sleep 0)
+            (loop new-vals new-next (cons (car vals) acc))
+          ) ; end let-values
+          (reverse acc)
+      ) ; end if
+    ) ; end let
+  ) ; end define
+  (define results (make-vector 4 #f))
+  (for-each thread-wait
+            (for/list ([t (in-range 4)])
+              (thread (lambda () (vector-set! results t (collect))))
+            ) ; end for/list
+  ) ; end for-each
+  (define expected (for/list ([i (in-range n)]) i))
+  (for ([r (in-vector results)])
+    (test #t equal? expected r)
+  ) ; end for
 ) ; end let
 
 (report-errs)

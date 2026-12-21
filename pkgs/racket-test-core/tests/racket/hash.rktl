@@ -1566,5 +1566,296 @@
       (test #t values ok?))))
 
 ;; ----------------------------------------
+;; The procedure that a `prop:equal+hash` hash procedure receives
+;; accepts a second argument; when it is true, the value is hashed as
+;; an entry of an unordered collection: with the same budget for
+;; every such call, so the order of the calls does not matter
+
+(let ()
+  ;; a bag: equal when the items are the same up to order; an item is
+  ;; a pair that starts with a number, and no two items of a bag start
+  ;; with the same number
+  (struct bag (items)
+    #:mutable
+    #:property prop:equal+hash
+    (list (lambda (a b recur)
+            (let ([as (sort (bag-items a) < #:key car)]
+                  [bs (sort (bag-items b) < #:key car)])
+              (and (= (length as) (length bs))
+                   (andmap recur as bs))))
+          (lambda (a recur)
+            (for/fold ([hc 0]) ([x (in-list (bag-items a))])
+              (bitwise-and (+ hc (recur x #t)) #xFFFFFFF)))
+          (lambda (a recur)
+            (for/fold ([hc 1]) ([x (in-list (bag-items a))])
+              (bitwise-and (+ hc (recur x #t)) #xFFFFFFF)))))
+  (define (item i) (list i (vector (number->string i) (list i i)) (box i)))
+  (define up (for/list ([i (in-range 300)]) (item i)))
+  (define a (bag up))
+  (define b (bag (reverse up)))
+  (define c (bag (append (list-tail up 150) (reverse (list-tail (reverse up) 150)))))
+  (test #t equal? a b)
+  (test #t equal? a c)
+  (test (equal-hash-code a) equal-hash-code b)
+  (test (equal-hash-code a) equal-hash-code c)
+  (test (equal-secondary-hash-code a) equal-secondary-hash-code b)
+  (test (equal-secondary-hash-code a) equal-secondary-hash-code c)
+  ;; every item counts, also the ones late in the list
+  (test #f = (equal-hash-code a)
+        (equal-hash-code (bag (append (cdr (reverse up)) (list (item 1000))))))
+  ;; inside other data and as a key
+  (test (equal-hash-code (list 1 a)) equal-hash-code (list 1 b))
+  (test (equal-hash-code (vector a a)) equal-hash-code (vector c b))
+  (let ([ht (make-hash)])
+    (hash-set! ht a 'found)
+    (test 'found hash-ref ht b #f)
+    (test 'found hash-ref ht c #f))
+  ;; nested bags, filled in different orders at each level
+  (let ([nest (lambda (order)
+                (bag (for/list ([i (in-list order)])
+                       (cons i
+                             (bag (for/list ([j (in-list order)])
+                                    (list j i)))))))])
+    (test (equal-hash-code (nest '(1 2 3 4 5 6 7 8 9 10 11 12)))
+          equal-hash-code (nest '(12 11 10 9 8 7 6 5 4 3 2 1)))
+    (test #t equal? (nest '(1 2 3 4 5 6 7 8 9 10 11 12)) (nest '(12 11 10 9 8 7 6 5 4 3 2 1))))
+  ;; a bag that holds itself has a hash code
+  (let ([self (bag '())])
+    (set-bag-items! self (list (cons 1 self) (cons 2 self)))
+    (test #t fixnum? (equal-hash-code self))
+    (test #t fixnum? (equal-secondary-hash-code self))))
+
+(let ()
+  ;; a false second argument is the same as no second argument
+  (define seen-arity #f)
+  (struct one (v mode)
+    #:property prop:equal+hash
+    (list (lambda (a b recur) (recur (one-v a) (one-v b)))
+          (lambda (a recur)
+            (set! seen-arity (list (procedure-arity-includes? recur 1)
+                                   (procedure-arity-includes? recur 2)
+                                   (procedure-arity-includes? recur 3)))
+            (case (one-mode a)
+              [(plain) (recur (one-v a))]
+              [(false) (recur (one-v a) #f)]
+              [else (recur (one-v a) #t)]))
+          (lambda (a recur)
+            (case (one-mode a)
+              [(plain) (recur (one-v a))]
+              [(false) (recur (one-v a) #f)]
+              [else (recur (one-v a) #t)]))))
+  (define v (list 1 "two" (vector 3 4.0) 'five))
+  (test (equal-hash-code (one v 'plain)) equal-hash-code (one v 'false))
+  (test (equal-secondary-hash-code (one v 'plain)) equal-secondary-hash-code (one v 'false))
+  (test '(#t #t #f) values seen-arity)
+  (test #t fixnum? (equal-hash-code (one v 'entry)))
+  (test #t fixnum? (equal-secondary-hash-code (one v 'entry)))
+  ;; the entry mode goes through a procedure given to `equal-hash-code/recur`
+  (let ([calls 0])
+    (equal-hash-code/recur (one v 'entry) (lambda (x) (set! calls (add1 calls)) 7))
+    (test #t positive? calls)))
+
+(let ()
+  (define (nested n [leaf 'x]) (for/fold ([v leaf]) ([i (in-range n)]) (vector v)))
+  (define depths '(1 30 60 62 63 64 65 100 120 124 125 126 127 128 130 200))
+
+  ;; a structure whose hash procedures escape
+  (struct boom ()
+    #:property prop:equal+hash
+    (list (lambda (a b recur) #t)
+          (lambda (a recur) (raise 'no-hash))
+          (lambda (a recur) (raise 'no-hash))))
+
+  ;; calls in the entry mode are hashed like the entries of a hash
+  ;; table that is reached where the first of them is made: all of
+  ;; them get the same budget, and they leave that budget to the
+  ;; calls that follow, also when one of them is escaped from
+  (struct mixed (v order)
+    #:property prop:equal+hash
+    (let ([hash-proc (lambda (a recur)
+                       (case (mixed-order a)
+                         [(before) (recur 1 #t) (recur (mixed-v a))]
+                         [(before2) (recur 1 #t) (recur 2 #t) (recur (mixed-v a))]
+                         [(entry) (recur (mixed-v a) #t)]
+                         [(entry2) (recur 1 #t) (recur (mixed-v a) #t)]
+                         [(groups) (recur 1 #t) (recur 2) (recur (mixed-v a) #t)]
+                         [(table) (recur (let ([ht (make-hash)])
+                                           (hash-set! ht 0 (mixed-v a))
+                                           ht))]
+                         [(deep-escape) (with-handlers ([symbol? void])
+                                          (recur (vector (vector (boom))) #t))
+                                        (recur (mixed-v a))]
+                         [(escape) (with-handlers ([symbol? void]) (recur (boom) #t))
+                                   (recur (mixed-v a))]
+                         [(false) (recur (mixed-v a) #f)]
+                         [else (recur (mixed-v a))]))])
+      (list (lambda (a b recur) (recur (mixed-v a) (mixed-v b)))
+            hash-proc
+            hash-proc)))
+  (for ([n (in-list depths)])
+    (define v (nested n))
+    (for ([hash-code (in-list (list equal-hash-code equal-secondary-hash-code))])
+      (test (hash-code (mixed v 'before)) hash-code (mixed v 'before2))
+      (test (hash-code (mixed v 'before)) hash-code (mixed v 'escape))
+      (test (hash-code (mixed v 'before)) hash-code (mixed v 'deep-escape))
+      (test (hash-code (mixed v 'entry)) hash-code (mixed v 'entry2))
+      ;; a false second argument is the same as no second argument,
+      ;; also for a value that uses up the budget
+      (test (hash-code (mixed v 'none)) hash-code (mixed v 'false))))
+  ;; the budget of an entry, and of what follows the entries, is less
+  ;; than the budget of the structure
+  (let ([deepest (lambda (order)
+                   (for/fold ([deepest 0]) ([n (in-range 1 140)])
+                     (if (= (equal-hash-code (mixed (nested n 'x) order))
+                            (equal-hash-code (mixed (nested n 'y) order)))
+                         deepest
+                         n)))])
+    (test #t positive? (deepest 'before))
+    (test #t positive? (deepest 'entry))
+    (test #t < (deepest 'before) (deepest 'none))
+    (test #t < (deepest 'entry) (deepest 'none))
+    ;; a call with one argument ends the calls in the entry mode, so
+    ;; the ones after it are the entries of another table
+    (test #t < (deepest 'groups) (deepest 'entry)))
+  ;; a value that is hashed in the entry mode contributes exactly
+  ;; when it would as the value of a hash table in the same place,
+  ;; also where the budget runs out
+  (for ([n (in-range 0 140)])
+    (define (sees? order hash-code)
+      (not (= (hash-code (nested n (mixed 'x order)))
+              (hash-code (nested n (mixed "y" order))))))
+    (test (sees? 'table equal-hash-code) sees? 'entry equal-hash-code)
+    (test (sees? 'table equal-secondary-hash-code) sees? 'entry equal-secondary-hash-code))
+
+  ;; a structure that reaches itself through calls of both kinds is
+  ;; hashed with about as many calls of its hash procedure as a
+  ;; structure that holds itself in a hash table
+  (let ([calls 0])
+    (struct both (self items entries-first?)
+      #:mutable
+      #:property prop:equal+hash
+      (let ([hash-proc (lambda (a recur)
+                         (set! calls (add1 calls))
+                         (define (entries)
+                           (for/fold ([hc 1]) ([x (in-list (both-items a))])
+                             (bitwise-and (+ hc (recur x #t)) #xFFFFFFF)))
+                         (if (both-entries-first? a)
+                             (let ([hc (entries)])
+                               (bitwise-and (+ hc (recur (both-self a))) #xFFFFFFF))
+                             (let ([hc (recur (both-self a))])
+                               (bitwise-and (+ hc (entries)) #xFFFFFFF))))])
+        (list (lambda (a b recur) (eq? a b))
+              hash-proc
+              hash-proc)))
+    (for ([entries-first? (in-list '(#f #t))]
+          [limit (in-list '(1000 100000))])
+      (define b (both #f '() entries-first?))
+      (set-both-self! b b)
+      (set-both-items! b (list b b b b))
+      (for ([hash-code (in-list (list equal-hash-code equal-secondary-hash-code))])
+        (set! calls 0)
+        (test #t fixnum? (hash-code b))
+        (test #t < calls limit))))
+
+  ;; an escape from a call in the entry mode, when the hash procedure
+  ;; catches it, does not change the calls that follow
+  (struct tolerant (items)
+    #:property prop:equal+hash
+    (let ([hash-proc (lambda (a recur)
+                       (for/fold ([hc 0]) ([x (in-list (tolerant-items a))])
+                         (bitwise-and (+ hc (with-handlers ([symbol? (lambda (e) 0)])
+                                              (recur x #t)))
+                                      #xFFFFFFF)))])
+      (list (lambda (a b recur) #t)
+            hash-proc
+            hash-proc)))
+  (for ([n (in-list depths)])
+    (define v (nested n))
+    (test (equal-hash-code (tolerant (list v))) equal-hash-code (tolerant (list (boom) v)))
+    (test (equal-hash-code (tolerant (list v))) equal-hash-code (tolerant (list v (boom))))
+    (test (equal-secondary-hash-code (tolerant (list v)))
+          equal-secondary-hash-code (tolerant (list (boom) v)))
+    (test (equal-secondary-hash-code (tolerant (list v)))
+          equal-secondary-hash-code (tolerant (list v (boom)))))
+  ;; the same for an escape from deep inside the value, and when the
+  ;; structure is in a structure that hashes more content after it
+  (struct pair-of (a b)
+    #:property prop:equal+hash
+    (let ([hash-proc (lambda (a recur)
+                       (bitwise-and (+ (* 3 (recur (pair-of-a a))) (recur (pair-of-b a)))
+                                    #xFFFFFFF))])
+      (list (lambda (a b recur) #t)
+            hash-proc
+            hash-proc)))
+  (for ([n (in-list depths)])
+    (define v (nested n))
+    (define deep-boom (vector (vector (boom))))
+    (for ([hash-code (in-list (list equal-hash-code equal-secondary-hash-code))])
+      (test (hash-code (tolerant (list v))) hash-code (tolerant (list deep-boom v)))
+      (test (hash-code (pair-of (tolerant (list 1 deep-boom)) v))
+            hash-code (pair-of (tolerant (list deep-boom 1)) v))
+      (test (hash-code (pair-of (tolerant (list 1)) v))
+            hash-code (pair-of (tolerant (list 1 deep-boom)) v))))
+
+  ;; structures that hash their content in the entry mode and are
+  ;; nested in each other: the budget runs out after the same number
+  ;; of them in every implementation, and hashing ends for one that
+  ;; holds itself many times in each of its items
+  (let ([calls 0])
+    (struct link (next)
+      #:mutable
+      #:property prop:equal+hash
+      (let ([hash-proc (lambda (a recur)
+                         (set! calls (add1 calls))
+                         (for/fold ([hc 1]) ([x (in-list (link-next a))])
+                           (bitwise-and (+ hc (recur x #t)) #xFFFFFFF)))])
+        (list (lambda (a b recur) (recur (link-next a) (link-next b)))
+              hash-proc
+              hash-proc)))
+    (define chain (for/fold ([l (link '())]) ([i (in-range 12)]) (link (list l))))
+    (equal-hash-code chain)
+    (test 6 values calls)
+    (set! calls 0)
+    (equal-secondary-hash-code chain)
+    (test 6 values calls)
+    (let ([wide (link '())])
+      (set-link-next! wide (for/list ([i (in-range 8)])
+                             (list wide wide wide (vector wide wide))))
+      (test #t fixnum? (equal-hash-code wide))
+      (test #t fixnum? (equal-secondary-hash-code wide))))
+
+  ;; a continuation jump back into a hash procedure that uses the
+  ;; entry mode, after it returned, gives the same hash code again
+  (let ([k #f])
+    (struct again (x)
+      #:property prop:equal+hash
+      (list (lambda (a b recur) #t)
+            (lambda (a recur) (let/cc kk (set! k kk)) (recur (again-x a) #t))
+            (lambda (a recur) (let/cc kk (set! k kk)) (recur (again-x a) #t))))
+    (define (codes hash-code tail)
+      (let ([n 0] [out '()])
+        (call-with-continuation-prompt
+         (lambda ()
+           (set! out (cons (hash-code (list (again 1) tail "zzz")) out))
+           (when (< n 2)
+             (set! n (add1 n))
+             (k (void)))))
+        out))
+    (for ([hash-code (in-list (list equal-hash-code equal-secondary-hash-code))])
+      (let ([a (codes hash-code "a")]
+            [b (codes hash-code "b")])
+        (test 3 length a)
+        (test #t = (car a) (cadr a) (caddr a))
+        (test #t = (car b) (cadr b) (caddr b))
+        (test #f = (car a) (car b)))))
+
+  ;; the procedure accepts no third argument
+  (struct three (v)
+    #:property prop:equal+hash
+    (list (lambda (a b recur) #t)
+          (lambda (a recur) (recur (three-v a) #t #t))
+          (lambda (a recur) (recur (three-v a) #t #t))))
+  (err/rt-test (equal-hash-code (three 1)) exn:fail:contract:arity?)
+  (err/rt-test (equal-secondary-hash-code (three 1)) exn:fail:contract:arity?))
 
 (report-errs)

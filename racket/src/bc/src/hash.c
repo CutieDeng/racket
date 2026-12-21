@@ -1342,6 +1342,86 @@ typedef struct Hash_Info {
 static uintptr_t equal_hash_key(Scheme_Object *o, uintptr_t k, Hash_Info *hi);
 static uintptr_t equal_hash_key2(Scheme_Object *o, Hash_Info *hi);
 
+/* The depth for hashing one entry of a table that is reached at
+   depth `n`: the same for every entry, so that the hash of the table
+   does not depend on the order of its entries, and more than twice
+   the depth of the table, so that nested tables reach the depth
+   limit. Used for hash tables (as GROW_RESET_DEPTH) and for the
+   entry mode of the procedure that a `prop:equal+hash` hash
+   procedure receives. */
+#define ENTRY_HASH_DEPTH(n) (((n) * 2) + 1)
+
+/* The procedure that a `prop:equal+hash` hash procedure receives is
+   a primitive closure of four elements:
+
+    [0] the Hash_Info;
+
+    [1] the depth of the entries as a fixnum, when the last call
+        through the closure was in the entry mode, and #f otherwise;
+
+    [2] #t when the entries of [1] are past the depth limit, so that
+        they are not hashed;
+
+    [3] #t while a call of a hash procedure is using the closure;
+
+    [4] the closure for a call of a hash procedure that is nested in
+        the call that uses this one, or NULL.
+
+   Calls in the entry mode that follow each other are hashed like the
+   entries of a hash table that is reached, by a call with one
+   argument, where the first of them is made: each one at the depth
+   of an entry, and that depth is also where the calls after them
+   start. A table that is past the depth limit is not traversed, so
+   the calls return 0 in that case. The depth is in the closure so
+   that an escape from a call in the entry mode, when the hash
+   procedure goes on, does not change it.
+
+   The elements after the first belong to one call of a hash
+   procedure, so they are in the closure and not in the Hash_Info,
+   which nested calls share. The closures are used again when the
+   calls that used them are over; a call that is nested in another
+   one gets a closure of its own, the first one after `hi->recur` in
+   the chain of [4] that is not in use.
+
+   The closure is meant to be called by the hash procedure that
+   received it, before that procedure returns. Other uses are safe,
+   but they get no more than that. */
+#define HASH_RECUR_ELS(prim) SCHEME_PRIM_CLOSURE_ELS(prim)
+
+XFORM_NONGCING static int hash_recur_enter_entry(Scheme_Object *prim, Hash_Info *hi, intptr_t *_depth)
+/* Sets the depth for a call in the entry mode, which is also the
+   depth to set when the call is over. Returns 0 if the value is not
+   to be hashed. */
+{
+  intptr_t depth;
+
+  if (SCHEME_INTP(HASH_RECUR_ELS(prim)[1]))
+    depth = SCHEME_INT_VAL(HASH_RECUR_ELS(prim)[1]);
+  else {
+    depth = hi->depth + 2;
+    if (depth > (MAX_HASH_DEPTH << 1))
+      HASH_RECUR_ELS(prim)[2] = scheme_true;
+    else {
+      depth = ENTRY_HASH_DEPTH(depth);
+      HASH_RECUR_ELS(prim)[2] = scheme_false;
+    }
+    HASH_RECUR_ELS(prim)[1] = scheme_make_integer(depth);
+  }
+  hi->depth = depth;
+  *_depth = depth;
+
+  return SCHEME_FALSEP(HASH_RECUR_ELS(prim)[2]);
+}
+
+XFORM_NONGCING static void hash_recur_end_entries(Scheme_Object *prim, Hash_Info *hi)
+/* Before a call that is not in the entry mode. */
+{
+  if (SCHEME_INTP(HASH_RECUR_ELS(prim)[1])) {
+    hi->depth = SCHEME_INT_VAL(HASH_RECUR_ELS(prim)[1]);
+    HASH_RECUR_ELS(prim)[1] = scheme_false;
+  }
+}
+
 /* Based on Bob Jenkins's one-at-a-time hash function at
    http://www.burtleburtle.net/bob/hash/doobs.html: */
 #define MZ_MIX(k) (k += (k << 10), k ^= (k >> 6))
@@ -1353,6 +1433,24 @@ static Scheme_Object *hash_recur(int argc, Scheme_Object **argv, Scheme_Object *
   Hash_Info *hi;
 
   hi = (Hash_Info *)SCHEME_PRIM_CLOSURE_ELS(prim)[0];
+
+  if ((argc > 1) && SCHEME_TRUEP(argv[1])) {
+    intptr_t depth;
+
+    if (!hash_recur_enter_entry(prim, hi, &depth))
+      return scheme_make_integer(0);
+    hi->insp = NULL;
+
+    v = to_signed_hash(equal_hash_key(argv[0], 0, hi));
+
+    hi->insp = NULL;
+    hi->depth = depth;
+
+    return scheme_make_integer(v);
+  }
+
+  hash_recur_end_entries(prim, hi);
+
   hi->depth += 2;
   hi->insp = NULL; /* in case recursive call is `parameterize'd */
 
@@ -1817,25 +1915,46 @@ static uintptr_t equal_hash_key(Scheme_Object *o, uintptr_t k, Hash_Info *hi)
       }
 
       if (procs) {
-        Scheme_Object *a[3], *recur, *v;
+        Scheme_Object *a[5], *recur, *parent, *v;
         Hash_Info *hi2;
 
 #       include "mzhashchk.inc"
 
-        /* Create/cache closure to use for recursive hashing: */
+        /* Create/cache the Hash_Info and the closure to use for
+           recursive hashing; a closure that is in use by an enclosing
+           call of a hash procedure is skipped: */
+        parent = NULL;
         if (hi->recur) {
           recur = hi->recur;
-          hi2 = (Hash_Info *)SCHEME_PRIM_CLOSURE_ELS(recur)[0];
+          hi2 = (Hash_Info *)HASH_RECUR_ELS(recur)[0];
+          while (recur && SCHEME_TRUEP(HASH_RECUR_ELS(recur)[3])) {
+            parent = recur;
+            recur = HASH_RECUR_ELS(recur)[4];
+          }
         } else {
           hi2 = (Hash_Info *)scheme_malloc(sizeof(Hash_Info));
+          recur = NULL;
+        }
+        if (!recur) {
           a[0] = (Scheme_Object *)hi2;
+          a[1] = scheme_false;
+          a[2] = scheme_false;
+          a[3] = scheme_false;
+          a[4] = NULL;
           recur = scheme_make_prim_closure_w_arity(hash_recur,
-                                                   1, a,
+                                                   5, a,
                                                    "equal-hash-code/recur",
-                                                   1, 1);
-          hi->recur = recur;
+                                                   1, 2);
+          if (parent)
+            HASH_RECUR_ELS(parent)[4] = recur;
+          else
+            hi->recur = recur;
         }
         memcpy(hi2, hi, sizeof(Hash_Info));
+        HASH_RECUR_ELS(recur)[1] = scheme_false;
+        HASH_RECUR_ELS(recur)[2] = scheme_false;
+        HASH_RECUR_ELS(recur)[3] = scheme_true;
+
 
         a[0] = orig_obj;
         a[1] = recur;
@@ -1848,6 +1967,12 @@ static uintptr_t equal_hash_key(Scheme_Object *o, uintptr_t k, Hash_Info *hi)
           procs = SCHEME_VEC_ELS(procs)[2];
           v = _scheme_apply(procs, 2, a);
         }
+
+        /* [1] is kept for a continuation jump back into the hash
+           procedure */
+        if (SCHEME_INTP(HASH_RECUR_ELS(recur)[1]))
+          hi2->depth = SCHEME_INT_VAL(HASH_RECUR_ELS(recur)[1]);
+        HASH_RECUR_ELS(recur)[3] = scheme_false;
 
         if (SCHEME_INTP(v))
           return k + SCHEME_INT_VAL(v);
@@ -2271,6 +2396,22 @@ static Scheme_Object *hash2_recur(int argc, Scheme_Object **argv, Scheme_Object 
   Hash_Info *hi;
 
   hi = (Hash_Info *)SCHEME_PRIM_CLOSURE_ELS(prim)[0];
+
+  if ((argc > 1) && SCHEME_TRUEP(argv[1])) {
+    intptr_t depth;
+
+    if (!hash_recur_enter_entry(prim, hi, &depth))
+      return scheme_make_integer(0);
+
+    v = to_signed_hash(equal_hash_key2(argv[0], hi));
+
+    hi->depth = depth;
+
+    return scheme_make_integer(v);
+  }
+
+  hash_recur_end_entries(prim, hi);
+
   hi->depth += 2;
 
   v = to_signed_hash(equal_hash_key2(argv[0], hi));
@@ -2515,25 +2656,46 @@ static uintptr_t equal_hash_key2(Scheme_Object *o, Hash_Info *hi)
       }
 
       if (procs) {
-        Scheme_Object *a[3], *v, *recur;
+        Scheme_Object *a[5], *v, *recur, *parent;
         Hash_Info *hi2;
 
 #       include "mzhashchk.inc"
 
-        /* Create/cache closure to use for recursive hashing: */
+        /* Create/cache the Hash_Info and the closure to use for
+           recursive hashing; a closure that is in use by an enclosing
+           call of a hash procedure is skipped: */
+        parent = NULL;
         if (hi->recur) {
           recur = hi->recur;
-          hi2 = (Hash_Info *)SCHEME_PRIM_CLOSURE_ELS(recur)[0];
+          hi2 = (Hash_Info *)HASH_RECUR_ELS(recur)[0];
+          while (recur && SCHEME_TRUEP(HASH_RECUR_ELS(recur)[3])) {
+            parent = recur;
+            recur = HASH_RECUR_ELS(recur)[4];
+          }
         } else {
           hi2 = (Hash_Info *)scheme_malloc(sizeof(Hash_Info));
+          recur = NULL;
+        }
+        if (!recur) {
           a[0] = (Scheme_Object *)hi2;
+          a[1] = scheme_false;
+          a[2] = scheme_false;
+          a[3] = scheme_false;
+          a[4] = NULL;
           recur = scheme_make_prim_closure_w_arity(hash2_recur,
-                                                   1, a,
+                                                   5, a,
                                                    "equal-secondary-hash-code/recur",
-                                                   1, 1);
-          hi->recur = recur;
+                                                   1, 2);
+          if (parent)
+            HASH_RECUR_ELS(parent)[4] = recur;
+          else
+            hi->recur = recur;
         }
         memcpy(hi2, hi, sizeof(Hash_Info));
+        HASH_RECUR_ELS(recur)[1] = scheme_false;
+        HASH_RECUR_ELS(recur)[2] = scheme_false;
+        HASH_RECUR_ELS(recur)[3] = scheme_true;
+
         
         a[0] = orig_obj;
         a[1] = recur;
@@ -2547,6 +2709,12 @@ static uintptr_t equal_hash_key2(Scheme_Object *o, Hash_Info *hi)
           procs = SCHEME_VEC_ELS(procs)[3];
           v = _scheme_apply(procs, 2, a);
         }
+
+        /* [1] is kept for a continuation jump back into the hash
+           procedure */
+        if (SCHEME_INTP(HASH_RECUR_ELS(recur)[1]))
+          hi2->depth = SCHEME_INT_VAL(HASH_RECUR_ELS(recur)[1]);
+        HASH_RECUR_ELS(recur)[3] = scheme_false;
 
         if (SCHEME_INTP(v))
           return SCHEME_INT_VAL(v);
