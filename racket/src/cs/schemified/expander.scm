@@ -2666,6 +2666,113 @@
                           (vector-copy! vec_0 start_0 work-vec_0 0 n_0)))))))
               (void)))
           (|#%app| vector-sort! vec_0 less-than?_0 start_0 end_0))))))))
+(define direct-count 16)
+(define min-chunk-size 32)
+(define max-chunk-size 2048)
+(define min-whole-size 128)
+(define no-chunk (vector 0 (vector) #f 0))
+(define make-pvector-walk (lambda () (box no-chunk)))
+(define chunk-size
+  (lambda (distance_0)
+    (let ((size_0 (unsafe-fx* 2 distance_0)))
+      (if (unsafe-fx< size_0 32)
+        32
+        (if (unsafe-fx< size_0 2048) size_0 2048)))))
+(define copy-whole?
+  (lambda (src-len_0 want_0)
+    (if (unsafe-fx<= src-len_0 128)
+      #t
+      (unsafe-fx<= src-len_0 (unsafe-fx* 2 want_0)))))
+(define chunk-above
+  (lambda (chunk_0 pv_0 i_0 len_0)
+    (let ((rest_0 (unsafe-vector*-ref chunk_0 2)))
+      (let ((edge_0 (unsafe-vector*-ref chunk_0 3)))
+        (let ((rest_1 rest_0))
+          (call-with-values
+           (lambda ()
+             (if (if rest_1
+                   (if (unsafe-fx>= i_0 edge_0)
+                     (unsafe-fx< (unsafe-fx- i_0 edge_0) 32)
+                     #f)
+                   #f)
+               (values rest_1 edge_0)
+               (if (unsafe-fx< i_0 32)
+                 (values pv_0 0)
+                 (values (core-pvector-drop pv_0 i_0) i_0))))
+           (lambda (src_0 src-start_0)
+             (let ((src-len_0 (unsafe-fx- len_0 src-start_0)))
+               (let ((want_0
+                      (unsafe-fx+
+                       (unsafe-fx- i_0 src-start_0)
+                       (chunk-size i_0))))
+                 (let ((src-len_1 src-len_0))
+                   (if (copy-whole? src-len_1 want_0)
+                     (vector src-start_0 (core-pvector->vector src_0) #f len_0)
+                     (call-with-values
+                      (lambda () (core-pvector-split-at src_0 want_0))
+                      (lambda (head_0 tail_0)
+                        (let ((app_0 (core-pvector->vector head_0)))
+                          (vector
+                           src-start_0
+                           app_0
+                           tail_0
+                           (unsafe-fx+ src-start_0 want_0))))))))))))))))
+(define chunk-below
+  (lambda (chunk_0 pv_0 i_0 len_0)
+    (let ((rest_0 (unsafe-vector*-ref chunk_0 2)))
+      (let ((edge_0 (unsafe-vector*-ref chunk_0 3)))
+        (let ((rest_1 rest_0))
+          (call-with-values
+           (lambda ()
+             (if (if rest_1
+                   (if (unsafe-fx< i_0 edge_0)
+                     (unsafe-fx<= (unsafe-fx- edge_0 i_0) 32)
+                     #f)
+                   #f)
+               (values rest_1 edge_0)
+               (if (unsafe-fx<= (unsafe-fx- len_0 i_0) 32)
+                 (values pv_0 len_0)
+                 (let ((app_0 (core-pvector-take pv_0 (unsafe-fx+ i_0 1))))
+                   (values app_0 (unsafe-fx+ i_0 1))))))
+           (lambda (src_0 src-len_0)
+             (let ((want_0
+                    (unsafe-fx+
+                     (unsafe-fx- (unsafe-fx- src-len_0 1) i_0)
+                     (chunk-size (unsafe-fx- (unsafe-fx- len_0 1) i_0)))))
+               (if (copy-whole? src-len_0 want_0)
+                 (vector 0 (core-pvector->vector src_0) #f 0)
+                 (call-with-values
+                  (lambda () (core-pvector-split-at-right src_0 want_0))
+                  (lambda (tail_0 head_0)
+                    (let ((base_0 (unsafe-fx- src-len_0 want_0)))
+                      (vector
+                       base_0
+                       (core-pvector->vector tail_0)
+                       head_0
+                       base_0)))))))))))))
+(define pvector-walk-ref/fill
+  (lambda (walk_0 pv_0 i_0 reverse?_0)
+    (let ((chunk_0 (unsafe-unbox* walk_0)))
+      (let ((len_0 (core-unsafe-pvector-length pv_0)))
+        (let ((chunk_1 chunk_0))
+          (if (if (eq? chunk_1 no-chunk)
+                (unsafe-fx<
+                 (if reverse?_0 (unsafe-fx- (unsafe-fx- len_0 1) i_0) i_0)
+                 16)
+                #f)
+            (core-unsafe-pvector-ref pv_0 i_0)
+            (let ((new-chunk_0
+                   (if reverse?_0
+                     (chunk-below chunk_1 pv_0 i_0 len_0)
+                     (chunk-above chunk_1 pv_0 i_0 len_0))))
+              (begin
+                (unsafe-set-box*! walk_0 new-chunk_0)
+                (let ((app_0 (unsafe-vector*-ref new-chunk_0 1)))
+                  (unsafe-vector*-ref
+                   app_0
+                   (unsafe-fx-
+                    i_0
+                    (unsafe-vector*-ref new-chunk_0 0))))))))))))
 (define 1/raise-argument-error
   (|#%name|
    raise-argument-error
@@ -2755,7 +2862,7 @@
                "procedure (value of prop:sequence) produced a non-sequence: "
                s_0))
             s_0)))))))
-(define core-pvector-cursor-min-length 32768)
+(define core-pvector-walk-min-length 32768)
 (define core-pvector-procs
   (vector
    core-pvector?
@@ -2870,49 +2977,33 @@
   (lambda (v_0 procs_0)
     (let ((len_0 (|#%app| (unsafe-vector-ref procs_0 2) v_0)))
       (if (if (unsafe-vector-ref procs_0 5)
-            (if (unsafe-vector-ref procs_0 8) (unsafe-fx>= len_0 32768) #f)
+            (if (unsafe-vector-ref procs_0 8)
+              (if (unsafe-fx>= len_0 32768) (unsafe-fx> len_0 32) #f)
+              #f)
             #f)
-        (let ((value+next_0 (unsafe-vector-ref procs_0 8)))
-          (let ((read-ahead!_0
-                 (|#%name|
-                  read-ahead!
-                  (lambda (state_0 cursor_0)
-                    (begin
-                      (if cursor_0
-                        (call-with-values
-                         (lambda () (|#%app| value+next_0 cursor_0))
-                         (lambda (value_0 next_0)
-                           (begin
-                             (unsafe-vector-set! state_0 1 value_0)
-                             (unsafe-vector-set! state_0 2 next_0))))
-                        (begin
-                          (unsafe-vector-set! state_0 1 #f)
-                          (unsafe-vector-set! state_0 2 #f)))
-                      state_0)))))
-            (let ((app_0 (vector 0 #f #f)))
-              (let ((state_0
-                     (read-ahead!_0
-                      app_0
-                      (|#%app| (unsafe-vector-ref procs_0 5) v_0 #f))))
-                (values
-                 (lambda (state_1) (unsafe-vector-ref state_1 1))
-                 #f
-                 (lambda (state_1)
-                   (begin
-                     (unsafe-vector-set!
-                      state_1
-                      0
-                      (unsafe-fx+ (unsafe-vector-ref state_1 0) 1))
-                     (read-ahead!_0 state_1 (unsafe-vector-ref state_1 2))))
-                 state_0
-                 (lambda (state_1)
-                   (unsafe-fx< (unsafe-vector-ref state_1 0) len_0))
-                 #f
-                 #f)))))
+        (let ((walk_0 (make-pvector-walk)))
+          (values
+           (lambda (index_0)
+             (let ((chunk_0 (unsafe-unbox* walk_0)))
+               (let ((elements_0 (unsafe-vector*-ref chunk_0 1)))
+                 (let ((k_0
+                        (unsafe-fx- index_0 (unsafe-vector*-ref chunk_0 0))))
+                   (let ((elements_1 elements_0))
+                     (if (if (unsafe-fx>= k_0 0)
+                           (unsafe-fx< k_0 (unsafe-vector*-length elements_1))
+                           #f)
+                       (unsafe-vector*-ref elements_1 k_0)
+                       (pvector-walk-ref/fill walk_0 v_0 index_0 #f)))))))
+           #f
+           add1
+           0
+           (lambda (index_0) (unsafe-fx< index_0 len_0))
+           #f
+           #f))
         (values
          (lambda (index_0) (|#%app| (unsafe-vector-ref procs_0 3) v_0 index_0))
          #f
-         (lambda (index_0) (unsafe-fx+ index_0 1))
+         add1
          0
          (lambda (index_0) (unsafe-fx< index_0 len_0))
          #f
@@ -19509,7 +19600,7 @@
                   (lambda (s_0) (error "bad syntax:" s_0)))))
             (lambda (t_0) v_0))))))))
 (define 1/make-set!-transformer
-  (let ((finish917
+  (let ((finish919
          (make-struct-type-install-properties
           '(set!-transformer)
           1
@@ -19529,7 +19620,7 @@
             #f
             #f
             '(1 . 0))))
-      (let ((effect918 (finish917 struct:set!-transformer_0)))
+      (let ((effect920 (finish919 struct:set!-transformer_0)))
         (let ((set!-transformer1_0
                (|#%name|
                 set!-transformer

@@ -401,5 +401,40 @@
      (void))))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A datagram that is too long to send is an error, and no part of it
+;; is sent
+
+(let ([r (udp-open-socket "127.0.0.1")]
+      [s (udp-open-socket "127.0.0.1")]
+      ;; longer than any UDP datagram can be
+      [big (make-bytes 70000 65)]
+      [buf (make-bytes 70000 0)])
+  (udp-bind! r "127.0.0.1" 0)
+  (define-values (la lp pa pp) (udp-addresses r #t))
+  (define (nothing-received?)
+    (sync (system-idle-evt))
+    (sleep 0.05)
+    (let-values ([(n addr port) (udp-receive!* r buf)])
+      (not n)))
+  (err/rt-test (udp-send-to s "127.0.0.1" lp big) exn:fail:network? #rx"send failed")
+  (test #t nothing-received?)
+  (err/rt-test (udp-send-to* s "127.0.0.1" lp big) exn:fail:network? #rx"send failed")
+  (test #t nothing-received?)
+  (err/rt-test (sync (udp-send-to-evt s "127.0.0.1" lp big)) exn:fail:network? #rx"send failed")
+  (test #t nothing-received?)
+  (udp-connect! s "127.0.0.1" lp)
+  (err/rt-test (udp-send s big) exn:fail:network? #rx"send failed")
+  (test #t nothing-received?)
+  (err/rt-test (udp-send* s big) exn:fail:network? #rx"send failed")
+  (test #t nothing-received?)
+  ;; the socket still works
+  (test (void) udp-send s #"hello")
+  (let-values ([(n addr port) (udp-receive! r buf)])
+    (test 5 values n)
+    (test #"hello" subbytes buf 0 5))
+  (udp-close s)
+  (udp-close r))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)

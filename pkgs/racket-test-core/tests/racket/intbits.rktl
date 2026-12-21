@@ -262,6 +262,51 @@
 (err/rt-test (string->intbits "102") exn:fail:contract?
 ) ; end err/rt-test
 
+;; strings longer than 60 characters take the path that goes through
+;; hexadecimal digits; lengths around multiples of 4 cover its padding
+(for ([len (in-list '(59 60 61 62 63 64 65 100 257 1024
+                     ) ; end quote
+           ) ; end in-list
+      ] ; end len
+     ) ; end clauses
+  (define str (build-string len (lambda (i
+                                        ) ; end lambda args
+                                  (if (zero? (modulo (* i i) 3
+                                             ) ; end modulo
+                                      ) ; end zero?
+                                      #\1
+                                      #\0
+                                  ) ; end if
+                                ) ; end lambda
+              ) ; end build-string
+  ) ; end define
+  (define expected (for/fold ([n 0
+                              ] ; end n
+                             ) ; end accumulators
+                             ([i (in-range len
+                                 ) ; end in-range
+                              ] ; end i
+                             ) ; end clauses
+                     (if (char=? (string-ref str i) #\1
+                         ) ; end char=?
+                         (bitwise-ior n (arithmetic-shift 1 i
+                                        ) ; end arithmetic-shift
+                         ) ; end bitwise-ior
+                         n
+                     ) ; end if
+                   ) ; end for/fold
+  ) ; end define
+  (test expected string->intbits str
+  ) ; end test
+  (test str intbits->string/range (string->intbits str) 0 len
+  ) ; end test
+) ; end for
+(err/rt-test (string->intbits (string-append (make-string 80 #\1) "2"
+                              ) ; end string-append
+             ) ; end string->intbits
+             exn:fail:contract?
+) ; end err/rt-test
+
 ;; ---------- 变参构造器与推导式 (2026-08-07 增补) ----------
 
 (test '(1 3 5) intbits->list (intbits 1 3 5)

@@ -35,7 +35,14 @@ and a value. Two swisstables are @racket[equal?] when they have the
 same key-comparison mode, the same key-retention mode, and
 @racket[equal?] keys mapped to @racket[equal?] values; swisstables
 are hashable accordingly, so they can serve as keys of
-@racket[equal?]-based tables. A swisstable is not a @tech{hash
+@racket[equal?]-based tables. The hash code of a swisstable does not
+depend on the order in which its entries were added. It is computed
+the way the hash code of a @tech{hash table} is: from the hash codes
+of its keys and values, each of which gets the same budget for
+nested data, so a value that is nested deeply enough in other tables
+does not contribute. As for a hash table, the work to hash a table
+that holds itself grows fast with the number of times that it does. A swisstable is
+not a @tech{hash
 table} in the sense of @racket[hash?], and it cannot be used with
 @racketidfont{hash-} operations.
 

@@ -9,6 +9,7 @@
                   range-sequence->exact-integer-range-info
                   range-sequence->exact-nonnegative-integer)
          (prefix-in fallback: "pvector.rkt")
+         "pvector-walk.rkt"
          (for-syntax racket/base))
 
 ;; these operations skip argument checks, take ownership of their
@@ -1154,17 +1155,23 @@
 
 (define (in-pvector/proc pv)
   (cond
-    [core-cursor-available?
+    [(and core-cursor-available?
+          (or (not (core-pvector? pv))
+              (pvector-walk-length? (core-unsafe-pvector-length pv))))
      (unless (core-pvector? pv)
        (raise-argument-error 'in-pvector "pvector?" pv))
+     ;; the position is the index, so that it is a value; see
+     ;; "pvector-walk.rkt"
+     (define len (core-unsafe-pvector-length pv))
      (make-do-sequence
       (lambda ()
-        (values core-pvector-cursor-value
-                core-pvector-cursor-next
-                (core-pvector-cursor-start pv #f)
-                (lambda (cursor) cursor)
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]
+        (define walk (make-pvector-walk))
+        (values (lambda (index) (pvector-walk-ref walk pv index #f))
+                add1
+                0
+                (lambda (index) (unsafe-fx< index len))
+                #f
+                #f)))]
     [core-sequence-available?
      (unless (core-pvector? pv)
        (raise-argument-error 'in-pvector "pvector?" pv))
@@ -1172,36 +1179,40 @@
      (make-do-sequence
       (lambda ()
         (values (lambda (index) (core-unsafe-pvector-ref pv index))
-                (lambda (index) (unsafe-fx+ index 1))
+                add1
                 0
                 (lambda (index) (unsafe-fx< index len))
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]
+                #f
+                #f)))]
     [else
      (define vec (pvector->vector pv))
      (define len (unsafe-vector-length vec))
      (make-do-sequence
       (lambda ()
         (values (lambda (index) (unsafe-vector-ref vec index))
-                (lambda (index) (unsafe-fx+ index 1))
+                add1
                 0
                 (lambda (index) (unsafe-fx< index len))
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]))
+                #f
+                #f)))]))
 
 (define (in-pvector-reverse/proc pv)
   (cond
-    [core-cursor-available?
+    [(and core-cursor-available?
+          (or (not (core-pvector? pv))
+              (pvector-walk-length? (core-unsafe-pvector-length pv))))
      (unless (core-pvector? pv)
        (raise-argument-error 'in-pvector-reverse "pvector?" pv))
+     (define len (core-unsafe-pvector-length pv))
      (make-do-sequence
       (lambda ()
-        (values core-pvector-cursor-value
-                core-pvector-cursor-next
-                (core-pvector-cursor-start pv #t)
-                (lambda (cursor) cursor)
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]
+        (define walk (make-pvector-walk))
+        (values (lambda (index) (pvector-walk-ref walk pv index #t))
+                sub1
+                (unsafe-fx- len 1)
+                (lambda (index) (unsafe-fx>= index 0))
+                #f
+                #f)))]
     [core-sequence-available?
      (unless (core-pvector? pv)
        (raise-argument-error 'in-pvector-reverse "pvector?" pv))
@@ -1209,22 +1220,22 @@
      (make-do-sequence
       (lambda ()
         (values (lambda (index) (core-unsafe-pvector-ref pv index))
-                (lambda (index) (unsafe-fx- index 1))
+                sub1
                 (unsafe-fx- len 1)
                 (lambda (index) (unsafe-fx>= index 0))
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]
+                #f
+                #f)))]
     [else
      (define vec (pvector->vector pv))
      (define len (unsafe-vector-length vec))
      (make-do-sequence
       (lambda ()
         (values (lambda (index) (unsafe-vector-ref vec index))
-                (lambda (index) (unsafe-fx- index 1))
+                sub1
                 (unsafe-fx- len 1)
                 (lambda (index) (unsafe-fx>= index 0))
-                (lambda (elem) #t)
-                (lambda (pos elem) #t))))]))
+                #f
+                #f)))]))
 
 (define-sequence-syntax in-pvector
   (lambda () #'in-pvector/proc)
@@ -1240,22 +1251,20 @@
                 (if (pvector? pv)
                     pv
                     (raise-argument-error 'in-pvector "pvector?" pv)))
-              (define use-cursor? core-cursor-available?)
-              (define len (and (not use-cursor?) (pvector-length pv*))))
-            ([elem-pos (if use-cursor?
-                           (core-pvector-cursor-start pv* #f)
-                           0)])
-            (if use-cursor?
-                elem-pos
-                (unsafe-fx< elem-pos len))
-            ([(elem next-elem-pos)
-              (if use-cursor?
-                  (pvector-cursor-value+next/fast elem-pos)
-                  (values (pvector-ref/fast pv* elem-pos)
-                          (unsafe-fx+ elem-pos 1)))])
+              (define len (pvector-length pv*))
+              (define use-walk? (and core-cursor-available? (pvector-walk-length? len)))
+              ;; the position is the index, so that it is a value; see
+              ;; "pvector-walk.rkt"
+              (define walk (and use-walk? (make-pvector-walk))))
+            ([elem-pos 0])
+            (unsafe-fx< elem-pos len)
+            ([(elem)
+              (if use-walk?
+                  (pvector-walk-ref walk pv* elem-pos #f)
+                  (pvector-ref/fast pv* elem-pos))])
             #t
             #t
-            (next-elem-pos))]
+            ((unsafe-fx+ elem-pos 1)))]
         'pvector-direct-fold
         #t)]
       [_ #f])))
@@ -1273,22 +1282,18 @@
                (if (pvector? pv)
                    pv
                    (raise-argument-error 'in-pvector-reverse "pvector?" pv)))
-             (define use-cursor? core-cursor-available?)
-             (define len (and (not use-cursor?) (pvector-length pv*))))
-           ([elem-pos (if use-cursor?
-                          (core-pvector-cursor-start pv* #t)
-                          (unsafe-fx- len 1))])
-           (if use-cursor?
-               elem-pos
-               (unsafe-fx>= elem-pos 0))
-           ([(elem next-elem-pos)
-             (if use-cursor?
-                 (pvector-cursor-value+next/fast elem-pos)
-                 (values (pvector-ref/fast pv* elem-pos)
-                         (unsafe-fx- elem-pos 1)))])
+             (define len (pvector-length pv*))
+             (define use-walk? (and core-cursor-available? (pvector-walk-length? len)))
+             (define walk (and use-walk? (make-pvector-walk))))
+           ([elem-pos (unsafe-fx- len 1)])
+           (unsafe-fx>= elem-pos 0)
+           ([(elem)
+             (if use-walk?
+                 (pvector-walk-ref walk pv* elem-pos #t)
+                 (pvector-ref/fast pv* elem-pos))])
            #t
            #t
-           (next-elem-pos))]]
+           ((unsafe-fx- elem-pos 1)))]]
       [_ #f])))
 
 (define (in-pvector/index/proc pv)
@@ -1301,11 +1306,11 @@
       (lambda ()
         (values (lambda (index)
                   (values (core-unsafe-pvector-ref pv index) index))
-                (lambda (index) (unsafe-fx+ index 1))
+                add1
                 0
                 (lambda (index) (unsafe-fx< index len))
-                (lambda (elem index) #t)
-                (lambda (pos elem index) #t))))]
+                #f
+                #f)))]
     [else
      (define vec (pvector->vector pv))
      (define len (unsafe-vector-length vec))
@@ -1313,11 +1318,11 @@
       (lambda ()
         (values (lambda (index)
                   (values (unsafe-vector-ref vec index) index))
-                (lambda (index) (unsafe-fx+ index 1))
+                add1
                 0
                 (lambda (index) (unsafe-fx< index len))
-                (lambda (elem index) #t)
-                (lambda (pos elem index) #t))))]))
+                #f
+                #f)))]))
 
 (define-sequence-syntax in-pvector/index
   (lambda () #'in-pvector/index/proc)

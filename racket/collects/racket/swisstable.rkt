@@ -9,6 +9,7 @@
                     [make-swisstable make-swisstable/kind
                     ] ; end rename
          ) ; end rename-in
+         "private/swisstable-hash.rkt"
          racket/private/generic-methods
          (only-in racket/private/dict gen:dict
          ) ; end only-in
@@ -75,9 +76,23 @@
 
 ;; Structural equality: two swisstables are equal? when they have
 ;; the same key-comparison kind, the same key-retention mode, and
-;; equal? key/value entries (order-independent).  The hash
-;; combination is commutative, so iteration order does not matter.
-;; This also makes swisstables usable as keys of equal?-based tables.
+;; equal? key/value entries (order-independent).  The hash procedures
+;; come from private/swisstable-hash.rkt, which says how they keep
+;; the hash independent of the iteration order.  This also makes
+;; swisstables usable as keys of equal?-based tables.
+(define-values (swisstable-entry-hash swisstable-entry-hash2)
+  (make-swisstable-hash-procs swisstable-kind
+                              swisstable-count
+                              swisstable-iterate-first
+                              swisstable-iterate-next
+                              (lambda (a i
+                                      ) ; end lambda args
+                                (swisstable-iterate-key+value a i
+                                ) ; end swisstable-iterate-key+value
+                              ) ; end lambda
+  ) ; end make-swisstable-hash-procs
+) ; end define-values
+
 (define swisstable-equal+hash
   (list (lambda (a b recur
                 ) ; end lambda args
@@ -125,63 +140,8 @@
                ) ; end let
           ) ; end and
         ) ; end lambda
-        (lambda (a recur
-                ) ; end lambda args
-          (let loop ([i (swisstable-iterate-first a
-                        ) ; end swisstable-iterate-first
-                     ] ; end i
-                     [acc (recur (swisstable-kind a
-                                 ) ; end swisstable-kind
-                          ) ; end recur
-                     ] ; end acc
-                    ) ; end loop args
-            (if i
-                (let-values ([(k v) (swisstable-iterate-key+value a i
-                                    ) ; end swisstable-iterate-key+value
-                             ] ; end k v
-                            ) ; end let-values args
-                  (loop (swisstable-iterate-next a i
-                        ) ; end swisstable-iterate-next
-                        (+ acc (bitwise-xor (* 3 (recur k
-                                                 ) ; end recur
-                                            ) ; end *
-                                            (recur v
-                                            ) ; end recur
-                               ) ; end bitwise-xor
-                        ) ; end +
-                  ) ; end loop
-                ) ; end let-values
-                acc
-            ) ; end if
-          ) ; end let
-        ) ; end lambda
-        (lambda (a recur
-                ) ; end lambda args
-          (let loop ([i (swisstable-iterate-first a
-                        ) ; end swisstable-iterate-first
-                     ] ; end i
-                     [acc 43
-                     ] ; end acc
-                    ) ; end loop args
-            (if i
-                (let-values ([(k v) (swisstable-iterate-key+value a i
-                                    ) ; end swisstable-iterate-key+value
-                             ] ; end k v
-                            ) ; end let-values args
-                  (loop (swisstable-iterate-next a i
-                        ) ; end swisstable-iterate-next
-                        (+ acc (recur k
-                               ) ; end recur
-                               (* 5 (recur v
-                                    ) ; end recur
-                               ) ; end *
-                        ) ; end +
-                  ) ; end loop
-                ) ; end let-values
-                acc
-            ) ; end if
-          ) ; end let
-        ) ; end lambda
+        swisstable-entry-hash
+        swisstable-entry-hash2
   ) ; end list
 ) ; end define
 

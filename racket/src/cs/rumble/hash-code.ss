@@ -135,6 +135,31 @@
 
 (define MAX-HASH-BURN 128)
 
+;; The budget for hashing one entry of a table that is reached with
+;; `burn`: the same for every entry, so the hash of the table does not
+;; depend on the order of its entries, and twice the budget of the
+;; table, so that nested tables run out of budget. Used for hash
+;; tables and for the entry mode of the procedure that a
+;; `prop:equal+hash` hash procedure receives.
+(define (entry-hash-burn burn)
+  (fx* (fxmax burn 1) 2))
+
+;; The procedure that a `prop:equal+hash` hash procedure receives keeps
+;; its state in a pair: the budget for its next call, and whether its
+;; previous call was in the entry mode. Calls in the entry mode that
+;; follow each other are hashed like the entries of a hash table that
+;; is reached where the first of them is made: each one with the
+;; budget of an entry, and that budget is also what the calls after
+;; them start with. The budget of a table is not grown when it is
+;; used up already; hash tables are not reached in that case, but
+;; these calls are, any number of times.
+(define (start-hash-entries! state)
+  (unless (cdr state)
+    (let ([burn (car state)])
+      (unless (fx> burn MAX-HASH-BURN)
+        (set-car! state (entry-hash-burn burn))))
+    (set-cdr! state #t)))
+
 (define (do-equal-hash x mode recur)
   (let-values ([(hc burn) (equal-hash-loop x 0 0 mode recur)])
     hc))
@@ -187,7 +212,7 @@
                            (fx+/wraparound (mix-hash-code hc) hc0)))]))]))]
     [(and (hash? x) (or (eq? mode 'equal?) (intmap? x))) ; authentic immutable hash
      ;; Treat hash-table hashing specially, so it can be order-insensitive
-     (let ([burn (fx* (fxmax burn 1) 2)])
+     (let ([burn (entry-hash-burn burn)])
        (let ([hc (fx+/wraparound hc (->fx (hash-hash-code
                                            x
                                            (lambda (x)
@@ -225,18 +250,31 @@
                      (equal+hash-supports-mode? eq+hash))
                  eq+hash)))
      => (lambda (eq+hash)
-          (let ([burn (fx+ burn 2)]
-                [rec-hash (equal+hash-hash-code-proc eq+hash)])
+          (let* ([state (cons (fx+ burn 2) #f)] ; see `start-hash-entries!`
+                 [rec-hash (equal+hash-hash-code-proc eq+hash)])
             (let ([hc (fx+/wraparound hc (->fx/checked
                                           'equal-hash-code
-                                          (let ([hash (lambda (x)
-                                                        (let-values ([(hc0 burn0) (recur-hash-loop x burn 0 mode recur)])
-                                                          (set! burn burn0)
-                                                          hc0))])
+                                          (let ([hash (case-lambda
+                                                       [(x)
+                                                        (set-cdr! state #f)
+                                                        (let-values ([(hc0 burn0) (recur-hash-loop x (car state) 0 mode recur)])
+                                                          (set-car! state burn0)
+                                                          hc0)]
+                                                       [(x entry?)
+                                                        (cond
+                                                          [entry?
+                                                           (start-hash-entries! state)
+                                                           (let-values ([(hc0 burn0) (recur-hash-loop x (car state) 0 mode recur)])
+                                                             hc0)]
+                                                          [else
+                                                           (set-cdr! state #f)
+                                                           (let-values ([(hc0 burn0) (recur-hash-loop x (car state) 0 mode recur)])
+                                                             (set-car! state burn0)
+                                                             hc0)])])])
                                             (if (equal+hash-supports-mode? eq+hash)
                                                 (|#%app| rec-hash x hash (eq? mode 'equal?))
                                                 (|#%app| rec-hash x hash)))))])
-              (values hc burn))))]
+              (values hc (car state)))))]
     [(impersonator? x)
      ;; If an impersonator wraps a value where `equal?` hashing is
      ;; `eq?` hashing, such as for a procedure, then make sure
@@ -278,7 +316,7 @@
                         (fx+/wraparound (mix-hash-code hc) hc0)))])))]
     [(and (hash? x) (or (eq? mode 'equal?) (intmap? x))) ; authentic immutable hash
      ;; Treat hash-table hashing specially, so it can be order-insensitive
-     (let ([burn (fx* (fxmax burn 1) 2)])
+     (let ([burn (entry-hash-burn burn)])
        (let ([hc (fx+/wraparound hc (->fx (hash-hash-code
                                            x
                                            (lambda (x)
@@ -309,18 +347,31 @@
                      (equal+hash-supports-mode? eq+hash))
                  eq+hash)))
      => (lambda (eq+hash)
-          (let ([burn (fx+ burn 2)]
-                [rec-hash (equal+hash-hash2-code-proc eq+hash)])
+          (let* ([state (cons (fx+ burn 2) #f)] ; see `start-hash-entries!`
+                 [rec-hash (equal+hash-hash2-code-proc eq+hash)])
             (let ([hc (fx+/wraparound hc (->fx/checked
                                           'equal-secondary-hash-code
-                                          (let ([hash (lambda (x)
-                                                        (let-values ([(hc0 burn0) (equal-secondary-hash-loop x burn 0 mode)])
-                                                          (set! burn burn0)
-                                                          hc0))])
+                                          (let ([hash (case-lambda
+                                                       [(x)
+                                                        (set-cdr! state #f)
+                                                        (let-values ([(hc0 burn0) (equal-secondary-hash-loop x (car state) 0 mode)])
+                                                          (set-car! state burn0)
+                                                          hc0)]
+                                                       [(x entry?)
+                                                        (cond
+                                                          [entry?
+                                                           (start-hash-entries! state)
+                                                           (let-values ([(hc0 burn0) (equal-secondary-hash-loop x (car state) 0 mode)])
+                                                             hc0)]
+                                                          [else
+                                                           (set-cdr! state #f)
+                                                           (let-values ([(hc0 burn0) (equal-secondary-hash-loop x (car state) 0 mode)])
+                                                             (set-car! state burn0)
+                                                             hc0)])])])
                                             (if (equal+hash-supports-mode? eq+hash)
                                                 (|#%app| rec-hash x hash (eq? mode 'equal?))
                                                 (|#%app| rec-hash x hash)))))])
-              (values hc burn))))]
+              (values hc (car state)))))]
     [(impersonator? x)
      (equal-secondary-hash-loop (impersonator-val x) burn hc mode)]
     [else (values (fx+/wraparound hc (fxnot (eq-hash-code x))) burn)]))

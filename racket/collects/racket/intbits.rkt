@@ -637,7 +637,8 @@
                      acc))))]
     [else
      (define nib-len (quotient (+ slen 3) 4))
-     (define hex-bytes (make-bytes nib-len #\0))
+     ;; every byte is set by the loop below
+     (define hex-bytes (make-bytes nib-len))
      (let loop ([q 0])
        (when (< q nib-len)
          (define base (* q 4))

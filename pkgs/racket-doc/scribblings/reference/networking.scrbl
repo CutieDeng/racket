@@ -415,7 +415,9 @@ if @racket[end-pos] is less than @racket[start-pos] or greater than
 the length of @racket[bstr], the @exnraise[exn:fail:contract].
 
 If @racket[udp-socket] is closed or connected, the
-@exnraise[exn:fail:network].}
+@exnraise[exn:fail:network]. If the datagram is too long for the
+operating system to send, the @exnraise[exn:fail:network], and no
+part of the datagram is sent.}
 
 @defproc[(udp-send [udp-socket udp?]
                    [bstr bytes?]
