@@ -2056,6 +2056,91 @@
                    (build start mid)
                    (build (fx+ mid 1) end)))))))))
 
+;; For `make-reader-graph`: `core-intmap-shell` makes a copy of the root
+;; node of a non-empty `im`, and `core-intmap-shell-sync!` makes the shell
+;; the same as `src` by replacing its fields, so that a value reached from
+;; `src` can refer back to it. The fields are declared immutable, so this
+;; is only for a shell that no one has inspected yet.
+(define (core-intmap-shell im
+        ) ; end core-intmap-shell
+  (make-core-intmap-node (core-intmap-node-size im
+                         ) ; end core-intmap-node-size
+                         (core-intmap-node-key im
+                         ) ; end core-intmap-node-key
+                         (core-intmap-node-value im
+                         ) ; end core-intmap-node-value
+                         (core-intmap-node-left im
+                         ) ; end core-intmap-node-left
+                         (core-intmap-node-right im
+                         ) ; end core-intmap-node-right
+  ) ; end make-core-intmap-node
+) ; end define
+
+(define (core-intmap-shell-sync! dest src
+        ) ; end core-intmap-shell-sync!
+  (let loop ([i 0
+             ] ; end i
+            ) ; end let args
+    (when (fx< i 5
+          ) ; end fx<
+      ;; "pvector.ss" explains the write
+      (record-init-old! dest i (#%$record-ref src i
+                               ) ; end #%$record-ref
+      ) ; end record-init-old!
+      (loop (fx+ i 1
+            ) ; end fx+
+      ) ; end loop
+    ) ; end when
+  ) ; end let
+) ; end define
+
+;; Applies `proc` to each value in key order; the result has the same
+;; keys and tree shape, and is `im` itself when no value changes.
+(define (core-intmap-map-values im proc
+        ) ; end core-intmap-map-values
+  (if (core-intmap-empty? im
+      ) ; end core-intmap-empty?
+      im
+      (let* ([left (core-intmap-node-left im
+                   ) ; end core-intmap-node-left
+             ] ; end left
+             [value (core-intmap-node-value im
+                    ) ; end core-intmap-node-value
+             ] ; end value
+             [right (core-intmap-node-right im
+                    ) ; end core-intmap-node-right
+             ] ; end right
+             [new-left (core-intmap-map-values left proc
+                       ) ; end core-intmap-map-values
+             ] ; end new-left
+             [new-value (proc value
+                        ) ; end proc
+             ] ; end new-value
+             [new-right (core-intmap-map-values right proc
+                        ) ; end core-intmap-map-values
+             ] ; end new-right
+            ) ; end let* args
+        (if (and (eq? left new-left
+                 ) ; end eq?
+                 (eq? value new-value
+                 ) ; end eq?
+                 (eq? right new-right
+                 ) ; end eq?
+            ) ; end and
+            im
+            (make-core-intmap-node (core-intmap-node-size im
+                                   ) ; end core-intmap-node-size
+                                   (core-intmap-node-key im
+                                   ) ; end core-intmap-node-key
+                                   new-value
+                                   new-left
+                                   new-right
+            ) ; end make-core-intmap-node
+        ) ; end if
+      ) ; end let*
+  ) ; end if
+) ; end define
+
 (define (core-intmap-literal-error msg . args
         ) ; end core-intmap-literal-error
   (error 'core-intmap-literal->intmap (apply format msg args
