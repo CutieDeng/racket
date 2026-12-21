@@ -542,6 +542,142 @@ static void check_ltps_kept(rktio_t *rktio, rktio_fd_t *fd, rktio_fd_t *fd2)
 
 #endif
 
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+# include <sys/socket.h>
+
+static rktio_fd_t *connect_loop(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_addrinfo_t *local_addr);
+static rktio_fd_t *accept_loop(rktio_t *rktio, rktio_listener_t *lnr);
+
+/* lets written bytes arrive without asking the reading end anything */
+static void pause_briefly(rktio_t *rktio)
+{
+  rktio_sleep(rktio, 0.05, NULL, NULL);
+}
+
+/* A read that gets less than it asks for takes all there is, so the
+   next read skips the system call until an event reports more input,
+   except after an event that reported urgent data or EOF (README of
+   net/http, "H15"). Makes and closes two connections. */
+static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_listener_t *lnr)
+{
+  rktio_ltps_t *lt;
+  rktio_ltps_handle_t *h;
+  rktio_fd_t *fd, *fd2;
+  char buffer[16];
+  intptr_t got, n;
+  int i;
+
+#define CREATE(m) rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_CREATE_ ## m)
+#define PUT(s) do { check_valid(rktio_write(rktio, fd2, s, strlen(s)) == (intptr_t)strlen(s)); pause_briefly(rktio); } while (0)
+#define READ(n) check_valid(rktio_read(rktio, fd, buffer, sizeof(buffer)) == n)
+
+  lt = rktio_ltps_open(rktio);
+  fd = connect_loop(rktio, addr, NULL);
+  fd2 = accept_loop(rktio, lnr);
+
+  /* Without a kept registration, a short read leaves the next one to look: */
+  PUT("hello");
+  READ(5);
+  PUT("hello");
+  READ(5);
+
+  /* With one, the read after a short read finds nothing, even with input
+     there, until an event for that input is taken: */
+  h = CREATE(READ_KEPT);
+  check_ltps_signals(rktio, lt, NULL);
+  PUT("hello");
+  check_ltps_signals(rktio, lt, h);
+  READ(5);
+  PUT("hello");
+  READ(0);
+  h = CREATE(READ_KEPT);
+  check_ltps_signals(rktio, lt, h);
+  READ(5);
+
+  /* A read that fills its buffer leaves the next one to look: */
+  h = CREATE(READ_KEPT);
+  PUT("hello");
+  check_ltps_signals(rktio, lt, h);
+  check_valid(rktio_read(rktio, fd, buffer, 5) == 5);
+  PUT("hello");
+  READ(5);
+
+  /* A poll that finds input leaves the next read to look: */
+  PUT("hello");
+  check_valid(rktio_poll_read_ready(rktio, fd) == RKTIO_POLL_READY);
+  READ(5);
+
+  /* After the registration is removed, a short read leaves the next one
+     to look: */
+  check_expected_racket_error(!rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_REMOVE),
+                              RKTIO_ERROR_LTPS_REMOVED);
+  PUT("hello");
+  READ(5);
+  PUT("hello");
+  READ(5);
+
+  /* Closing the ltps drops the registration, so a short read leaves the
+     next one to look: */
+  h = CREATE(READ_KEPT);
+  PUT("hello");
+  check_ltps_signals(rktio, lt, h);
+  READ(5);
+  rktio_ltps_close(rktio, lt);
+  lt = rktio_ltps_open(rktio);
+  PUT("hello");
+  READ(5);
+
+  /* Urgent data, reported by the same event as the input around it: a
+     read stops before it, and the input after it is read without
+     another event */
+  h = CREATE(READ_KEPT);
+  check_ltps_signals(rktio, lt, NULL);
+  check_valid(rktio_write(rktio, fd2, "ab", 2) == 2);
+  check_valid(send(rktio_fd_system_fd(rktio, fd2), "X", 1, MSG_OOB) == 1);
+  check_valid(rktio_write(rktio, fd2, "cd", 2) == 2);
+  pause_briefly(rktio);
+  check_ltps_signals(rktio, lt, h);
+  got = 0;
+  for (i = 0; (i < 4) && (got < 4); i++) {
+    n = rktio_read(rktio, fd, buffer + got, sizeof(buffer) - got);
+    check_valid(n > 0);
+    if (n <= 0)
+      break;
+    got += n;
+  }
+  check_valid(got == 4);
+  check_valid(!memcmp(buffer, "abcd", 4));
+
+  check_expected_racket_error(!rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_REMOVE),
+                              RKTIO_ERROR_LTPS_REMOVED);
+  check_valid(rktio_close(rktio, fd));
+  check_valid(rktio_close(rktio, fd2));
+
+  /* Input and EOF reported by one event: the read after the short read
+     finds the EOF */
+  fd = connect_loop(rktio, addr, NULL);
+  fd2 = accept_loop(rktio, lnr);
+  h = CREATE(READ_KEPT);
+  check_ltps_signals(rktio, lt, NULL);
+  check_valid(rktio_write(rktio, fd2, "hello", 5) == 5);
+  check_valid(rktio_socket_shutdown(rktio, fd2, RKTIO_SHUTDOWN_WRITE));
+  pause_briefly(rktio);
+  check_ltps_signals(rktio, lt, h);
+  READ(5);
+  READ(RKTIO_READ_EOF);
+
+  check_expected_racket_error(!rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_REMOVE),
+                              RKTIO_ERROR_LTPS_REMOVED);
+  rktio_ltps_close(rktio, lt);
+  check_valid(rktio_close(rktio, fd));
+  check_valid(rktio_close(rktio, fd2));
+
+#undef CREATE
+#undef PUT
+#undef READ
+}
+#endif
+
 void check_many_lookup(rktio_t *rktio)
 {
 # define LOOKUPS_N 10
@@ -1055,6 +1191,11 @@ int main(int argc, char **argv)
     fd = connect_loop(rktio, addr, NULL);
     fd2 = accept_loop(rktio, lnr);
     check_ltps_kept(rktio, fd, fd2);
+#endif
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+    if (verbose)
+      printf(" short reads\n");
+    check_ltps_short_read(rktio, addr, lnr);
 #endif
 
     fd = connect_loop(rktio, addr, NULL);

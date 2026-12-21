@@ -261,7 +261,7 @@ static int epoll_change(rktio_ltps_t *lt, const char *action, intptr_t fd, rktio
   ev.data.fd = fd;
   ev.events = (((v->read_handle || v->kept) ? EPOLLIN : 0)
                | (v->write_handle ? EPOLLOUT : 0)
-               | (v->kept ? EPOLLET : 0));
+               | (v->kept ? (EPOLLET | EPOLLRDHUP | EPOLLPRI) : 0));
   kr = epoll_ctl(lt->fd, (registered ? EPOLL_CTL_MOD : EPOLL_CTL_ADD), fd, &ev);
   if ((kr < 0) && (errno == EPERM))
     return 0;
@@ -381,6 +381,10 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
     RKTIO_FD_CLR(fd, w);
     RKTIO_FD_CLR(fd, e);
 # endif
+# if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+    if (v->kept == rfd)
+      rktio_fd_set_read_kept(rfd, 0);
+# endif
     ltps_signal_read(lt, v);
     ltps_signal_write(lt, v);
     ltps_hash_remove(lt, fd);
@@ -406,8 +410,10 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
         int change = !((mode == RKTIO_LTPS_CREATE_READ_KEPT)
                        && (v->kept == rfd)
                        && rktio_fd_is_read_empty(rfd));
-        if (mode == RKTIO_LTPS_CREATE_READ_KEPT)
+        if (mode == RKTIO_LTPS_CREATE_READ_KEPT) {
           v->kept = rfd;
+          rktio_fd_set_read_kept(rfd, 1);
+        }
 # endif
         s = make_ltps_handle();
         v->read_handle = s;
@@ -429,6 +435,8 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
         if (change && !epoll_change(lt, "read", fd, v, registered)) {
           /* not supported on this fd */
           v->read_handle = NULL;
+          if (v->kept)
+            rktio_fd_set_read_kept(v->kept, 0);
           v->kept = NULL;
           --lt->waiting;
           if (!v->write_handle) {
@@ -522,7 +530,8 @@ int rktio_ltps_poll(rktio_t *rktio, rktio_ltps_t *lt)
       if (v) {
         if ((kev[i].filter == EVFILT_READ) || (kev[i].filter == EVFILT_VNODE)) {
           if (v->kept)
-            rktio_fd_count_read_event(v->kept);
+            rktio_fd_count_read_event(v->kept, (kev[i].flags & (EV_EOF | EV_ERROR | EV_OOBAND)) != 0,
+                                      (kev[i].filter == EVFILT_READ) ? kev[i].data : 0);
           ltps_signal_read(lt, v);
         } else if (kev[i].filter == EVFILT_WRITE)
           ltps_signal_write(lt, v);
@@ -562,9 +571,11 @@ int rktio_ltps_poll(rktio_t *rktio, rktio_ltps_t *lt)
       key = ev[i].data.fd;
       v = ltps_hash_get(lt, key);
       if (v) {
-        if (ev[i].events & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
+        if (ev[i].events & (EPOLLIN | EPOLLHUP | EPOLLERR | EPOLLRDHUP | EPOLLPRI)) {
           if (v->kept)
-            rktio_fd_count_read_event(v->kept);
+            rktio_fd_count_read_event(v->kept,
+                                      (ev[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP | EPOLLPRI)) != 0,
+                                      0);
           ltps_signal_read(lt, v);
         }
         if (ev[i].events & (EPOLLOUT | EPOLLHUP | EPOLLERR))
@@ -745,6 +756,10 @@ void rktio_ltps_remove_all(rktio_t *rktio, rktio_ltps_t *lt)
       rktio_ltps_handle_pair_t *v;
       v = ltps_hash_get(lt, fd);
       if (v) {
+# if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+        if (v->kept)
+          rktio_fd_set_read_kept(v->kept, 0);
+# endif
         ltps_signal_read(lt, v);
         ltps_signal_write(lt, v);
         rktio_hash_remove(lt->fd_handles, fd, 1);

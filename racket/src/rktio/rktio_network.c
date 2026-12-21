@@ -1125,6 +1125,10 @@ intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr
   len = LIMIT_REQUEST_SIZE(len);
 
 #if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+  /* The last read took all there was, and no event has reported more
+     since: the read would find nothing (an EAGAIN per request saved) */
+  if (rktio_fd_can_skip_socket_read(rfd))
+    return 0;
   rktio_fd_start_socket_read(rfd);
 #endif
 
@@ -1132,8 +1136,13 @@ intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr
     rn = SOCKET_RECV(s, buffer, len);
   } while ((rn == -1) && NOT_WINSOCK(errno == EINTR));
 
-  if (rn > 0)
+  if (rn > 0) {
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+    if (rn < len)
+      rktio_fd_socket_read_short(rfd, rn);
+#endif
     return rn;
+  }
   else if (rn == 0)
     return RKTIO_READ_EOF;
   else {

@@ -248,13 +248,22 @@ int rktio_ltps_has_waiting(rktio_ltps_t *lt);
 /* For a descriptor that is registered with `RKTIO_LTPS_CREATE_READ_KEPT`:
    `rktio_ltps_poll` counts the read events that it takes from the OS
    for the descriptor, and a read records the count from before the read
-   and whether the read found nothing. Nothing is available to read
-   if the last read found nothing and the count is still the same,
-   except for data whose event the OS has yet to report. */
-void rktio_fd_count_read_event(rktio_fd_t *rfd);
+   and whether the read found nothing or less than it asked for. Nothing
+   is available to read if that is so and the count is still the same,
+   except for data whose event the OS has yet to report; a read can then
+   skip the system call (README of net/http, "H15"). An event that
+   reports EOF, an error, or urgent data is counted as final: a short
+   read can leave data or an EOF behind those. An event also gives the
+   bytes it found where the OS reports them (kqueue), and a short read
+   counts as taking all only after reads took that many. The ltps tells
+   the descriptor whether it keeps the registration. */
+void rktio_fd_count_read_event(rktio_fd_t *rfd, int final, intptr_t avail);
+void rktio_fd_set_read_kept(rktio_fd_t *rfd, int kept);
 void rktio_fd_start_socket_read(rktio_fd_t *rfd);
 void rktio_fd_socket_read_empty(rktio_fd_t *rfd);
+void rktio_fd_socket_read_short(rktio_fd_t *rfd, intptr_t got);
 int rktio_fd_is_read_empty(rktio_fd_t *rfd);
+int rktio_fd_can_skip_socket_read(rktio_fd_t *rfd);
 #else
 rktio_poll_set_t *rktio_ltps_get_fd_set(rktio_ltps_t *lt); 
 #endif
