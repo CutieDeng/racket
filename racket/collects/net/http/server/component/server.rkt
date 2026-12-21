@@ -35,6 +35,8 @@
          "../../conn/util/config.rkt"
          "../../conn/util/conn.rkt"
          "../../transport/util/interface.rkt"
+         "../../wire/util/scan.rkt"
+         "../../fast/util/fast.rkt"
          "../util/config.rkt"
          "../util/message.rkt"
          "../util/stats.rkt")
@@ -73,7 +75,8 @@
 
 ;; what every connection of a server shares
 ;; stopped?: a cheap check of stop-evt, without a sync (README, "H10")
-(struct ctx (config handler clock counters stop-evt stopped?)
+;; fast: a fast-router (fast/util/fast.rkt), or #f (README, "H13")
+(struct ctx (config handler clock counters stop-evt stopped? fast)
   #:authentic #:sealed)
 
 (define (log! c level message e)
@@ -105,17 +108,23 @@
 
 ;; threads: connection thread -> its idle-slot
 (struct http-server (config listener handler clock cust stop-sema stop-flag counters slots per-address lock
-                            threads [accept-thread #:mutable])
+                            threads fast [accept-thread #:mutable])
   #:authentic #:sealed)
 
-(define (make-http-server config #:listener listener #:handler handler #:clock clock)
+(define (make-http-server config #:listener listener #:handler handler #:clock clock #:fast [fast #f])
   (unless (http-server-config? config) (raise-argument-error 'make-http-server "http-server-config?" config))
   (unless (http-listener? listener) (raise-argument-error 'make-http-server "http-listener?" listener))
   (unless (procedure-arity-includes? handler 1) (raise-argument-error 'make-http-server "(-> http-request? any)" handler))
   (unless (http-clock? clock) (raise-argument-error 'make-http-server "http-clock?" clock))
+  (check-fast 'make-http-server fast)
   (define limits (http-conn-config-limits (http-server-config-conn config)))
   (http-server config listener handler clock (make-custodian) (make-semaphore 0) (box #f) (make-counters)
-               (make-semaphore (http-limits-connections limits)) (make-hash) (make-semaphore 1) (make-hasheq) #f))
+               (make-semaphore (http-limits-connections limits)) (make-hash) (make-semaphore 1) (make-hasheq)
+               fast #f))
+
+(define (check-fast who fast)
+  (unless (or (not fast) (procedure-arity-includes? fast 2))
+    (raise-argument-error who "(or/c #f fast-router)" fast)))
 
 (define (http-server-port srv) (http-listener-port (http-server-listener srv)))
 (define (http-server-stats srv) (snapshot (http-server-counters srv)))
@@ -124,7 +133,7 @@
   (when (http-server-accept-thread srv) (raise-arguments-error 'http-server-start! "already started"))
   (define flag (http-server-stop-flag srv))
   (define c (ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv) (http-server-counters srv)
-                 (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag))))
+                 (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag)) (http-server-fast srv)))
   (set-http-server-accept-thread! srv (parameterize ([current-custodian (http-server-cust srv)])
                                         (thread (lambda () (reaper srv c)))
                                         (thread (lambda () (accept-loop srv c))))))
@@ -239,12 +248,14 @@
 
 ;; L2: serve one connection over a pair of ports in the current thread, until it ends
 (define (http-serve-connection in out handler #:config [config default-http-server-config] #:clock clock
-                               #:stop-evt [stop-evt never-evt])
+                               #:stop-evt [stop-evt never-evt] #:fast [fast #f])
+  (check-fast 'http-serve-connection fast)
   (define (close-both)
     (close-input-port in)
     (with-handlers ([exn:fail? void]) (close-output-port out)))
   (drive (ctx config handler clock (make-counters) stop-evt
-              (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t))))
+              (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t)))
+              fast)
          (http-transport in out close-both close-both #f #f #f)
          #f))
 
@@ -289,6 +300,12 @@
   (define stopped? #f)
   (define write-timeout (http-timeouts-write (http-conn-config-timeouts conn-cfg)))
   (define server-header (http-server-config-server-header cfg))
+  ;; the fast lane (README, "H13"): the router, the view of a head it scans into, its output
+  (define fast (ctx-fast c))
+  (define fast-view (and fast (make-rview)))
+  (define fast-out (and fast (make-wbuf)))
+  (when (and fast server-header) (set-wbuf-extra! fast-out (bytes-append #"Server: " server-header #"\r\n")))
+  (define limits (http-conn-config-limits conn-cfg))
   ;; the evts a wait for the next request uses, made once (README, "H7" section)
   (define stop-wait (wrap-evt (ctx-stop-evt c) (lambda (_) 'stop)))
   (define input-or-stop (choice-evt in stop-wait))
@@ -307,11 +324,52 @@
                  (set! queue (append queue (list ev))))])))
 
       (define (feed-buffered!)
+        (when (and fast (< bstart bend) (null? queue) (not current) (not stopped?) (not ((ctx-stopped? c)))
+                   (http1-conn-idle? e))
+          (fast-batch!))
         (when (and (< bstart bend) (http1-conn-reading? e))
           (define-values (evs next) (http1-conn-receive! e buf bstart bend (now)))
           (set! bstart next)
           (when (= bstart bend) (set! bstart 0) (set! bend 0))
           (dispatch! evs)))
+
+      ;; The fast lane: every complete plain HTTP/1.1 keep-alive head at bstart that the router
+      ;; answers, answered into fast-out, written with one write. It stops at the first head that is
+      ;; not plain, not complete, or declined: those bytes go to the engine. A stop leaves every
+      ;; request to the engine, which answers with Connection: close. A router that raises: the
+      ;; responses before that request go out, then a 500 with Connection: close, and the
+      ;; connection ends.
+      (define (fast-batch!)
+        (wbuf-set-date! fast-out ((http-clock-date clock)))
+        (define mark 0)
+        (define failure
+          (catch exn:fail? values
+            (let loop ()
+              (define r (scan-request-head! fast-view buf bstart bend limits))
+              (when (and (fixnum? r) (rview-keep-alive? fast-view) (eq? (rview-version fast-view) 'http/1.1))
+                (set! mark (wbuf-n fast-out))
+                (cond
+                  [(fast fast-view fast-out)
+                   (set! bstart r)
+                   (http1-conn-answered-outside! e)
+                   (add! (counters-requests cs) 1)
+                   (add! (counters-responses cs) 1)
+                   (loop)]
+                  [else (set-wbuf-n! fast-out mark)])))
+            #f))
+        (when failure
+          (set-wbuf-n! fast-out mark)
+          (count-error! cs 'handler)
+          (log! c 'error (format "fast handler failed: ~a" (exn-message failure)) failure)
+          (add! (counters-requests cs) 1)
+          (add! (counters-responses cs) 1)
+          (fast-respond-failure! fast-out))
+        (when (> (wbuf-n fast-out) 0)
+          (flush!)
+          (write-all! (wbuf-bs fast-out) 0 (wbuf-n fast-out))
+          (wbuf-reset! fast-out))
+        (when failure (abort 'done))
+        (when (= bstart bend) (set! bstart 0) (set! bend 0)))
 
       (define (read-input!)
         (when (> bstart 0)

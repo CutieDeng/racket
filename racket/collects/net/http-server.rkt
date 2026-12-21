@@ -29,6 +29,7 @@
          "http/transport/component/tcp.rkt"
          "http/ws/util/config.rkt"
          "http/route/util/route.rkt"
+         "http/fast/util/fast.rkt"
          "http/static/component/static.rkt"
          "http/websocket/component/websocket.rkt")
 
@@ -70,6 +71,14 @@
          http-response
          http-upgrade
          (struct-out exn:fail:http)
+         ;; the fast lane (README "H13")
+         fast-router
+         define-response-head
+         fast-respond!
+         fast-request-bytes
+         fast-request-method
+         fast-request-path
+         range=?
          ;; routing and files
          route
          make-router
@@ -98,7 +107,10 @@
 ;; routes: a list of route. websocket: a list of (cons path (request websocket -> any)), path a
 ;; string or bytes.
 ;; config: a whole http-server-config, in place of limits, timeouts, body-limit, server-header, log.
+;; fast: a fast-router, tried first for plain HTTP/1.1 keep-alive requests; what it declines goes to
+;; the websocket paths, routes and handler (README "H13").
 (define (http-serve #:handler [handler not-found]
+                    #:fast [fast #f]
                     #:routes [routes '()]
                     #:websocket [websocket '()]
                     #:host [host #f]
@@ -131,6 +143,7 @@
     (make-http-server config
                       #:listener listener
                       #:clock (make-system-http-clock)
+                      #:fast fast
                       #:handler (if (zero? (hash-count ws-paths))
                                     http-handler
                                     (lambda (req)

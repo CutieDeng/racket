@@ -53,6 +53,7 @@
 | `server` | 配置结构、处理函数协议、统计数据的结构 | 监听循环：总连接数上限、每个来源地址的上限、优雅停止、每个连接一个 custodian。连接驱动：一个连接一条线程，把 `conn` 引擎接到 transport 上。`serve-connection`：在任意一对端口上服务 |
 | `websocket` | — | WebSocket 连接：发送队列、接收用的 evt、ping 保活、关闭握手的超时。它从 `server` 的升级回调拿到 transport 接口值，不直接 require `server` |
 | `route`（可选） | 方法加路径模式匹配：静态段、参数段、通配 | — |
+| `fast`（可选，H13） | 快速通道：路由和响应头在编译期由宏展开；按请求字节的下标匹配路径，响应直接写进输出缓冲，不创建请求和响应对象。请求头扫描在 `wire/util/scan.rkt` | — |
 | `static`（可选） | MIME 表、ETag 和 Last-Modified 比较、Range 解析 | 读文件并发送 |
 
 **机器检查**：`structure-test`（在测试目录里）检查以下几点，做法与 `tests/net/quic/structure-test.rkt` 相同：
@@ -135,6 +136,18 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
                         #:websocket (list (cons "/v1/link" link))  ; (link req ws)
                         #:limits default-http-limits))
 (http-server-stop! srv #:grace 5)
+```
+
+快速通道（H13，见「H13 的实现」）：
+
+```racket
+(define-response-head ok 200 ([#"Content-Type" #"text/plain"]))   ; 编译期检查并拼成一个 bytes
+(http-serve #:port 8080
+            #:fast (fast-router
+                    [GET "/health" (lambda (v out) (fast-respond! out v ok #"ok"))]
+                    [GET "/b/:n" (lambda (v out s e)   ; s、e：参数段在 (fast-request-bytes v) 里的下标
+                                   (and (range=? (fast-request-bytes v) s e #"1") (fast-respond! out v ok #"x")))])
+            #:routes routes)   ; 快速通道不接的请求走这里
 ```
 
 `#:websocket` 里的路径直接升级，不做检查。需要先检查请求（鉴权、`Origin`、子协议）的应用在 `#:handler` 里自己调用 `websocket-upgrade`。
@@ -647,6 +660,47 @@ macOS（M5 Max，kqueue，`bench/cpu.rkt`）：
 - macOS 上与 Node 差 8.1%，主要在内核态。
 - Linux 上与 Zig 差 59%：每个连接一个线程，这种结构的最小循环是 Zig 的 71%，要接近 Zig 需要报告里的阶段 3。
 
+### H13 的实现（2026-12-21）
+
+目标：H12 在 macOS 上没有达到「3 次中位数不低于 Node」。系统调用计数（报告「macOS 内核态差距」一节）显示，H12 与 Go 每个请求都是 3.06 次系统调用，Node 是 2.04 次；H12 用户态比最小循环（floor）多 28k 条指令，来自通用的请求和响应路径：请求对象、首部表、处理函数协议、引擎事件。H13 在这条路径之外加一条快速通道，用于路由固定的简单请求。分支 `perf/net-http`，接在 H12（`6cb7d86df8`）之后，只改 net/http。
+
+结果（已验证；macOS，50 个连接，1 KiB 明文 keep-alive，5 个服务端交替 4 轮，取中位数；Racket 都是 H11 的构建）：
+
+| 服务端 | 请求/s | 指令/请求（含内核） | 周期/请求 | 系统调用/请求 | 与同轮 Node 之比 |
+|---|---|---|---|---|---|
+| H13 快速通道 | 169,860 | 64,541 | 24,366 | 3.06 | 1.047（0.981–1.052） |
+| H12 | 147,343 | 79,474 | 28,169 | 3.06 | 0.893 |
+| 最小循环 floor | 183,281 | 51,404 | 22,517 | 3.06 | 1.116 |
+| Node | 164,656 | 68,736 | 25,425 | 2.04 | 1.000 |
+| Go（1 个 P） | 153,095 | 73,366 | 27,031 | 3.03 | 0.938 |
+
+- macOS 验收线（3 次以上中位数不低于 Node）达到：中位数 1.047。4 轮中第 3 轮是 0.981，低于 Node。
+- 指令数：比 H12 少 14,933 条（18.8%），比 Node 少 4,195 条，比 floor 多 13,137 条。
+- 独立的原型服务端（集成前，另一次运行）是 60,269 条。集成进连接驱动后多了约 4.3k 条，因为每个请求都是单独一批：要经过驱动的等待和读、`http1-conn-next-deadline`、空闲槽的截止时间、日期取值和 `catch`。这些来源是推断，没有逐项测量。
+- 4 轮中每个服务端的指令数，最大和最小相差不到 0.1%。机器负载在 3–43 之间变化，所以请求/s 只在同一轮内比较。
+
+做法（`fast/util/fast.rkt`、`wire/util/scan.rkt`、`server/component/server.rkt`）：
+1. 单一事实来源：路由和响应头用数据写一次，由宏在编译期展开。`fast-router` 把 `[METHOD "/lit" h]` 和 `[METHOD "/p/:x" h]` 展开为逐字节比较，不建路由表；`define-response-head` 在编译期检查 token、字段值和状态码，并拼成一个 bytes。它拒绝 Date、Content-Length、Connection 和 Transfer-Encoding，这几个字段由服务端写。
+2. `scan-request-head!` 扫描一个请求头，不分配内存，只记录下标。它接受的请求是 `fast-request-head` 接受的请求的子集：origin 形式的 target，恰好一个合法的 Host，没有 Transfer-Encoding、Content-Length、Upgrade 或 Expect，Connection 只能是 keep-alive 或 close。其他请求返回 `'other`。差分测试用 13 个基础请求头、它们的全部前缀和 26,000 个随机变异做对比：扫描接受的 1,982 个请求头，完整解析器都接受，且长度、方法、target 和版本一致。
+3. 连接驱动只在以下条件全部成立时进入快速通道：引擎空闲（`http1-conn-idle?`）、驱动没有排队和进行中的请求、没有停止、缓冲里有字节。驱动对缓冲里每个完整的 HTTP/1.1 keep-alive 请求调用路由。路由返回真值，就表示它已经写好响应。之后驱动调用 `http1-conn-answered-outside!`，让请求编号前进，并把空闲超时从首部超时改为 keep-alive 超时；然后计数。遇到不完整、不简单或被路由拒绝的请求就停下，从那里开始的字节交给引擎。同一批的响应用一次写出，Date 每批取一次，Server 字段按配置添加。
+4. 处理函数抛出异常：之前的响应照常写出，然后回 500 加 `Connection: close`，关闭连接，计 `'handler` 错误并写日志。
+5. API：`http-serve`、`make-http-server`、`http-serve-connection` 都增加 `#:fast`。快速通道先于 `#:websocket` 和 `#:routes` 匹配。WebSocket 握手带 Upgrade，所以走完整路径。`net/http-server.rkt` 导出 `fast-router`、`define-response-head`、`fast-respond!`、`range=?` 和 `fast-request-bytes`/`-method`/`-path`。
+
+改变：用了 `#:fast` 之后，快速通道接的请求不经过 `#:handler` 和 `#:routes`；统计里的请求数和响应数照常增加。不用 `#:fast` 的服务器行为不变：快速通道的判断条件第一项就是 `fast`。
+
+测试（已验证）：
+- macOS 上 net/http 全部 214 项通过：原有 12 个文件 185 项，新增 `fast-test.rkt` 29 项。其中扫描 3 项、引擎 1 项、端到端 25 项。端到端覆盖的情况：
+  - 分批与回退：流水线里快速通道和完整路径交替、请求头分两次到达、Connection: close、HTTP/1.0、带内容的请求、Upgrade、处理函数拒绝的请求、参数段不能含 /；
+  - 响应内容：HEAD、Server 字段、每批更新 Date；
+  - 服务器行为：异常后回 500、统计、空闲超时从最后一个快速请求算起、停止后走完整路径并带 Connection: close。
+- 注入错误 17 个，测出 16 个。第一轮漏掉 2 个，其中「停止后仍走快速通道」在补了内存端口上确定性的停止测试之后测出。剩下没测出的是「去掉驱动队列和进行中请求的检查」：驱动有排队或进行中的请求时，引擎必有未回答的请求，`http1-conn-idle?` 已经为假。推断是等价变异。
+
+未验证：Linux；Racket BC；TLS 连接上的快速通道。
+
+剩下的差距：
+- 系统调用：每个请求比 Node 多 1 次，即 EAGAIN 的 recvfrom。报告列了两个候选：rktio 改用 read/write，以及短读之后跳过下一次读。两者都要改 rktio 并重新构建 Racket，没有做。
+- 与 floor 相差 13.1k 条指令，其中约 4.3k 在集成路径上（推断）。
+
 ## 2. 先决条件（C）
 
 1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。例外：H11 改了 rktio（性能，不影响接口）。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
@@ -688,6 +742,7 @@ macOS（M5 Max，kqueue，`bench/cpu.rkt`）：
 | H10 | 性能报告的阶段 1：写出快路径、停止标志、整个请求头一遍扫描、`catch`、懒 body、plain head | 与 H9 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，macOS 为 Node 的 66.8%（H9 60.5%），Linux 为 Go 的 74.5%（H9 59.9%）；报告推断的 86% 和 98% 未达到；178 项通过；14 个注入错误测出 13 个，没测出的 1 个推断是等价变异；见「H10 的实现」） |
 | H11 | 性能报告的阶段 2：rktio 长期 poll 集保持注册、批量取事件 | 与改动前的 Racket 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，Linux 为 Go 的 88.0%（改动前 74.0%），macOS 为 Node 的 78.1%（改动前 67.8%）；最小循环每个请求 2.98 次系统调用，验收线 3.1 次达到；见「H11 的实现」） |
 | H12 | 性能：Connection: keep-alive 走快路径、sealed 结构体、响应头整行写、常量响应头只检查一次、路由不哈希、扫描内循环局部 unsafe | Linux 上与 Go 交替 6 次，每次不低于 Go；macOS 上 3 次中位数不低于 Node（2026-12-21：Linux 为 Go 的 107.0%，达到；macOS 为 Node 的 91.9%，未达到；macOS 185 项、Linux 179 项通过；14 个注入错误测出 13 个，没测出的 1 个推断是等价变异；见「H12 的实现」） |
+| H13 | 快速通道：编译期展开的路由和响应头、不分配内存的请求头扫描、连接驱动里成批回答并回退到引擎 | macOS 上 3 次以上中位数不低于 Node（2026-12-21：4 轮中位数为 Node 的 104.7%，达到，其中 1 轮为 98.1%；指令数 64.5k，Node 68.7k，H12 79.5k；macOS 214 项通过；17 个注入错误测出 16 个，没测出的 1 个推断是等价变异；Linux 未测；见「H13 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -705,6 +760,7 @@ macOS（M5 Max，kqueue，`bench/cpu.rkt`）：
 | H10 | 增 320 行、删 57 行（实测） | 测试增 94 行，诊断程序增 33 行、删 10 行（实测） |
 | H11 | rktio 的 C 代码增 267 行、删 176 行，io 层增 23 行、删 6 行（实测，不含生成的 `schemified/io.scm`） | 测试增 482 行、删 10 行，诊断程序增 17 行、删 2 行（实测） |
 | H12 | 增 237 行、删 75 行（实测，其中结构体选项 48 行） | 测试增 104 行、删 1 行（实测） |
+| H13 | 增 421 行、删 13 行（实测：新文件 308 行，其中 `fast.rkt` 182 行、`scan.rkt` 126 行；改动 113 行） | 测试 270 行，压测服务端 35 行（实测） |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 

@@ -328,11 +328,10 @@
   (set-http1-parser-framing! p 0)
   (list (message-end! p empty-http-headers) head))
 
-;; reg-name of letters, digits, "-" and "." (a subset of what parse-host takes), then an optional
-;; ":" and a port up to 65535
-(define (plain-host? bs)
-  (define n (bytes-length bs))
-  (let loop ([i 0])
+;; [s, n) of bs is a reg-name of letters, digits, "-" and "." (a subset of what parse-host takes),
+;; then an optional ":" and a port up to 65535
+(define (plain-host? bs [s 0] [n (bytes-length bs)])
+  (let loop ([i s])
     (cond
       [(fx= i n) #t]
       [else
@@ -349,6 +348,10 @@
 (struct known (key name class))
 (struct known/exact known ())
 (define (known-exact? k) (known/exact? k))
+
+;; for the allocation-free head scanner (scan.rkt), which accepts what fast-request-head accepts
+(module+ fast
+  (provide known-field known-class plain-host? version-at))
 
 ;; names of 1 to 31 bytes
 (define (known-slot n b0)

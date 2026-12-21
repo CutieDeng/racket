@@ -80,7 +80,8 @@
          http1-conn-write-output!
          http1-conn-output-pending?
          http1-conn-state
-         http1-conn-shutdown!)
+         http1-conn-shutdown!
+         http1-conn-answered-outside!)
 
 ;; ---- events
 
@@ -164,6 +165,18 @@
          [(head body) #t]
          [(idle) (boundary-open? c)]
          [else #f])))
+
+;; A request that the caller took from its bytes and answered itself, while the engine was idle,
+;; without offering those bytes here (the fast lane, README "H13"): a plain HTTP/1.1 head that
+;; keeps the connection, no content, its whole response written by the caller. The engine counts it
+;; as a request (no longer the first, so the idle timeout is the keep-alive one) and the idle time
+;; starts again. The caller writes any output the engine has before its own.
+(define (http1-conn-answered-outside! c)
+  (unless (http1-conn-idle? c)
+    (raise-arguments-error 'http1-conn-answered-outside! "connection is not idle"))
+  (set-http1-server-conn-next-id! c (add1 (http1-server-conn-next-id c)))
+  (set-http1-server-conn-fresh?! c #f)
+  (set-http1-server-conn-idle-since! c 'pending))
 
 ;; (values events next): next is the index in buf after the bytes used
 (define (http1-conn-receive! c buf start end now)
