@@ -17,7 +17,7 @@
 
 (provide (struct-out auth-policy)
          make-auth-policy
-         (struct-out key-permission)
+         (struct-out key-permission) make-key-permission
          (struct-out interactive-question)
          make-auth-server
          auth-server?
@@ -54,17 +54,22 @@
   (for ([n names]) (unless (member n all-signature-names) (raise-arguments-error who "unknown signature algorithm" "name" n)))
   (auth-policy key password interactive gss gss-allow none further banner max-attempts min-rsa-bits names))
 
-;; touch?, verified?: what a security key's signature must say
-(struct key-permission (info touch? verified?))
+;; touch?, verified?: what a security key's signature must say. check: signature-info -> any/c, the
+;; application's own look at the signature once it is valid -- a WebAuthn origin it will not take, a
+;; counter that went backwards -- whose false answer refuses the key; #f asks nothing more.
+(struct key-permission (info touch? verified? check))
+(define (make-key-permission info #:touch? [touch? #t] #:verified? [verified? #f] #:check [check #f])
+  (key-permission info touch? verified? check))
 ;; prompts: list of (cons text echo?); next: list of answers -> interactive-question, or a value
 (struct interactive-question (name instruction prompts next))
 
 ;; state: 'service 'running 'done; answer: value -> items while an auth-ask is open; waiting: messages that
 ;; came meanwhile, newest first; handler: payload -> items, for messages 61 to 66 of the running method
 (struct auth-server (policy crypto session-id [state #:mutable] [user #:mutable] [answer #:mutable] [waiting #:mutable]
-                            [handler #:mutable] [failures #:mutable] [requests #:mutable] [done #:mutable] [allowed #:mutable] [keys #:mutable]))
+                            [handler #:mutable] [failures #:mutable] [requests #:mutable] [done #:mutable] [allowed #:mutable] [keys #:mutable]
+                            [signature #:mutable]))   ; what the public-key signature that let the user in said
 (define (make-auth-server policy crypto session-id)
-  (auth-server policy crypto session-id 'service #f #f '() #f 0 0 '() (policy-methods policy) '()))
+  (auth-server policy crypto session-id 'service #f #f '() #f 0 0 '() (policy-methods policy) '() #f))
 
 (define (policy-methods p)
   (append (if (auth-policy-key p) '("publickey") '()) (if (auth-policy-gss p) '("gssapi-with-mic") '())
@@ -135,7 +140,8 @@
   (cond
     [(eq? r #t)
      (set-auth-server-state! a 'done)
-     (list (encode-message (msg:userauth-success)) (auth-success (auth-server-user a) method (if (null? (cdr done)) info done)))]
+     (list (encode-message (msg:userauth-success))
+           (auth-success (auth-server-user a) method (if (null? (cdr done)) info done) (auth-server-signature a)))]
     [else
      (unless (and (list? r) (pair? r) (andmap (lambda (m) (member m (policy-methods (auth-server-policy a)))) r))
        (raise-arguments-error 'auth-policy "#:further must return #t or a list of the policy's methods" "returned" r))
@@ -229,7 +235,7 @@
                  [(not v) #f]
                  [(not signed?) 'would-do]
                  [(not info) #f]
-                 [(sufficient? v info) (box (if (key-permission? v) (key-permission-info v) v))]
+                 [(sufficient? v info) (set-auth-server-signature! a info) (box (if (key-permission? v) (key-permission-info v) v))]
                  [else #f]))
            (lambda (v)
              (cond [(eq? v 'would-do) (list (encode-message (msg:userauth-pk-ok algorithm blob)))]
@@ -238,7 +244,9 @@
 (define (sufficient? v info)
   (define flags (signature-info-flags info))
   (define-values (touch? verified?) (if (key-permission? v) (values (key-permission-touch? v) (key-permission-verified? v)) (values #t #f)))
-  (or (not flags) (and (or (not touch?) (bitwise-bit-set? flags 0)) (or (not verified?) (bitwise-bit-set? flags 2)))))
+  (define check (and (key-permission? v) (key-permission-check v)))
+  (and (or (not check) (and (check info) #t))
+       (or (not flags) (and (or (not touch?) (bitwise-bit-set? flags 0)) (or (not verified?) (bitwise-bit-set? flags 2))))))
 
 ;; ---- gssapi-with-mic
 

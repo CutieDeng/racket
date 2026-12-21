@@ -43,14 +43,30 @@
 (define (result . args)
   (define-values (ce se o) (apply converse args))
   (cons (if (pair? ce) (last ce) o) (and (pair? se) (last se))))
-(define (ok user method info) (cons (auth-success user method #f) (auth-success user method info)))
+(define plain-signature (signature-info #f #f #f #f #f))   ; what a signature by a key that is not a security key says
+(define (ok user method info #:signature [sig #f]) (cons (auth-success user method #f #f) (auth-success user method info sig)))
 (define (failed? r) (and (auth-failure? (car r)) (not (auth-success? (cdr r)))))
 (define any-key (make-auth-policy #:key (lambda (user pub) 'yes)))
 
+(test-case "what the signature said reaches the policy and the caller"
+  ;; the policy's own look at a valid signature: it sees everything the signature carried, and its
+  ;; answer decides. For a WebAuthn signature that is the origin the browser signed for; here, with a
+  ;; key that is no security key, the fields are the ones such a signature has.
+  (define seen '())
+  (define (policy answer)
+    (make-auth-policy #:key (lambda (user pub)
+                              (make-key-permission 'yes #:check (lambda (i) (set! seen (cons i seen)) answer)))))
+  (check-equal? (result (list (key-credential ed)) (policy #t)) (ok "alice" "publickey" 'yes #:signature plain-signature))
+  (check-equal? seen (list plain-signature) "the policy saw the signature")
+  (check-true (failed? (result (list (key-credential ed)) (policy #f))) "the policy refused what the signature said")
+  ;; a policy that asks nothing more is the policy that gives no check
+  (check-equal? (result (list (key-credential ed)) (make-auth-policy #:key (lambda (user pub) (make-key-permission 'yes))))
+                (ok "alice" "publickey" 'yes #:signature plain-signature)))
+
 (test-case "publickey"
-  (for ([s (list ed rsa ec)]) (check-equal? (result (list (key-credential s)) any-key) (ok "alice" "publickey" 'yes)))
+  (for ([s (list ed rsa ec)]) (check-equal? (result (list (key-credential s)) any-key) (ok "alice" "publickey" 'yes #:signature plain-signature)))
   (define only-ec (make-auth-policy #:key (lambda (user pub) (and (equal? user "alice") ((is? ec) pub) (list 'info user)))))
-  (check-equal? (result (map key-credential (list ed rsa ec)) only-ec) (ok "alice" "publickey" '(info "alice")))
+  (check-equal? (result (map key-credential (list ed rsa ec)) only-ec) (ok "alice" "publickey" '(info "alice") #:signature plain-signature))
   (check-true (failed? (result (map key-credential (list ed rsa)) only-ec)))
   (check-true (failed? (result (list (key-credential small)) any-key)) "1024-bit RSA")
   (check-equal? (auth-failure-tried (car (result (map key-credential (list ed rsa)) only-ec))) '("publickey" "publickey"))
@@ -66,7 +82,7 @@
   (define broken (ssh-signer (ssh-signer-public ed) (lambda (alg d) (error "no device")) ""))
   (define-values (ce2 se2 o2) (converse (map key-credential (list broken ec)) any-key))
   (check-equal? (first ce2) (auth-note "no device"))
-  (check-equal? (last ce2) (auth-success "alice" "publickey" #f))
+  (check-equal? (last ce2) (auth-success "alice" "publickey" #f #f))
   ;; server-sig-algs
   (define-values (ce3 se3 o3) (converse (map key-credential (list ed rsa)) any-key #:names (lambda () '("rsa-sha2-256"))))
   (check-regexp-match #rx"no signature algorithm" (auth-note-text (first ce3)))
@@ -75,7 +91,7 @@
 (test-case "certificates reach the policy whole"
   (define cert (private->signer c (read-private-key-file c (build-path keys "ed25519")) #:certificate (read-public-key-file (build-path keys "user-ok.cert"))))
   (define p (make-auth-policy #:key (lambda (user pub) (and (ssh-public-cert pub) (ssh-cert-principals (ssh-public-cert pub))))))
-  (check-equal? (result (list (key-credential cert)) p) (ok "alice" "publickey" '("alice" "bob"))))
+  (check-equal? (result (list (key-credential cert)) p) (ok "alice" "publickey" '("alice" "bob") #:signature plain-signature)))
 
 (test-case "any changed bit in a signed request is refused"
   (define n (let ([sizes '()]) (converse (list (key-credential ed)) any-key #:tamper (lambda (b) (set! sizes (cons (bytes-length b) sizes)) b)) (first sizes)))
@@ -125,7 +141,8 @@
                               #:further (lambda (user done) (cond [(equal? done '(("publickey" . k))) '("password")] [(equal? done '(("password" . #t) ("publickey" . k))) #t] [else '("publickey")]))))
   (define pw (password-credential (lambda (n) "pw") #f 1))
   (check-equal? (result (list pw (key-credential ed)) p) (cons (auth-failure '("publickey") '("password" "publickey")) #f) "each credential is used once")
-  (check-equal? (result (list (key-credential ed) pw) p) (ok "alice" "password" '(("password" . #t) ("publickey" . k))) "the info of each step")
+  ;; the key's signature is kept even though the password was the last step: it is part of how this user got in
+  (check-equal? (result (list (key-credential ed) pw) p) (ok "alice" "password" '(("password" . #t) ("publickey" . k)) #:signature plain-signature) "the info of each step")
   ;; the same key does not count twice
   (define two (make-auth-policy #:key (lambda (u k) 'k) #:further (lambda (user done) (if (= 2 (length done)) #t '("publickey")))))
   (check-true (failed? (result (list (key-credential ed) (key-credential ed)) two)))
@@ -181,7 +198,7 @@
   (check-equal? (server-with pw-policy start (req "a" "ssh-connection" "password" #"\0")) 2 "truncated")
   (check-equal? (length (filter auth-success? (server-with pw-policy start (bytes-append (bytes 61) (u32 0)) (pw-req "a" "pw")))) 1)
   (define r (server-with pw-policy start (req "a" "ssh-connection" "publickey" #"") (req "a" "ssh-connection" "hostbased" #"") (pw-req "a" "pw")))
-  (check-equal? (last r) (auth-success "a" "password" 'in))
+  (check-equal? (last r) (auth-success "a" "password" 'in #f))
   ;; asking whether keys would do is limited too
   (define ask (req "a" "ssh-connection" "publickey" (bytes-append (bool #f) (sstring "ssh-ed25519") (sstring (ssh-public-blob (ssh-signer-public ed))))))
   (check-equal? (apply server-with any-key start (for/list ([i 201]) ask)) 14)
@@ -212,6 +229,6 @@
   (define fail (encode-message (msg:userauth-failure '("publickey") #f)))
   (check-equal? (client-with '() (bytes 52)) 2)
   (check-equal? (client-with '() accept (bytes 60)) 2)
-  (check-equal? (last (client-with '() accept (bytes 52))) (auth-success "a" "none" #f))
+  (check-equal? (last (client-with '() accept (bytes 52))) (auth-success "a" "none" #f #f))
   (check-equal? (client-with (list (key-credential ed)) accept fail (encode-message (msg:userauth-pk-ok "ssh-ed25519" #"other key"))) 2)
   (check-equal? (apply client-with '() accept (for/list ([i 3]) (encode-message (msg:userauth-banner (make-bytes 30000 65) #"")))) 2))

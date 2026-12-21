@@ -193,8 +193,13 @@
   (encode-signature algorithm ((ssh-crypto-sign crypto) (scheme-of (algorithm-plain algorithm)) private data)))
 
 ;; what a valid signature says besides being valid. flags and counter: of a security key (bit 0: the
-;; user was present, bit 2: the user was verified), else #f
-(struct signature-info (flags counter) #:transparent)
+;; user was present, bit 2: the user was verified), else #f. origin, client-data and extensions: of a
+;; WebAuthn signature, else #f -- origin is the page the browser signed for, as the browser wrote it
+;; and as the signature covers it, client-data is WebAuthn's own JSON with that origin and the
+;; challenge inside, and extensions is the authenticator's extension data, empty unless flag 7 is set.
+;; Nothing here is judged: which origins a key may be used from is the caller's policy, as it is in
+;; OpenSSH, which checks the same signature and keeps none of this.
+(struct signature-info (flags counter origin client-data extensions) #:transparent)
 
 ;; -> signature-info, or #f. algorithm: the negotiated or announced one, which the signature must be
 ;; made with. A security key's signature without user presence is returned as valid with bit 0 clear:
@@ -249,7 +254,7 @@
                [sk? (bytes-append (sha256 (ssh-public-application pub)) (bytes flags) (u32 counter) (sha256 data))]
                [else data]))
            (and raw (or (not web?) web-ok?) ((ssh-crypto-verify crypto) scheme key message raw)
-                (signature-info flags counter))))))
+                (signature-info flags counter origin (and web? client-data) (and web? extensions)))))))
 
 ;; ---- certificates
 

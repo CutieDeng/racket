@@ -50,7 +50,7 @@
     ;; the key is in the second device
     (define s (security-key-signer c q (lambda () (list (software-device (make-device-state) "other") d)) #:on-touch (lambda () (set! touches (add1 touches)))))
     (define i (check-signature p ((ssh-signer-sign s) (ssh-public-type (ssh-private-public p)) data)))
-    (check-equal? i (signature-info 1 258)) (check-equal? touches 2)))
+    (check-equal? i (signature-info 1 258 #f #f #f)) (check-equal? touches 2)))
 (test-case "PIN"
   (for* ([protocol '(1 2)] [modern? '(#t #f)])
     (define st (make-device-state #:pin "12345" #:protocol protocol #:modern? modern?)) (define d (software-device st))

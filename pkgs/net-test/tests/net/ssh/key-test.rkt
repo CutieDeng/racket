@@ -114,8 +114,8 @@
     (define (sig flags counter)
       (define raw ((ssh-crypto-sign c) (if (eq? type 'ed25519) 'ed25519 'ecdsa) priv (bytes-append (sha #"ssh:") (bytes flags) (u32 counter) (sha #"data"))))
       (bytes-append (encode-signature name raw) (bytes flags) (u32 counter)))
-    (check-equal? (verify-signature c key name #"data" (sig 1 7)) (signature-info 1 7))
-    (check-equal? (verify-signature c key name #"data" (sig 0 7)) (signature-info 0 7))
+    (check-equal? (verify-signature c key name #"data" (sig 1 7)) (signature-info 1 7 #f #f #f))
+    (check-equal? (verify-signature c key name #"data" (sig 0 7)) (signature-info 0 7 #f #f #f))
     (define s (sig 1 7))
     (define changed (bytes-copy s)) (bytes-set! changed (- (bytes-length s) 5) 5)
     (check-false (verify-signature c key name #"data" changed))
@@ -150,7 +150,9 @@
                    (bytes-append (sha #"ssh:") (bytes flags) (u32 counter) exts (sha cd))))
       (bytes-append (encode-signature algorithm raw) (bytes flags) (u32 counter)
                     (sstring (string->bytes/utf-8 org)) (sstring cd) (sstring exts)))
-    (check-equal? (verify-signature c key algorithm data (sig 1 9)) (signature-info 1 9) name)
+    ;; a valid signature hands back what the browser signed: the origin as it came, its clientData and
+    ;; the authenticator's extensions, none of it judged here
+    (check-equal? (verify-signature c key algorithm data (sig 1 9)) (signature-info 1 9 origin (client-data) #"") name)
     (check-equal? (ssh-public-type key) name "the key type is the plain one")
     ;; the challenge must be this very data
     (check-false (verify-signature c key algorithm #"other" (sig 1 9)) "another message")
@@ -162,7 +164,10 @@
     (check-false (verify-signature c key algorithm data (sig #x41 9)) "attested data")
     (check-false (verify-signature c key algorithm data (sig #x81 9)) "no extensions but the bit is set")
     (check-false (verify-signature c key algorithm data (sig 1 9 #:extensions #"x")) "extensions but the bit is clear")
-    (check-equal? (verify-signature c key algorithm data (sig #x81 9 #:extensions #"x")) (signature-info #x81 9) "extensions")))
+    (check-equal? (verify-signature c key algorithm data (sig #x81 9 #:extensions #"x")) (signature-info #x81 9 origin (client-data) #"x") "extensions")
+    ;; another origin, signed with its own clientData, verifies and is reported as it came
+    (let* ([org "https://other.example"] [cd (client-data (b64url data) org)])
+      (check-equal? (verify-signature c key algorithm data (sig 1 9 #:client cd #:origin org)) (signature-info 1 9 org cd #"") "another origin"))))
 
 ;; draft-ietf-sshm-composite-sigs-01: its example keys, whose blobs are given here by their SHA-256; keys/draft-*.sig are
 ;; signatures of "hello" that OpenSSL made with them, both halves joined.

@@ -802,6 +802,7 @@ a server that lies there is a server the client has already authenticated.}
                          [session-id (or/c #f bytes?)] [extensions (hash/c string? bytes?)]
                          [strict? boolean?] [config any/c]
                          [user (or/c #f string?)] [method (or/c #f string?)] [auth-info any/c]
+                         [signature (or/c #f signature-info?)]
                          [notes (listof string?)] [traffic ssh-traffic?])]
 @defstruct*[ssh-traffic ([sent-bytes exact-nonnegative-integer?] [sent-packets exact-nonnegative-integer?]
                          [sent-keyed-at real?]
@@ -856,6 +857,16 @@ identification line arrives, as @racket[own-offer], @racket[peer-offer],
 the protocol names it, or @racket[#f] before that; @racket[auth-info] is
 what the server's check of that method returned, and with more than one
 method the list of @racket[(cons method info)] with the last one first.
+
+@racket[signature] is what the public-key signature that let this user in
+said, as @racket[verify-signature] reports it, or @racket[#f] where no public
+key was used and on the client's own side. For a security key it carries the
+flags and the counter the device sent; for a WebAuthn signature it also
+carries the origin the browser signed for, its @tt{clientData} and the
+authenticator's extension data, none of which this library judges. A server
+that will take a key only from certain origins reads the same thing while the
+login is still open, through the @racket[check] of a
+@racket[make-key-permission], whose false answer refuses the key.
 
 @racket[traffic] counts what the ciphers in force have carried, each way,
 as the cipher counted it, and when each direction took those keys: a side

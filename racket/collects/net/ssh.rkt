@@ -405,7 +405,7 @@
                       (define entries (cond [(not l) '()] [(list? l) l] [(file-exists? l) (parse-authorized-keys (file->bytes l))] [else '()]))
                       (define now (current-seconds))
                       (define a (authorize-key c entries user public #:address (peer-address stream) #:now now #:local-time (stamp now #t) #:utc-time (stamp now #f)))
-                      (and a (key-permission a (authorization-touch? a) (authorization-verified? a))))))))
+                      (and a (key-permission a (authorization-touch? a) (authorization-verified? a) #f)))))))
   (unless (or policy authorized-keys keytab password interactive) (raise-arguments-error who "no way to log in: give #:authorized-keys, #:keytab, #:password, #:interactive or #:policy"))
   (define (allows? field) (lambda (user info) (andmap field (authorizations info))))
   (define (target-allowed? info permits address)
