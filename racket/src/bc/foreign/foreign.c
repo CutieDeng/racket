@@ -1844,6 +1844,18 @@ static Scheme_Object *foreign_cpointer_gcable_p(int argc, Scheme_Object *argv[])
 }
 #undef MYNAME
 
+/* (gcable-cpointer-convert p type fail): CS converts a GCable pointer
+   directly for `cast`; here `cast` always goes through memory, so the
+   result is always `fail` */
+#define MYNAME "gcable-cpointer-convert"
+static Scheme_Object *foreign_gcable_cpointer_convert(int argc, Scheme_Object *argv[])
+{
+  if (!SCHEME_CTYPEP(argv[1]))
+    scheme_wrong_contract(MYNAME, "ctype?", 1, argc, argv);
+  return argv[2];
+}
+#undef MYNAME
+
 void *scheme_extract_pointer(Scheme_Object *v) {
   return SCHEME_FFIANYPTR_OFFSETVAL(v);
 }
@@ -6122,6 +6134,8 @@ void scheme_init_foreign(Scheme_Startup_Env *env)
     scheme_make_inline_noncm_prim(foreign_set_cpointer_tag_bang, "set-cpointer-tag!", 2, 2), env);
   scheme_addto_prim_instance("cpointer-gcable?",
     scheme_make_noncm_prim(foreign_cpointer_gcable_p, "cpointer-gcable?", 1, 1), env);
+  scheme_addto_prim_instance("gcable-cpointer-convert",
+    scheme_make_noncm_prim(foreign_gcable_cpointer_convert, "gcable-cpointer-convert", 3, 3), env);
   scheme_addto_prim_instance("ctype-sizeof",
     scheme_make_immed_prim(foreign_ctype_sizeof, "ctype-sizeof", 1, 1), env);
   scheme_addto_prim_instance("ctype-alignof",
@@ -6537,6 +6551,8 @@ void scheme_init_foreign(Scheme_Env *env)
    scheme_make_inline_noncm_prim((Scheme_Prim *)unimplemented, "set-cpointer-tag!", 2, 2), env);
   scheme_addto_primitive_instance("cpointer-gcable?",
    scheme_make_noncm_prim((Scheme_Prim *)unimplemented, "cpointer-gcable?", 1, 1), env);
+  scheme_addto_primitive_instance("gcable-cpointer-convert",
+   scheme_make_noncm_prim((Scheme_Prim *)unimplemented, "gcable-cpointer-convert", 3, 3), env);
   scheme_addto_primitive_instance("ctype-sizeof",
    scheme_make_immed_prim((Scheme_Prim *)unimplemented, "ctype-sizeof", 1, 1), env);
   scheme_addto_primitive_instance("ctype-alignof",

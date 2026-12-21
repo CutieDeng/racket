@@ -1420,6 +1420,8 @@
 (define/assert-representation _cpointer/null _pointer
   (cpointer-maker #t))
 
+(define no-direct-cast (string->uninterned-symbol "no-direct-cast"))
+
 (define (cast p from-type to-type)
   (unless (ctype? from-type)
     (raise-argument-error 'cast "ctype?" from-type))
@@ -1431,8 +1433,8 @@
                            "representation sizes of from and to types differ"
                            "size of from type" (ctype-sizeof from-type)
                            "size of to size" (ctype-sizeof to-type)))
-  (define (convert p from-type to-type)
-    (let ([p2 (malloc from-type)])
+  (define (convert p from-type to-type [mode #f])
+    (let ([p2 (if mode (malloc from-type mode) (malloc from-type))])
       (ptr-set! p2 from-type p)
       (let ([v (ptr-ref p2 to-type)])
         ;; in case there's a finalizer on `p` that could release
@@ -1489,7 +1491,29 @@
                (memcpy p2 p len)
                (loop p2)])]
            [else
-            (convert p (pointer->gcpointer from-type) (pointer->gcpointer to-type))])]
+            ;; `p` is GCable with no offset. With a plain pointer type
+            ;; as `from-type`, storing `p` applies no conversion, so CS
+            ;; can convert directly when `to-type` reads a stored GCable
+            ;; pointer as is; `gcable-cpointer-convert` returns
+            ;; `no-direct-cast` otherwise, and always on BC
+            (define gc-to-type (pointer->gcpointer to-type))
+            (define v (if (or (eq? from-type _pointer)
+                              (eq? from-type _gcpointer))
+                          (gcable-cpointer-convert p gc-to-type no-direct-cast)
+                          no-direct-cast))
+            (cond
+              [(eq? v no-direct-cast)
+               ;; The scratch cell must be GC-traced so that `p`'s
+               ;; address stays current if the object moves between
+               ;; the store and the read; that's the default for
+               ;; `_gcpointer` on BC, but not on CS, where
+               ;; `(malloc _gcpointer)` allocates atomic memory
+               (convert p (pointer->gcpointer from-type) gc-to-type
+                        (and (memq (ctype-coretype from-type) '(pointer gcpointer))
+                             'nonatomic))]
+              [else
+               (void/reference-sink p)
+               v])])]
         [else
          (convert p from-type to-type)]))]
    [else

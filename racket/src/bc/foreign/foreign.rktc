@@ -1593,6 +1593,15 @@ void scheme_set_cpointer_tag(Scheme_Object *ptr, Scheme_Object *val)
   }
 }
 
+/* (gcable-cpointer-convert p type fail): CS converts a GCable pointer
+   directly for `cast`; here `cast` always goes through memory, so the
+   result is always `fail` */
+@cdefine[gcable-cpointer-convert 3]{
+  if (!SCHEME_CTYPEP(argv[1]))
+    scheme_wrong_contract(MYNAME, "ctype?", 1, argc, argv);
+  return argv[2];
+}
+
 void *scheme_extract_pointer(Scheme_Object *v) {
   return SCHEME_FFIANYPTR_OFFSETVAL(v);
 }
