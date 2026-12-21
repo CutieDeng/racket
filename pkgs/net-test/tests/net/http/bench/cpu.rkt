@@ -6,17 +6,19 @@
 ;; SERVER: nethttp (racket-server.rkt, net/http as PLTCOLLECTS finds it) | nethttp:VAR (with the
 ;; environment variable VAR=1) | base=DIR (DIR/racket-server.rkt with DIR ahead in PLTCOLLECTS: put
 ;; the net/http and net/http-server.rkt of another commit and a copy of racket-server.rkt there, so
-;; that it is compiled against them) | node | go1 | floor:MODE (floor-server.rkt)
+;; that it is compiled against them) | node | go1 | zig (BIN/zigserver, zigserver.zig) | floor:MODE
+;; (floor-server.rkt) | rkt=FILE (racket FILE PORT)
 ;; Runs alternate between the servers (run 1 of each, then run 2 of each, ...), so drift of the
 ;; machine affects every server alike.
 ;; Environment: PERF_TLS=1 serves and loads over TLS; PERF_CLOSE=1 uses a new connection per request.
 ;; Appends one datum per run to REPORT.rktd:
-;;   (run server path transport requests seconds rps user-ns total-ns), transport: tcp, tls, tcp-close
-;;   or tls-close
+;;   (run server path transport requests seconds rps user-ns total-ns instructions cycles), transport:
+;;   tcp, tls, tcp-close or tls-close; instructions and cycles per request from proc_pid_rusage on
+;;   macOS (user and kernel), #f elsewhere
 ;; and prints the median of each server.
 (module test racket/base)   ; raco test: not a test
 
-(require racket/list racket/port racket/string racket/system racket/math racket/runtime-path)
+(require racket/list racket/port racket/string racket/system racket/math racket/runtime-path ffi/unsafe)
 
 (define-runtime-path here ".")
 (define (bench f) (path->string (build-path here f)))
@@ -39,6 +41,8 @@
     [(eq? s 'node) (list* (path->string (find-executable-path "node")) (bench "node-server.mjs") p tls-args)]
     [(eq? s 'go1) (append (list (path->string (build-path bin "goserver")) "-addr" (string-append "127.0.0.1:" p) "-procs" "1")
                           (if tls? (list "-tls" "-cert" (certs "server.crt") "-key" (certs "server.key")) '()))]
+    [(eq? s 'zig) (list (path->string (build-path bin "zigserver")) p)]
+    [(regexp-match #rx"^rkt=(.+)$" (symbol->string s)) => (lambda (m) (list racket (cadr m) p))]
     [(regexp-match #rx"^floor:(.*)$" (symbol->string s))
      => (lambda (m) (list racket (bench "floor-server.rkt") p (cadr m)))]
     [else (error 'cpu "unknown server ~a" s)]))
@@ -52,6 +56,19 @@
     (+ (* 100 (+ (* 60 (string->number (cadr m))) (string->number (caddr m)))) (string->number (cadddr m))))
   (define parts (string-split out))
   (values (cs (car parts)) (cs (cadr parts))))
+
+;; (values instructions cycles) of a process so far: rusage_info_v4 fields ri_instructions and
+;; ri_cycles (64-bit words 29 and 30 after the 16-byte uuid); #f #f where there is no proc_pid_rusage
+(define proc-pid-rusage
+  (and (eq? (system-type 'os) 'macosx) (get-ffi-obj "proc_pid_rusage" #f (_fun _int _int _pointer -> _int))))
+(define (counters pid)
+  (cond
+    [proc-pid-rusage
+     (define buf (malloc 1024 'raw))
+     (unless (zero? (proc-pid-rusage pid 4 buf)) (error 'cpu "proc_pid_rusage failed for ~a" pid))
+     (begin0 (values (ptr-ref buf _uint64 'abs (+ 16 (* 8 29))) (ptr-ref buf _uint64 'abs (+ 16 (* 8 30))))
+             (free buf))]
+    [else (values #f #f)]))
 
 ;; runs a subprocess to completion, at most limit seconds; its stdout
 (define (run/limit limit args)
@@ -97,10 +114,13 @@
      (sleep 1)
      (loadgen-run path 2 0)                      ; warm-up
      (define-values (u0 t0) (ps-times (subprocess-pid sp)))
+     (define-values (i0 c0) (counters (subprocess-pid sp)))
      (define-values (n secs) (loadgen-run path 8 0))
+     (define-values (i1 c1) (counters (subprocess-pid sp)))
      (define-values (u1 t1) (ps-times (subprocess-pid sp)))
      (list 'run s path (string->symbol (string-append (if tls? "tls" "tcp") (if close? "-close" ""))) n secs (exact-round (/ n secs))
-           (exact-round (/ (* (- u1 u0) 1e7) n)) (exact-round (/ (* (- t1 t0) 1e7) n))))
+           (exact-round (/ (* (- u1 u0) 1e7) n)) (exact-round (/ (* (- t1 t0) 1e7) n))
+           (and i0 (exact-round (/ (- i1 i0) n))) (and c0 (exact-round (/ (- c1 c0) n)))))
    (lambda () (subprocess-kill sp #t) (subprocess-wait sp))))
 
 (module+ main
@@ -118,8 +138,6 @@
   (define (median xs) (list-ref (sort xs <) (quotient (length xs) 2)))
   (for ([s (in-list servers)])
     (define rs (filter (lambda (r) (eq? (cadr r) s)) records))
-    (printf "~a ~a: rps ~a  user ~a ns  total ~a ns  (median of ~a)\n" s path
-            (median (map (lambda (r) (list-ref r 6)) rs))
-            (median (map (lambda (r) (list-ref r 7)) rs))
-            (median (map (lambda (r) (list-ref r 8)) rs))
-            (length rs))))
+    (define (med k) (let ([xs (map (lambda (r) (list-ref r k)) rs)]) (and (andmap values xs) (median xs))))
+    (printf "~a ~a: rps ~a  user ~a ns  total ~a ns  instructions ~a  cycles ~a  (median of ~a)\n" s path
+            (med 6) (med 7) (med 8) (med 9) (med 10) (length rs))))

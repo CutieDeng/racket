@@ -71,7 +71,8 @@
                                           (lambda () (for/hasheq ([(k v) (in-hash (counters-errors cs))]) (values k v))))))
 
 ;; what every connection of a server shares
-(struct ctx (config handler clock counters stop-evt))
+;; stopped?: a cheap check of stop-evt, without a sync (README, "H10")
+(struct ctx (config handler clock counters stop-evt stopped?))
 
 (define (log! c level message e)
   (define f (http-server-config-log (ctx-config c)))
@@ -100,8 +101,8 @@
 ;; ---- the server
 
 ;; threads: connection thread -> its idle-slot
-(struct http-server (config listener handler clock cust stop-sema counters slots per-address lock threads
-                            [accept-thread #:mutable]))
+(struct http-server (config listener handler clock cust stop-sema stop-flag counters slots per-address lock
+                            threads [accept-thread #:mutable]))
 
 (define (make-http-server config #:listener listener #:handler handler #:clock clock)
   (unless (http-server-config? config) (raise-argument-error 'make-http-server "http-server-config?" config))
@@ -109,7 +110,7 @@
   (unless (procedure-arity-includes? handler 1) (raise-argument-error 'make-http-server "(-> http-request? any)" handler))
   (unless (http-clock? clock) (raise-argument-error 'make-http-server "http-clock?" clock))
   (define limits (http-conn-config-limits (http-server-config-conn config)))
-  (http-server config listener handler clock (make-custodian) (make-semaphore 0) (make-counters)
+  (http-server config listener handler clock (make-custodian) (make-semaphore 0) (box #f) (make-counters)
                (make-semaphore (http-limits-connections limits)) (make-hash) (make-semaphore 1) (make-hasheq) #f))
 
 (define (http-server-port srv) (http-listener-port (http-server-listener srv)))
@@ -117,8 +118,9 @@
 
 (define (http-server-start! srv)
   (when (http-server-accept-thread srv) (raise-arguments-error 'http-server-start! "already started"))
+  (define flag (http-server-stop-flag srv))
   (define c (ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv) (http-server-counters srv)
-                 (semaphore-peek-evt (http-server-stop-sema srv))))
+                 (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag))))
   (set-http-server-accept-thread! srv (parameterize ([current-custodian (http-server-cust srv)])
                                         (thread (lambda () (reaper srv c)))
                                         (thread (lambda () (accept-loop srv c))))))
@@ -147,6 +149,7 @@
 
 ;; grace: seconds the open connections get to finish
 (define (http-server-stop! srv #:grace [grace 5])
+  (set-box! (http-server-stop-flag srv) #t)
   (semaphore-post (http-server-stop-sema srv))
   ;; a connection publishes its deadline before it checks for a stop, so it either sees the stop
   ;; or is closed here
@@ -236,7 +239,8 @@
   (define (close-both)
     (close-input-port in)
     (with-handlers ([exn:fail? void]) (close-output-port out)))
-  (drive (ctx config handler clock (make-counters) stop-evt)
+  (drive (ctx config handler clock (make-counters) stop-evt
+              (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t))))
          (http-transport in out close-both close-both #f #f #f)
          #f))
 
@@ -309,8 +313,7 @@
           (bytes-copy! buf 0 buf bstart bend)
           (set! bend (- bend bstart))
           (set! bstart 0))
-        (define n (with-handlers ([exn:fail? (lambda (x) eof)])
-                    (read-bytes-avail!* buf in bend)))
+        (define n (catch exn:fail? (lambda (x) eof) (read-bytes-avail!* buf in bend)))
         ;; #t when it got input or its end
         (cond
           [(eof-object? n) (dispatch! (http1-conn-eof! e (now))) #t]
@@ -354,11 +357,11 @@
       (define (idle-read!)
         (set-idle-slot-deadline! slot (http1-conn-next-deadline e (now)))
         (cond
-          [(or (idle-slot-reason slot) (sync/timeout 0 (ctx-stop-evt c)))
+          [(or (idle-slot-reason slot) ((ctx-stopped? c)))
            (set-idle-slot-deadline! slot #f)
            (expired!)]
           [else
-           (define n (with-handlers ([exn:fail? values]) (read-bytes-avail! buf in bend)))
+           (define n (catch exn:fail? values (read-bytes-avail! buf in bend)))
            (set-idle-slot-deadline! slot #f)
            (cond
              [(exact-integer? n) (set! bend (+ bend n)) (feed-buffered!)]
@@ -372,8 +375,13 @@
         (define evs (if (eq? (idle-slot-reason slot) 'timeout) (http1-conn-timeout! e (now)) '()))
         (if (pair? evs) (dispatch! evs) (stop!)))
 
-      ;; progress-evt with stop? without making evts: sync/timeout instead of an alarm
+      ;; progress-evt with stop? without making evts: sync/timeout instead of an alarm. A
+      ;; non-blocking read first: the sync only when there is no input yet (README, "H10")
       (define (sync-wait!)
+        (unless (and (not stopped?) (http1-conn-reading? e) (read-input!))
+          (sync-wait/evt!)))
+
+      (define (sync-wait/evt!)
         (define d (http1-conn-next-deadline e (now)))
         (define v (sync/timeout (and d (/ (max 0 (- d (now))) 1000.0))
                                 (cond
@@ -385,15 +393,24 @@
           [(eq? v 'stop) (stop!)]
           [else (read-input!)]))
 
+      ;; a non-blocking write first; the sync under the write timeout only when the peer's window
+      ;; or the socket buffer is full (README, "H10")
       (define (write-all! bs start end)
-        (let loop ([i start])
-          (when (< i end)
-            (define k (with-handlers ([exn:fail? (lambda (x) (abort 'write-failed))])
-                        (sync/timeout write-timeout (write-bytes-avail-evt bs out i end))))
-            (unless k
-              (count-error! cs 'write-timeout)
-              (abort 'write-timeout))
-            (loop (+ i k)))))
+        ;; abort is already an escape: the handler jumps to it from the raise
+        (call-with-exception-handler
+         (lambda (x) (if (exn:fail? x) (abort 'write-failed) x))
+         (lambda ()
+          (let loop ([i start])
+            (when (< i end)
+              (define k (write-bytes-avail* bs out i end))
+              (cond
+                [(and k (> k 0)) (loop (+ i k))]
+                [else
+                 (define k2 (sync/timeout write-timeout (write-bytes-avail-evt bs out i end)))
+                 (unless k2
+                   (count-error! cs 'write-timeout)
+                   (abort 'write-timeout))
+                 (loop (+ i k2))]))))))
 
       (define (flush!)
         (when (or (http1-conn-output-pending? e) (eq? (http1-conn-state e) 'closing))
@@ -529,12 +546,12 @@
                                           [(eqv? (event-id x) id) (bstate-add! st x) #f]
                                           [else #t]))
                             queue))
-        ;; a request without content gets a plain empty port (make-input-port costs 5x more)
-        (define body (if (eqv? (http-conn-request-framing ev) 0) (open-input-bytes #"") (make-body-port st)))
+        ;; a request without content: #f, an empty port made on first use (server/util/message.rkt)
+        (define body (if (eqv? (http-conn-request-framing ev) 0) #f (make-body-port st)))
         (define req (http-request id (http-conn-request-head ev) (http-transport-peer-host t)
                                   (http-transport-peer-port t) (http-transport-tls t) body))
-        (define result (with-handlers ([exn:fail? values]) ((ctx-handler c) req)))
-        (when (and (not stopped?) (sync/timeout 0 (ctx-stop-evt c))) (stop!))
+        (define result (catch exn:fail? values ((ctx-handler c) req)))
+        (when (and (not stopped?) ((ctx-stopped? c))) (stop!))
         (cond
           [(http-response? result) (send-response! id (http-request-head-method (http-conn-request-head ev)) result)]
           [(http-upgrade? result) (upgrade! id result)]

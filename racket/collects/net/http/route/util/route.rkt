@@ -16,6 +16,7 @@
 ;; gives 400.
 
 (require racket/list
+         racket/fixnum
          racket/string
          racket/bytes
          "../../wire/util/buffer.rkt"
@@ -102,20 +103,21 @@
   ;; the tree is not changed after this
   (router root))
 
-;; The segments of a path (bytes starting with /), percent-decoded; #f when an escape is bad
+;; The segments of a path (bytes starting with /), percent-decoded; #f when an escape is bad. A
+;; segment without "%" is only copied (README, "H10").
 (define (http-path-segments path)
-  (and (positive? (bytes-length path))
-       (= (bytes-ref path 0) 47)
-       (let ([n (bytes-length path)])
-         (let loop ([s 1] [i 1] [acc '()])
-           (cond
-             [(or (= i n) (= (bytes-ref path i) 47))
-              (define d (percent-decode (subbytes path s i)))
-              (cond
-                [(not d) #f]
-                [(= i n) (reverse (cons d acc))]
-                [else (loop (add1 i) (add1 i) (cons d acc))])]
-             [else (loop s (add1 i) acc)])))))
+  (define n (bytes-length path))
+  (and (fx> n 0)
+       (fx= (bytes-ref path 0) 47)
+       (let loop ([s 1] [i 1] [pct? #f] [acc '()])
+         (cond
+           [(or (fx= i n) (fx= (bytes-ref path i) 47))
+            (define d (if pct? (percent-decode (subbytes path s i)) (subbytes path s i)))
+            (cond
+              [(not d) #f]
+              [(fx= i n) (reverse (cons d acc))]
+              [else (loop (fx+ i 1) (fx+ i 1) #f (cons d acc))])]
+           [else (loop s (fx+ i 1) (or pct? (fx= (bytes-ref path i) 37)) acc)]))))
 
 (define (hex-value b)
   (cond [(<= 48 b 57) (- b 48)] [(<= 65 b 70) (- b 55)] [(<= 97 b 102) (- b 87)] [else #f]))

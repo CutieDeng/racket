@@ -477,6 +477,26 @@
   (check-equal? (map status-of (read-responses cin '(#"GET" #"GET" #"GET"))) '(200 200 200))
   (check-equal? writes 1))
 
+(test-case* "L2: http-serve-connection ends after its #:stop-evt while requests keep coming"
+  ;; every read gives one more request, so the connection never waits for input: the stop must be
+  ;; seen between requests, not only in a wait (README, "H10")
+  (define req (rq #"GET" #"/"))
+  (define served 0)
+  (define in (make-input-port 'endless
+                              (lambda (dest) (bytes-copy! dest 0 req) (bytes-length req))
+                              #f void))
+  (define stop (make-semaphore 0))
+  (define (handler r)
+    (set! served (add1 served))
+    (when (= served 3) (semaphore-post stop))
+    (http-response 200 '() #"ok"))
+  (define th (thread (lambda () (http-serve-connection in (open-output-nowhere) handler #:clock clock
+                                                       #:stop-evt (semaphore-peek-evt stop)))))
+  (define done (sync/timeout 5 (thread-dead-evt th)))
+  (unless done (kill-thread th))
+  (check-not-false done)
+  (check-true (<= 3 served 4)))
+
 (test-case* "L2: http-serve-connection over a pair of pipes"
   (define-values (sin cout) (make-pipe))
   (define-values (cin sout) (make-pipe))

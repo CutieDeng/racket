@@ -166,10 +166,10 @@
       [else
        (define p (parser c))
        (when (eq? (http1-parser-phase p) 'idle) (set-http1-server-conn-head-start! c now))
-       (define-values (pevs next failure)
-         (with-handlers ([exn:fail:http? (λ (e) (values '() end e))])
-           (define-values (evs next) (http1-parser-feed! p buf i end))
-           (values evs next #f)))
+       (define r (http1-parser-feed/failure p buf i end))
+       (define pevs (if (pair? r) (car r) '()))
+       (define next (if (pair? r) (cdr r) end))
+       (define failure (and (not (pair? r)) r))
        (define-values (events* stop?) (absorb c pevs events now))
        (cond
          [failure (values (reverse (append (input-failed! c failure) events*)) end)]
@@ -209,11 +209,15 @@
     [(and (exact-integer? framing) (> framing bound)) #f]
     [else
      (define id (http1-server-conn-next-id c))
-     (define r (req id head (http-keep-alive? head)
+     ;; a plain head has no Connection, Upgrade or Expect (http1-parser-plain?)
+     (define plain? (http1-parser-plain? p))
+     (define r (req id head
+                    (if plain? (eq? (http-request-head-version head) 'http/1.1) (http-keep-alive? head))
                     (or (bytes=? (http-request-head-method head) #"CONNECT")
-                        (and (eq? (http-request-head-version head) 'http/1.1)
+                        (and (not plain?)
+                             (eq? (http-request-head-version head) 'http/1.1)
                              (pair? (http-upgrade-protocols (http-request-head-headers head)))))
-                    (http-expect-continue? head) #f #f))
+                    (and (not plain?) (http-expect-continue? head)) #f #f))
      (set-http1-server-conn-next-id! c (add1 id))
      (set-http1-server-conn-fresh?! c #f)
      (set-http1-server-conn-queue! c (append (http1-server-conn-queue c) (list r)))

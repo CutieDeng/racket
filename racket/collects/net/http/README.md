@@ -477,6 +477,81 @@ Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`
 
 剩下的差距（推断）：H9 每个请求 9.6 µs，Node 6.0 µs。floor 加上必要的写和异常处理约 7–8 µs；net/http 自己的代码（不经网络 3.2 µs，其中解析约三分之一）和每个请求的线程切换在其余部分里。再往下需要改 Racket CS 的 `sync` 或端口实现，或者把解析改成一次扫描整个首部。
 
+### H10 的实现（2026-12-21）
+
+目标：性能报告「Racket net/http 性能分析：与 Node、Go、Zig 的差距」的阶段 1，只改 net/http，不改 rktio。分支 `perf/net-http`，接在 H9（`87ccdfda87`）之后。
+
+结果（已验证；M5 Max，Homebrew Racket CS 9.3.38；`bench/cpu.rkt`，50 个连接，每次测 8 s，H9、H10、Go、Node、Zig 交替运行，各 3 次取中位数；1 KiB 明文 keep-alive）：
+
+| 服务端 | 请求/s | user / 总 CPU（ns/请求） | 指令/请求（user 加内核） |
+|---|---|---|---|
+| H9 | 101,923 | 5,488 / 9,554 | 118,357 |
+| H10 | 112,408 | 4,570 / 8,633 | 103,290 |
+| Go（1 个 P） | 158,838 | 3,053 / 6,241 | 73,135 |
+| Node | 168,397 | 2,784 / 5,953 | 68,524 |
+| Zig（kqueue，单线程） | 197,110 | 254 / 4,775 | 25,456 |
+
+- H10 是 Node 的 66.8%（H9 60.5%），Go 的 70.8%（H9 64.2%）。
+- 报告对阶段 1 的推断是 macOS 142k/s（Node 的 86%），未达到。
+- `bench/micro-one.rkt`（不经网络，逐请求）：每个请求 78,975 条指令降到 48,829 条，3,377 ns 降到 1,816 ns。报告里的验收线是 30k 条指令，未达到。
+- micro-one 少了 30k 条指令，真实服务器只少了 15k 条。原因（部分已验证）：其中约 7k 条来自 `sync-wait!` 先做非阻塞读，只有 `http-serve-connection`（没有空闲槽的连接）走这条路径，TCP 服务器在请求之间用的是阻塞读。其余的差别未确证。
+- 内核时间：H10 每个请求约 4.06 µs，Zig 约 4.52 µs，Node 约 3.17 µs（`ps` 的总 CPU 减 user）。macOS 上的差距在用户态：H10 4,570 ns，Node 2,784 ns，Go 3,053 ns。
+
+Linux（已验证；lan-12，Racket CS 9.3.38，`linux.rkt`：服务器绑在一个核上，loadgen 用其余的核，`perf stat` 计数，H9、H10、Go、Zig 交替运行，各 3 次取中位数；1 KiB 明文 keep-alive）：
+
+| 服务端 | 请求/s | 周期/请求（user / 内核） | user 指令/请求 | 系统调用/请求 |
+|---|---|---|---|---|
+| H9 | 37,674 | 61,771 / 55,473 | 70,356 | 5.93 |
+| H10 | 46,860 | 42,941 / 51,477 | 56,392 | 5.96 |
+| Go（1 个 P） | 62,906 | 31,725 / 38,868 | 44,064 | 2.97 |
+| Zig（epoll，单线程） | 158,440 | 763 / 27,301 | 1,184 | 1.98 |
+
+- H10 是 Go 的 74.5%（H9 59.9%），比 H9 多 24.4%。报告对阶段 1 的推断是 60k/s（Go 的 98%），未达到。
+- 用户态周期少了 18.8k（31%），内核周期几乎没变（55.5k → 51.5k）。每个请求仍然是 6 次系统调用：`epoll_ctl` 2 次、`recvfrom` 2 次（其中一次返回 EAGAIN）、`epoll_wait` 1 次、`sendto` 1 次（`perf` 的 syscalls 计数，H9 和 H10 相同）。
+- 与 Go 的差距：用户态多 11.2k 周期，内核多 12.6k 周期。内核这一部分来自多出的 3 次系统调用，在 rktio 里（报告的阶段 2）。
+
+各项改动及其在 micro-one 上的效果（指令/请求，`stage1.rktd`）：
+
+| 改动 | 之后 |
+|---|---|
+| H9 | 78,975 |
+| 1. 写出先 `write-bytes-avail*`，写不进时才在写超时内 `sync` | 74,695 |
+| 2. 每个请求的停止检查：`sync/timeout 0` 换成读标志 | 71,985 |
+| 3. 整个请求头一次到达时一遍扫描 | 66,645 |
+| 4. 请求路径上的 `with-handlers` 换成 `catch` | 61,557 |
+| 5. 没有内容的请求，空 body 端口在第一次读取时才创建 | 60,481 |
+| 6. plain head：跳过成帧和 Connection、Upgrade、Expect 的检查 | 56,528 |
+| 7. `sync-wait!` 先做非阻塞读 | 49,571 |
+| 8. 已知字段按长度和首字母直接索引；路径段没有 `%` 时不解码 | 48,829 |
+
+1. 写出（`server/component/server.rkt`，`write-all!`）：输出端口不带缓冲，先非阻塞写；返回 0 或 `#f` 时才用 `write-bytes-avail-evt` 在写超时内等待。H9 的说明里「先读、读不到再 sync 没有改善」说的是读；写的这条路径实测减少 4.3k 条指令。
+2. 停止标志（同上）：`ctx` 增加 `stopped?`，`http-server` 增加一个 box，`http-server-stop!` 先置标志再 post 信号量。`http-serve-connection` 传入自己的 `#:stop-evt` 时，`stopped?` 仍然用 `sync/timeout 0` 查它；传的是 `never-evt` 时恒为 `#f`。
+3. 整个请求头一遍扫描（`wire/util/parser.rkt`，`fast-request-head`）：
+   - 在 `'start` 状态、没有残留的半行、角色是 request 时，先试一遍扫描：请求行（token、SP、请求目标、SP、`HTTP/1.x`）和字段行（token、冒号、字段值字节），字节类别用 `syntax.rkt` 的 256 项表（新增第 8 位：字段值字节，即 field-vchar、SP、HTAB），各项上限照常检查。
+   - 遇到任何不接受的内容就返回 `#f`，由逐行路径从同一位置重新解析，所以两条路径对一条消息的判断不会不同，错误也只由逐行路径抛出。
+   - 常见字段名（Host、User-Agent、Accept 等 28 个）从表里取键和名字：不用转小写，拼写相同时也不复制名字。
+4. `catch`（`wire/util/error.rkt`）：`(catch pred handler body ...)` 等价于单值的 `with-handlers`，实现是 `let/ec` 加 `call-with-exception-handler`。实测不抛异常时 `with-handlers` 57 ns，`let/ec` 加 `call-with-exception-handler` 31 ns，单独的 `call-with-exception-handler` 7 ns。用在非阻塞读、空闲阻塞读、调用处理函数、解析器上；写出直接用 `call-with-exception-handler`，因为 `drive` 已经有可以跳转的逃逸续延。解析器增加 `http1-parser-feed/failure`，把失败作为值返回，引擎不再套第二层处理器；`http1-parser-feed!` 的行为不变。
+5. 懒 body（`server/util/message.rkt`）：`http-request` 的 body 字段可以是 `#f`，`http-request-body` 第一次调用时创建空端口。`net/http-server.rkt` 和 `server/util/message.rkt` 不再 `struct-out http-request`，改为逐个导出构造函数、谓词和访问函数：`struct:http-request` 不再导出，结构的字段名是 `body*`。
+6. plain head（`parser.rkt`、`conn/util/conn.rkt`）：一遍扫描时记下有没有 Transfer-Encoding、Content-Length、Connection、Upgrade、Expect，以及 Host 的个数和值。没有这些字段、只有一个 Host，并且 Host 只由字母、数字、`-`、`.` 组成（可带不超过 65535 的端口）时，跳过 `check-host` 和 `http1-request-framing`，内容长度为 0。`http1-parser-plain?` 告诉引擎这一点，引擎的 keep-alive 就只看版本，并且不必查 Upgrade 和 Expect。其他请求头照旧由 `head-done!` 检查。
+7. `sync-wait!`（`server.rkt`）：先非阻塞读，读不到才 `sync`。
+8. 路由（`route/util/route.rkt`）：`http-path-segments` 扫描时记下有没有 `%`，没有就只复制。
+
+测试：`wire-test.rkt` 增加一项差分测试：25 个请求头，每个做 300 次随机变异（插入、替换、删除，字节取自 CR、LF、SP、HTAB、冒号、NUL、DEL、0x80 等），分别用缺省上限和小上限，共 15,000 组。
+- 整块喂入（一遍扫描）与「首字节单独喂入、其余整块」（逐行路径，行的切分相同）比较，事件或错误必须完全相同。
+- 逐字节喂入时，逐行路径可能先报另一种错误（行超过上限在看到错误的行尾之前），所以只要求接受和拒绝一致。
+
+`server-test.rkt` 增加一项：`http-serve-connection` 的输入不断送来请求，第 3 个请求时触发 `#:stop-evt`，连接必须在 5 s 内结束，且只处理 3–4 个请求。`raco test` 共 178 项，全部通过。
+
+注入错误：14 个，测出 13 个（`inject-h10.rkt` 每处注入后跑 wire、conn、server、route、message 五个测试文件）：`catch` 不调处理器、解析失败不记状态、写出只写一部分、停止不置标志、`http-serve-connection` 忽略 `#:stop-evt`、快路径不查请求目标、plain 标志不复位、plain 判断漏掉 Connection 等字段、名字大小写不同时用了表里的拼写、懒 body 返回 `#f`、路径段有 `%` 也不解码、快路径把 HTTP/1.0 当 1.1、快路径不查字段行上限。其中忽略 `#:stop-evt` 一项是补了上面那项测试之后才测出的。没测出的 1 个推断是等价变异：
+- `sync-wait!` 先读时不看 `stopped?`：停止后引擎在 idle 和 head 阶段把输入标为 dead，`http1-conn-reading?` 为 `#f`，不会读；在 body 阶段原来的 `sync` 路径也只等输入，随后做同样的读。
+
+诊断程序：`bench/cpu.rkt` 增加 `zig`、`rkt=FILE`，在 macOS 上用 `proc_pid_rusage` 记每个请求的指令数和周期数；`bench/micro-one.rkt` 在 `PROF` 模式下每个请求加随机延迟。不加时，不阻塞的循环每次都在同样的几个位置被抢占，采样只落在少数几处。
+
+剩下的差距（推断）：
+- 剖面已经很平，剩下的开销分散在几十个函数里，每个占 1–4%。
+- 真实服务器每个请求的 user 时间比 floor 多约 3 µs，而 micro-one 里 net/http 自己的代码约 1.6 µs（48.8k 条指令减去端口和线程的 7.4k 条）。其余部分在 50 个连接之间的切换和冷缓存里，这一点未确证：macOS 上取不到 Racket 生成代码的符号。
+- 下一步是报告的阶段 2（rktio 持久注册加批量等待），并在 Linux 上与 Go 交替运行复核。
+
 ## 2. 先决条件（C）
 
 1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
@@ -515,6 +590,7 @@ Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`
 | H7 | 性能：压测程序、热路径优化；先决条件 C2 和 `rkttls-engine` 组件 | 按 §6 第 3 项给出报告（2026-12-20：明文 keep-alive 0 B 和 1 KiB 达到 Node 的 56.1% 和 51.9%，64 KiB 是 41.5%，未达到；10000 个空闲 WebSocket 连接在 Homebrew 的 Racket CS 9.3.38 上未达到，原因是 Racket CS 在 macOS 上的构建缺陷；改了构建配置并重新构建后达到：10000 个全部回显，0 个错误，保持期间 CPU 4.55 s，RSS 1,280,960 KiB，每个连接约 100 KiB；`rkttls-engine-test.rkt` 11 项；24 个注入错误测出 20 个，见「H7 的实现」） |
 | H8 | `structure-test`、文档、Linux 验证 | 全部测试通过，之后合入（2026-12-20 完成：`structure-test.rkt` 6 项，10 个注入错误全部测出；macOS 上 Homebrew 和本分支构建的 Racket 各 171 项、lan-11 Linux 上 166 项全部通过；Linux 上 10000 个空闲 WebSocket 连接正常；见「H8 的实现」。2026-12-20 合入 v9.3-dev，合并提交 `9636856ad4`） |
 | H9 | 性能：请求之间的阻塞读和巡检线程；输出不复制；响应头、首部查找、路由的热路径 | 与 H8 交替运行对比（2026-12-20：明文 keep-alive 0 B、1 KiB、64 KiB 分别为 Node 的 61.3%、61.2%、56.4%，H8 是 46.9%、47.1%、44.9%；TLS keep-alive 和短连接没有变慢；176 项通过；7 个注入错误测出 5 个，没测出的 2 个推断是等价变异；见「H9 的实现」） |
+| H10 | 性能报告的阶段 1：写出快路径、停止标志、整个请求头一遍扫描、`catch`、懒 body、plain head | 与 H9 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，macOS 为 Node 的 66.8%（H9 60.5%），Linux 为 Go 的 74.5%（H9 59.9%）；报告推断的 86% 和 98% 未达到；178 项通过；14 个注入错误测出 13 个，没测出的 1 个推断是等价变异；见「H10 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -529,6 +605,7 @@ Linux 上的空闲连接（已验证；之前 README 写的「Linux 用 `poll()`
 | H7 | 约 400，不含 C2 | — |
 | H8 | — | 约 200 |
 | H9 | 增 338 行、删 81 行（实测） | 测试增 113 行，诊断程序 252 行（实测） |
+| H10 | 增 320 行、删 57 行（实测） | 测试增 94 行，诊断程序增 33 行、删 10 行（实测） |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 

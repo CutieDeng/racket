@@ -19,6 +19,7 @@
 (define req #"GET /b/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: bench\r\nAccept: */*\r\n\r\n")
 (require racket/list)
 (define prof? (getenv "PROF"))
+(define (jitter k) (unless (zero? k) (jitter (sub1 k))))
 (define self (make-hash)) (define incl (make-hash)) (define samples 0)
 (define (frame-name f)
   (define s (cdr f))
@@ -41,6 +42,10 @@
                                 (cond
                                   [(zero? left) eof]
                                   [else (set! left (sub1 left))
+                                        ;; sampling: a random delay per request, or the samples fall
+                                        ;; on the same few points of a loop without blocking (the
+                                        ;; thread is preempted after a fixed amount of work)
+                                        (when prof? (jitter (random 200)))
                                         (bytes-copy! dest 0 req)
                                         (bytes-length req)]))
                               #f void))

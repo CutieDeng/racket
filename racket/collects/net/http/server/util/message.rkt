@@ -13,7 +13,14 @@
 (require "../../message/util/headers.rkt"
          "../../message/util/message.rkt")
 
-(provide (struct-out http-request)
+(provide http-request
+         http-request?
+         http-request-id
+         http-request-message-head
+         http-request-peer-host
+         http-request-peer-port
+         http-request-tls
+         http-request-body
          http-request-method
          http-request-target
          http-request-version
@@ -36,8 +43,15 @@
 
 ;; id: the request's number on its connection; message-head: its http-request-head; peer-host,
 ;; peer-port, tls: from the transport; body: an input port of the content (at its end at once when
-;; there is none)
-(struct http-request (id message-head peer-host peer-port tls body))
+;; there is none). The server gives #f for a request without content, and http-request-body makes
+;; the empty port on first use: most handlers never read it (README, "H10").
+(struct http-request (id message-head peer-host peer-port tls [body* #:mutable]))
+
+(define (http-request-body r)
+  (or (http-request-body* r)
+      (let ([p (open-input-bytes #"")])
+        (set-http-request-body*! r p)
+        p)))
 
 (define (http-request-method r) (http-request-head-method (http-request-message-head r)))
 (define (http-request-target r) (http-request-head-target (http-request-message-head r)))

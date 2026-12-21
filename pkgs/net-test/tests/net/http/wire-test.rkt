@@ -512,3 +512,77 @@
   (byte-buffer-add-hex! b 255)
   (byte-buffer-add-hex! b 0)
   (check-equal? (byte-buffer->bytes b) #"0 1234567890123 ff0"))
+
+;; ---- the whole-head path against the line-by-line path (README, "H10")
+
+;; A request head that arrives whole in one feed takes the one-pass scan. With its first byte fed
+;; alone, the rest goes line by line with the lines whole as before: the events, or the error, must
+;; be the same, for valid heads and for mutations of them. Fed one byte at a time the line path may
+;; name another error first (a line past its bound before its bad ending is seen), so there only
+;; accepting and refusing must agree.
+(define (outcome bs pieces limits)
+  (with-handlers ([exn:fail:http? (λ (e) (list 'error (exn:fail:http-status e) (exn:fail:http-kind e)))])
+    (define p (make-http1-parser 'request limits))
+    (define-values (events left) (run p pieces))
+    (list events left (http1-parser-phase p))))
+
+(define (bytewise bs) (for/list ([b (in-bytes bs)]) (bytes b)))
+
+(define fast-path-bases
+  (list #"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET /b/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: bench\r\nAccept: */*\r\n\r\n"
+        #"POST /p HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello"
+        #"POST /p HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        #"GET / HTTP/1.0\r\n\r\n"
+        #"GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+        #"GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+        #"PUT /x HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\nx"
+        #"GET / HTTP/1.1\r\nHost: a.b-c:8080\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n"
+        #"GET / HTTP/1.1\r\nhOsT: a\r\nuSER-agent: x\r\nACCEPT: y\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost:  \ta \t\r\nX-Empty:\r\nX-Sp: a b\r\n\r\n"
+        #"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+        #"OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET http://a/b?c HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nX-Obs: \200\377\r\n\r\n"
+        #"\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.9\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/2.0\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nxy"
+        #"GET / HTTP/1.1\r\nHost: a:99999\r\n\r\n"
+        #"FOO /%41 HTTP/1.1\r\nHost: a\r\nX-Folded: a\r\n b\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\n\r\nGET /2 HTTP/1.1\r\nHost: b\r\n\r\n"))
+
+(define mutation-bytes (bytes->list #"\r\n \t:\0\177\200A/%[]0"))
+
+(define (mutate bs)
+  (define n (bytes-length bs))
+  (define i (random (max 1 n)))
+  (define b (list-ref mutation-bytes (random (length mutation-bytes))))
+  (case (random 3)
+    [(0) (bytes-append (subbytes bs 0 i) (bytes b) (subbytes bs i))]
+    [(1) (if (< i n) (bytes-append (subbytes bs 0 i) (bytes b) (subbytes bs (add1 i))) bs)]
+    [else (if (< i n) (bytes-append (subbytes bs 0 i) (subbytes bs (add1 i))) bs)]))
+
+(test-case "whole-head path and line-by-line path agree"
+  (define small (make-http-limits #:request-line 24 #:field-line 20 #:header-bytes 60 #:field-count 3))
+  (define g (make-pseudo-random-generator))
+  (define checked
+    (parameterize ([current-pseudo-random-generator g])
+      (random-seed 20261221)
+      (for*/sum ([base (in-list fast-path-bases)]
+                 [k (in-range 300)]
+                 [limits (in-list (list default-http-limits small))])
+        (define bs (for/fold ([bs base]) ([j (in-range (if (zero? k) 0 (add1 (random 3))))]) (mutate bs)))
+        (define whole (outcome bs (list bs) limits))
+        (define lines (outcome bs (if (zero? (bytes-length bs)) '() (list (subbytes bs 0 1) (subbytes bs 1))) limits))
+        (define split (outcome bs (bytewise bs) limits))
+        (define (error? o) (eq? (car o) 'error))
+        (unless (equal? whole lines)
+          (fail (format "~s:\n whole ~s\n lines ~s" bs whole lines)))
+        (unless (if (error? whole) (error? split) (equal? whole split))
+          (fail (format "~s:\n whole ~s\n bytewise ~s" bs whole split)))
+        1)))
+  (check-equal? checked (* 2 300 (length fast-path-bases))))

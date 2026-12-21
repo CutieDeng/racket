@@ -50,7 +50,14 @@
          make-ws-config
          default-ws-config
          ;; handlers
-         (struct-out http-request)
+         http-request
+         http-request?
+         http-request-id
+         http-request-message-head
+         http-request-peer-host
+         http-request-peer-port
+         http-request-tls
+         http-request-body
          http-request-method
          http-request-target
          http-request-version
