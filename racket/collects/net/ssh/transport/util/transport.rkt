@@ -528,7 +528,7 @@
 
 ;; signature algorithms the server accepts from users
 (define user-signature-names
-  '("ssh-ed25519" "sk-ssh-ed25519@openssh.com" "ecdsa-sha2-nistp256" "ecdsa-sha2-nistp384" "ecdsa-sha2-nistp521"
+  '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384" "ssh-ed25519" "sk-ssh-ed25519@openssh.com" "ecdsa-sha2-nistp256" "ecdsa-sha2-nistp384" "ecdsa-sha2-nistp521"
     "sk-ecdsa-sha2-nistp256@openssh.com" "rsa-sha2-512" "rsa-sha2-256"))
 
 (define (install-recv! t now)

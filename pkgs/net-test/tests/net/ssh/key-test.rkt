@@ -2,10 +2,11 @@
 ;; net/ssh keys: the files under keys/ were made by OpenSSH's ssh-keygen (throwaway keys, used nowhere
 ;; else). Private key formats, passphrases, fingerprints, certificates, known_hosts, authorized_keys.
 
-(require rackunit racket/file racket/list racket/runtime-path racket/string
+(require rackunit net/base64 racket/file racket/list racket/runtime-path racket/string
          net/ssh/crypto/util/interface
          net/ssh/crypto/component/rktcrypto
          net/ssh/key/util/public
+         net/ssh/key/util/composite
          net/ssh/key/util/private
          net/ssh/key/util/signer
          net/ssh/key/util/authorize net/ssh/key/util/known-hosts
@@ -117,6 +118,105 @@
     (define changed (bytes-copy s)) (bytes-set! changed (- (bytes-length s) 5) 5)
     (check-false (verify-signature c key name #"data" changed))
     (check-false (verify-signature c key name #"data" (subbytes s 0 (- (bytes-length s) 5))))))
+
+;; draft-ietf-sshm-composite-sigs-01: its example keys, whose blobs are given here by their SHA-256; keys/draft-*.sig are
+;; signatures of "hello" that OpenSSL made with them, both halves joined.
+(define (unhex s) (apply bytes (for/list ([i (in-range 0 (string-length s) 2)]) (string->number (substring s i (+ i 2)) 16))))
+(define (sha bs) ((ssh-crypto-digest c) 'sha256 bs))
+(define hybrid-types '(mldsa44-ed25519 mldsa87-p384))
+(test-case "hybrid keys: the draft's examples, OpenSSL's signatures"
+  (for ([type hybrid-types]
+        [name '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384")]
+        [secret '("2f0fd808e03d87f54b8c1e0ea2e69e91f6d1314d33e0d242d10be430217b5eda5411f8c34d986692b54cda494da722e14376165fb449e0fe91300664883c6f68"
+                  "6892e5d6802b31b0f8e2f1ff554184aa0f2c54688da7596c12c555617e7c8e5495374a69aad621a53534d711fc4c394ba4303529982091bfd21ac46a4892a2e34da5e4378a0c3851da644e19be64e6d2")]
+        [public-sha '("2eb99bdc32f68032042d5e9865fac1b6a90496ffe7f5f1099c46822fa2287928" "db7feec102ec9bad805f2a068069c5a324ab928e9bca04ce20c4742c9b893cdd")]
+        [private-sha '("0dd5f7d250f6307a94a969fa08dbba0652c586b531c3803970a04fb36e3f3a68" "a77a3941f7c852cf408bf0a6cbeadda9a3a3d610ec8d83260f050851bd4af275")])
+    (define key (cons type (unhex secret)))
+    (define public (crypto-key->public ((ssh-crypto-public-key c) key)))
+    (check-equal? (ssh-public-type public) name)
+    (check-equal? (sha (ssh-public-blob public)) (unhex public-sha))
+    (check-equal? (sha (bytes-append (ssh-public-blob public) (sstring (composite-private->wire type (cdr key))))) (unhex private-sha))
+    (check-equal? (parse-public-blob (ssh-public-blob public)) public)
+    (define theirs (file->bytes (file (format "draft-~a.sig" type))))
+    (define sig (bytes-append (sstring name) (sstring (composite-signature->wire type theirs))))
+    (check-pred signature-info? (verify-signature c public name #"hello" sig))
+    (check-false (verify-signature c public name #"hellp" sig))
+    (check-true (sign-ok? (private->signer c (ssh-private public key #f "")) public))))
+
+(define (hybrid type) (generate-private-key c type ""))
+;; a certificate as ssh-keygen -s makes it
+(define (certify k name ca ca-algorithm #:kind [kind 2] #:principals [principals '("host.example.com")])
+  (define blob (ssh-public-blob (ssh-private-public k)))
+  (define type (ssh-public-type (ssh-private-public k)))
+  (define body
+    (bytes-append (sstring name) (sstring (make-bytes 32 7)) (subbytes blob (bytes-length (sstring type)))
+                  (u64 5) (u32 kind) (sstring "id") (sstring (apply bytes-append (map sstring principals))) (u64 0) (u64 4000000000)
+                  (sstring #"") (sstring #"") (sstring #"") (sstring (ssh-public-blob (ssh-private-public ca)))))
+  (bytes-append body (sstring (make-signature c (ssh-private-key ca) ca-algorithm body))))
+(test-case "hybrid keys: certificates"
+  (define ed (hybrid 'ed25519))
+  (for* ([type hybrid-types] [ca-type (cons 'ed25519 hybrid-types)])
+    (define k (hybrid type)) (define ca (hybrid ca-type))
+    (define name (string-append (ssh-public-type (ssh-private-public k)) "-cert"))
+    (define cert (parse-public-blob (certify k name ca (ssh-public-type (ssh-private-public ca)))))
+    (check-false (certificate-problem c cert 'host "host.example.com" 2026-06))
+    (check-regexp-match #rx"not for" (certificate-problem c cert 'host "example.com" 2026-06))
+    (check-equal? (algorithms-for-key cert) (list name))
+    (check-true (algorithm-certificate? name)) (check-equal? (algorithm-plain name) (ssh-public-type (ssh-private-public k)))
+    (check-equal? (public-fingerprint c cert) (public-fingerprint c (ssh-private-public k)))
+    (check-true (sign-ok? (private->signer c k #:certificate cert) cert))
+    ;; signed by another CA than the one it names
+    (define forged (certify k name (ssh-private (ssh-private-public ca) (ssh-private-key (hybrid ca-type)) #f "") (ssh-public-type (ssh-private-public ca))))
+    (check-regexp-match #rx"signature is invalid" (certificate-problem c (parse-public-blob forged) 'host "host.example.com" 2026-06)))
+  ;; a hybrid CA for the older kinds of key
+  (define ca (hybrid 'mldsa44-ed25519))
+  (check-false (certificate-problem c (parse-public-blob (certify ed "ssh-ed25519-cert-v01@openssh.com" ca "ssh-mldsa44-ed25519")) 'host "host.example.com" 2026-06))
+  ;; names that nobody uses, and those of OpenSSH 10.4 and 10.5
+  (for ([name '("ssh-mldsa44-ed25519-cert-v01@openssh.com" "ssh-ed25519-cert" "ssh-mldsa44-ed25519@openssh.com" "ssh-mldsa65-ed25519")])
+    (check-exn exn:fail:ssh? (lambda () (parse-public-blob (certify (if (equal? name "ssh-ed25519-cert") ed (hybrid 'mldsa44-ed25519)) name ca "ssh-mldsa44-ed25519"))) name)))
+(test-case "hybrid keys: new ones"
+  (for ([type hybrid-types] [split '(1312 2592)] [size '(64 80)])
+    (define a (hybrid type)) (define b (hybrid type))
+    (define (halves k) (define p (cadr (ssh-public-key (ssh-private-public k)))) (define s (cdr (ssh-private-key k))) (list (subbytes p 0 split) (subbytes p split) (subbytes s 0 32) (subbytes s 32)))
+    (for ([x (halves a)] [y (halves b)]) (check-false (equal? x y)))
+    (check-equal? (bytes-length (cdr (ssh-private-key a))) size)
+    ;; the public halves of the file: the one in front, the one with the private key, and the private key itself
+    (define mixed (ssh-private (ssh-private-public a) (ssh-private-key b) #f ""))
+    (check-exn exn:fail? (lambda () (parse-openssh-private-key c (encode-openssh-private-key c mixed #f) #f)))
+    (define file-bytes (encode-openssh-private-key c a #f))
+    (define raw (base64-decode (regexp-replace* #rx#"-----[^\n]*-----|\n" file-bytes #"")))
+    (define point (subbytes (cadr (ssh-public-key (ssh-private-public a))) 0 64))
+    (define places (regexp-match-positions* (byte-regexp (regexp-quote point)) raw))
+    (check-equal? (length places) 2)
+    (for ([p places])
+      (define bad (bytes-copy raw)) (bytes-set! bad (car p) (bitwise-xor 1 (bytes-ref bad (car p))))
+      (check-exn exn:fail? (lambda () (parse-openssh-private-key c (bytes-append #"-----BEGIN OPENSSH PRIVATE KEY-----\n" (base64-encode bad #"\n") #"-----END OPENSSH PRIVATE KEY-----\n") #f))))))
+(test-case "hybrid keys: damaged ones"
+  (for ([type hybrid-types])
+    (define k (hybrid type)) (define blob (ssh-public-blob (ssh-private-public k))) (define name (ssh-public-type (ssh-private-public k)))
+    (define key-bytes (let ([r (make-reader blob)]) (rd-string r) (rd-string r)))
+    (define (refused bs) (check-exn exn:fail:ssh? (lambda () (parse-public-blob (bytes-append (sstring name) (sstring bs))))))
+    (for ([n (list 0 1 31 1312 1343 2591 2592 2595 2600 (sub1 (bytes-length key-bytes)))] #:when (< n (bytes-length key-bytes))) (refused (subbytes key-bytes 0 n)))
+    (refused (bytes-append key-bytes #"\0"))
+    (when (eq? type 'mldsa87-p384)
+      ;; a compressed point, and a length that says more than there is
+      (refused (bytes-append (subbytes key-bytes 0 2592) (sstring (bytes-append #"\2" (subbytes key-bytes 2597 2645)))))
+      (let ([b (bytes-copy key-bytes)]) (bytes-set! b 2592 255) (refused b))
+      (let ([b (bytes-copy key-bytes)]) (bytes-set! b 2596 2) (refused b)))
+    (define sig (make-signature c (ssh-private-key k) name #"data")) (define body (let ([r (make-reader sig)]) (rd-string r) (rd-string r)))
+    (define (valid? bs) (with-handlers ([exn:fail:ssh? (lambda (e) #f)]) (verify-signature c (ssh-private-public k) name #"data" (bytes-append (sstring name) (sstring bs)))))
+    (check-not-false (valid? body))
+    (for ([n (list 0 1 2419 2420 2483 4627 4630 (sub1 (bytes-length body)))] #:when (< n (bytes-length body))) (check-false (valid? (subbytes body 0 n))))
+    (check-false (valid? (bytes-append body #"\0")))
+    ;; one bit of either half
+    (for ([i (list 0 100 2000 (- (bytes-length body) 1) (- (bytes-length body) 60))]) (check-false (valid? (let ([b (bytes-copy body)]) (bytes-set! b i (bitwise-xor 1 (bytes-ref b i))) b)))))
+  ;; numbers that start with zeros are shorter on the wire
+  (define short (bytes-append (make-bytes 4627 3) (make-bytes 1 0) (make-bytes 47 9) (make-bytes 40 0) (make-bytes 8 200)))
+  (check-equal? (wire->composite-signature 'mldsa87-p384 (composite-signature->wire 'mldsa87-p384 short)) short)
+  (check-equal? (bytes-length (composite-signature->wire 'mldsa87-p384 short)) (+ 4627 4 47 4 9))
+  (check-false (wire->composite-signature 'mldsa87-p384 (bytes-append (make-bytes 4627 3) (mpint-bytes (make-bytes 49 9)) (mpint-bytes #"\1"))))
+  (define secret (bytes-append (make-bytes 32 0) (make-bytes 2 0) (make-bytes 46 200)))
+  (check-equal? (wire->composite-private 'mldsa87-p384 (composite-private->wire 'mldsa87-p384 secret)) secret))
 
 (test-case "known_hosts"
   (define entries (read-known-hosts-files (list (file "kh-plain") (file "kh-hashed") (file "no such file"))))

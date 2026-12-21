@@ -172,7 +172,50 @@
      (define kids (der-children (der-read data)))
      (define (int d) (strip-zeros (der-content d)))
      (list 'rsa (int (caddr kids)) (int (cadr kids)))]
+    [(mldsa44-ed25519 mldsa87-p384) (composite-public (car key) data)]
     [else (raise-argument-error 'public-key "a private key" (car key))]))
+
+;; ML-DSA together with an elliptic curve (draft-ietf-sshm-composite-sigs, after draft-ietf-lamps-pq-composite-sigs).
+;; Both sign the same message, which names the combination, so neither signature can be passed off as one of a key alone.
+;; type -> (values label keypair-from-seed sign verify public-length private-length signature-length)
+(define (composite type)
+  (case type
+    [(mldsa44-ed25519) (values #"COMPSIG-MLDSA44-Ed25519-SHA512" rktcrypto_mldsa44_keypair_derand rktcrypto_mldsa44_sign_ctx rktcrypto_mldsa44_verify_ctx
+                               1312 2560 2420)]
+    [(mldsa87-p384) (values #"COMPSIG-MLDSA87-ECDSA-P384-SHA512" rktcrypto_mldsa87_keypair_derand rktcrypto_mldsa87_sign_ctx rktcrypto_mldsa87_verify_ctx
+                            2592 4896 4627)]))
+(define (composite-message label msg) (bytes-append #"CompositeAlgorithmSignatures2025" label #"\0" (digest SHA512 msg)))
+(define (composite-halves type data)
+  (check-key type data (if (eq? type 'mldsa44-ed25519) 64 80))
+  (values (subbytes data 0 32) (if (eq? type 'mldsa44-ed25519) (cons 'ed25519 (subbytes data 32)) (cons 'p384 (subbytes data 32)))))
+;; the seed is what is kept; the ML-DSA key is made from it each time -> (values public private)
+(define (composite-expand type seed)
+  (define-values (label keypair ml-sign ml-verify pub-n priv-n sig-n) (composite type))
+  (define pub (make-bytes pub-n)) (define priv (make-bytes priv-n))
+  (unless (eqv? 1 (keypair pub priv seed)) (error 'ssh-crypto "ML-DSA key generation failed"))
+  (values pub priv))
+(define (composite-public type data)
+  (define-values (seed other) (composite-halves type data))
+  (define-values (pub priv) (composite-expand type seed))
+  (bytes-fill! priv 0)
+  (list type (bytes-append pub (cadr (public-key other)))))
+(define (composite-sign type data msg)
+  (define-values (label keypair ml-sign ml-verify pub-n priv-n sig-n) (composite type))
+  (define-values (seed other) (composite-halves type data))
+  (define-values (pub priv) (composite-expand type seed))
+  (define m (composite-message label msg))
+  (define sig (make-bytes sig-n))
+  (define done (ml-sign sig m (bytes-length m) label (bytes-length label) priv))
+  (bytes-fill! priv 0)
+  (unless (eqv? 1 done) (error 'sign "ML-DSA signing failed"))
+  (bytes-append sig (sign (if (eq? 'ed25519 (car other)) 'ed25519 'ecdsa) other m)))
+(define (composite-verify type pub msg sig)
+  (define-values (label keypair ml-sign ml-verify pub-n priv-n sig-n) (composite type))
+  (define ed? (eq? type 'mldsa44-ed25519))
+  (define m (composite-message label msg))
+  (and (= (bytes-length pub) (+ pub-n (if ed? 32 97))) (= (bytes-length sig) (+ sig-n (if ed? 64 96)))
+       (eqv? 1 (ml-verify sig m (bytes-length m) label (bytes-length label) pub))
+       (verify (if ed? 'ed25519 'ecdsa) (list (if ed? 'ed25519 'p384) (subbytes pub pub-n)) m (subbytes sig sig-n))))
 
 (define (rsa-hash scheme) (if (eq? scheme 'rsa-sha512) SHA512 SHA256))
 
@@ -197,6 +240,7 @@
      (define got (rktcrypto_rsa_sign_msg 0 (rsa-hash scheme) data (bytes-length data) msg n sig))
      (unless (= got size) (error 'sign "RSA signing failed"))
      (subbytes sig 0 got)]
+    [(mldsa44-ed25519 mldsa87-p384) (composite-sign scheme data msg)]
     [else (raise-argument-error 'sign "a signature scheme" scheme)]))
 
 (define (verify scheme pub msg sig)
@@ -216,6 +260,7 @@
             (and (= (bytes-length sig) (bytes-length m))
                  (eqv? 1 (rktcrypto_rsa_verify_msg 0 (rsa-hash scheme) m (bytes-length m) e (bytes-length e)
                                                    msg n sig (bytes-length sig))))))]
+    [(mldsa44-ed25519 mldsa87-p384) (and (eq? scheme (car pub)) (composite-verify scheme (cadr pub) msg sig))]
     [else (raise-argument-error 'verify "a signature scheme" scheme)]))
 
 (define (bcrypt-pbkdf password salt rounds len)

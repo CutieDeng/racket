@@ -1,12 +1,13 @@
 #lang racket/base
 ;; Public keys, certificates and signatures as SSH encodes them (RFC 4253 §6.6, RFC 5656 §3, RFC 8332,
-;; RFC 8709, OpenSSH PROTOCOL.certkeys and PROTOCOL.u2f).
+;; RFC 8709, OpenSSH PROTOCOL.certkeys and PROTOCOL.u2f). The hybrid keys: composite.rkt.
 
 (require racket/list
          racket/string
          "../../crypto/util/interface.rkt"
          "../../wire/util/codec.rkt"
-         "../../wire/util/error.rkt")
+         "../../wire/util/error.rkt"
+         "composite.rkt")
 
 (provide (struct-out ssh-public)
          (struct-out ssh-cert)
@@ -26,7 +27,7 @@
          pattern-match?
          base64)
 
-;; type: the key's own type name, without "-cert-v01@openssh.com"; blob: as sent (a certificate's whole
+;; type: the key's own type name, without the suffix of certificates; blob: as sent (a certificate's whole
 ;; blob); key: for ssh-crypto-verify; application: of a security key, else #f; cert: an ssh-cert or #f
 (struct ssh-public (type blob key application cert) #:transparent)
 ;; kind: 'user | 'host; after, before: seconds since 1970, valid from after until before (exclusive);
@@ -36,14 +37,22 @@
 (define (malformed what) (ssh-fail DISCONNECT-PROTOCOL-ERROR "malformed ~a" what))
 
 (define CERT "-cert-v01@openssh.com")
-(define (algorithm-certificate? name) (string-suffix? name CERT))
+;; types without a vendor's name have certificates without one, in the same format (draft-ietf-sshm-cert)
+(define (algorithm-certificate? name)
+  (or (hash-has-key? composite-certificates name)
+      (and (string-suffix? name CERT)
+           ;; what OpenSSH 10.4 and 10.5 used belongs to their own key type
+           (not (hash-has-key? composite-types (substring name 0 (- (string-length name) (string-length CERT))))))))
+(define composite-certificates (for/hash ([name (in-hash-keys composite-types)]) (values (string-append name "-cert") name)))
 ;; "ssh-ed25519-cert-v01@openssh.com" -> "ssh-ed25519"; security keys: "sk-ssh-ed25519-cert-v01@openssh.com" ->
 ;; "sk-ssh-ed25519@openssh.com"
 (define (algorithm-plain name)
-  (if (algorithm-certificate? name)
-      (let ([base (substring name 0 (- (string-length name) (string-length CERT)))])
-        (if (string-prefix? base "sk-") (string-append base "@openssh.com") base))
-      name))
+  (cond
+    [(hash-ref composite-certificates name #f)]
+    [(algorithm-certificate? name)
+     (define base (substring name 0 (- (string-length name) (string-length CERT))))
+     (if (string-prefix? base "sk-") (string-append base "@openssh.com") base)]
+    [else name]))
 
 ;; signature algorithm -> the key type it is made with
 (define (signature-algorithm->key-type name)
@@ -57,7 +66,7 @@
 (define (algorithms-for-key pub)
   (define plain (if (equal? "ssh-rsa" (ssh-public-type pub)) '("rsa-sha2-512" "rsa-sha2-256") (list (ssh-public-type pub))))
   (if (ssh-public-cert pub)
-      (for/list ([a plain]) (string-append (car (regexp-match #rx"^[^@]*" a)) CERT))
+      (for/list ([a plain]) (if (hash-has-key? composite-types a) (string-append a "-cert") (string-append (car (regexp-match #rx"^[^@]*" a)) CERT)))
       plain))
 
 ;; the key fields that follow the type name -> (values key application)
@@ -84,6 +93,8 @@
     [(equal? type "sk-ssh-ed25519@openssh.com") (let* ([k (edwards)] [app (rd-string r)]) (values k app))]
     [(equal? type "sk-ecdsa-sha2-nistp256@openssh.com")
      (let* ([k (point (hash-ref curves "ecdsa-sha2-nistp256"))] [app (rd-string r)]) (values k app))]
+    [(hash-ref composite-types type #f)
+     => (lambda (t) (values (list t (or (wire->composite-public t (rd-string r)) (malformed "public key"))) #f))]
     [else (ssh-fail DISCONNECT-PROTOCOL-ERROR "unsupported key type ~a" type)]))
 
 (define (options bs)
@@ -133,6 +144,7 @@
     (case (car key)
       [(ed25519) (values "ssh-ed25519" (sstring (cadr key)))]
       [(rsa) (values "ssh-rsa" (bytes-append (mpint-bytes (cadr key)) (mpint-bytes (caddr key))))]
+      [(mldsa44-ed25519 mldsa87-p384) (values (composite-type-name (car key)) (sstring (composite-public->wire (car key) (cadr key))))]
       [else
        (define type (case (car key) [(p256) "ecdsa-sha2-nistp256"] [(p384) "ecdsa-sha2-nistp384"] [(p521) "ecdsa-sha2-nistp521"]))
        (values type (bytes-append (sstring (cadr (hash-ref curves type))) (sstring (cadr key))))]))
@@ -148,17 +160,19 @@
         [(equal? algorithm "rsa-sha2-256") 'rsa-sha256]
         [(equal? algorithm "rsa-sha2-512") 'rsa-sha512]
         [(or (hash-ref curves algorithm #f) (equal? algorithm "sk-ecdsa-sha2-nistp256@openssh.com")) 'ecdsa]
-        [else #f]))
+        [else (hash-ref composite-types algorithm #f)]))
 
 ;; raw: as ssh-crypto-sign gives it -> the signature blob
 (define (encode-signature algorithm raw)
   (define plain (algorithm-plain algorithm))
   (bytes-append
    (sstring plain)
-   (sstring (if (eq? 'ecdsa (scheme-of plain))
-                (let ([n (quotient (bytes-length raw) 2)])
-                  (bytes-append (mpint-bytes (subbytes raw 0 n)) (mpint-bytes (subbytes raw n))))
-                raw))))
+   (sstring (case (scheme-of plain)
+              [(ecdsa)
+               (define n (quotient (bytes-length raw) 2))
+               (bytes-append (mpint-bytes (subbytes raw 0 n)) (mpint-bytes (subbytes raw n)))]
+              [(mldsa44-ed25519 mldsa87-p384) (composite-signature->wire (scheme-of plain) raw)]
+              [else raw]))))
 ;; private: a private key of ssh-crypto; algorithm: may be a certificate's
 (define (make-signature crypto private algorithm data)
   (encode-signature algorithm ((ssh-crypto-sign crypto) (scheme-of (algorithm-plain algorithm)) private data)))
@@ -194,6 +208,7 @@
                 (rd-end s)
                 (and a b (bytes-append a b))]
                [(ed25519) body]
+               [(mldsa44-ed25519 mldsa87-p384) (wire->composite-signature scheme body)]
                ;; some signers drop leading zeros
                [else (left-pad body (bytes-length (caddr key)))]))
            (define message

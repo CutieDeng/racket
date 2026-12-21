@@ -12,7 +12,7 @@
 | 密钥交换 | mlkem768x25519-sha256、curve25519-sha256（及 @libssh.org 别名）、ecdh-sha2-nistp256/384/521、diffie-hellman-group14-sha256、group16-sha512；strict KEX；ext-info（server-sig-algs） | RFC 4253 §7–8、5656、8268、8308、8731，OpenSSH PROTOCOL |
 | 加密 | chacha20-poly1305@openssh.com、aes128/256-gcm@openssh.com、aes128/192/256-ctr 配 hmac-sha2-256/512-etm@openssh.com | RFC 4344、5647，OpenSSH PROTOCOL |
 | 压缩 | none、zlib@openssh.com（登录之后才启用），默认关 | RFC 1950/1951 |
-| 密钥 | ssh-ed25519、ecdsa-sha2-nistp256/384/521、RSA（rsa-sha2-256/512）、sk-ssh-ed25519、sk-ecdsa-sha2-nistp256；读 OpenSSH 格式（含口令加密）、PKCS#1/8、SEC1 | RFC 8332、8709，PROTOCOL.key、PROTOCOL.u2f |
+| 密钥 | ssh-mldsa44-ed25519、ssh-mldsa87-p384（后量子与椭圆曲线混合签名）；ssh-ed25519、ecdsa-sha2-nistp256/384/521、RSA（rsa-sha2-256/512）、sk-ssh-ed25519、sk-ecdsa-sha2-nistp256；读 OpenSSH 格式（含口令加密）、PKCS#1/8、SEC1 | draft-ietf-sshm-composite-sigs-01，RFC 8332、8709，PROTOCOL.key、PROTOCOL.u2f |
 | 证书 | 主机证书与用户证书的校验；known_hosts 的 @cert-authority 与 @revoked | PROTOCOL.certkeys |
 | 登录 | publickey、password、keyboard-interactive、gssapi-with-mic | RFC 4252、4256、4462 |
 | 通道 | session（exec、shell、subsystem、pty-req、env、signal、window-change）、direct-tcpip、forwarded-tcpip、x11、auth-agent@openssh.com、direct-streamlocal@openssh.com | RFC 4254 |
@@ -62,7 +62,8 @@
 9. **关闭的通道仍计数。** 对端用通道启动的程序、到目标的连接，在结束之前都计入 `max-channels`。客户端关闭带终端的会话时，挂断终端；不带终端的命令继续运行（与 sshd 相同）。到达上限时先等最多 1 秒再拒绝，因为对端看到通道关闭后可以立刻开下一个，而上一个的计数可能还没减。
 10. **多步登录保留每一步的结果。** `#:further` 收到 `(方法 . info)` 的列表；多于一步时，会话的 info 就是这个列表，`ssh-serve` 对其中每一份限制都要求满足。同一把公钥只算一步。
 11. **PIN 只发给一把安全密钥。** 需要 PIN 的密钥在拿到 PIN 之前不承认自己存在。插着多把有 PIN 的设备时，先让用户触碰选定一把，再把 PIN 发给它；只有一把时直接发，发错会消耗一次尝试次数。
-12. **策略可配置**：超时、窗口、包长上限、换密钥阈值、算法表、登录尝试次数、并发数都由上层传入，默认值写在配置结构里。
+12. **后量子签名密钥对齐 OpenSSH 主干。** 一份签名由 ML-DSA 与 Ed25519（或 ECDSA P-384）各签一次组成，两份都有效才算有效，所以只要其中一种没有被攻破就不能伪造。名称、字节布局、默认文件名都照 OpenSSH；默认次序上，混合类型排在同类（证书、普通主机密钥、用户密钥文件）的最前，也与主干相同，其余算法的次序是本库自己的。`ssh-mldsa44-ed25519` 自 10.6 起正式启用，`ssh-mldsa87-p384` 目前只在主干。证书名是 `<类型>-cert`，没有 `-v01@openssh.com`。不支持 10.4、10.5 的实验类型 `ssh-mldsa44-ed25519@openssh.com`：10.6 已废弃它，要求重新生成密钥。用混合密钥做 CA 时，10.6p2 起的 OpenSSH 默认接受，10.6p1 要设 `CASignatureAlgorithms`。混合密钥的两半在 `ssh-crypto` 接口上只是拼接的定长字节，SSH 的编码集中在 `key/util/composite.rkt`。默认生成的仍是 Ed25519，因为 10.6 之前的对端不认识新类型。
+13. **策略可配置**：超时、窗口、包长上限、换密钥阈值、算法表、登录尝试次数、并发数都由上层传入，默认值写在配置结构里。
 
 ## 3. 安全要求
 
@@ -73,7 +74,7 @@
 - agent 转发与 X11 转发默认关；X11 使用一次性假 cookie，收到连接时核对后替换。
 - 服务端：没有默认的认证过程，调用方必须提供；登录有时限、次数上限与未登录连接数上限；未知用户与错误口令的应答相同。
 - 服务端以当前进程的用户身份运行，**不切换用户，也没有权限分离**，因此不能替代系统 sshd 的多用户登录。
-- 口令、私钥与会话密钥用完即清（尽力而为，GC 的拷贝不在控制之内）。
+- 内存里的口令、私钥与会话密钥不主动清除，由 GC 回收；只有混合签名时展开的 ML-DSA 私钥用完即清（种子仍在内存里）。
 
 ## 4. C 侧
 
@@ -84,6 +85,7 @@
 | `rktcrypto_aes_ctr` | 已有实现，补上公开声明 |
 | `rktcrypto_ssh_chachapoly_length` / `_seal` / `_open` | chacha20-poly1305@openssh.com 的认证数据排法与 RFC 8439 不同 |
 | `rktcrypto_bcrypt_pbkdf` | 口令加密的 OpenSSH 私钥 |
+| `rktcrypto_mldsa44/65/87_sign_ctx` / `_verify_ctx` | 带上下文串的 ML-DSA（FIPS 204 §5.2），混合签名用 |
 
 曲线点校验已在 C 里（P-256 见 `rktcrypto_p256_ecdh`，P-384/521 见 `rktcrypto_ecc.c`），不需要另做。
 
@@ -107,13 +109,19 @@
 
 - C：`run-suite.sh lib` 与 `test-ffi-linked.rkt` 全过；`test_ssh` 另在 ASan/UBSan 下通过。
 - 与 OpenSSH 10.5（系统 `ssh`、`scp`、`sftp`、`sshd`、`ssh-agent`、`ssh-keygen`）双向互通：`openssh-test.rkt`。
+- 混合签名密钥：
+  - 公钥与私钥的编码：与草案给出的两把示例密钥逐字节相同。
+  - 签名：两种类型都与 OpenSSL 4.1 双向互验，OpenSSL 分别签、验两半。
+  - `ssh-mldsa44-ed25519` 的登录：与 OpenSSH 10.5 双向互通 20 项，含主机与用户证书、CA、agent、加密的私钥文件。10.5 只有实验名称，所以用的是把名称改成实验名称的库副本；两者的字节构造相同。
 - 与 MIT KDC、OpenSSH 9.6 的 gssapi-with-mic（双向，4 种加密类型）和 Dropbear 双向互通：`interop/`，需要 Docker，不随测试套件运行。
 - FIDO：软件模拟的认证器；它签出的登录请求被系统 `sshd` 接受。
 
 - Linux aarch64（Debian 12 容器，从源码构建）：全部测试、C 套件、FFI 表、`portlib.rktl` 通过；termios、ioctl、posix_spawn 的 47 个常量与布局对照过 C 头文件。
 - 复审：三份独立复审共 30 条问题，全部已修，没有认证绕过。较重的几条：两个会话各建一个 SFTP 文件系统时可以逃出 root；断线可能让 SFTP 或 Kerberos 登录永久卡住；接受前就被复位的 TCP 连接泄漏描述符，并让端口转发停止。对应的回归测试主要在 `robust-test.rkt`。对这些修复又做了一轮独立复审，查出 9 条（8 条已复现，同样没有认证绕过），也已全部修掉；最重的一条是 PIN 会发给不相关的安全密钥，多次登录后把它锁死。这第二轮修复没有再做独立复审，依据是回归测试和 10 处变异检查（改回旧行为，测试都会失败）。
 
-未验证：真实的 FIDO 设备（IOKit 与 hidraw 的收发只读过代码）；x86_64 Linux；Windows；BC。
+- 混合签名密钥的复审：一份独立复审，没有查出认证绕过，6 条问题（1 中 5 低）已全部修掉；修复本身没有再做独立复审，依据是回归测试和 8 处变异检查，其中 7 处被测试抓到。漏掉的一处是去掉签名总长检查：结果仍是拒绝，但 C 侧会越界读，普通测试看不出来。
+
+未验证：与认识正式名称的 OpenSSH（10.6 及以后）互通，`openssh-test.rkt` 里有用例，本机的 OpenSSH 太旧，会跳过；`ssh-mldsa87-p384` 与任何 OpenSSH 的互通；真实的 FIDO 设备（IOKit 与 hidraw 的收发只读过代码）；x86_64 Linux；Windows；BC。
 
 ## 7. 已知限制
 

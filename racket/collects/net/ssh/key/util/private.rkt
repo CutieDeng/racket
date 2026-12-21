@@ -3,6 +3,7 @@
 ;; key/component/file.rkt.
 
 (require (only-in net/base64 base64-decode)
+         "composite.rkt"
          "public.rkt"
          "signer.rkt"
          "../../crypto/util/interface.rkt"
@@ -125,12 +126,22 @@
      (same! (rd-string r) (point)) (same! (rd-string r) (ssh-public-application public))
      (define flags (rd-u8 r)) (define handle (rd-string r)) (rd-string r)
      (values #f (list flags handle))]
+    [("ssh-mldsa44-ed25519" "ssh-mldsa87-p384")
+     (define t (hash-ref composite-types type))
+     (same! (rd-string r) (composite-public->wire t (point)))
+     (values (cons t (or (wire->composite-private t (rd-string r)) (fail "damaged"))) #f)]
     [else (fail "unsupported key type ~a" type)]))
 
-;; type: 'ed25519, 'p256, 'p384 or 'p521 -> ssh-private
+;; type: 'ed25519, 'p256, 'p384, 'p521, 'mldsa44-ed25519 or 'mldsa87-p384 -> ssh-private
 (define (generate-private-key crypto type comment)
   (define key
-    (cons type (if (eq? type 'ed25519) ((ssh-crypto-random-bytes crypto) 32) (let-values ([(priv pub) ((ssh-crypto-kex-generate crypto) type)]) priv))))
+    (cons type
+          (let ([random (ssh-crypto-random-bytes crypto)] [scalar (lambda (curve) (let-values ([(priv pub) ((ssh-crypto-kex-generate crypto) curve)]) priv))])
+            (case type
+              [(ed25519) (random 32)]
+              [(mldsa44-ed25519) (random 64)]
+              [(mldsa87-p384) (bytes-append (random 32) (scalar 'p384))]
+              [else (scalar type)]))))
   (ssh-private (crypto-key->public ((ssh-crypto-public-key crypto) key)) key #f comment))
 
 ;; -> the file's bytes. passphrase: bytes, or #f to leave the key unencrypted; RSA keys cannot be written
@@ -140,10 +151,12 @@
   (define key (ssh-private-key p)) (define sk (ssh-private-sk p))
   (when (equal? type "ssh-rsa") (raise-arguments-error 'encode-openssh-private-key "RSA keys are not supported" "comment" (ssh-private-comment p)))
   (define curve (if (regexp-match? #rx"nistp" type) (sstring (car (regexp-match #rx"nistp[0-9]+" type))) #""))
+  (define hybrid (hash-ref composite-types type #f))
   (define fields
-    (bytes-append (sstring type) curve (sstring point)
+    (bytes-append (sstring type) curve (sstring (if hybrid (composite-public->wire hybrid point) point))
                   (cond [sk (bytes-append (sstring (ssh-public-application public)) (u8 (car sk)) (sstring (cadr sk)) (sstring #""))]
                         [(eq? 'ed25519 (car key)) (sstring (bytes-append (cdr key) point))]
+                        [hybrid (sstring (composite-private->wire hybrid (cdr key)))]
                         [else (mpint-bytes (cdr key))])
                   (sstring (ssh-private-comment p))))
   (define check ((ssh-crypto-random-bytes crypto) 4))

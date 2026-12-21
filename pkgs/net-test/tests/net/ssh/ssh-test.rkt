@@ -3,11 +3,12 @@
 
 (require rackunit racket/file racket/list racket/port racket/string net/ssh
          net/ssh/crypto/component/rktcrypto net/ssh/key/util/authorize net/ssh/key/util/known-hosts net/ssh/key/util/public net/ssh/key/util/private
-         net/ssh/key/util/signer net/ssh/key/component/file net/ssh/sock/component/unix net/ssh/sock/util/interface)
+         net/ssh/key/util/signer net/ssh/key/component/file net/ssh/wire/util/codec (rename-in net/ssh/transport/util/config [make-transport-config make-transport-config*]) compiler/find-exe racket/system net/ssh/sock/component/unix net/ssh/sock/util/interface)
 
 (define c (make-rktcrypto-ssh-crypto))
 (define dir (make-temporary-file "/tmp/rktssh~a" 'directory))
 (define (path n) (path->string (build-path dir n)))
+(define (path-string p) (if (path? p) (path->string p) p))
 (define unix? (and (memq (system-type 'os*) '(macosx linux)) #t))
 (define-syntax-rule (raises? pred e) (with-handlers ([pred (lambda (x) #t)]) e #f))
 
@@ -31,7 +32,7 @@
   (ssh-connect "127.0.0.1" #:port port #:user user #:identities (map path keys) #:agent #f #:known-hosts (list kh) #:new-host new #:passphrase pass #:password password #:through through))
 
 (test-case "keys that are written"
-  (for ([type '(ed25519 p256 p384 p521)] #:when #t [pass '(#f #"word")])
+  (for ([type '(ed25519 p256 p384 p521 mldsa44-ed25519 mldsa87-p384)] #:when #t [pass '(#f #"word")])
     (define k (generate-private-key c type "a comment"))
     (define bs (encode-openssh-private-key c k pass #:rounds 2))
     (check-equal? (openssh-key-encrypted? bs) (and pass #t))
@@ -80,6 +81,59 @@
   (check-exn exn:fail:ssh:auth? (lambda () (connect #:keys '("locked") #:pass "wrong")))
   (ssh-client-close! (connect #:user "pw" #:keys '() #:password "right"))
   (check-exn exn:fail:ssh:auth? (lambda () (connect #:user "pw" #:keys '() #:password "wrong"))))
+
+(test-case "hybrid keys for the host and the user"
+  (define keys
+    (for/list ([type '(mldsa44-ed25519 mldsa87-p384)] [name '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384")])
+      (define file (format "~a" type)) (define pub (ssh-generate-key (path file) #:type type #:passphrase "secret"))
+      (check-equal? (ssh-public-type pub) name)
+      (list file pub (path (string-append file "-host")) (ssh-generate-key (path (string-append file "-host")) #:type type))))
+  (define ak (path "ak-hybrid")) (call-with-output-file ak (lambda (o) (for ([k keys]) (write-string (line (cadr k)) o) (newline o))))
+  (define (serve hosts) (ssh-serve #:port 0 #:host-keys hosts #:authorized-keys (lambda (user) ak) #:shell #f))
+  (define (host-seen hosts key #:known [known #f])
+    (define s (serve hosts)) (define port (cdr (ssh-server-address s))) (define file (path (format "kh-~a" port)))
+    (when known (call-with-output-file file #:exists 'truncate (lambda (o) (fprintf o "[127.0.0.1]:~a ~a\n" port (line known)))))
+    (define seen #f)
+    (ssh-client-close! (connect #:port port #:user "u" #:keys (list key) #:pass "secret" #:kh file #:new (lambda (h p pub fp) (set! seen (ssh-public-type pub)) 'once)))
+    (ssh-server-stop! s) seen)
+  (for ([k keys]) (check-equal? (host-seen (list (caddr k)) (car k)) (ssh-public-type (cadr k))))
+  ;; preferred over the older kinds, but not over a key that is known
+  (define all (list* (path "host") (map caddr keys)))
+  (check-equal? (host-seen all "mldsa44-ed25519") "ssh-mldsa44-ed25519")
+  (check-false (host-seen all "mldsa87-p384" #:known host-public))
+  (check-false (host-seen all "mldsa87-p384" #:known (cadddr (cadr keys))))
+  (check-exn exn:fail:ssh:auth? (lambda () (host-seen all "me")))
+  ;; certificates for both sides, by a CA of each type
+  (define (certify! name ca kind principal)
+    (define pub (read-public-key-file (path (string-append name ".pub")))) (define blob (ssh-public-blob pub)) (define type (ssh-public-type pub))
+    (define body (bytes-append (sstring (string-append type "-cert")) (sstring (make-bytes 32 7)) (subbytes blob (bytes-length (sstring type))) (u64 1) (u32 kind) (sstring "id") (sstring (sstring principal))
+                               (u64 0) (u64 4000000000) (sstring #"") (sstring #"") (sstring #"") (sstring (ssh-public-blob (ssh-private-public ca)))))
+    (define cert (bytes-append body (sstring (make-signature c (ssh-private-key ca) (ssh-public-type (ssh-private-public ca)) body))))
+    (call-with-output-file (path (string-append name "-cert.pub")) #:exists 'truncate (lambda (o) (fprintf o "~a-cert ~a\n" type (base64 cert)))))
+  (for ([k keys] [ca-type '(mldsa87-p384 mldsa44-ed25519)])
+    (define ca (generate-private-key c ca-type "ca")) (define ca-line (line (ssh-private-public ca)))
+    (certify! (car k) ca 1 "u") (certify! (string-append (car k) "-host") ca 2 "127.0.0.1")
+    (define ak (path "ak-ca")) (call-with-output-file ak #:exists 'truncate (lambda (o) (fprintf o "cert-authority ~a\n" ca-line)))
+    (define known (path "kh-ca")) (call-with-output-file known #:exists 'truncate (lambda (o) (fprintf o "@cert-authority * ~a\n" ca-line)))
+    (define s (ssh-serve #:port 0 #:host-keys (list (path "host") (caddr k)) #:authorized-keys (lambda (user) ak) #:shell #f)) (define port (cdr (ssh-server-address s)))
+    (ssh-client-close! (connect #:port port #:user "u" #:keys (list (car k)) #:pass "secret" #:kh known #:new 'refuse))
+    (check-exn exn:fail:ssh:auth? (lambda () (connect #:port port #:user "v" #:keys (list (car k)) #:pass "secret" #:kh known #:new 'refuse)))
+    (ssh-server-stop! s)))
+(test-case "the default order"
+  (define names (transport-config-host-keys (make-transport-config*)))
+  (check-equal? (take names 2) '("ssh-mldsa44-ed25519-cert" "ssh-mldsa87-p384-cert"))
+  (check-equal? (filter (lambda (n) (not (regexp-match? #rx"-cert" n))) names) (append '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384") (filter (lambda (n) (not (regexp-match? #rx"-cert|mldsa" n))) names)))
+  (when unix?
+    ;; a home directory with one key, under each default name for a hybrid key
+    (define home (path "home")) (make-directory* (build-path home ".ssh"))
+    (for ([type '(mldsa44-ed25519 mldsa87-p384)] [name '("id_mldsa44_ed25519" "id_mldsa87_p384")])
+      (define file (path-string (build-path home ".ssh" name))) (define pub (ssh-generate-key file #:type type))
+      (define ak (path "ak-home")) (call-with-output-file ak #:exists 'truncate (lambda (o) (write-string (line pub) o)))
+      (define s (ssh-serve #:port 0 #:host-keys (list (path "host")) #:authorized-keys (lambda (user) ak) #:shell #f))
+      (define code (format "(require net/ssh) (ssh-client-close! (ssh-connect \"127.0.0.1\" #:port ~a #:user \"u\" #:agent #f #:known-hosts (list ~s) #:new-host 'add))" (cdr (ssh-server-address s)) (path "kh-home")))
+      (define e (environment-variables-copy (current-environment-variables))) (environment-variables-set! e #"HOME" (string->bytes/utf-8 home))
+      (check-true (parameterize ([current-environment-variables e]) (system* (find-exe) "-I" "racket/base" "-e" code)) name)
+      (ssh-server-stop! s))))
 
 (when unix?
   (define cl (connect))

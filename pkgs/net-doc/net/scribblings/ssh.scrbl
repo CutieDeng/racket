@@ -98,9 +98,10 @@ server takes them:
 
  @item{@racket[identities]: private key files in OpenSSH's, PKCS #1,
        PKCS #8, or SEC 1 format. The default is those of
+       @filepath{id_mldsa44_ed25519}, @filepath{id_mldsa87_p384},
        @filepath{id_ed25519}, @filepath{id_ecdsa}, @filepath{id_rsa},
        @filepath{id_ed25519_sk}, and @filepath{id_ecdsa_sk} that exist
-       in @filepath{~/.ssh}. A certificate in
+       in @filepath{~/.ssh}, in this order. A certificate in
        @italic{file}@filepath{-cert.pub} is used together with the key
        in @italic{file}. An encrypted file is decrypted with
        @racket[passphrase] when the server is ready to take the key. For
@@ -417,14 +418,32 @@ that does not exist, 3 for missing permission.}
 @section[#:tag "ssh-keys"]{Keys}
 
 @defproc[(ssh-generate-key [path path-string?]
-                           [#:type type (or/c 'ed25519 'p256 'p384 'p521) 'ed25519]
+                           [#:type type (or/c 'ed25519 'p256 'p384 'p521
+                                         'mldsa44-ed25519 'mldsa87-p384)
+                                   'ed25519]
                            [#:passphrase passphrase (or/c #f string? bytes?) #f]
                            [#:comment comment string? ""])
          any/c]{
 
 Makes a key pair and writes it to @racket[path], readable only for the
 user, and @italic{path}@filepath{.pub}, in OpenSSH's formats. Existing
-files are not replaced. The result is the public key.}
+files are not replaced. The result is the public key.
+
+The types @racket['mldsa44-ed25519] and @racket['mldsa87-p384] make
+@deftech{hybrid keys}, whose signatures are to withstand attacks with a
+quantum computer: each signature consists of one with ML-DSA and one with
+an elliptic curve, and it is valid only if both are. Their names in the
+protocol are @tt{ssh-mldsa44-ed25519}, which OpenSSH knows since version
+10.6, and @tt{ssh-mldsa87-p384}, which is not in a release of OpenSSH
+yet. A server or client that does not know the type of a key cannot use
+it, so keep a key of another type for older ones. A server can have host
+keys of several types; when no key of the server is known yet,
+@racket[ssh-connect] prefers certificates to plain keys, and among each
+of them the hybrid ones. Certificates that are signed with a hybrid key
+are refused by OpenSSH before version 10.6p2 unless its option
+@tt{CASignatureAlgorithms} allows them. These keys are not compatible with those of type
+@tt{ssh-mldsa44-ed25519@"@"openssh.com} that OpenSSH 10.4 and 10.5 can
+make.}
 
 @defproc[(ssh-fingerprint [public any/c]) string?]{The SHA-256
 fingerprint, in the form that @exec{ssh-keygen -l} shows.}

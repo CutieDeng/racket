@@ -59,6 +59,35 @@
     (check-false (verify scheme pub #"message" (make-bytes (bytes-length sig) 0)))
     (check-false (verify scheme (list 'rsa #"\1\0\1" (make-bytes 256 255)) #"message" sig))))
 
+;; ML-DSA with an elliptic curve: valid only when both halves are
+(test-case "hybrid signatures"
+  (define verify (ssh-crypto-verify c)) (define sign (ssh-crypto-sign c))
+  (define (key type) (cons type (bytes-append (random-bytes 32) (if (eq? type 'mldsa44-ed25519) (random-bytes 32) (let-values ([(k p) ((ssh-crypto-kex-generate c) 'p384)]) k)))))
+  (for ([type '(mldsa44-ed25519 mldsa87-p384)] [other '(mldsa87-p384 mldsa44-ed25519)] [ml-pub '(1312 2592)] [ml-sig '(2420 4627)] [ec '(ed25519 p384)] [size '(2484 4723)])
+    (define k (key type)) (define k2 (key type))
+    (define pub ((ssh-crypto-public-key c) k)) (define pub2 ((ssh-crypto-public-key c) k2))
+    (define sig (sign type k #"message")) (define sig2 (sign type k2 #"message"))
+    (check-equal? (bytes-length sig) size)
+    (check-true (verify type pub #"message" sig)) (check-false (verify type pub #"messagf" sig)) (check-false (verify type pub2 #"message" sig))
+    ;; one half by another key
+    (check-false (verify type pub #"message" (bytes-append (subbytes sig 0 ml-sig) (subbytes sig2 ml-sig))))
+    (check-false (verify type pub #"message" (bytes-append (subbytes sig2 0 ml-sig) (subbytes sig ml-sig))))
+    ;; the same with the public key: each half does verify, so it is the other one that fails
+    (define (mixed a b) (list type (bytes-append (subbytes (cadr a) 0 ml-pub) (subbytes (cadr b) ml-pub))))
+    (check-true (verify type (mixed pub pub2) #"message" (sign type (cons type (bytes-append (subbytes (cdr k) 0 32) (subbytes (cdr k2) 32))) #"message")))
+    (check-false (verify type (mixed pub pub2) #"message" sig)) (check-false (verify type (mixed pub2 pub) #"message" sig))
+    ;; the curve's half is no signature of the message by the curve's key alone
+    (define ec-pub (list ec (subbytes (cadr pub) ml-pub))) (define ec-scheme (if (eq? ec 'ed25519) 'ed25519 'ecdsa))
+    (check-false (verify ec-scheme ec-pub #"message" (subbytes sig ml-sig)))
+    (for ([bad (list (subbytes sig 1) (bytes-append sig #"\0") (make-bytes size 0) #"")]) (check-false (verify type pub #"message" bad)))
+    (check-false (verify type (list type (subbytes (cadr pub) 1)) #"message" sig))
+    ;; a length is refused even where the bytes that are there are right
+    (check-false (verify type pub #"message" (bytes-append sig (make-bytes 100 0)))) (check-false (verify type (list type (bytes-append (cadr pub) #"\0")) #"message" sig))
+    (check-false (verify type ec-pub #"message" sig)) (check-false (verify other pub #"message" sig))
+    (for ([n '(0 32 63 81)]) (check-exn exn:fail? (lambda () (sign type (cons type (make-bytes n 1)) #"message"))))
+    ;; both make another signature each time (ML-DSA is hedged)
+    (check-false (equal? sig (sign type k #"message")))))
+
 (test-case "packet protection"
   (for* ([name cipher-names] [mac (if (cipher-needs-mac? name) mac-names '(#f))])
     (define key (random-bytes (cipher-key-length name)))

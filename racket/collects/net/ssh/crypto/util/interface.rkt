@@ -7,9 +7,12 @@
 ;;   ('sha1 only for hashed host names in known_hosts and for Kerberos, never for signatures)
 ;; exchange: 'mlkem768x25519 | 'x25519 | 'p256 | 'p384 | 'p521 | 'modp2048 | 'modp4096
 ;; private key: (cons type data), as openssl/private/rktcrypto-x509.rkt loads them:
-;;   'ed25519 seed | 'p256 'p384 'p521 scalar | 'rsa PKCS#1 DER
-;; public key: (list 'ed25519 point) | (list 'p256 / 'p384 / 'p521 uncompressed-point) | (list 'rsa e n)
-;; signature scheme: 'ed25519 | 'ecdsa (with the curve's hash) | 'rsa-sha256 | 'rsa-sha512 (PKCS#1 v1.5);
+;;   'ed25519 seed | 'p256 'p384 'p521 scalar | 'rsa PKCS#1 DER |
+;;   'mldsa44-ed25519 two seeds of 32 bytes | 'mldsa87-p384 seed and scalar, joined
+;; public key: (list 'ed25519 point) | (list 'p256 / 'p384 / 'p521 uncompressed-point) | (list 'rsa e n) |
+;;   (list 'mldsa44-ed25519 / 'mldsa87-p384 both public keys, joined)
+;; signature scheme: 'ed25519 | 'ecdsa (with the curve's hash) | 'rsa-sha256 | 'rsa-sha512 (PKCS#1 v1.5) |
+;;   'mldsa44-ed25519 | 'mldsa87-p384 (both signatures, joined; valid when both are);
 ;;   an ECDSA signature is r || s, each as long as the curve's field
 
 (provide (struct-out ssh-crypto))

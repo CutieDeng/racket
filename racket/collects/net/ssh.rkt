@@ -118,7 +118,8 @@
 
 ;; ================================ client
 
-(define default-key-names '("id_ed25519" "id_ecdsa" "id_rsa" "id_ed25519_sk" "id_ecdsa_sk"))
+;; tried in this order
+(define default-key-names '("id_mldsa44_ed25519" "id_mldsa87_p384" "id_ed25519" "id_ecdsa" "id_rsa" "id_ed25519_sk" "id_ecdsa_sk"))
 (define (default-identities) (filter file-exists? (for/list ([n default-key-names]) (build-path (ssh-directory) n))))
 (define (default-known-hosts) (list (build-path (ssh-directory) "known_hosts") (string->path "/etc/ssh/ssh_known_hosts")))
 
@@ -305,7 +306,7 @@
 
 ;; ================================ keys
 
-;; type: 'ed25519, 'p256, 'p384 or 'p521. Writes path (encrypted if there is a passphrase) and path.pub -> ssh-public
+;; type: 'ed25519, 'p256, 'p384, 'p521, 'mldsa44-ed25519 or 'mldsa87-p384. Writes path (encrypted if there is a passphrase) and path.pub -> ssh-public
 (define (ssh-generate-key path #:type [type 'ed25519] #:passphrase [passphrase #f] #:comment [comment ""])
   (define k (generate-private-key (crypto) type comment))
   (write-key-files! (crypto) k path (and passphrase (->bytes passphrase)))

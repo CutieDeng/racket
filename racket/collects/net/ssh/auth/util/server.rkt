@@ -38,7 +38,7 @@
 ;; signature-names: accepted signature algorithms, without the certificate forms
 (struct auth-policy (key password interactive gss gss-allow none further banner max-attempts min-rsa-bits signature-names))
 (define all-signature-names
-  '("ssh-ed25519" "sk-ssh-ed25519@openssh.com" "ecdsa-sha2-nistp256" "ecdsa-sha2-nistp384" "ecdsa-sha2-nistp521"
+  '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384" "ssh-ed25519" "sk-ssh-ed25519@openssh.com" "ecdsa-sha2-nistp256" "ecdsa-sha2-nistp384" "ecdsa-sha2-nistp521"
     "sk-ecdsa-sha2-nistp256@openssh.com" "rsa-sha2-512" "rsa-sha2-256"))
 (define (make-auth-policy #:key [key #f] #:password [password #f] #:interactive [interactive #f]
                           #:gss [gss #f] #:gss-allow [gss-allow #f] #:none [none #f]

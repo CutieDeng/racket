@@ -72,6 +72,32 @@
    ["ssh -W through ssh -J" (check-equal? (their-ssh "-o" (format "ProxyCommand=~a ~a -W %h:%p -l me -p ~a 127.0.0.1" ssh (string-join options " ") port) "127.0.0.1" "echo two hops") '(0 #"two hops\n"))])
   (ssh-server-stop! s)
 
+  ;; ================ hybrid keys, with OpenSSH 10.6 and later (ssh-mldsa87-p384: later than that)
+  (define known-types (string-split (bytes->string/utf-8 (cadr (run ssh "-Q" "key"))) "\n"))
+  (for ([type '(mldsa44-ed25519 mldsa87-p384)] [name '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384")])
+    (cond
+      [(not (member name known-types)) (printf "this OpenSSH has no ~a; skipped\n" name)]
+      [else
+       (define (file n) (path (format "~a-~a" n type)))
+       (test-case (format "~a: keys, certificates, logins" name)
+         (define ours (ssh-generate-key (file "ours") #:type type)) (define locked (ssh-generate-key (file "locked") #:type type #:passphrase "word"))
+         (check-equal? (car (run keygen "-q" "-t" (symbol->string type) "-N" "" "-f" (file "theirs"))) 0)
+         (check-equal? (cadr (string-split (bytes->string/utf-8 (cadr (run keygen "-y" "-P" "word" "-f" (file "locked")))))) (cadr (string-split (file->string (file "locked.pub")))))
+         (define (their-line n) (string-trim (file->string (string-append n ".pub"))))
+         (for ([kind '(() ("-h"))] [n '("theirs" "ours")] [who '("me" "127.0.0.1")])
+           (check-equal? (car (apply run keygen (append '("-q") kind (list "-s" (file "theirs") "-I" "id" "-n" who (string-append (file n) ".pub"))))) 0))
+         (put "ak-hybrid" (string-append "cert-authority " (their-line (file "theirs"))) (their-line (file "locked")))
+         (put "kh-hybrid" (string-append "@cert-authority * " (their-line (file "theirs"))))
+         (define s (ssh-serve #:port 0 #:host-keys (list (file "ours")) #:authorized-keys (lambda (u) (path "ak-hybrid")) #:shell "/bin/sh" #:environment '(("PATH" . "/usr/bin:/bin"))))
+         (define port (cdr (ssh-server-address s)))
+         (check-equal? (run ssh "-F" "none" "-i" (file "theirs") "-o" "IdentitiesOnly=yes" "-o" "StrictHostKeyChecking=yes" "-o" (string-append "UserKnownHostsFile=" (path "kh-hybrid"))
+                            "-o" "LogLevel=ERROR" "-p" (number->string port) "-l" "me"
+                            ;; 10.6p1 takes no certificates from such a CA by default
+                            "-o" (string-append "CASignatureAlgorithms=+" name) "127.0.0.1" "echo in")
+                       '(0 #"in\n"))
+         (define c (ssh-connect "127.0.0.1" #:port port #:user "me" #:identities (list (file "locked")) #:passphrase "word" #:agent #f #:known-hosts (list (path "kh-hybrid"))))
+         (ssh-client-close! c) (ssh-server-stop! s))]))
+
   ;; ================ this client, their server
   (define their-port (let* ([l (tcp-listen 0 5 #t "127.0.0.1")] [p (let-values ([(a b c d) (tcp-addresses l #t)]) b)]) (tcp-close l) p))
   (define internal (for/or ([p '("/usr/libexec/sftp-server" "/usr/lib/openssh/sftp-server" "/usr/libexec/openssh/sftp-server")]) (and (file-exists? p) p)))
