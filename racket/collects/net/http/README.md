@@ -242,19 +242,25 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 
 文件：
 - `transport/util/interface.rkt`：`http-transport`（端口、`close`、`abandon`、对端地址、TLS 信息）、`http-pending-connection`（`start` 在连接线程里执行，TLS 握手在这里做）、`http-listener`（`accept-evt`、`close`、`port`）。
-- `transport/component/tcp.rkt`：`make-tcp-http-listener`。输出端口不缓冲。正常关闭先关写端，再读掉对端还在发的数据（最多 1 s、256 KiB）后关读端，避免带着未读输入关闭 socket 触发 RST、对端丢掉还没读的响应（RFC 9112 §9.6）。
-- `transport/component/rkttls.rkt`：`make-rkttls-http-listener`，握手超时 10 s；`tls` 信息含 `alpn`、`cipher`、`group`、`resumed?`。
+- `transport/component/tcp.rkt`：`make-tcp-http-listener`。输出端口不缓冲；Racket 在这种模式下不设 TCP_NODELAY，一个响应分几次小写入时，后面的写可能等对端的延迟 ACK（Linux 上约 40 ms）。两个 TLS 传输不受影响：它们绕过端口缓冲写，保留缺省模式和 TCP_NODELAY。正常关闭先关写端，再读掉对端还在发的数据（最多 1 s、256 KiB）后关读端，避免带着未读输入关闭 socket 触发 RST、对端丢掉还没读的响应（RFC 9112 §9.6）。
+- `transport/component/rkttls.rkt`：`make-rkttls-http-listener`，握手超时 10 s；`tls` 信息含 `alpn`、`cipher`、`group`、`resumed?`。正常关闭等 rkttls 的线程把剩下的记录全部写进 TCP；TCP 连续 `#:write-timeout`（30 s）不收任何字节才放弃。两个 TLS 监听器的 `#:write-timeout` 与服务器配置里的写超时（`http-timeouts-write`）相互独立，自己组装时要传同一个值；`http-serve` 对它用的监听器已经这样做。
 - `server/util/config.rkt`、`message.rkt`、`stats.rkt`：`http-server-config`、`http-clock`；`http-request`、`http-response`（内容为 bytes、字符串、输入端口、`(send) -> any` 过程或 `#f`）、`http-upgrade`；`http-stats`。
 - `server/component/clock.rkt`：单调时钟；Date 按秒缓存。
 - `server/component/server.rkt`：接受循环和连接驱动；`http-serve-connection`（L2，在当前线程里服务一对端口）。
 
 接受循环：
 - 同时连接数达到 `connections` 时停止接受，连接结束后继续；同一地址超过 `connections-per-address` 的连接在接受时关闭，计入 `rejected`。
-- 每个连接一个 custodian，端口、TLS 线程和处理函数建的东西都归它，连接结束时整体关闭。
+- 每个连接一个 custodian，套接字、TLS 线程和处理函数建的东西都归它，连接结束时整体关闭。`tcp-accept-evt` 接受的端口归创建事件时的 custodian，所以监听器的 `accept-evt` 用 `guard-evt` 在每次 sync 时创建它。
+- 不管连接怎样结束，套接字都关闭，名额（`connections`、`connections-per-address`、统计的 `active`）都归还：
+  - 连接线程自己结束，包括被 break 或驱动内部出错：线程关闭连接的 custodian，再归还名额。
+  - 连接线程被杀（处理函数或它建的线程调用 `kill-thread`，或关闭 `current-custodian`）：`dynamic-wind` 的后置过程不执行。接受循环（停止期间是 `http-server-stop!`）每 `#:sweep-interval`（1 s）检查一次已死的线程，替它做这两件事。没有连接时不检查。
+  - 宽限期后被 `http-server-stop!` 关掉：由 `http-server-stop!` 归还，在处理函数里、或在处理函数建的线程里调用它也一样：停止过程在建服务器时的 custodian 的线程里运行，调用者只是等它结束；调用者被杀或被 break 不会让停止中断。
+- 打开的连接记在一个不可变结构里，用 `box-cas!` 替换，没有锁；线程在任何位置被杀都不会留下没释放的锁或改了一半的计数。
+- 测试在 `server-cleanup-test.rkt`：三种传输层各跑每种结束方式，检查名额归还、进程的描述符数回到原值。
 
 连接驱动：
 - 处理函数在连接线程里执行。请求内容是一个输入端口：没有数据时返回一个事件（自定义端口不能阻塞），事件就绪时读传输层、喂给引擎；第一次读时按需发 100 Continue。处理函数不读内容就回答时，引擎回 `Connection: close`。
-- 处理函数抛 `exn:fail:http` 用其状态码回答，其他异常和非响应返回值回 500，记日志（缺省 logger 主题 `'http-server`）。
+- 处理函数抛 `exn:fail:http` 用其状态码回答，其他异常、抛出的非异常值和非响应返回值回 500，记日志（缺省 logger 主题 `'http-server`）。响应内容的过程和 `http-upgrade` 的过程抛出的东西同样记日志，连接结束。break 不捕获，结束连接。
 - 写用 `write-bytes-avail-evt`，每次等待不超过写超时（30 s）；超时放弃连接，计入 `write-timeout`。
 - 后面已有 pipelined 请求时，响应留在输出缓冲里，和后面的一起写（缓冲小于 64 KiB）。
 - Upgrade：写出 101 之后把传输层和已读未用的字节交给 `http-upgrade` 的过程。
@@ -399,7 +405,7 @@ macOS 上压测要注意（已验证）：
 
 文件：
 - `pkgs/net-test/tests/net/http/structure-test.rkt`（6 项）：检查代码复制自 `tests/net/quic/structure-test.rkt`，检查 §1 列出的各点；另加一项：`net/http-server.rkt` 只 require `net/http` 的模块（以及 `racket/base`、`racket/lazy-require`），`lazy-require` 的模块也算在内。
-- 本 README：「应用接口」一节按代码核对（名字用 `module->exports`，参数个数和关键字参数用 `procedure-arity`、`procedure-keywords`）。改了两处：配置的构造函数是 `make-http-server-config`（`http-server-config` 是 4 个位置参数的结构构造函数）；TLS 监听补上 `make-rkttls-engine-http-listener`。
+- 本 README：「应用接口」一节按代码核对（名字用 `module->exports`，参数个数和关键字参数用 `procedure-arity`、`procedure-keywords`）。改了两处：配置的构造函数是 `make-http-server-config`（`http-server-config` 是 5 个位置参数的结构构造函数）；TLS 监听补上 `make-rkttls-engine-http-listener`。
 
 `structure-test` 的检查代码改了一处：扫描标识符时跳过 `quote` 和 `quote-syntax`。原来的代码把 `conn/util/config.rkt` 里的 `'(header body-idle keep-alive write)` 当作对 `write` 的引用，报告 util 不纯。自检用例里加了一条被引用的 `'(sleep printf)`，确认不再报告。`tests/net/quic/structure-test.rkt` 里同样的代码没有改：它只会多报，不会漏报，net/quic 目前没有触发。
 

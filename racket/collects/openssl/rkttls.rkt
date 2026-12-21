@@ -391,6 +391,13 @@
       (define d (if (bytes? v) (c-string v) v))
       (hash-set! (conn-info c) k (if (equal? d "") #f d)))))
 
+;; Write all of bs[s,e), leaving nothing in out's own buffer: closing out then never waits to write
+;; what a buffer holds, and a TCP port can keep its default buffer mode, with which Racket sets
+;; TCP_NODELAY (mode 'none clears it, and small records then wait for the peer's delayed ACK)
+(define (write-through bs out s e)
+  (let loop ([s s])
+    (when (< s e) (loop (+ s (write-bytes-avail bs out s e))))))
+
 (define (start who ctx new-engine tcp-in tcp-out host timeout close-on-fail?)
   (define c (new-conn who ctx new-engine))
   (define obuf (make-bytes chunk))
@@ -403,7 +410,7 @@
       (with-handlers ([exn:fail? void]) (close-output-port tcp-out)))
     (free-engine! c)
     (raise e))
-  (define (put-tcp bs s e) (write-bytes bs tcp-out s e))
+  (define (put-tcp bs s e) (write-through bs tcp-out s e))
   ;; handshake in this thread; pending = bytes read from TCP that the engine has not taken
   (define pending
     (with-handlers ([exn:fail:rkttls? fail!]
@@ -592,7 +599,7 @@
                  (tcp-abandon-port tcp-out)]
                 [else (close-output-port tcp-out)])]
              [else
-              (write-bytes sbuf tcp-out 0 n)
+              (write-through sbuf tcp-out 0 n)
               (flush-output tcp-out)
               (wake-writer!)
               (loop)]))))))

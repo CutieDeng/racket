@@ -7,6 +7,16 @@
 ;; its own custodian, current while its ports, threads and handlers are made, and shut down when the
 ;; connection ends.
 ;;
+;; How a connection ends: its thread shuts down the connection's custodian (which closes the socket if
+;; the transport's close did not) and then gives up its place in the limits, also when the handler or
+;; the driver raises something nobody catches. A killed thread does neither (kill-thread runs no
+;; dynamic-wind post thunk); the accept loop looks for dead threads every `sweep-interval` seconds and
+;; does it for them, and http-server-stop! does it for the connections it cuts off. The open
+;; connections are one immutable value in a box, replaced with box-cas!, so that a thread killed in
+;; the middle leaves neither a lock held nor half an update, and giving up a place twice is harmless.
+;; The connection's thread belongs to the connection's custodian (its handler may kill it, or shut
+;; that custodian down); for the cleanup it gets the server's custodian too, to outlive the shutdown.
+;;
 ;; Connection driver: the handler runs in the connection's thread. The request content is an input
 ;; port that, when it has no bytes, returns an event (custom ports may not block) that reads the
 ;; transport and feeds the engine; its first read sends 100 Continue when the request asks for it.
@@ -41,10 +51,10 @@
 
 ;; ---- counters
 
-(struct counters (accepted active rejected handshake requests responses errors lock))
+(struct counters (accepted rejected handshake requests responses errors lock))
 
 (define (make-counters)
-  (counters (box 0) (box 0) (box 0) (box 0) (box 0) (box 0) (make-hasheq) (make-semaphore 1)))
+  (counters (box 0) (box 0) (box 0) (box 0) (box 0) (make-hasheq) (make-semaphore 1)))
 
 (define (add! b d)
   (let loop ()
@@ -54,8 +64,8 @@
 (define (count-error! cs kind)
   (call-with-semaphore (counters-lock cs) (lambda () (hash-update! (counters-errors cs) kind add1 0))))
 
-(define (snapshot cs)
-  (http-stats (unbox (counters-accepted cs)) (unbox (counters-active cs)) (unbox (counters-rejected cs))
+(define (snapshot cs active)
+  (http-stats (unbox (counters-accepted cs)) active (unbox (counters-rejected cs))
                      (unbox (counters-handshake cs)) (unbox (counters-requests cs)) (unbox (counters-responses cs))
                      (call-with-semaphore (counters-lock cs)
                                           (lambda () (for/hasheq ([(k v) (in-hash (counters-errors cs))]) (values k v))))))
@@ -69,22 +79,85 @@
       (f level message e)
       (log-message http-server-logger level 'http-server message e)))
 
+;; what application code may raise and the server handles: anything but a break, which ends the
+;; connection
+(define (not-break? x) (not (exn:break? x)))
+
+(define (log-raised! c message x)
+  (if (exn? x)
+      (log! c 'error message x)
+      (log! c 'error (format "~a: raised ~e" message x) #f)))
+
 ;; ---- the server
 
-(struct http-server (config listener handler clock cust stop-sema counters slots per-address lock threads
+;; open: box of an open-set; room: posted when a connection ends while the server is at its limit
+(struct http-server (config listener handler clock owner cust stop-sema counters open room
                             [accept-thread #:mutable]))
+
+;; an accepted connection; thread: #f until it is made
+(struct connection (host cust [thread #:mutable]))
+
+;; connections: immutable hasheq connection -> #t; per-address: immutable hash host -> how many of them
+(struct open-set (connections per-address))
+
+(define (open-connections srv) (open-set-connections (unbox (http-server-open srv))))
+(define (open-count srv) (hash-count (open-connections srv)))
+
+(define (connection-limits srv)
+  (http-conn-config-limits (http-server-config-conn (http-server-config srv))))
+
+;; k takes its place among the open connections; #f when its address has `limit` of them already
+(define (claim! srv k limit)
+  (define b (http-server-open srv))
+  (define host (connection-host k))
+  (let loop ()
+    (define s (unbox b))
+    (define n (hash-ref (open-set-per-address s) host 0))
+    (cond
+      [(>= n limit) #f]
+      [(box-cas! b s (open-set (hash-set (open-set-connections s) k #t)
+                               (hash-set (open-set-per-address s) host (add1 n))))
+       #t]
+      [else (loop)])))
+
+;; k gives up its place; nothing when it has none
+(define (release! srv k)
+  (define b (http-server-open srv))
+  (define host (connection-host k))
+  (let loop ()
+    (define s (unbox b))
+    (define conns (open-set-connections s))
+    (when (hash-ref conns k #f)
+      (define m (open-set-per-address s))
+      (define n (sub1 (hash-ref m host)))
+      (cond
+        [(box-cas! b s (open-set (hash-remove conns k) (if (zero? n) (hash-remove m host) (hash-set m host n))))
+         (when (>= (hash-count conns) (http-limits-connections (connection-limits srv)))
+           (semaphore-post (http-server-room srv)))]
+        [else (loop)]))))
+
+;; end a connection: close all it has, then give up its place (in this order: a thread killed between
+;; the two is found by the next sweep)
+(define (end-connection! srv k)
+  (custodian-shutdown-all (connection-cust k))
+  (release! srv k))
+
+;; end the connections whose thread was killed
+(define (sweep! srv)
+  (for ([k (in-hash-keys (open-connections srv))])
+    (define th (connection-thread k))
+    (when (and th (thread-dead? th)) (end-connection! srv k))))
 
 (define (make-http-server config #:listener listener #:handler handler #:clock clock)
   (unless (http-server-config? config) (raise-argument-error 'make-http-server "http-server-config?" config))
   (unless (http-listener? listener) (raise-argument-error 'make-http-server "http-listener?" listener))
   (unless (procedure-arity-includes? handler 1) (raise-argument-error 'make-http-server "(-> http-request? any)" handler))
   (unless (http-clock? clock) (raise-argument-error 'make-http-server "http-clock?" clock))
-  (define limits (http-conn-config-limits (http-server-config-conn config)))
-  (http-server config listener handler clock (make-custodian) (make-semaphore 0) (make-counters)
-               (make-semaphore (http-limits-connections limits)) (make-hash) (make-semaphore 1) (make-hasheq) #f))
+  (http-server config listener handler clock (current-custodian) (make-custodian) (make-semaphore 0) (make-counters)
+               (box (open-set (hasheq) (hash))) (make-semaphore 0) #f))
 
 (define (http-server-port srv) (http-listener-port (http-server-listener srv)))
-(define (http-server-stats srv) (snapshot (http-server-counters srv)))
+(define (http-server-stats srv) (snapshot (http-server-counters srv) (open-count srv)))
 
 (define (http-server-start! srv)
   (when (http-server-accept-thread srv) (raise-arguments-error 'http-server-start! "already started"))
@@ -94,61 +167,103 @@
                                         (thread (lambda () (accept-loop srv c))))))
 
 ;; grace: seconds the open connections get to finish
+;; Runs in a thread of the custodian the server was made under, and waits for it: a thread that a
+;; handler made ends with its connection, which must not leave the server half stopped. For the same
+;; reason a break ends only the wait. What stop! raises is raised here.
 (define (http-server-stop! srv #:grace [grace 5])
+  (unless (real? grace) (raise-argument-error 'http-server-stop! "real?" grace))
+  (define failed (box #f))              ; or a list of the raised value
+  (define th
+    (with-handlers ([exn:fail? (lambda (e) #f)]) ; the owner is shut down: all threads have ended
+      (parameterize ([current-custodian (http-server-owner srv)])
+        (thread (lambda ()
+                  (with-handlers ([not-break? (lambda (e) (set-box! failed (list e)))])
+                    (stop! srv grace)))))))
+  (cond
+    [th
+     (thread-wait th)
+     (when (unbox failed) (raise (car (unbox failed))))
+     ;; the owner was shut down meanwhile, which ends the thread and the connections
+     (when (custodian-shut-down? (http-server-cust srv)) (release-all! srv))]
+    [else (stop! srv grace)]))
+
+(define (release-all! srv)
+  (for ([k (in-hash-keys (open-connections srv))]) (release! srv k)))
+
+(define (stop! srv grace)
   (semaphore-post (http-server-stop-sema srv))
   (define at (http-server-accept-thread srv))
   (when at (sync/timeout 2 (thread-dead-evt at)))
   (with-handlers ([exn:fail? void]) ((http-listener-close (http-server-listener srv))))
   (define deadline (+ (current-inexact-milliseconds) (* 1000 grace)))
-  (define threads (call-with-semaphore (http-server-lock srv) (lambda () (hash-keys (http-server-threads srv)))))
-  (for ([th (in-list threads)])
-    (sync/timeout (max 0 (/ (- deadline (current-inexact-milliseconds)) 1000.0)) (thread-dead-evt th)))
-  (custodian-shutdown-all (http-server-cust srv)))
+  ;; wait for each thread, sweeping as the accept loop did
+  (define interval (http-server-config-sweep-interval (http-server-config srv)))
+  (for/fold ([swept (current-inexact-milliseconds)]) ([k (in-hash-keys (open-connections srv))])
+    (define th (connection-thread k))
+    (let loop ([swept swept])
+      (define t (current-inexact-milliseconds))
+      (define due? (>= (- t swept) (* 1000 interval)))
+      (when due? (sweep! srv))
+      (define last (if due? t swept))
+      (define left (/ (- deadline t) 1000.0))
+      (if (or (not th) (sync/timeout (max 0 (min left interval)) (thread-dead-evt th)) (<= left 0))
+          last
+          (loop last))))
+  ;; the threads this ends do not give up their places. Before the shutdown, so that a caller in a
+  ;; handler that it ends has them given back; after it, for a connection accepted meanwhile by an
+  ;; accept loop that did not end above
+  (release-all! srv)
+  (custodian-shutdown-all (http-server-cust srv))
+  (release-all! srv))
 
 (define (accept-loop srv c)
   (define l (http-server-listener srv))
   (define cs (ctx-counters c))
-  (define stop (wrap-evt (ctx-stop-evt c) (lambda (_) #f)))
-  (define per-address (http-limits-connections-per-address (http-conn-config-limits (http-server-config-conn (ctx-config c)))))
-  (let loop ()
-    (when (sync stop (wrap-evt (http-server-slots srv) (lambda (_) #t)))
-      (define cust (make-custodian (http-server-cust srv)))
-      (define p (with-handlers ([exn:fail:network? (lambda (e) (log! c 'error "accept failed" e) 'error)])
-                  (parameterize ([current-custodian cust]) (sync stop (http-listener-accept-evt l)))))
-      (cond
-        [(http-pending-connection? p)
-         (add! (counters-accepted cs) 1)
-         (define host (http-pending-connection-peer-host p))
-         (cond
-           [(claim-address! srv host per-address)
-            (add! (counters-active cs) 1)
-            (call-with-semaphore
-             (http-server-lock srv)
-             (lambda ()
-               (define th (parameterize ([current-custodian cust])
-                            (thread (lambda () (connection-thread srv c p cust host)))))
-               (hash-set! (http-server-threads srv) th #t)))]
-           [else
-            (add! (counters-rejected cs) 1)
-            ((http-pending-connection-abandon p))
-            (custodian-shutdown-all cust)
-            (semaphore-post (http-server-slots srv))])
-         (loop)]
-        [else
-         (custodian-shutdown-all cust)
-         (semaphore-post (http-server-slots srv))
-         (when (eq? p 'error)
-           (sync/timeout 0.05 (ctx-stop-evt c))
-           (loop))]))))
+  (define now (http-clock-now (ctx-clock c)))
+  (define stop (wrap-evt (ctx-stop-evt c) (lambda (_) 'stop)))
+  (define limits (connection-limits srv))
+  (define total (http-limits-connections limits))
+  (define per-address (http-limits-connections-per-address limits))
+  (define sweep-ms (* 1000.0 (http-server-config-sweep-interval (ctx-config c))))
+  ;; swept: when the last sweep was; spare: a custodian made for a connection that has not come yet
+  (let loop ([swept (now)] [spare #f])
+    (define t (now))
+    (define due? (>= (- t swept) sweep-ms))
+    (when due? (sweep! srv))
+    (define last (if due? t swept))
+    (define n (open-count srv))
+    ;; seconds until the next sweep, or #f with nothing to sweep
+    (define wait (and (positive? n) (/ (max 0 (- (+ last sweep-ms) t)) 1000.0)))
+    (cond
+      [(>= n total)
+       (unless (eq? 'stop (sync/timeout wait stop (http-server-room srv)))
+         (loop last spare))]
+      [else
+       (define cust (or spare (make-custodian (http-server-cust srv))))
+       (define p (with-handlers ([exn:fail:network? (lambda (e) (log! c 'error "accept failed" e) 'error)])
+                   (parameterize ([current-custodian cust]) (sync/timeout wait stop (http-listener-accept-evt l)))))
+       (cond
+         [(http-pending-connection? p)
+          (add! (counters-accepted cs) 1)
+          (define k (connection (http-pending-connection-peer-host p) cust #f))
+          (cond
+            [(claim! srv k per-address)
+             (set-connection-thread!
+              k (parameterize ([current-custodian cust]) (thread (lambda () (run-connection srv c p k)))))]
+            [else
+             (add! (counters-rejected cs) 1)
+             ((http-pending-connection-abandon p))
+             (custodian-shutdown-all cust)])
+          (loop last #f)]
+         [(not p) (loop last cust)]
+         [else
+          (custodian-shutdown-all cust)
+          (when (eq? p 'error)
+            (sync/timeout 0.05 (ctx-stop-evt c))
+            (loop last #f))])])))
 
-(define (claim-address! srv host limit)
-  (call-with-semaphore
-   (http-server-lock srv)
-   (lambda ()
-     (define n (hash-ref (http-server-per-address srv) host 0))
-     (and (< n limit) (begin (hash-set! (http-server-per-address srv) host (add1 n)) #t)))))
-
-(define (connection-thread srv c p cust host)
+;; the connection's thread
+(define (run-connection srv c p k)
   (dynamic-wind
    void
    (lambda ()
@@ -158,18 +273,10 @@
                                             #f)])
                  ((http-pending-connection-start p))))
      (when t (drive c t)))
+   ;; its ports, TLS threads and anything its handlers left
    (lambda ()
-     (call-with-semaphore
-      (http-server-lock srv)
-      (lambda ()
-        (define m (http-server-per-address srv))
-        (define n (sub1 (hash-ref m host 1)))
-        (if (zero? n) (hash-remove! m host) (hash-set! m host n))
-        (hash-remove! (http-server-threads srv) (current-thread))))
-     (add! (counters-active (ctx-counters c)) -1)
-     (semaphore-post (http-server-slots srv))))
-  ;; its ports, TLS threads and anything its handlers left; this thread ends here too
-  (custodian-shutdown-all cust))
+     (thread-resume (current-thread) (http-server-cust srv))
+     (end-connection! srv k))))
 
 ;; L2: serve one connection over a pair of ports in the current thread, until it ends
 (define (http-serve-connection in out handler #:config [config default-http-server-config] #:clock clock
@@ -184,6 +291,9 @@
 
 ;; content of the request being handled: chunks not yet read (the first from pos), its end, its error
 (struct bstate (id [chunks #:mutable] [pos #:mutable] [done? #:mutable] [error #:mutable]))
+
+;; what a handler raised that is not an exception
+(struct raised (value))
 
 (define (event-id ev)
   (cond
@@ -377,7 +487,10 @@
         (define status (if (exn:fail:http? result) (exn:fail:http-status result) 500))
         (count-error! cs 'handler)
         (log! c (if (exn:fail:http? result) 'debug 'error)
-              (if (exn? result) (format "handler failed: ~a" (exn-message result)) (format "handler returned ~e" result))
+              (cond
+                [(exn? result) (format "handler failed: ~a" (exn-message result))]
+                [(raised? result) (format "handler raised ~e" (raised-value result))]
+                [else (format "handler returned ~e" result)])
               (and (exn? result) result))
         (add! (counters-responses cs) 1)
         (http1-conn-respond! e id status (headers-for empty-http-headers) #:date ((http-clock-date clock)) #:body #""))
@@ -405,7 +518,7 @@
            (http1-conn-respond! e id (http-response-status r) h #:reason (http-response-reason r) #:date date
                                 #:length (http-response-length r))
            (define ok?
-             (with-handlers ([exn:fail? (lambda (x) (count-error! cs 'response-body) (log! c 'error "response content failed" x) #f)])
+             (with-handlers ([not-break? (lambda (x) (count-error! cs 'response-body) (log-raised! c "response content failed" x) #f)])
                (cond
                  [(input-port? body)
                   (define chunk (make-bytes 16384))
@@ -427,7 +540,7 @@
           (add! (counters-responses cs) 1)
           (flush!)
           (define leftover (subbytes buf bstart bend))
-          (with-handlers ([exn:fail? (lambda (x) (log! c 'error "upgraded connection failed" x))])
+          (with-handlers ([not-break? (lambda (x) (log-raised! c "upgraded connection failed" x))])
             (define proc (http-upgrade-proc u))
             (if (procedure-arity-includes? proc 3)
                 (proc t leftover (ctx-stop-evt c))
@@ -446,7 +559,8 @@
         (define body (if (eqv? (http-conn-request-framing ev) 0) (open-input-bytes #"") (make-body-port st)))
         (define req (http-request id (http-conn-request-head ev) (http-transport-peer-host t)
                                   (http-transport-peer-port t) (http-transport-tls t) body))
-        (define result (with-handlers ([exn:fail? values]) ((ctx-handler c) req)))
+        (define result (with-handlers ([not-break? (lambda (x) (if (exn? x) x (raised x)))])
+                         ((ctx-handler c) req)))
         (when (and (not stopped?) (sync/timeout 0 (ctx-stop-evt c))) (stop!))
         (cond
           [(http-response? result) (send-response! id (http-request-head-method (http-conn-request-head ev)) result)]

@@ -118,7 +118,9 @@
   (define listener
     (if tls
         (make-rkttls-engine-http-listener tls #:host host #:port port #:backlog backlog
-                                          #:write-timeout (http-timeouts-write timeouts))
+                                          #:write-timeout (http-timeouts-write
+                                                            (http-conn-config-timeouts
+                                                             (http-server-config-conn config))))
         (make-tcp-http-listener #:host host #:port port #:backlog backlog)))
   (define srv
     (make-http-server config
