@@ -1103,6 +1103,20 @@ rktio_fd_t *rktio_socket_dup(rktio_t *rktio, rktio_fd_t *rfd)
 #endif
 }
 
+/* On a socket, recv and send with no flags are read and write. On macOS, read and write
+   are the shorter system calls: recvfrom and sendto build a msghdr and allocate a uio on each
+   call and go through recvit and sendit, while read and write hand a uio on the stack to
+   soo_read and soo_write, which call the same pru_soreceive and pru_sosend; an HTTP request
+   takes about 2k fewer instructions. On Linux, read and write go through the VFS layer and
+   cost about 1k more kernel instructions per request, so recv and send stay there. */
+#if defined(RKTIO_SYSTEM_UNIX) && defined(OS_X)
+# define SOCKET_RECV(s, buffer, len) read(s, buffer, len)
+# define SOCKET_SEND(s, buffer, len) write(s, buffer, len)
+#else
+# define SOCKET_RECV(s, buffer, len) recv(s, buffer, len, 0)
+# define SOCKET_SEND(s, buffer, len) send(s, buffer, len, 0)
+#endif
+
 intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, rktio_err_t *err)
 {
   rktio_socket_t s = rktio_fd_socket(rktio, rfd);
@@ -1115,7 +1129,7 @@ intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr
 #endif
 
   do {
-    rn = recv(s, buffer, len, 0);
+    rn = SOCKET_RECV(s, buffer, len);
   } while ((rn == -1) && NOT_WINSOCK(errno == EINTR));
 
   if (rn > 0)
@@ -1179,7 +1193,7 @@ static intptr_t do_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buf
         errid = SOCK_ERRNO();
     } else {
       do {
-        sent = send(s, buffer, len, 0);
+        sent = SOCKET_SEND(s, buffer, len);
       } while ((sent == -1) && NOT_WINSOCK(errno == EINTR));
 
       if (sent == -1)

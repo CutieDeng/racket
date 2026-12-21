@@ -716,9 +716,57 @@ Linux（已验证；lan-12，`perf stat`，H13、H12、Go、Zig 交替 6 轮，�
 - 系统调用：macOS 上每个请求比 Node 多 1 次，即 EAGAIN 的 recvfrom。报告列了两个候选：rktio 改用 read/write，以及短读之后跳过下一次读。两者都要改 rktio 并重新构建 Racket，没有做。
 - 与 floor 相差 13.1k 条指令，其中约 4.3k 在集成路径上（推断）。
 
+### H14 的实现（2026-12-21）
+
+目标：报告「macOS 内核态差距」一节的第一项候选。rktio 读写套接字用 `recv`/`send`，进内核后是 `recvfrom`/`sendto`；在 macOS 上，同样的读写换成 `read`/`write` 系统调用更短。分支 `perf/net-http`，接在 H13（`49e21830a8`）之后，只改 rktio（`rktio_network.c` 增 16 行、删 2 行），net/http 不变。
+
+结果：只在 macOS 上改用 `read`/`write`；Linux 实测变慢，保持 `recv`/`send`。
+
+macOS（已验证；50 个连接，1 KiB 明文 keep-alive，4 个服务端交替 4 轮，取中位数；H13 是同一份 net/http 在改动前的 Racket 上）：
+
+| 服务端 | 请求/s | 指令/请求（含内核） | 周期/请求 | 系统调用/请求 | 与同轮 H13 之比 | 与同轮 Node 之比 |
+|---|---|---|---|---|---|---|
+| H14 | 170,720 | 62,624 | 24,081 | 3.06 | 1.011（0.985–1.027） | 1.095 |
+| H13 | 169,980 | 64,618 | 24,211 | 3.06 | 1.000 | 1.084 |
+| Node | 152,449 | 68,776 | 27,099 | 2.04 | 0.925 | 1.000 |
+| Go（1 个 P） | 150,116 | 73,390 | 27,447 | 3.03 | 0.879 | 0.957 |
+
+- 每个请求少 1,994 条指令（3.1%），4 轮里每轮少 1,976–2,046 条。H12 阶段用拦截库做的 A/B 推算是少 2.6k。
+- 周期只少 130（0.5%），请求/s 与 H13 的差别在轮间波动范围内。指令减少已验证；吞吐提升未确证。
+- 系统调用次数不变：仍是每个请求 2 次读（其中 1 次 EAGAIN）和 1 次写，只是每次更便宜。
+
+Linux（已验证；lan-12，`perf stat`，交替 6 轮；对照是同一份 net/http 在改动前的 Racket 上）：
+
+| 服务端 | 请求/s | 用户态指令 | 内核态指令 | 内核态周期 | 与同轮对照之比 |
+|---|---|---|---|---|---|
+| `read`/`write` | 86,148 | 25.9k | 22.8k | 34.4k | 0.963（0.867–0.994） |
+| `recv`/`send`（对照） | 89,448 | 26.0k | 21.8k | 32.8k | 1.000 |
+
+每轮内核态指令都多 0.9k–1.3k，请求/s 每轮都更低。
+
+原因：
+- macOS（已验证，XNU `bsd/kern` 源码）：`sendto` 每次调用用 `uio_create` 在堆上分配 uio，构造 msghdr，经 `sendit` 调用 `pru_sosend`。`write` 用栈上的 uio，经 `soo_write` 调用同一个 `pru_sosend`，参数相同。`recvfrom` 一侧经 `recvit`，同样在堆上分配 uio（推断：源码页被截断，这部分只有摘要）。
+- Linux：`read`/`write` 多经过 VFS 层，再到 `sock_read_iter`/`sock_write_iter`。具体是哪几步多出 1k 条指令，没有逐项测量（未知）。
+
+行为：flags 为 0 时，两组调用的语义相同。macOS 上 SIGPIPE 的处理也相同：两条路径都只看 `SOF_NOSIGPIPE`，flags 为 0 时都不带 `MSG_NOSIGNAL`（已验证，XNU 源码）。UDP 的 `sendto`/`recvfrom` 不变。`rkttls` 自己的 `recv`/`send` 不变。
+
+测试（已验证）：
+- macOS 和 Linux 都用改成 `read`/`write` 的构建跑过，全部通过：
+  - net/http：macOS 214 项，Linux 208 项；
+  - `udp.rktl` 856 项、`tcp-wait.rktl` 46 项、`port.rktl` 833 项；
+  - Linux 上的 rktio C 演示程序。
+- 限定到 macOS 之后：两边都重新构建，用 `nm` 确认 macOS 的 `rktio_network.o` 引用 `read`/`write`，Linux 的引用回到 `recv`/`send`。Linux 上的代码与改动前相同，没有重跑测试。
+- 没有做注入错误：改动只是替换两个调用。
+
+未验证：其他 BSD；Racket BC；Windows（不受影响，那里仍用 `recv`/`send`）。
+
+剩下的差距：
+- macOS 上每个请求仍比 Node 多 1 次系统调用，即 EAGAIN 的读。报告的第二项候选是短读之后跳过下一次读，还没做。
+- Linux 上与 Zig 的差距（56.6%）不变。
+
 ## 2. 先决条件（C）
 
-1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。例外：H11 改了 rktio（性能，不影响接口）。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
+1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。例外：H11 和 H14 改了 rktio（性能，不影响接口）。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
 2. 在 openssl 集合里公开 rkttls 服务端的 engine 接口（用户 2026-12-17 同意，H7 完成；接口列表见「H7 的实现」）。
    - 背景：`rkttls-wrap-server` 每个连接用三条线程（reader、writer、sender）加 pipe（`openssl/rkttls.rkt` 文件头注释）。推断 TLS 连接的开销明显高于明文连接，H7 先实测确认。
    - 做法：C 侧的 engine 模式已经实现（`racket/src/rkttls/INTERFACE-REQUIREMENTS.md` R1），目前只在 `rkttls.rkt` 内部使用。公开之后，`transport` 的 `rkttls-engine` 组件就能在连接线程里直接驱动 TLS，省掉 pipe 和另外两条线程。
@@ -758,6 +806,7 @@ Linux（已验证；lan-12，`perf stat`，H13、H12、Go、Zig 交替 6 轮，�
 | H11 | 性能报告的阶段 2：rktio 长期 poll 集保持注册、批量取事件 | 与改动前的 Racket 交替运行对比（2026-12-21：1 KiB 明文 keep-alive，Linux 为 Go 的 88.0%（改动前 74.0%），macOS 为 Node 的 78.1%（改动前 67.8%）；最小循环每个请求 2.98 次系统调用，验收线 3.1 次达到；见「H11 的实现」） |
 | H12 | 性能：Connection: keep-alive 走快路径、sealed 结构体、响应头整行写、常量响应头只检查一次、路由不哈希、扫描内循环局部 unsafe | Linux 上与 Go 交替 6 次，每次不低于 Go；macOS 上 3 次中位数不低于 Node（2026-12-21：Linux 为 Go 的 107.0%，达到；macOS 为 Node 的 91.9%，未达到；macOS 185 项、Linux 179 项通过；14 个注入错误测出 13 个，没测出的 1 个推断是等价变异；见「H12 的实现」） |
 | H13 | 快速通道：编译期展开的路由和响应头、不分配内存的请求头扫描、连接驱动里成批回答并回退到引擎 | macOS 上 3 次以上中位数不低于 Node；Linux 上与 Go 交替 6 次，每次不低于 Go（2026-12-21：macOS 4 轮中位数为 Node 的 104.7%，达到，其中 1 轮为 98.1%；Linux 为 Go 的 143.7%，6 轮都高于 Go，达到，是 Zig 的 56.6%；macOS 214 项、Linux 208 项通过；17 个注入错误测出 16 个，没测出的 1 个推断是等价变异；见「H13 的实现」） |
+| H14 | 性能：rktio 在 macOS 上读写套接字改用 `read`/`write` | macOS 上每个请求的指令少于 H13（2026-12-21：少 1,994 条，3.1%，达到；请求/s 为 H13 的 1.011，在波动范围内；Linux 上 `read`/`write` 使请求/s 降到 0.963，所以只在 macOS 上改；net/http、`udp`、`tcp-wait`、`port` 测试在两个平台通过；见「H14 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -776,6 +825,7 @@ Linux（已验证；lan-12，`perf stat`，H13、H12、Go、Zig 交替 6 轮，�
 | H11 | rktio 的 C 代码增 267 行、删 176 行，io 层增 23 行、删 6 行（实测，不含生成的 `schemified/io.scm`） | 测试增 482 行、删 10 行，诊断程序增 17 行、删 2 行（实测） |
 | H12 | 增 237 行、删 75 行（实测，其中结构体选项 48 行） | 测试增 104 行、删 1 行（实测） |
 | H13 | 增 421 行、删 13 行（实测：新文件 308 行，其中 `fast.rkt` 182 行、`scan.rkt` 126 行；改动 113 行） | 测试 270 行，压测服务端 35 行（实测） |
+| H14 | rktio 增 16 行、删 2 行（实测） | — |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 
