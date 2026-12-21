@@ -36,6 +36,7 @@
 
 ;; context: from rkttls-server-context (give it #:alpn '("http/1.1") to answer ALPN);
 ;; handshake-timeout: seconds for the TLS handshake; write-timeout: seconds a write may wait for TCP
+;; (the server's own write timeout is in its config: whoever makes both passes the same value)
 (define (make-rkttls-engine-http-listener context #:host [host #f] #:port [port 0] #:backlog [backlog 511]
                                           #:reuse? [reuse? #t] #:handshake-timeout [handshake-timeout 10]
                                           #:write-timeout [write-timeout 30])
@@ -44,29 +45,40 @@
   (define l (tcp-listen port backlog reuse? host))
   (define-values (local-host local-port remote-host remote-port) (tcp-addresses l #t))
   (http-listener
-   (wrap-evt (tcp-accept-evt l)
-             (lambda (ports)
-               (define in (car ports))
-               (define out (cadr ports))
-               (file-stream-buffer-mode out 'none)
-               (define-values (peer-host peer-port)
-                 (with-handlers ([exn:fail:network? (lambda (e) (values #f #f))])
-                   (define-values (lh lp ph pp) (tcp-addresses in #t))
-                   (values ph pp)))
-               (define (drop)
-                 (close-input-port in)
-                 (with-handlers ([exn:fail:network? void]) (close-output-port out)))
-               (http-pending-connection
-                peer-host peer-port
-                (lambda () (start context in out peer-host peer-port handshake-timeout write-timeout))
-                drop)))
+   ;; the ports of tcp-accept-evt belong to the custodian current when the evt is made: make it at
+   ;; each sync, so that they belong to the connection's custodian (see http-listener)
+   (guard-evt
+    (lambda ()
+      (wrap-evt (tcp-accept-evt l)
+                (lambda (ports)
+                  (define in (car ports))
+                  (define out (cadr ports))
+                  ;; out keeps its buffer mode, with which Racket sets TCP_NODELAY (mode 'none clears
+                  ;; it, and small records then wait for the peer's delayed ACK). send-output! writes
+                  ;; past the buffer, so closing out never waits.
+                  (define-values (peer-host peer-port)
+                    (with-handlers ([exn:fail:network? (lambda (e) (values #f #f))])
+                      (define-values (lh lp ph pp) (tcp-addresses in #t))
+                      (values ph pp)))
+                  (define (drop)
+                    (close-input-port in)
+                    (with-handlers ([exn:fail:network? void]) (close-output-port out)))
+                  (http-pending-connection
+                   peer-host peer-port
+                   (lambda () (start context in out peer-host peer-port handshake-timeout write-timeout))
+                   drop)))))
    (lambda () (tcp-close l))
    local-port))
 
 (define (start context tcp-in tcp-out peer-host peer-port handshake-timeout write-timeout)
   (define e (rkttls-engine-server context))
   (define leftover
-    (with-handlers ([(lambda (x) #t) (lambda (x) (rkttls-engine-free! e) (raise x))])
+    (with-handlers ([(lambda (x) #t)
+                     (lambda (x)
+                       (rkttls-engine-free! e)
+                       (close-input-port tcp-in)
+                       (with-handlers ([exn:fail:network? void]) (close-output-port tcp-out))
+                       (raise x))])
       (handshake! e tcp-in tcp-out handshake-timeout)))
   (define-values (in out finish abandon)
     (rkttls-engine-ports e tcp-in tcp-out leftover #:write-timeout write-timeout))

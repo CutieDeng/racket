@@ -243,15 +243,16 @@
   (dynamic-wind
    void
    (lambda ()
-     (define outcome (run))
-     (when close?
-       (case outcome
-         [(clean unclean)
+     (case (run)
+       [(clean unclean)
+        (when close?
           ;; a client waits for the server to close TCP first (§7.1.1)
           (when (and (eq? role 'client) (not eof?))
             (wait-eof in (ws-config-close-timeout config)))
-          ((http-transport-close t))]
-         [else ((http-transport-abandon t))])))
+          ((http-transport-close t)))]
+       ;; also when the transport is not the pump's to close: the peer takes nothing more, and the
+       ;; owner's close would wait for it again
+       [else ((http-transport-abandon t))]))
    (lambda ()
      (fail-io! "the connection ended")
      (semaphore-post (websocket-drained ws))
