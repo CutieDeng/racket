@@ -60,6 +60,8 @@
 
 (define-rkt rktcrypto_hmac
   (_fun _int _bytes _intptr _bytes _intptr _bytes -> _void))
+(define-rkt rktcrypto_umac
+  (_fun _int _bytes _intptr _bytes _intptr _bytes _intptr _bytes -> _int))
 ;; incremental digests (init / update / final over a caller-held context)
 (define-rkt rktcrypto_digest_ctx_size (_fun _int -> _intptr))
 (define-rkt rktcrypto_digest_block_size (_fun _int -> _intptr))
@@ -203,6 +205,14 @@
 (define (hmac alg key data)
   (define out (make-bytes (digest-size alg)))
   (rktcrypto_hmac alg key (bytes-length key) data (bytes-length data) out)
+  out)
+
+;; UMAC (RFC 4418) over AES-128: `bits` is 32, 64, 96 or 128, `key` is 16 bytes and `nonce` 1 to 16
+;; (SSH's umac-64 and umac-128 pass the packet's sequence number as an 8-byte nonce).
+(define (umac bits key nonce data)
+  (define out (make-bytes (quotient bits 8)))
+  (unless (eqv? 1 (rktcrypto_umac bits key (bytes-length key) nonce (bytes-length nonce) data (bytes-length data) out))
+    (error 'umac "wrong argument"))
   out)
 
 ;; Hash of the concatenation of `parts`, fed incrementally.

@@ -23,13 +23,18 @@
 ;;     it ("publickey", "password", "keyboard-interactive", "gssapi-with-mic", "hostbased"), or #f while not
 ;;     authenticated yet
 ;;   auth-info: what the check of that method returned, or, when more than one method was needed, the list of
-;;     (cons method info) with the last one first; notes: what the login reported along the way, newest first
+;;     (cons method info) with the last one first
+;;   signature: signature-info of the public-key signature that let the user in, so that nothing the signature
+;;     carried is lost to the application: a security key's presence and verification flags and its counter,
+;;     and a WebAuthn signature's origin, clientData and extension data. #f when the user logged in by another
+;;     method, and on the client's own side
+;;   notes: what the login reported along the way, newest first
 ;;   traffic: ssh-traffic, below
 (provide (struct-out ssh-details) (struct-out ssh-traffic))
 
 (struct ssh-details (peer own-version peer-version own-offer peer-offer algorithms
                      host-key host-key-algorithm session-id extensions strict? config
-                     user method auth-info notes traffic)
+                     user method auth-info signature notes traffic)
   #:transparent)
 
 ;; What the keys in force have carried each way, as the cipher counted it, and when each direction took them.

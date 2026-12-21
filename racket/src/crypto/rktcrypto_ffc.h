@@ -63,8 +63,8 @@ int rktcrypto_ffdhe_derive(int group, const unsigned char *priv, intptr_t privle
 
 /* ---- Finite-field Diffie-Hellman over a caller-supplied group ---- */
 /* For groups a peer dictates in TLS 1.2 (e.g. the RFC 3526 MODP groups
-   that libssl's automatic DH sends): the prime p and generator g as
-   big-endian byte strings, up to 4096 bits. The caller decides which
+   that libssl's automatic DH sends, and SSH's group 18): the prime p and
+   generator g as big-endian byte strings, up to DH_MAX_BYTES (8192 bits). The caller decides which
    primes to trust; these routines only do the arithmetic and the
    RFC 7919 section 5 checks on peer values. The private exponent has
    privbits bits (non-zero). Same exponentiation as the named groups. */

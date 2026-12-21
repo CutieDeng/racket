@@ -15,6 +15,7 @@
          crypto-key->public
          signature-algorithm->key-type
          algorithm-certificate?
+         algorithm-certificate
          algorithm-plain
          algorithms-for-key
          make-signature
@@ -51,23 +52,37 @@
     [(hash-ref composite-certificates name #f)]
     [(algorithm-certificate? name)
      (define base (substring name 0 (- (string-length name) (string-length CERT))))
-     (if (string-prefix? base "sk-") (string-append base "@openssh.com") base)]
+     (if (or (string-prefix? base "sk-") (string-prefix? base "webauthn-sk-")) (string-append base "@openssh.com") base)]
     [else name]))
 
 ;; signature algorithm -> the key type it is made with
 (define (signature-algorithm->key-type name)
   (define plain (algorithm-plain name))
-  (if (member plain '("rsa-sha2-256" "rsa-sha2-512")) "ssh-rsa" plain))
+  (cond
+    [(member plain '("rsa-sha2-256" "rsa-sha2-512")) "ssh-rsa"]
+    [(hash-ref webauthn-algorithms plain #f)]
+    [else plain]))
 
 (define curves (hash "ecdsa-sha2-nistp256" '(p256 #"nistp256" 65) "ecdsa-sha2-nistp384" '(p384 #"nistp384" 97)
                      "ecdsa-sha2-nistp521" '(p521 #"nistp521" 133)))
+;; a security key's own type names -> the curve it carries (PROTOCOL.u2f)
+(define sk-curves '(("sk-ecdsa-sha2-nistp256@openssh.com" . "ecdsa-sha2-nistp256")
+                    ("sk-ecdsa-sha2-nistp384@openssh.com" . "ecdsa-sha2-nistp384")))
+;; A key enrolled in a browser signs over WebAuthn's clientData instead of the data itself; the key is the
+;; same, so these are signature algorithm names only, never key types (PROTOCOL.u2f, "webauthn-sk-ecdsa-*").
+(define webauthn-algorithms
+  (for/hash ([p (in-list sk-curves)]) (values (string-append "webauthn-" (car p)) (car p))))
+
+;; "ssh-ed25519" -> "ssh-ed25519-cert-v01@openssh.com"; the inverse of algorithm-plain
+(define (algorithm-certificate name)
+  (if (hash-has-key? composite-types name)
+      (string-append name "-cert")
+      (string-append (car (regexp-match #rx"^[^@]*" name)) CERT)))
 
 ;; signature algorithms for a public key, preferred first; the certificate forms for a certificate
 (define (algorithms-for-key pub)
   (define plain (if (equal? "ssh-rsa" (ssh-public-type pub)) '("rsa-sha2-512" "rsa-sha2-256") (list (ssh-public-type pub))))
-  (if (ssh-public-cert pub)
-      (for/list ([a plain]) (if (hash-has-key? composite-types a) (string-append a "-cert") (string-append (car (regexp-match #rx"^[^@]*" a)) CERT)))
-      plain))
+  (if (ssh-public-cert pub) (map algorithm-certificate plain) plain))
 
 ;; the key fields that follow the type name -> (values key application)
 (define (read-key-fields r type)
@@ -91,8 +106,8 @@
      (values (list 'rsa e n) #f)]
     [(hash-ref curves type #f) => (lambda (curve) (values (point curve) #f))]
     [(equal? type "sk-ssh-ed25519@openssh.com") (let* ([k (edwards)] [app (rd-string r)]) (values k app))]
-    [(equal? type "sk-ecdsa-sha2-nistp256@openssh.com")
-     (let* ([k (point (hash-ref curves "ecdsa-sha2-nistp256"))] [app (rd-string r)]) (values k app))]
+    [(assoc type sk-curves)
+     => (lambda (p) (let* ([k (point (hash-ref curves (cdr p)))] [app (rd-string r)]) (values k app)))]
     [(hash-ref composite-types type #f)
      => (lambda (t) (values (list t (or (wire->composite-public t (rd-string r)) (malformed "public key"))) #f))]
     [else (ssh-fail DISCONNECT-PROTOCOL-ERROR "unsupported key type ~a" type)]))
@@ -159,7 +174,7 @@
   (cond [(member algorithm '("ssh-ed25519" "sk-ssh-ed25519@openssh.com")) 'ed25519]
         [(equal? algorithm "rsa-sha2-256") 'rsa-sha256]
         [(equal? algorithm "rsa-sha2-512") 'rsa-sha512]
-        [(or (hash-ref curves algorithm #f) (equal? algorithm "sk-ecdsa-sha2-nistp256@openssh.com")) 'ecdsa]
+        [(or (hash-ref curves algorithm #f) (assoc algorithm sk-curves) (hash-ref webauthn-algorithms algorithm #f)) 'ecdsa]
         [else (hash-ref composite-types algorithm #f)]))
 
 ;; raw: as ssh-crypto-sign gives it -> the signature blob
@@ -178,8 +193,13 @@
   (encode-signature algorithm ((ssh-crypto-sign crypto) (scheme-of (algorithm-plain algorithm)) private data)))
 
 ;; what a valid signature says besides being valid. flags and counter: of a security key (bit 0: the
-;; user was present, bit 2: the user was verified), else #f
-(struct signature-info (flags counter) #:transparent)
+;; user was present, bit 2: the user was verified), else #f. origin, client-data and extensions: of a
+;; WebAuthn signature, else #f -- origin is the page the browser signed for, as the browser wrote it
+;; and as the signature covers it, client-data is WebAuthn's own JSON with that origin and the
+;; challenge inside, and extensions is the authenticator's extension data, empty unless flag 7 is set.
+;; Nothing here is judged: which origins a key may be used from is the caller's policy, as it is in
+;; OpenSSH, which checks the same signature and keeps none of this.
+(struct signature-info (flags counter origin client-data extensions) #:transparent)
 
 ;; -> signature-info, or #f. algorithm: the negotiated or announced one, which the signature must be
 ;; made with. A security key's signature without user presence is returned as valid with bit 0 clear:
@@ -197,6 +217,10 @@
                 [sk? (and (ssh-public-application pub) #t)]
                 [flags (and sk? (rd-u8 r))]
                 [counter (and sk? (rd-u32 r))]
+                [web? (and (hash-ref webauthn-algorithms plain #f) #t)]
+                [origin (and web? (rd-text r))]
+                [client-data (and web? (rd-string r))]
+                [extensions (if web? (rd-string r) #"")]
                 [sha256 (lambda (b) ((ssh-crypto-digest crypto) 'sha256 b))])
            (rd-end r)
            (define raw
@@ -211,10 +235,26 @@
                [(mldsa44-ed25519 mldsa87-p384) (wire->composite-signature scheme body)]
                ;; some signers drop leading zeros
                [else (left-pad body (bytes-length (caddr key)))]))
+;; PROTOCOL.u2f: the browser signs its own clientData, whose preamble must carry this very data as the
+           ;; challenge and the origin as sent. The attested-data bit may not be set, and the extension-data bit
+           ;; says whether extensions follow.
+           (define web-ok?
+             (and web?
+                  (not (regexp-match? #rx"\"" origin))
+                  (zero? (bitwise-and flags #x40))
+                  (eq? (zero? (bitwise-and flags #x80)) (zero? (bytes-length extensions)))
+                  (let ([preamble (bytes-append #"{\"type\":\"webauthn.get\",\"challenge\":\""
+                                                (string->bytes/latin-1 (base64 data #:pad? #f #:url? #t))
+                                                #"\",\"origin\":\"" (string->bytes/utf-8 origin) #"\"")])
+                    (and (>= (bytes-length client-data) (bytes-length preamble))
+                         (equal? preamble (subbytes client-data 0 (bytes-length preamble)))))))
            (define message
-             (if sk? (bytes-append (sha256 (ssh-public-application pub)) (bytes flags) (u32 counter) (sha256 data)) data))
-           (and raw ((ssh-crypto-verify crypto) scheme key message raw)
-                (signature-info flags counter))))))
+             (cond
+               [web? (bytes-append (sha256 (ssh-public-application pub)) (bytes flags) (u32 counter) extensions (sha256 client-data))]
+               [sk? (bytes-append (sha256 (ssh-public-application pub)) (bytes flags) (u32 counter) (sha256 data))]
+               [else data]))
+           (and raw (or (not web?) web-ok?) ((ssh-crypto-verify crypto) scheme key message raw)
+                (signature-info flags counter origin (and web? client-data) (and web? extensions)))))))
 
 ;; ---- certificates
 
@@ -261,7 +301,8 @@
 ;; ---- fingerprints
 
 (define alphabet #"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
-(define (base64 bs #:pad? [pad? #t])
+(define url-alphabet #"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+(define (base64 bs #:pad? [pad? #t] #:url? [url? #f])
   (define n (bytes-length bs))
   (define (at i) (if (< i n) (bytes-ref bs i) 0))
   (define out (open-output-bytes))
@@ -269,7 +310,7 @@
     (define v (+ (* 65536 (at i)) (* 256 (at (+ i 1))) (at (+ i 2))))
     (define have (min 3 (- n i)))
     (for ([k 4])
-      (cond [(<= k have) (write-byte (bytes-ref alphabet (bitwise-and 63 (arithmetic-shift v (* -6 (- 3 k))))) out)]
+      (cond [(<= k have) (write-byte (bytes-ref (if url? url-alphabet alphabet) (bitwise-and 63 (arithmetic-shift v (* -6 (- 3 k))))) out)]
             [pad? (write-bytes #"=" out)])))
   (bytes->string/latin-1 (get-output-bytes out)))
 
@@ -283,5 +324,6 @@
      => (lambda (app)
           (define key (ssh-public-key pub))
           (bytes-append (sstring (ssh-public-type pub))
-                        (if (eq? 'p256 (car key)) (sstring #"nistp256") #"") (sstring (cadr key)) (sstring app)))]
+                        (if (eq? 'ed25519 (car key)) #"" (sstring (cadr (hash-ref curves (cdr (assoc (ssh-public-type pub) sk-curves))))))
+                        (sstring (cadr key)) (sstring app)))]
     [else (ssh-public-blob (crypto-key->public (ssh-public-key pub)))]))

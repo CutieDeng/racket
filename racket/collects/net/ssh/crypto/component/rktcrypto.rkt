@@ -5,7 +5,7 @@
 
 (require openssl/private/rktcrypto-ffi
          openssl/private/rktcrypto-der
-         (only-in openssl/private/tls/crypto dh-prime dh-generate)
+         (only-in openssl/private/tls/crypto dh-prime dh-generate dh-privbits)
          (only-in racket/crypto/kem mlkem768-generate-key mlkem768-encaps mlkem768-decaps)
          (only-in ffi/unsafe ptr-add)
          "../util/interface.rkt"
@@ -34,6 +34,12 @@
 (define (gcm-open key nonce aad bs start end)
   (check-key 'gcm-open key 16 32) (check-key 'gcm-open nonce 12) (check-range 'gcm-open bs start end)
   (aead-open/range (gcm-id key) key nonce aad bs start end))
+
+;; UMAC-64 and UMAC-128 (RFC 4418) with the packet's sequence number as the nonce.
+(define (ssh-umac bits key nonce bs)
+  (unless (memv bits '(64 128)) (raise-argument-error 'ssh-umac "64 or 128" bits))
+  (check-key 'ssh-umac key 16) (check-key 'ssh-umac nonce 8)
+  (umac bits key nonce bs))
 
 (define (ctr-xor key counter bs start end)
   (check-key 'ctr-xor key 16 24 32) (check-key 'ctr-xor counter 16) (check-range 'ctr-xor bs start end)
@@ -96,21 +102,34 @@
   (define out (make-bytes n))
   (and (point-ok? type peer) (eqv? 1 (ecdh out priv peer)) out))
 
-(define (modp-prime x) (dh-prime 'modp (if (eq? x 'modp2048) 2048 4096)))
+(define (modp-prime x) (dh-prime 'modp (case x [(modp2048) 2048] [(modp4096) 4096] [(modp8192) 8192])))
 ;; the C side rejects peer values outside [2, p-2]
-(define (modp-shared x priv peer)
-  (define p (modp-prime x))
+(define (dh-prime-shared p priv peer)
   (define v (strip-zeros peer))
   (define out (make-bytes (bytes-length p)))
   (and (<= 1 (bytes-length v) (bytes-length p))
        (eqv? 1 (rktcrypto_dh_derive p (bytes-length p) priv (bytes-length priv) v (bytes-length v) out))
        out))
+(define (modp-shared x priv peer) (dh-prime-shared (modp-prime x) priv peer))
+
+;; The group exchange (RFC 4419) names no group: the exchange argument is (list 'gex p g), carrying the
+;; group itself, p and g as they went over the wire. The transport has checked the size of p and the
+;; range of g by then; the exponent is as long as it is for a built-in group of that size.
+(define (gex-group x) (and (pair? x) (eq? 'gex (car x)) (cdr x)))
+(define (gex-generate p g)
+  (define priv (make-bytes 64))
+  (define pub (make-bytes (bytes-length p)))
+  (define-values (ok privlen)
+    (rktcrypto_dh_keygen p (bytes-length p) g (bytes-length g) (dh-privbits p) priv pub))
+  (unless (eqv? ok 1) (error 'kex-generate "the group exchange's key generation failed"))
+  (values (subbytes priv 0 privlen) pub))
 
 ;; ML-KEM-768 with X25519: values are the ML-KEM part followed by the X25519 part, and the secret is
 ;; the SHA-256 of both secrets (draft-ietf-sshm-mlkem-hybrid-kex)
 (define MLKEM-EK 1184)
 (define MLKEM-DK 2400)
 (define MLKEM-CT 1088)
+(define P256-POINT 65)
 (define (hybrid-secret a b) (digest SHA256 (bytes-append a b)))
 
 ;; sntrup761 with X25519, likewise, but the secret is the SHA-512 of both (draft-ietf-sshm-ntruprime-ssh)
@@ -125,14 +144,23 @@
     (and (< (+ a (* 256 (bitwise-and b 15))) 3329) (< (+ (arithmetic-shift b -4) (* 16 c)) 3329))))
 
 (define (kex-generate x)
+  (cond
+    [(gex-group x) => (lambda (pg) (gex-generate (car pg) (cadr pg)))]
+    [else (kex-generate* x)]))
+(define (kex-generate* x)
   (case x
     [(x25519) (let ([priv (random-bytes 32)]) (values priv (x25519-public priv)))]
     [(p256 p384 p521) (curve-generate x)]
-    [(modp2048 modp4096) (dh-generate (modp-prime x))]
+    [(modp2048 modp4096 modp8192) (dh-generate (modp-prime x))]
     [(mlkem768x25519)
      (define-values (ek dk) (mlkem768-generate-key))
      (define priv (random-bytes 32))
      (values (bytes-append dk priv) (bytes-append ek (x25519-public priv)))]
+    ;; the same, with P-256 in place of X25519: the point goes out uncompressed, without a length
+    [(mlkem768p256)
+     (define-values (ek dk) (mlkem768-generate-key))
+     (define-values (priv pub) (curve-generate 'p256))
+     (values (bytes-append dk priv) (bytes-append ek pub))]
     [(sntrup761x25519)
      (define pk (make-bytes NTRU-PK)) (define sk (make-bytes NTRU-SK))
      (unless (eqv? 1 (rktcrypto_sntrup761_keypair pk sk)) (error 'kex-generate "no random bytes"))
@@ -141,13 +169,21 @@
     [else (raise-argument-error 'kex-generate "an exchange name" x)]))
 
 (define (kex-shared x priv peer)
+  (cond
+    [(gex-group x) => (lambda (pg) (dh-prime-shared (car pg) priv peer))]
+    [else (kex-shared* x priv peer)]))
+(define (kex-shared* x priv peer)
   (case x
     [(x25519) (x25519-shared priv peer)]
     [(p256 p384 p521) (curve-shared x priv peer)]
-    [(modp2048 modp4096) (modp-shared x priv peer)]
+    [(modp2048 modp4096 modp8192) (modp-shared x priv peer)]
     [(mlkem768x25519)
      (and (= (bytes-length peer) (+ MLKEM-CT 32))
           (let ([b (x25519-shared (subbytes priv MLKEM-DK) (subbytes peer MLKEM-CT))])
+            (and b (hybrid-secret (mlkem768-decaps (subbytes peer 0 MLKEM-CT) (subbytes priv 0 MLKEM-DK)) b))))]
+    [(mlkem768p256)
+     (and (= (bytes-length peer) (+ MLKEM-CT P256-POINT))
+          (let ([b (curve-shared 'p256 (subbytes priv MLKEM-DK) (subbytes peer MLKEM-CT))])
             (and b (hybrid-secret (mlkem768-decaps (subbytes peer 0 MLKEM-CT) (subbytes priv 0 MLKEM-DK)) b))))]
     [(sntrup761x25519)
      (and (= (bytes-length peer) (+ NTRU-CT 32))
@@ -159,6 +195,15 @@
                    (begin0 (ntru-secret a b) (bytes-fill! a 0))))))]
     [else (raise-argument-error 'kex-shared "an exchange name" x)]))
 
+;; A built-in finite-field group, for a server that serves one in the group exchange: RFC 3526's MODP
+;; groups, which are safe primes with generator 2.
+(define (dh-group bits)
+  (if (memv bits '(2048 3072 4096 8192))
+      (values (dh-prime 'modp bits) (bytes 2))
+      (values #f #f)))
+
+;; A group exchange is a list, which matches no clause below and so takes the last one: generate a key
+;; of that group and derive the secret, which is all the finite-field exchanges do.
 (define (kex-respond x peer)
   (case x
     [(sntrup761x25519)
@@ -180,6 +225,16 @@
         (cond
           [b (define-values (ct a) (mlkem768-encaps (subbytes peer 0 MLKEM-EK)))
              (values (bytes-append ct (x25519-public priv)) (hybrid-secret a b))]
+          [else (values #f #f)])]
+       [else (values #f #f)])]
+    [(mlkem768p256)
+     (cond
+       [(and (= (bytes-length peer) (+ MLKEM-EK P256-POINT)) (mlkem-key-ok? peer))
+        (define-values (priv pub) (curve-generate 'p256))
+        (define b (curve-shared 'p256 priv (subbytes peer MLKEM-EK)))
+        (cond
+          [b (define-values (ct a) (mlkem768-encaps (subbytes peer 0 MLKEM-EK)))
+             (values (bytes-append ct pub) (hybrid-secret a b))]
           [else (values #f #f)])]
        [else (values #f #f)])]
     [else
@@ -313,8 +368,9 @@
   (ssh-crypto random-bytes
               (lambda (h bs) (digest (hash-id h) bs))
               (lambda (h key bs) (hmac (hash-id h) key bs))
+              ssh-umac
               ct-equal?
               gcm-seal gcm-open ctr-xor chachapoly-seal chachapoly-length chachapoly-open
-              kex-generate kex-shared kex-respond
+              kex-generate kex-shared kex-respond dh-group
               public-key sign verify bcrypt-pbkdf
               (cbc rktcrypto_aes_cbc_encrypt) (cbc rktcrypto_aes_cbc_decrypt)))

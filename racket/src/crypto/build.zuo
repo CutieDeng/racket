@@ -25,12 +25,21 @@
   (define lto (or (lookup 'LTO) (if msvc? "obj" "o")))
   (define lta (or (lookup 'LTA) (if msvc? "lib" "a")))
 
+  ;; Every object depends on every header: a change to one of them (BN_LIMBS, say, which decides
+  ;; sizeof(BN)) must rebuild all of them, or objects compiled against two layouts end up in one
+  ;; archive and write past each other's structures.
   (define headers
     (list (at-source "rktcrypto.h")
           (at-source "rktcrypto_private.h")
           (at-source "rktcrypto_digest.h")
           (at-source "rktcrypto_cipher.h")
-          (at-source "rktcrypto_ffc.h")))
+          (at-source "rktcrypto_ffc.h")
+          (at-source "rktcrypto_bn.h")
+          (at-source "rktcrypto_rsa.h")
+          (at-source "rktcrypto_cpu.h")
+          (at-source "rktcrypto_x86.h")
+          (at-source "rktcrypto_mlkem_impl.h")
+          (at-source "rktcrypto_mldsa_impl.h")))
   (define rktcrypto.h (car headers))
 
   (define src-names
@@ -42,6 +51,7 @@
       "rktcrypto_sha512.c"
       "rktcrypto_sha3.c"
       "rktcrypto_kmac.c"
+      "rktcrypto_umac.c"
       "rktcrypto_legacy.c"
       "rktcrypto_legacy_ciphers.c"
       ;; asmp single-DES 16-round Feistel core (self-disables via #if guard).

@@ -240,6 +240,13 @@ RKTCRYPTO_EXTERN_NOERR void rktcrypto_hmac(int alg, const unsigned char *key, in
                                            const unsigned char *msg, intptr_t msglen, unsigned char *out);
 /* One-shot HMAC-<alg>; out receives digest_size(alg) bytes. */
 
+RKTCRYPTO_EXTERN int rktcrypto_umac(int bits, const unsigned char *key, intptr_t keylen,
+                                   const unsigned char *nonce, intptr_t noncelen,
+                                   const unsigned char *msg, intptr_t msglen, unsigned char *out);
+/* UMAC (RFC 4418) with AES-128: bits is 32, 64, 96 or 128, key is 16 bytes, nonce 1 to 16 bytes, and
+   out receives bits/8 bytes. SSH's umac-64 and umac-128 take the packet's 8-byte sequence number as
+   the nonce. Returns 1, or 0 for an argument it will not take. */
+
 RKTCRYPTO_EXTERN_NOERR void rktcrypto_hkdf_extract(int alg, const unsigned char *ikm, intptr_t ikmlen,
                                                    const unsigned char *salt, intptr_t saltlen, unsigned char *prk);
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_hkdf_expand(int alg, const unsigned char *prk, intptr_t prklen,

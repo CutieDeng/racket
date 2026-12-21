@@ -59,28 +59,39 @@
            (define-values (cose end) (cbor-decode bs (+ 55 len)))
            (define c (cose->credential (subbytes bs 55 (+ 55 len)) cose))
            (if c (values (subbytes bs 0 32) flags counter c) (bad))])])]))
-(define (coordinates h) (define x (hash-ref h -2 #f)) (define y (hash-ref h -3 #f))
-  (and (bytes? x) (bytes? y) (= 32 (bytes-length x) (bytes-length y)) (bytes-append #"\4" x y)))
+(define (coordinates h [size 32]) (define x (hash-ref h -2 #f)) (define y (hash-ref h -3 #f))
+  (and (bytes? x) (bytes? y) (= size (bytes-length x) (bytes-length y)) (bytes-append #"\4" x y)))
 (provide cose->credential)
+;; A credential's key type must match both the curve and the signature algorithm (COSE label 3) the
+;; device says it will use with the key, since the two decide different things on our side: the curve
+;; decides the point's length and the algorithm the digest. A device that answers with one of them
+;; disagreeing with the other is refused here rather than at its first signature.
 (define (cose->credential id h)
+  (define (kty? v) (equal? v (hash-ref h 1 #f)))
+  (define (crv? v) (equal? v (hash-ref h -1 #f)))
+  (define (alg? v) (equal? v (hash-ref h 3 #f)))
   (and (hash? h)
        (cond
-         [(and (equal? 2 (hash-ref h 1 #f)) (equal? 1 (hash-ref h -1 #f)) (coordinates h))
+         [(and (kty? 2) (crv? 1) (alg? -7) (coordinates h))      ; ES256 over P-256
           => (lambda (p) (credential id "sk-ecdsa-sha2-nistp256@openssh.com" (list 'p256 p)))]
-         [(and (equal? 1 (hash-ref h 1 #f)) (equal? 6 (hash-ref h -1 #f)) (bytes? (hash-ref h -2 #f)) (= 32 (bytes-length (hash-ref h -2))))
+         ;; COSE curve 2 is P-384 (RFC 9053 7.1), which OpenSSH calls sk-ecdsa-sha2-nistp384
+         [(and (kty? 2) (crv? 2) (alg? -35) (coordinates h 48))  ; ES384 over P-384
+          => (lambda (p) (credential id "sk-ecdsa-sha2-nistp384@openssh.com" (list 'p384 p)))]
+         [(and (kty? 1) (crv? 6) (alg? -8)                       ; EdDSA over Ed25519
+               (bytes? (hash-ref h -2 #f)) (= 32 (bytes-length (hash-ref h -2))))
           (credential id "sk-ssh-ed25519@openssh.com" (list 'ed25519 (hash-ref h -2)))]
          [else #f])))
 
 ;; an ECDSA signature as devices give it (DER: SEQUENCE of two INTEGERs) -> as SSH has it, or #f
-(define (der->ecdsa-blob bs)
+(define (der->ecdsa-blob bs [size 32])
   (define n (bytes-length bs))
   (define (int at)
     (and (< (add1 at) n) (= 2 (bytes-ref bs at))
          (let* ([len (bytes-ref bs (add1 at))] [end (+ at 2 len)])
-           (and (<= 1 len 33) (<= end n) (cons (strip-zeros (subbytes bs (+ at 2) end)) end)))))
+           (and (<= 1 len (add1 size)) (<= end n) (cons (strip-zeros (subbytes bs (+ at 2) end)) end)))))
   (and (> n 2) (= #x30 (bytes-ref bs 0)) (= (bytes-ref bs 1) (- n 2))
        (let* ([r (int 2)] [s (and r (int (cdr r)))])
-         (and s (= (cdr s) n) (<= (bytes-length (car r)) 32) (<= (bytes-length (car s)) 32)
+         (and s (= (cdr s) n) (<= (bytes-length (car r)) size) (<= (bytes-length (car s)) size)
               (bytes-append (mpint-bytes (car r)) (mpint-bytes (car s)))))))
 
 ;; ================================ PIN protocols one and two (CTAP 2.1 §6.5)

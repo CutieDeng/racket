@@ -8,8 +8,12 @@
 
 (require rackunit racket/file racket/list racket/port racket/string racket/system racket/tcp net/ssh (only-in net/ssh/key/util/public ssh-public-type)
          (only-in net/ssh/transport/util/config kex-names (make-transport-config make-transport-config*))
-         net/ssh/agent/component/agent net/ssh/sock/component/unix net/ssh/sock/util/interface net/ssh/program/component/pipes net/ssh/program/util/interface)
+         (only-in net/ssh/crypto/util/packet mac-names)
+         net/ssh/agent/component/agent net/ssh/sock/component/unix net/ssh/sock/util/interface net/ssh/program/component/pipes net/ssh/program/util/interface
+         net/ssh/crypto/component/rktcrypto net/ssh/fido/component/authenticator net/ssh/key/component/file net/ssh/key/util/signer
+         "private/fido-device.rkt")
 
+(define crypto (make-rktcrypto-ssh-crypto))
 (define prefix (let ([v (getenv "PLT_SSH_TEST_OPENSSH")]) (and v (not (equal? v "")) v)))
 (define (program name dir) (if prefix (let ([p (build-path prefix dir name)]) (and (file-exists? p) p)) (find-executable-path name)))
 (define ssh (program "ssh" "bin")) (define scp (program "scp" "bin")) (define sftp (program "sftp" "bin"))
@@ -97,6 +101,25 @@
                     '(0 #"in\n") k)
       (ssh-server-stop! s)))
 
+  ;; ================ MACs, every name both sides know; the cipher is pinned to the one mode that uses one
+  (define their-macs (string-split (bytes->string/utf-8 (cadr (run ssh "-Q" "mac"))) "\n"))
+  (define shared-macs (filter (lambda (n) (member n their-macs)) mac-names))
+  (test-case "MACs both sides know"
+    (check-true (pair? shared-macs) "the two have no MAC in common")
+    (for ([m shared-macs])
+      (define s (ssh-serve #:port 0 #:host-keys (list (path "host")) #:authorized-keys (lambda (u) (path "ak")) #:shell "/bin/sh"
+                           #:environment '(("PATH" . "/usr/bin:/bin"))
+                           #:transport-config (make-transport-config* #:ciphers '("aes256-ctr") #:macs (list m))))
+      (define port (number->string (cdr (ssh-server-address s))))
+      (put "kh-mac" (format "[127.0.0.1]:~a ~a" port (string-trim (file->string (path "host.pub")))))
+      ;; enough output for several packets, so the sequence number the MAC binds has to advance
+      (check-equal? (run ssh "-F" "none" "-o" "Ciphers=aes256-ctr" "-o" (string-append "MACs=" m)
+                         "-o" "StrictHostKeyChecking=yes" "-o" (string-append "UserKnownHostsFile=" (path "kh-mac"))
+                         "-o" "IdentitiesOnly=yes" "-i" (path "me") "-o" "LogLevel=ERROR" "-p" port "-l" "me" "127.0.0.1"
+                         "head -c 200000 /dev/zero | wc -c")
+                    (list 0 #"  200000\n") m)
+      (ssh-server-stop! s)))
+
   ;; ================ hybrid keys, with OpenSSH 10.6 and later (ssh-mldsa87-p384: later than that), with OpenSSH's defaults
   (define known-types (string-split (bytes->string/utf-8 (cadr (run ssh "-Q" "key"))) "\n"))
   ;; 10.6p1 takes no certificates from a hybrid CA unless told to
@@ -181,6 +204,17 @@
        (format "PidFile ~a" (path "pid")) "AllowAgentForwarding yes" (format "Subsystem sftp ~a" (or internal "internal-sftp")))
   (define d (spawn-with-pipes sshd (map string->bytes/utf-8 (list "-D" "-e" "-f" (path "sshd_config"))) (list (cons #"PATH" #"/usr/bin:/bin"))))
   (define log (open-output-bytes)) (define logger (thread (lambda () (copy-port (program-err d) log))))
+  ;; a login with a key that lives in a security key, which the software authenticator stands in for.
+  ;; Their sshd verifies the signature, so a key type it does not know is left out.
+  (define sk-types
+    (let ([known (string-split (bytes->string/utf-8 (cadr (run keygen "-Q" "key"))))])
+      (for/list ([t '(ed25519 p256 p384)]
+                 #:when (member (case t
+                                  [(ed25519) "sk-ssh-ed25519@openssh.com"]
+                                  [(p256) "sk-ecdsa-sha2-nistp256@openssh.com"]
+                                  [else "sk-ecdsa-sha2-nistp384@openssh.com"])
+                                known))
+        t)))
   (define (connect #:agent [a #f])
     (let try ([n 100])
       (define c (with-handlers ([(lambda (e) (and (exn:fail:network? e) (positive? n))) (lambda (e) #f)])
@@ -203,6 +237,22 @@
          (define-values (st out err) (ssh-run c "echo in"))
          (check-equal? (list st out) '(0 #"in\n") k)
          (ssh-client-close! c)))
+
+     (test-case "security keys, their sshd"
+       (define device (software-device (make-device-state)))
+       (for ([t sk-types])
+         (define key (make-security-key crypto device #:type t #:comment (symbol->string t)))
+         (write-key-files! crypto key (path (format "sk-~a" t)))
+         (put "ak" (string-trim (file->string (path "me.pub"))) (string-trim (file->string (path (format "sk-~a.pub" t)))))
+         (define signer (security-key-signer crypto key (lambda () (list device))))
+         (define c (ssh-connect "127.0.0.1" #:port their-port #:user me #:identities '() #:agent #f
+                                #:credentials (list (key-credential signer))
+                                #:known-hosts (list (path "kh2")) #:new-host 'add))
+         (define-values (st out err) (ssh-run c "echo in"))
+         (check-equal? (list st out) '(0 #"in\n") (format "~a" t))
+         (check-equal? (ssh-details-method (ssh-client-details c)) "publickey")
+         (ssh-client-close! c))
+       (put "ak" (string-trim (file->string (path "me.pub")))))
 
      (test-case "a terminal, files"
        (define c (connect))

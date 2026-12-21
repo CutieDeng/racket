@@ -3,7 +3,7 @@
 
 (require rackunit racket/file racket/list racket/port racket/string net/ssh
          net/ssh/crypto/component/rktcrypto net/ssh/key/util/authorize net/ssh/key/util/known-hosts net/ssh/key/util/public net/ssh/key/util/private
-         net/ssh/key/util/signer net/ssh/key/component/file net/ssh/wire/util/codec (only-in net/ssh/crypto/util/packet cipher-names) (only-in net/ssh/transport/util/transport user-signature-names) (rename-in net/ssh/transport/util/config [make-transport-config make-transport-config*]) compiler/find-exe racket/system net/ssh/sock/component/unix net/ssh/sock/util/interface)
+         net/ssh/key/util/signer net/ssh/key/component/file net/ssh/wire/util/codec (only-in net/ssh/crypto/util/packet cipher-names) (only-in net/ssh/transport/util/transport user-signature-names advertised-signature-names) (rename-in net/ssh/transport/util/config [make-transport-config make-transport-config*]) compiler/find-exe racket/system net/ssh/sock/component/unix net/ssh/sock/util/interface)
 
 (define c (make-rktcrypto-ssh-crypto))
 (define dir (make-temporary-file "/tmp/rktssh~a" 'directory))
@@ -100,9 +100,10 @@
   (check-equal? (ssh-fingerprint (ssh-details-host-key d)) (ssh-fingerprint host-public))
   (check-equal? (bytes-length (ssh-details-session-id d)) 32)
   (check-true (ssh-details-strict? d))
-  ;; the extension's value is the server's list of signature algorithms, as the protocol sends it
+  ;; the extension's value is the server's list of signature algorithms, as the protocol sends it:
+  ;; every algorithm it accepts, each followed by its certificate form (RFC 8308 3.1)
   (check-equal? (string-split (bytes->string/utf-8 (hash-ref (ssh-details-extensions d) "server-sig-algs")) ",")
-                user-signature-names)
+                advertised-signature-names)
   (check-equal? (ssh-details-user d) "me")
   (check-equal? (ssh-details-method d) "publickey")
   ;; what the peer offered, not only what was agreed

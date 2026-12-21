@@ -61,7 +61,9 @@
 ;; auth-success; failure: the exception for those who still use it, once ended
 ;; on-channel: type data -> accept-channel or refuse-channel; on-global: name data -> bytes or #f
 (struct connection (engine stream config custodian verify-key on-channel on-global on-banner on-note
-                    [loop #:mutable] logged-in done [user #:mutable] [info #:mutable] [method #:mutable] [failure #:mutable]
+                    [loop #:mutable] logged-in done [user #:mutable] [info #:mutable] [method #:mutable]
+                    [signature #:mutable]        ; what the signature that logged the user in said, or #f
+                    [failure #:mutable]
                     channels                     ; L: id -> channel
                     calls                        ; L: serial runner for on-global
                     [pending #:mutable] [pending-start #:mutable]      ; L: output being written
@@ -124,7 +126,7 @@
   (parameterize ([current-custodian cust])
    (parameterize-break #f
     (define c (connection (make-engine (now)) stream config cust verify-key on-channel on-global on-banner on-note
-                          #f (make-semaphore 0) (make-semaphore 0) #f #f #f #f (make-hasheqv) (make-runner)
+                          #f (make-semaphore 0) (make-semaphore 0) #f #f #f #f #f (make-hasheqv) (make-runner)
                           #f 0 0 (now) '() '() '() 0))
     (define started (make-semaphore 0))
     (set-connection-loop! c (thread (lambda () (semaphore-wait started) (run c))))
@@ -170,7 +172,7 @@
                (for/hash ([(k v) (in-hash (transport-peer-extensions t))]) (values k (if (bytes? v) (frozen v) v)))
                (transport-strict? t)
                (transport-configuration t)
-               (connection-user c) (connection-method c) (connection-info c) (connection-notes c)
+               (connection-user c) (connection-method c) (connection-info c) (connection-signature c) (connection-notes c)
                (ssh-traffic sent-bytes sent-packets sent-keyed-at
                             received-bytes received-packets received-keyed-at (now))))
 
@@ -457,6 +459,7 @@
      (set-connection-user! c (auth-success-user e))
      (set-connection-info! c (auth-success-info e))
      (set-connection-method! c (auth-success-method e))
+     (set-connection-signature! c (auth-success-signature e))
      (semaphore-post (connection-logged-in c))]
     [(auth-failure? e)
      (raise (stop DISCONNECT-NO-MORE-AUTH-METHODS "no credential was accepted"

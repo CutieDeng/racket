@@ -104,20 +104,70 @@
 (test-case "security key signatures"
   ;; made here as a device would: SHA-256(application) flags counter SHA-256(data)
   (define (sha b) ((ssh-crypto-digest c) 'sha256 b))
-  (for ([type '(ed25519 p256)] [name '("sk-ssh-ed25519@openssh.com" "sk-ecdsa-sha2-nistp256@openssh.com")])
-    (define priv (cons type ((ssh-crypto-random-bytes c) 32)))
+  (for ([type '(ed25519 p256 p384)]
+        [name '("sk-ssh-ed25519@openssh.com" "sk-ecdsa-sha2-nistp256@openssh.com" "sk-ecdsa-sha2-nistp384@openssh.com")]
+        [curve '(#f "nistp256" "nistp384")])
+    (define priv (cons type ((ssh-crypto-random-bytes c) (if (eq? type 'p384) 48 32))))
     (define q (cadr ((ssh-crypto-public-key c) priv)))
-    (define key (parse-public-blob (bytes-append (sstring name) (if (eq? type 'p256) (sstring "nistp256") #"") (sstring q) (sstring "ssh:"))))
+    (define key (parse-public-blob (bytes-append (sstring name) (if curve (sstring curve) #"") (sstring q) (sstring "ssh:"))))
     (check-equal? (ssh-public-application key) #"ssh:")
     (define (sig flags counter)
-      (define raw ((ssh-crypto-sign c) (if (eq? type 'p256) 'ecdsa 'ed25519) priv (bytes-append (sha #"ssh:") (bytes flags) (u32 counter) (sha #"data"))))
+      (define raw ((ssh-crypto-sign c) (if (eq? type 'ed25519) 'ed25519 'ecdsa) priv (bytes-append (sha #"ssh:") (bytes flags) (u32 counter) (sha #"data"))))
       (bytes-append (encode-signature name raw) (bytes flags) (u32 counter)))
-    (check-equal? (verify-signature c key name #"data" (sig 1 7)) (signature-info 1 7))
-    (check-equal? (verify-signature c key name #"data" (sig 0 7)) (signature-info 0 7))
+    (check-equal? (verify-signature c key name #"data" (sig 1 7)) (signature-info 1 7 #f #f #f))
+    (check-equal? (verify-signature c key name #"data" (sig 0 7)) (signature-info 0 7 #f #f #f))
     (define s (sig 1 7))
     (define changed (bytes-copy s)) (bytes-set! changed (- (bytes-length s) 5) 5)
     (check-false (verify-signature c key name #"data" changed))
     (check-false (verify-signature c key name #"data" (subbytes s 0 (- (bytes-length s) 5))))))
+
+(test-case "WebAuthn signatures of a security key"
+  ;; A browser signs its own clientData, whose preamble carries the data as the challenge (PROTOCOL.u2f).
+  (define (sha b) ((ssh-crypto-digest c) 'sha256 b))
+  (define (b64url bs)
+    (define a #"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    (define o (open-output-bytes))
+    (for ([i (in-range 0 (bytes-length bs) 3)])
+      (define (at k) (if (< (+ i k) (bytes-length bs)) (bytes-ref bs (+ i k)) 0))
+      (define v (+ (* 65536 (at 0)) (* 256 (at 1)) (at 2)))
+      (for ([k 4] #:when (<= k (min 3 (- (bytes-length bs) i))))
+        (write-byte (bytes-ref a (bitwise-and 63 (arithmetic-shift v (* -6 (- 3 k))))) o)))
+    (get-output-bytes o))
+  (for ([type '(p256 p384)]
+        [name '("sk-ecdsa-sha2-nistp256@openssh.com" "sk-ecdsa-sha2-nistp384@openssh.com")]
+        [curve '("nistp256" "nistp384")])
+    (define algorithm (string-append "webauthn-" name))
+    (define priv (cons type ((ssh-crypto-random-bytes c) (if (eq? type 'p384) 48 32))))
+    (define q (cadr ((ssh-crypto-public-key c) priv)))
+    (define key (parse-public-blob (bytes-append (sstring name) (sstring curve) (sstring q) (sstring "ssh:"))))
+    (define data #"data")
+    (define origin "https://example.com")
+    (define (client-data [challenge (b64url data)] [org origin])
+      (bytes-append #"{\"type\":\"webauthn.get\",\"challenge\":\"" challenge #"\",\"origin\":\"" (string->bytes/utf-8 org)
+                    #"\",\"crossOrigin\":false}"))
+    (define (sig flags counter #:client [cd (client-data)] #:origin [org origin] #:extensions [exts #""])
+      (define raw ((ssh-crypto-sign c) 'ecdsa priv
+                   (bytes-append (sha #"ssh:") (bytes flags) (u32 counter) exts (sha cd))))
+      (bytes-append (encode-signature algorithm raw) (bytes flags) (u32 counter)
+                    (sstring (string->bytes/utf-8 org)) (sstring cd) (sstring exts)))
+    ;; a valid signature hands back what the browser signed: the origin as it came, its clientData and
+    ;; the authenticator's extensions, none of it judged here
+    (check-equal? (verify-signature c key algorithm data (sig 1 9)) (signature-info 1 9 origin (client-data) #"") name)
+    (check-equal? (ssh-public-type key) name "the key type is the plain one")
+    ;; the challenge must be this very data
+    (check-false (verify-signature c key algorithm #"other" (sig 1 9)) "another message")
+    (check-false (verify-signature c key algorithm data (sig 1 9 #:client (client-data (b64url #"other")))) "another challenge")
+    ;; the origin in clientData must be the one sent, and may not carry a quote
+    (check-false (verify-signature c key algorithm data (sig 1 9 #:client (client-data (b64url data) "https://evil.example"))) "another origin")
+    (check-false (verify-signature c key algorithm data (sig 1 9 #:origin "https://a\".example")) "a quote in the origin")
+    ;; the attested-data bit may not be set, and the extension-data bit says whether extensions follow
+    (check-false (verify-signature c key algorithm data (sig #x41 9)) "attested data")
+    (check-false (verify-signature c key algorithm data (sig #x81 9)) "no extensions but the bit is set")
+    (check-false (verify-signature c key algorithm data (sig 1 9 #:extensions #"x")) "extensions but the bit is clear")
+    (check-equal? (verify-signature c key algorithm data (sig #x81 9 #:extensions #"x")) (signature-info #x81 9 origin (client-data) #"x") "extensions")
+    ;; another origin, signed with its own clientData, verifies and is reported as it came
+    (let* ([org "https://other.example"] [cd (client-data (b64url data) org)])
+      (check-equal? (verify-signature c key algorithm data (sig 1 9 #:client cd #:origin org)) (signature-info 1 9 org cd #"") "another origin"))))
 
 ;; draft-ietf-sshm-composite-sigs-01: its example keys, whose blobs are given here by their SHA-256; keys/draft-*.sig are
 ;; signatures of "hello" that OpenSSL made with them, both halves joined.

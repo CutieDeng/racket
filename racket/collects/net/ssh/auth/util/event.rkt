@@ -15,7 +15,10 @@
 (struct auth-banner (text) #:transparent)
 ;; why a credential was not used or an attempt failed, for a log
 (struct auth-note (text) #:transparent)
-;; info: on a server, what the policy returned for the last method; #f on a client
-(struct auth-success (user method info) #:transparent)
+;; info: on a server, what the policy returned for the last method; #f on a client. signature: on a
+;; server, the signature-info of the public-key signature that let the user in, which for a security
+;; key says whether it was touched and for a WebAuthn one says which origin the browser signed for;
+;; #f when no public key was used and on a client.
+(struct auth-success (user method info signature) #:transparent)
 ;; a client has nothing left to try. methods: what the server would still accept; tried: method names
 (struct auth-failure (methods tried) #:transparent)

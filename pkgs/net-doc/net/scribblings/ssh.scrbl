@@ -465,7 +465,7 @@ devices that speak only the older U2F protocol are not supported.
 )]{The devices that are plugged in, and the name of one.}
 
 @defproc[(ssh-generate-security-key [path path-string?] [device any/c]
-                                    [#:type type (or/c 'ed25519 'p256) 'ed25519]
+                                    [#:type type (or/c 'ed25519 'p256 'p384) 'ed25519]
                                     [#:passphrase passphrase (or/c #f string? bytes?) #f]
                                     [#:comment comment string? ""]
                                     [#:application application string? "ssh:"]
@@ -489,7 +489,9 @@ is not plugged in. With
 @racket[application], which must start with @litchar{ssh:}, and
 @racket[user], and the file can be made again with
 @racket[ssh-resident-keys]. Without @racket[touch?], the key signs
-without a touch, which servers refuse unless told otherwise.}
+without a touch, which servers refuse unless told otherwise. Few devices
+make a @racket['p384] key; one that does not refuses with
+@racket['unsupported-algorithm].}
 
 @defproc[(ssh-resident-keys [device any/c]
                             [path-for (-> any/c bytes? (or/c #f path-string?))]
@@ -767,6 +769,7 @@ data is given up, as with @racket[ssh-forward-local].}
                                 [#:banner-limit banner-limit exact-positive-integer? 65536]
                                 [#:max-inflated max-inflated exact-positive-integer? 262144]
                                 [#:min-rsa-bits min-rsa-bits exact-positive-integer? 2048]
+                                [#:gex-bits gex-bits (list/c exact-positive-integer? exact-positive-integer? exact-positive-integer?) '(2048 3072 8192)]
                                 [#:rekey-bytes rekey-bytes exact-positive-integer? (expt 2 30)]
                                 [#:rekey-packets rekey-packets exact-positive-integer? (expt 2 31)]
                                 [#:rekey-seconds rekey-seconds (or/c #f (>/c 0)) 3600])
@@ -775,7 +778,17 @@ data is given up, as with @racket[ssh-forward-local].}
 The algorithms, by their names in the protocol and in the order of
 preference, and when to exchange new keys. Compression is off by default;
 @racket['("zlib@openssh.com" "none")] turns it on, after login, with peers
-that have it.}
+that have it.
+
+@racket[gex-bits] is @racket[(list min preferred max)] for
+@racket["diffie-hellman-group-exchange-sha256"], whose group is not fixed by
+its name. A client asks the server for a prime of @racket[preferred] bits and
+refuses one outside @racket[min] and @racket[max]; a server serves the
+smallest group it has that reaches what the client preferred, within both
+sides' bounds, and the exchange fails when no size satisfies both. The size
+that was settled on is @racket[algorithms-group-bits]. Whether the prime is
+one is the server's word: the signature over the exchange hash covers it, so
+a server that lies there is a server the client has already authenticated.}
 
 @deftogether[(
 @defproc[(ssh-client-details [client ssh-client?]) ssh-details?]
@@ -789,6 +802,7 @@ that have it.}
                          [session-id (or/c #f bytes?)] [extensions (hash/c string? bytes?)]
                          [strict? boolean?] [config any/c]
                          [user (or/c #f string?)] [method (or/c #f string?)] [auth-info any/c]
+                         [signature (or/c #f signature-info?)]
                          [notes (listof string?)] [traffic ssh-traffic?])]
 @defstruct*[ssh-traffic ([sent-bytes exact-nonnegative-integer?] [sent-packets exact-nonnegative-integer?]
                          [sent-keyed-at real?]
@@ -803,11 +817,17 @@ that have it.}
 @defproc[(algorithms-mac-s2c [a algorithms?]) (or/c #f string?)]
 @defproc[(algorithms-compression-c2s [a algorithms?]) string?]
 @defproc[(algorithms-compression-s2c [a algorithms?]) string?]
+@defproc[(algorithms-group-bits [a algorithms?]) (or/c #f exact-positive-integer?)]
 )]{
 
 What a connection is made of, as the protocol itself states it, so that a
 program can judge the connection and decide for itself what to do with it.
 Nothing here is advice, and nothing is held back as too detailed.
+
+@racket[algorithms-group-bits] is the size of the prime that
+@racket["diffie-hellman-group-exchange-sha256"] settled on, since that
+exchange's name does not say which group it ran over; for every other
+exchange it is @racket[#f].
 
 @racket[algorithms] is what was agreed, each direction on its own, and
 @racket[mac-c2s] or @racket[mac-s2c] is @racket[#f] where the cipher
@@ -838,6 +858,16 @@ the protocol names it, or @racket[#f] before that; @racket[auth-info] is
 what the server's check of that method returned, and with more than one
 method the list of @racket[(cons method info)] with the last one first.
 
+@racket[signature] is what the public-key signature that let this user in
+said, as @racket[verify-signature] reports it, or @racket[#f] where no public
+key was used and on the client's own side. For a security key it carries the
+flags and the counter the device sent; for a WebAuthn signature it also
+carries the origin the browser signed for, its @tt{clientData} and the
+authenticator's extension data, none of which this library judges. A server
+that will take a key only from certain origins reads the same thing while the
+login is still open, through the @racket[check] of a
+@racket[make-key-permission], whose false answer refuses the key.
+
 @racket[traffic] counts what the ciphers in force have carried, each way,
 as the cipher counted it, and when each direction took those keys: a side
 sends @tt{SSH_MSG_NEWKEYS} when it is ready and receives the peer's when the
@@ -851,7 +881,7 @@ decide the next exchange are in @racket[config], which is read with
 @racket[transport-config-software], @racket[-kex], @racket[-host-keys],
 @racket[-ciphers], @racket[-macs], @racket[-compression],
 @racket[-max-packet], @racket[-banner-limit], @racket[-max-inflated],
-@racket[-min-rsa-bits], @racket[-rekey-bytes], @racket[-rekey-packets] and
+@racket[-min-rsa-bits], @racket[-gex-bits], @racket[-rekey-bytes], @racket[-rekey-packets] and
 @racket[-rekey-seconds]. A configuration is made by
 @racket[make-transport-config], which checks the names; there is no other
 constructor, and the same holds for @racket[algorithms]. Reading any of this

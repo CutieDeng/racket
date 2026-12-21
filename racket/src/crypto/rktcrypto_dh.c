@@ -160,7 +160,11 @@ int rktcrypto_ffdhe_derive(int group, const unsigned char *priv, intptr_t privle
 
 /* ---- caller-supplied group (see rktcrypto_ffc.h) ---- */
 
-#define DH_MAX_BYTES 512   /* 4096-bit primes: BN_LIMBS has headroom for the products */
+#define DH_MAX_BYTES 1024  /* 8192-bit primes: BN_LIMBS has headroom for the products */
+/* A modulus of DH_MAX_BYTES takes DH_MAX_BYTES/8 limbs, bn_mul writes twice that, and Montgomery
+   multiplication keeps one limb more and reads the one after it, so the two widths are tied: raising
+   DH_MAX_BYTES without raising BN_LIMBS would write past a BN. */
+typedef char dh_max_fits_in_bn[(DH_MAX_BYTES / 8) * 2 + 2 <= BN_LIMBS ? 1 : -1];
 
 int rktcrypto_dh_keygen(const unsigned char *p, intptr_t plen,
                         const unsigned char *g, intptr_t glen, int privbits,

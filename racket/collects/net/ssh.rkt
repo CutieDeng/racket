@@ -327,7 +327,7 @@
   (write-key-files! (crypto) k path (and passphrase (->bytes passphrase)))
   (ssh-private-public k))
 ;; The same with the private half in a security key: the file is useless without the device.
-;; device: from security-key-devices; type: 'ed25519 or 'p256; the rest as for make-security-key -> ssh-public
+;; device: from security-key-devices; type: 'ed25519, 'p256 or 'p384; the rest as for make-security-key -> ssh-public
 (define (ssh-generate-security-key path device #:type [type 'ed25519] #:passphrase [passphrase #f] #:comment [comment ""] #:application [application "ssh:"]
                                    #:user [user "ssh"] #:resident? [resident? #f] #:touch? [touch? #t] #:verify? [verify? #f]
                                    #:pin [pin (lambda (device) #f)] #:on-touch [on-touch void])
@@ -405,7 +405,7 @@
                       (define entries (cond [(not l) '()] [(list? l) l] [(file-exists? l) (parse-authorized-keys (file->bytes l))] [else '()]))
                       (define now (current-seconds))
                       (define a (authorize-key c entries user public #:address (peer-address stream) #:now now #:local-time (stamp now #t) #:utc-time (stamp now #f)))
-                      (and a (key-permission a (authorization-touch? a) (authorization-verified? a))))))))
+                      (and a (key-permission a (authorization-touch? a) (authorization-verified? a) #f)))))))
   (unless (or policy authorized-keys keytab password interactive) (raise-arguments-error who "no way to log in: give #:authorized-keys, #:keytab, #:password, #:interactive or #:policy"))
   (define (allows? field) (lambda (user info) (andmap field (authorizations info))))
   (define (target-allowed? info permits address)

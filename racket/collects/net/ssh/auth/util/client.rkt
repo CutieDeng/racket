@@ -112,7 +112,7 @@
           [(52)
            (decode-msg:userauth-success payload)
            (set-auth-client-state! a 'done)
-           (list (auth-success (auth-client-user a) (auth-client-method a) #f))]
+           (list (auth-success (auth-client-user a) (auth-client-method a) #f #f))]
           [else
            (define h (auth-client-handler a))
            (unless h (protocol-error "unexpected message ~a during authentication" n))

@@ -2,9 +2,12 @@
 #define RKTCRYPTO_BN_H
 #include <stdint.h>
 #include <string.h>
-/* Fixed-max bignum: little-endian 64-bit limbs. BN_LIMBS covers RSA-4096 (64
-   limbs) products (128) with headroom. top = number of significant limbs. */
-#define BN_LIMBS 160
+/* Fixed-max bignum: little-endian 64-bit limbs. BN_LIMBS covers the products
+   of the widest modulus in use: an 8192-bit Diffie-Hellman group (128 limbs)
+   squares to 256, and Montgomery multiplication keeps two limbs more, so 288
+   leaves headroom. RSA-4096 (64 limbs) sits well inside it.
+   top = number of significant limbs. */
+#define BN_LIMBS 288
 typedef struct { uint64_t d[BN_LIMBS]; int top; } BN;
 typedef unsigned __int128 u128;
 

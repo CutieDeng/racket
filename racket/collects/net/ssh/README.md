@@ -9,10 +9,10 @@
 | 方面 | 内容 | 依据 |
 |---|---|---|
 | 角色 | 客户端与服务端，共用一个引擎 | RFC 4253 |
-| 密钥交换 | mlkem768x25519-sha256、sntrup761x25519-sha512（及 @openssh.com 别名）、curve25519-sha256（及 @libssh.org 别名）、ecdh-sha2-nistp256/384/521、diffie-hellman-group14-sha256、group16-sha512；strict KEX；ext-info（server-sig-algs） | RFC 4253 §7–8、5656、8268、8308、8731，draft-ietf-sshm-ntruprime-ssh，OpenSSH PROTOCOL |
-| 加密 | chacha20-poly1305@openssh.com、aes128/256-gcm@openssh.com、aes128/192/256-ctr 配 hmac-sha2-256/512-etm@openssh.com | RFC 4344、5647，OpenSSH PROTOCOL |
+| 密钥交换 | mlkem768x25519-sha256、mlkem768nistp256-sha256、sntrup761x25519-sha512（及 @openssh.com 别名）、curve25519-sha256（及 @libssh.org 别名）、ecdh-sha2-nistp256/384/521、diffie-hellman-group14-sha256、group16-sha512、group18-sha512、group-exchange-sha256（2048–8192 位，服务端用 RFC 3526 的组）；strict KEX；ext-info（server-sig-algs） | RFC 3526、4253 §7–8、4419、5656、8268、8308、8731，draft-ietf-sshm-ntruprime-ssh、draft-kampanakis-curdle-ssh-pq-ke，OpenSSH PROTOCOL |
+| 加密 | chacha20-poly1305@openssh.com、aes128/256-gcm@openssh.com、aes128/192/256-ctr 配 umac-64/128-etm@openssh.com 或 hmac-sha2-256/512-etm@openssh.com | RFC 4344、4418、5647，OpenSSH PROTOCOL |
 | 压缩 | none、zlib@openssh.com（登录之后才启用），默认关 | RFC 1950/1951 |
-| 密钥 | ssh-mldsa44-ed25519、ssh-mldsa87-p384（后量子与椭圆曲线混合签名）；ssh-ed25519、ecdsa-sha2-nistp256/384/521、RSA（rsa-sha2-256/512）、sk-ssh-ed25519、sk-ecdsa-sha2-nistp256；读 OpenSSH 格式（含口令加密）、PKCS#1/8、SEC1 | draft-ietf-sshm-composite-sigs-01，RFC 8332、8709，PROTOCOL.key、PROTOCOL.u2f |
+| 密钥 | ssh-mldsa44-ed25519、ssh-mldsa87-p384（后量子与椭圆曲线混合签名）；ssh-ed25519、ecdsa-sha2-nistp256/384/521、RSA（rsa-sha2-256/512）、sk-ssh-ed25519、sk-ecdsa-sha2-nistp256/384（含 webauthn-sk-ecdsa-sha2-nistp256/384 的验证）；全部类型的证书形式，服务端的 server-sig-algs 也公告它们；读 OpenSSH 格式（含口令加密）、PKCS#1/8、SEC1 | draft-ietf-sshm-composite-sigs-01，RFC 8332、8709，PROTOCOL.key、PROTOCOL.u2f |
 | 证书 | 主机证书与用户证书的校验；known_hosts 的 @cert-authority 与 @revoked | PROTOCOL.certkeys |
 | 登录 | publickey、password、keyboard-interactive、gssapi-with-mic | RFC 4252、4256、4462 |
 | 通道 | session（exec、shell、subsystem、pty-req、env、signal、window-change）、direct-tcpip、forwarded-tcpip、x11、auth-agent@openssh.com、direct-streamlocal@openssh.com | RFC 4254 |
@@ -24,7 +24,7 @@
 | FIDO | CTAP2 over HID：用设备签名 | CTAP 2.1 |
 | GSSAPI | Kerberos 5 机制，从票据缓存与 keytab 开始，纯 Racket | RFC 4120、4121、3962、8009 |
 
-不支持，且不提供开关：SSH 1、SHA-1 签名（ssh-rsa）、CBC、3DES、RC4、非 etm 的 MAC、group1/group14-sha1。代价：只会这些算法的旧设备连不上，报错信息列出双方的算法表。
+不支持，且不提供开关：SSH 1、SHA-1 签名（ssh-rsa）、CBC、3DES、RC4、非 etm 的 MAC、group1/group14-sha1、group-exchange-sha1。代价：只会这些算法的旧设备连不上，报错信息列出双方的算法表。
 
 ## 1. 结构（三层）
 
@@ -131,6 +131,17 @@
   - 速度（同一个二进制里先后测，-O3，取中位数）：OpenSSH / 本库 = 密钥对 1.10、封装 1.37、解封装 1.72，即三项都不慢于 OpenSSH。手法：两处求逆的移位改成滑动窗口（两端的 memmove 每次调用共 4.6 MB，去掉后各快 2.0×），乘法一趟取 g 的四个系数（累加器的读写摊到四次乘法，快 2.4×）。封装那项从 1.52 降到 1.37 是清零乘法累加器（每次 6 KB，volatile 逐字节）的代价，留着。
   - 掩码没有退化成分支（objdump 复核 arm64 与 x86-64 两个目标的 -O3 目标文件）：解封装的权重检查与隐式拒绝的替换，clang 原本把两者各编成两条路径加一次条件跳转，等于给出判定密文是否有效的时间旁路。现在这两处的掩码过一道 `opaque()`（`__asm__("" : "+r"(x))`，非 GNU 编译器走 volatile 变量），编出来是 `csetm` 加向量选择，没有条件跳转。该屏障只加在这两处：放进掩码函数会让 divstep 的循环失去向量化，密钥对慢 3 倍（实测 0.33×）。
   - 与三个版本的 OpenSSH 双向互通，逐个算法名：系统 10.5、本机构建的 10.6p2 与主干。`openssh-test.rkt` 取双方都认的交换名（`ssh -Q kex` 与本库的 `kex-names` 求交），对每个名字各连一次。注意 OpenSSH 的 sshd 默认不提供任何有限域 DH，所以测试自己的 sshd_config 里写明了 KexAlgorithms。
+- 算法面对齐 OpenSSH 10.6p2（2026-12-21，macOS arm64）：双方名单逐类求差（`ssh -Q kex|key|key-sig|cipher|mac` 对本库自己的表），补上的是 mlkem768nistp256-sha256、diffie-hellman-group18-sha512、diffie-hellman-group-exchange-sha256、umac-64/128-etm@openssh.com、sk-ecdsa-sha2-nistp384、webauthn-sk-ecdsa-sha2-nistp256/384 的验证，以及 server-sig-algs 里的证书形式。故意不要的仍不要：SHA-1 的交换与签名、CBC、3DES、MD5 与 SHA-1 的 MAC、非 etm 的 umac/hmac。
+  - UMAC（`racket/src/crypto/rktcrypto_umac.c`，按 RFC 4418 从零写）：RFC 附录的 32/64/96 位向量 24 条全对，其中 `'a' * 2^25` 一条按已核实的勘误 3507 取值（RFC 正文那条是错的，正确的 64 位标签是 FACA46F856E9B45F）。RFC 没有 128 位向量，iters=4 这条路靠与 OpenSSH 10.6p2 的 umac-128-etm 双向互通（200 KB、多包）证明。L2 的两段多项式（消息超过约 134 MB 才走）另对照按 RFC 伪码逐字写的实现验过，16384 词前后都逐字节相同。
+  - 组交换（RFC 4419）：与 10.6p2 双向互通；被 OpenSSH 废弃的旧式请求（消息 30）与新式请求（34）各用一个独立探针验收——探针自己按 RFC 算交换哈希（旧式只含 n，新式含 min/n/max），再用主机密钥的签名校验它，两种形状都通过。服务端只服务 RFC 3526 的 2048/3072/4096/8192 位组；客户端只检查 p 的位数、奇偶与 g 的范围，不验素性：签名覆盖了 p 和 g，撒谎的服务端是客户端已经认证过的服务端，OpenSSH 同样如此。
+  - 独立评审（第二轮，只看 UMAC 与组交换）：UMAC 的 C 侧零缺陷——评审自己按 RFC 另写一份参考实现（含从零的 AES-128，能复现附录向量），1108 组差分全对，覆盖 128 位标签、1–16 字节 nonce、0–262144 字节消息、 2^24 词处的 L2 切换与两条 rare-word 分支，ASan/UBSan 干净。组交换查出四处并已修：请求未到就收到 INIT（服务端）或 GROUP 未到就收到 REPLY（客户端）会触发 Racket 契约错误而非协议错误，未认证的对端即可让连接以 internal error 断开；第二个 REQUEST 未被拒绝，每次都另给一个组（约 80 倍放大）；旧式请求把 n 同时当成上下界，于是只有 n 恰为 2048/3072/4096/8192 才能握手，1024 这种真实旧客户端的取值反而失败——现在上下界取本端配置，n 只作偏好值，且按 RFC 4419 §5 以原值进哈希（探针复测：n=1024→2048、3000→3072、100000→8192，签名均在独立计算的哈希上通过）。另修 FFI 边界：umac 不传密钥长度，C 侧固定读 16 字节，短密钥会读到相邻堆内存（SSH 路径上不可达，组件层已检查长度）；现在 rktcrypto_umac 收 keylen 并拒绝非 16。
+  - WebAuthn 签名的 origin、clientData 与扩展数据现在逐层送到应用：signature-info 带这三项（以前只用于校验然后丢弃，与 OpenSSH 一致）；key-permission 新增 check 钩子，在登录还没成功时拿到整个 signature-info，返回假即拒绝（比如只接受自己的 origin）；ssh-details 新增 signature 字段，记下让该用户登录的那个公钥签名说了什么。本库不替应用判断哪些 origin 可用。
+  - rktcrypto_dh.c 加静态断言把 DH_MAX_BYTES 与 BN_LIMBS 绑在一起（已验证：把 DH_MAX_BYTES 改大到 4096 编译即失败），以前光靠注释。
+  - 8192 位素数的推导从有理数级数改成定点整数（`openssl/private/tls/crypto.rkt`）：628 ms 降到 9 ms，七个内置素数逐字节不变。此前首次用 group18 的那 0.6 s 落在握手路径上，而交换名由对端选。
+  - `mlkem768nistp256-sha256`：客户端送 ML-KEM-768 公钥 1184 字节接 P-256 未压缩点 65 字节（共 1249），服务端回密文 1088 接点 65（共 1153），密钥是 SHA-256(KEM 密钥‖ECDH 的 x 坐标) 当字符串。与 10.6p2 双向互通，协商到的名字已核对。
+  - `diffie-hellman-group18-sha512`：8192 位的 MODP 群（RFC 3526 group 18，公式里的常数 4743158 由 OpenSSL 自己的 `BN_get_rfc3526_prime_8192` 反推得到，不取自记忆）。它要求通用大数能放下 8192 位模数的乘积，`BN_LIMBS` 因此从 160 加到 288；代价实测为零，RSA-2048/4096 的签名与验证、modp4096 交换、P-256/384 签名七项全部持平或略快（260.5→253.5、1868.5→1832.8、11.7→11.6、122.6→118.4、9150→8826、54.8→53.9、9.7→9.7 微秒/次）。私钥指数按群强度取 400 位。注意 `build.zuo` 不跟踪头文件依赖，改 `rktcrypto_bn.h` 后必须删掉 `racket/src/build/cs/c/rktcrypto/*.o` 再构建，否则编出来的结构体宽度不一致，第一次 `bn_mul` 就踩栈哨兵。
+  - `webauthn-sk-ecdsa-sha2-nistp256`：用 OpenSSH 自己记录的浏览器签名（`regress/unittests/sshsig/testdata/ecdsa_sk_webauthn.sig`，SSHSIG 容器，namespace `unittest`）验证本库的实现，通过，flags 1、counter 799。仓库里的用例不抄这份数据，自己按 PROTOCOL.u2f 造签名，并反向检查：换消息、换 challenge、换 origin、origin 里带引号、置 AD 位、ED 位与扩展不一致，六种都被拒。
+  - `sk-ecdsa-sha2-nistp384`：软件认证器造的密钥，本库自己签，10.6p2 的 sshd 验签通过（`openssh-test.rkt` 的“security keys, their sshd”用例按 `ssh-keygen -Q key` 取它认识的类型）。系统的 10.5 不认这个类型，相应用例自动跳过。
 - 连接信息接口 `ssh-details`：`ssh-test.rkt` 端到端核对每个字段（协商结果、双方 KEXINIT、主机密钥指纹、session id 两端一致、ext-info 与本库自己的签名算法表一致、登录的用户与方法、收发计数为正）。
 - 与 MIT KDC、OpenSSH 9.6 的 gssapi-with-mic（双向，4 种加密类型）和 Dropbear 双向互通：`interop/`，需要 Docker，不随测试套件运行。
 - FIDO：软件模拟的认证器；它签出的登录请求被系统 `sshd` 接受。

@@ -137,6 +137,29 @@
     ;; both make another signature each time (ML-DSA is hedged)
     (check-false (equal? sig (sign type k #"message")))))
 
+(test-case "UMAC against RFC 4418's own vectors"
+  ;; the Appendix's table, with the verified erratum 3507 for 'a' * 2^25, which the RFC gets wrong;
+  ;; it has no 128-bit tags, and those are checked against OpenSSH instead (openssh-test.rkt)
+  (define umac (ssh-crypto-umac c))
+  (define key #"abcdefghijklmnop")
+  (define nonce #"bcdefghi")
+  (define (repeat unit n) (apply bytes-append (for/list ([i n]) unit)))
+  (for ([m (in-list (list #"" (repeat #"a" 3) (repeat #"a" 1024) (repeat #"a" 32768)
+                          (repeat #"a" (expt 2 20)) (repeat #"a" (expt 2 25))
+                          #"abc" (repeat #"abc" 500)))]
+        [tag (in-list '("6E155FAD26900BE1" "44B5CB542F220104" "26BF2F5D60118BD9" "27F8EF643B0D118D"
+                        "A4477E87E9F55853" "FACA46F856E9B45F" "D4D7B9F6BD4FBFCF" "D4CF26DDEFD5C01A"))])
+    (check-equal? (umac 64 key nonce m) (hex tag) (format "~a bytes" (bytes-length m))))
+  ;; the nonce's low bit picks which half of one enciphered block pads a 64-bit tag, so neighbouring
+  ;; sequence numbers must still give different tags, while a 128-bit tag uses the whole block
+  (check-false (equal? (umac 64 key #"\0\0\0\0\0\0\0\0" #"x") (umac 64 key #"\0\0\0\0\0\0\0\1" #"x")))
+  (check-equal? (bytes-length (umac 128 key nonce #"x")) 16)
+  (check-false (equal? (umac 128 key #"\0\0\0\0\0\0\0\0" #"x") (umac 128 key #"\0\0\0\0\0\0\0\1" #"x")))
+  ;; every argument it will not take
+  (for ([bad '(32 96 0 65)]) (check-exn exn:fail? (lambda () (umac bad key nonce #"x"))))
+  (check-exn exn:fail? (lambda () (umac 64 (subbytes key 1) nonce #"x")))
+  (check-exn exn:fail? (lambda () (umac 64 key (subbytes nonce 1) #"x"))))
+
 (test-case "packet protection"
   (for* ([name cipher-names] [mac (if (cipher-needs-mac? name) mac-names '(#f))])
     (define key (random-bytes (cipher-key-length name)))

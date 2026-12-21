@@ -100,7 +100,8 @@
 ;; A group is its prime as big-endian bytes, generator 2. Only well-known
 ;; safe primes are accepted from a peer: RFC 7919 ffdhe2048/3072/4096 and
 ;; RFC 3526 MODP groups 14/15/16 (what libssl's automatic DH sends when the
-;; client advertises no named groups). Both families are defined by a
+;; client advertises no named groups) and group 18, which SSH asks for by
+;; name (diffie-hellman-group18-sha512). Both families are defined by a
 ;; formula over a transcendental constant,
 ;;   RFC 7919: p = 2^b - 2^(b-64) + (floor(2^(b-130) e)  + X) 2^64 - 1
 ;;   RFC 3526: p = 2^b - 2^(b-64) + (floor(2^(b-130) pi) + X) 2^64 - 1
@@ -108,22 +109,35 @@
 ;; rktcrypto_dh.c and OpenSSL's built-in groups). Custom primes are refused
 ;; rather than tested: the arithmetic in C takes whatever prime it is given,
 ;; so this whitelist is the whole policy.
+;; Each series below returns floor(2^bits x) in fixed point rather than an exact rational: a rational
+;; sum carries a denominator as large as the product of every term's, which made the 8192-bit prime
+;; cost about 0.6 s to derive, in the key exchange's own path. In fixed point each term is one bignum
+;; division by a small integer, and the guard bits absorb that division's truncation: the error is
+;; under one unit in the last place per term, a few thousand in all, against a guard of 2^200.
+(define series-guard 200)
 (define (floor-2^n*x n x-series)
-  ;; floor(2^n x) for x given as an exact rational accurate to 2^-(n+100);
-  ;; the fractional part is checked to be well away from an integer
-  (define v (* (expt 2 n) (x-series (+ n 100))))
-  (define f (floor v))
-  (define frac (- v f))
-  (unless (< (expt 2 -60) frac (- 1 (expt 2 -60))) (error 'dh-prime "ambiguous floor"))
+  ;; floor(2^n x); the fractional part is checked to be well away from an integer
+  (define v (x-series (+ n series-guard)))
+  (define f (arithmetic-shift v (- series-guard)))
+  (define frac (- v (arithmetic-shift f series-guard)))
+  (define margin (arithmetic-shift 1 (- series-guard 60)))
+  (unless (< margin frac (- (arithmetic-shift 1 series-guard) margin))
+    (error 'dh-prime "ambiguous floor"))
   f)
-(define (e-series bits)                          ; sum 1/k!, tail below 2^-bits
-  (let loop ([k 0] [term 1] [acc 0])
-    (if (< term (expt 2 (- bits))) acc (loop (add1 k) (/ term (add1 k)) (+ acc term)))))
+(define (e-series bits)                          ; floor(2^bits sum 1/k!), a few ulps low
+  (let loop ([k 1] [term (arithmetic-shift 1 bits)] [acc (arithmetic-shift 1 bits)])
+    (if (zero? term)
+        acc
+        (let ([next (quotient term k)]) (loop (add1 k) next (+ acc next))))))
 (define (pi-series bits)                         ; Machin: 16 atan(1/5) - 4 atan(1/239)
+  ;; floor(2^bits atan(1/x)), each term 2^bits / ((2k+1) x^(2k+1)) with the power carried along
   (define (atan-inv x)
-    (let loop ([k 0] [acc 0])
-      (define term (/ 1 (* (+ (* 2 k) 1) (expt x (+ (* 2 k) 1)))))
-      (if (< term (expt 2 (- bits))) acc (loop (add1 k) (if (even? k) (+ acc term) (- acc term))))))
+    (define x2 (* x x))
+    (let loop ([k 0] [pow (quotient (arithmetic-shift 1 bits) x)] [acc 0])
+      (if (zero? pow)
+          acc
+          (let ([term (quotient pow (+ (* 2 k) 1))])
+            (loop (add1 k) (quotient pow x2) (if (even? k) (+ acc term) (- acc term)))))))
   (- (* 16 (atan-inv 5)) (* 4 (atan-inv 239))))
 (define dh-primes (make-hash))                   ; (family . bits) -> prime bytes; a pure cache
 (define (dh-prime family bits)
@@ -132,7 +146,7 @@
                (define-values (series X)
                  (case family
                    [(ffdhe) (values e-series (case bits [(2048) 560316] [(3072) 2625351] [(4096) 5736041]))]
-                   [(modp) (values pi-series (case bits [(2048) 124476] [(3072) 1690314] [(4096) 240904]))]))
+                   [(modp) (values pi-series (case bits [(2048) 124476] [(3072) 1690314] [(4096) 240904] [(8192) 4743158]))]))
                (define p (+ (- (expt 2 bits) (expt 2 (- bits 64)))
                             (* (+ (floor-2^n*x (- bits 130) series) X) (expt 2 64))
                             -1))
@@ -156,7 +170,8 @@
        (or (equal? p* (dh-prime 'ffdhe bits)) (equal? p* (dh-prime 'modp bits)))
        p*))
 ;; private exponent size per prime size (RFC 7919 §5.2: twice the security level)
-(define (dh-privbits p) (case (bytes-length p) [(256) 225] [(384) 275] [else 325]))
+;; twice the group's security level, as SP 800-57 estimates it: 8192 bits is ~200, the rest at most ~160
+(define (dh-privbits p) (case (bytes-length p) [(256) 225] [(384) 275] [(1024) 400] [else 325]))
 
 ;; -> (values private public); randomness is drawn in C
 (define (dh-generate prime)
