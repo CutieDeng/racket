@@ -538,10 +538,19 @@ int MLD_NAME(sign_derand)(unsigned char *sig,const unsigned char *m,intptr_t mle
   unsigned char rnd[DIL_RNDBYTES]; memset(rnd,0,sizeof(rnd));
   return mld_sign_internal(sig,m,(size_t)mlen,NULL,0,sk,rnd);
 }
-int MLD_NAME(verify)(const unsigned char *sig,const unsigned char *m,intptr_t mlen,const unsigned char *pk){
+int MLD_NAME(sign_ctx)(unsigned char *sig,const unsigned char *m,intptr_t mlen,
+                       const unsigned char *ctx,intptr_t ctxlen,const unsigned char *sk){
+  unsigned char rnd[DIL_RNDBYTES];
+  if(ctxlen<0 || ctxlen>255) return 0;
+  if(!rktcrypto_random_bytes(rnd,0,DIL_RNDBYTES)) return 0;
+  return mld_sign_internal(sig,m,(size_t)mlen,ctx,(size_t)ctxlen,sk,rnd);
+}
+static int mld_verify_internal(const unsigned char *sig,const unsigned char *m,size_t mlen,
+                               const unsigned char *ctx,size_t ctxlen,const unsigned char *pk){
   unsigned char rho[DIL_SEEDBYTES],tr[DIL_TRBYTES],mu[DIL_CRHBYTES];
   unsigned char c[DIL_CTILDEBYTES],c2[DIL_CTILDEBYTES]; unsigned char w1packed[DIL_K*DIL_POLYW1_PACKEDBYTES]; unsigned char pfx[2];
-  polyvecl mat[DIL_K],z; polyveck t1,w1,h; poly cp; rktcrypto_keccak_ctx_t kc; int i; size_t ctxlen=0;
+  polyvecl mat[DIL_K],z; polyveck t1,w1,h; poly cp; rktcrypto_keccak_ctx_t kc; int i;
+  if(ctxlen>255) return 0;
   unpack_pk(rho,&t1,pk);
   if(unpack_sig(c,&z,&h,sig)) return 0;
   if(polyvecl_chknorm(&z,DIL_GAMMA1-DIL_BETA)) return 0;
@@ -549,6 +558,7 @@ int MLD_NAME(verify)(const unsigned char *sig,const unsigned char *m,intptr_t ml
   pfx[0]=0; pfx[1]=(unsigned char)ctxlen;
   rktcrypto_keccak_core_init(&kc,136,0x1f);
   rktcrypto_keccak_core_update(&kc,tr,DIL_TRBYTES); rktcrypto_keccak_core_update(&kc,pfx,2);
+  if(ctxlen) rktcrypto_keccak_core_update(&kc,ctx,(intptr_t)ctxlen);
   rktcrypto_keccak_core_update(&kc,m,(intptr_t)mlen); rktcrypto_keccak_core_final(&kc,mu,DIL_CRHBYTES);
   poly_challenge(&cp,c); polyvec_matrix_expand(mat,rho); polyvecl_ntt(&z);
   polyvec_matrix_pointwise_montgomery(&w1,mat,&z);
@@ -561,6 +571,14 @@ int MLD_NAME(verify)(const unsigned char *sig,const unsigned char *m,intptr_t ml
   rktcrypto_keccak_core_final(&kc,c2,DIL_CTILDEBYTES);
   for(i=0;i<DIL_CTILDEBYTES;i++) if(c[i]!=c2[i]) return 0;
   return 1;
+}
+int MLD_NAME(verify)(const unsigned char *sig,const unsigned char *m,intptr_t mlen,const unsigned char *pk){
+  return mld_verify_internal(sig,m,(size_t)mlen,NULL,0,pk);
+}
+int MLD_NAME(verify_ctx)(const unsigned char *sig,const unsigned char *m,intptr_t mlen,
+                         const unsigned char *ctx,intptr_t ctxlen,const unsigned char *pk){
+  if(ctxlen<0 || ctxlen>255) return 0;
+  return mld_verify_internal(sig,m,(size_t)mlen,ctx,(size_t)ctxlen,pk);
 }
 int MLD_NAME(keypair)(unsigned char *pk,unsigned char *sk){
   unsigned char seed[DIL_SEEDBYTES]; if(!rktcrypto_random_bytes(seed,0,DIL_SEEDBYTES)) return 0;

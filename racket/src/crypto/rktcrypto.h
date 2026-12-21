@@ -673,6 +673,15 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_verify(const unsigned char *sig, co
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_keypair_derand(unsigned char *pk, unsigned char *sk, const unsigned char *seed);
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_sign_derand(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *sk);
 
+/* With a context string (FIPS 204, 5.2) of ctxlen bytes, at most 255; the functions without one
+   use the empty context. 1 on success, 0 when it is too long or the signature is invalid. */
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa44_sign_ctx(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *sk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa44_verify_ctx(const unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *pk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa65_sign_ctx(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *sk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa65_verify_ctx(const unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *pk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_sign_ctx(unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *sk);
+RKTCRYPTO_EXTERN_NOERR int rktcrypto_mldsa87_verify_ctx(const unsigned char *sig, const unsigned char *m, intptr_t mlen, const unsigned char *ctx, intptr_t ctxlen, const unsigned char *pk);
+
 #define RKTCRYPTO_MLDSA65_PUBLICKEYBYTES 1952
 #define RKTCRYPTO_MLDSA65_SECRETKEYBYTES 4032
 #define RKTCRYPTO_MLDSA65_SIGBYTES       3309

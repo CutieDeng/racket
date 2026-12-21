@@ -123,6 +123,22 @@ static int FNNAME(void) {                                                      \
         if (ok && memcmp(sig1, sig2, SIGB) != 0) ok = 0;                       \
         if (ok && PFX##_verify(sig1, msg, mlen, pk1) != 1) ok = 0;             \
     }                                                                          \
+    /* a context string: both sides must use the same one, of at most 255      \
+       bytes; an empty one is the same as none */                             \
+    if (ok) {                                                                  \
+        static const unsigned char ctx[256] = "COMPSIG-MLDSA44";               \
+        if (PFX##_sign_ctx(sig, msg, mlen, ctx, 15, sk) != 1) ok = 0;          \
+        if (ok && PFX##_verify_ctx(sig, msg, mlen, ctx, 15, pk) != 1) ok = 0;  \
+        if (ok && PFX##_verify_ctx(sig, msg, mlen, ctx, 14, pk) != 0) ok = 0;  \
+        if (ok && PFX##_verify(sig, msg, mlen, pk) != 0) ok = 0;               \
+        if (ok && PFX##_sign_ctx(sig, msg, mlen, ctx, 255, sk) != 1) ok = 0;   \
+        if (ok && PFX##_verify_ctx(sig, msg, mlen, ctx, 255, pk) != 1) ok = 0; \
+        if (ok && PFX##_sign_ctx(sig, msg, mlen, ctx, 256, sk) != 0) ok = 0;   \
+        if (ok && PFX##_verify_ctx(sig, msg, mlen, ctx, 256, pk) != 0) ok = 0; \
+        if (ok && PFX##_verify_ctx(sig, msg, mlen, ctx, -1, pk) != 0) ok = 0;  \
+        if (ok && PFX##_sign_ctx(sig, msg, mlen, NULL, 0, sk) != 1) ok = 0;    \
+        if (ok && PFX##_verify(sig, msg, mlen, pk) != 1) ok = 0;               \
+    }                                                                          \
     report(LABEL, ok);                                                         \
     return ok;                                                                 \
 }
@@ -130,6 +146,9 @@ static int FNNAME(void) {                                                      \
 DSA_TEST(test_mldsa44, rktcrypto_mldsa44, "ML-DSA-44",
          RKTCRYPTO_MLDSA44_PUBLICKEYBYTES, RKTCRYPTO_MLDSA44_SECRETKEYBYTES,
          RKTCRYPTO_MLDSA44_SIGBYTES)
+DSA_TEST(test_mldsa65, rktcrypto_mldsa65, "ML-DSA-65",
+         RKTCRYPTO_MLDSA65_PUBLICKEYBYTES, RKTCRYPTO_MLDSA65_SECRETKEYBYTES,
+         RKTCRYPTO_MLDSA65_SIGBYTES)
 DSA_TEST(test_mldsa87, rktcrypto_mldsa87, "ML-DSA-87",
          RKTCRYPTO_MLDSA87_PUBLICKEYBYTES, RKTCRYPTO_MLDSA87_SECRETKEYBYTES,
          RKTCRYPTO_MLDSA87_SIGBYTES)
@@ -189,6 +208,7 @@ int main(void) {
     test_mlkem512();
     test_mlkem1024();
     test_mldsa44();
+    test_mldsa65();
     test_mldsa87();
     test_slhdsa_128s();
     if (g_failures) {

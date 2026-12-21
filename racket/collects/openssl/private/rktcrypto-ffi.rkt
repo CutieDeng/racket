@@ -168,6 +168,14 @@
 (define-rkt rktcrypto_bcrypt_pbkdf
   (_fun _bytes _intptr _bytes _intptr _int _bytes _intptr -> _int))
 
+;; ML-DSA with a context string (the hybrid signature keys)
+(define-rkt rktcrypto_mldsa44_keypair_derand (_fun _bytes _bytes _bytes -> _int))
+(define-rkt rktcrypto_mldsa87_keypair_derand (_fun _bytes _bytes _bytes -> _int))
+(define-rkt rktcrypto_mldsa44_sign_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+(define-rkt rktcrypto_mldsa87_sign_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+(define-rkt rktcrypto_mldsa44_verify_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+(define-rkt rktcrypto_mldsa87_verify_ctx (_fun _bytes _bytes _intptr _bytes _intptr _bytes -> _int))
+
 ;; ---- PEM / base64 ----
 (define-rkt rktcrypto_base64_decode (_fun _bytes _intptr _bytes -> _intptr))
 
