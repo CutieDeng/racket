@@ -69,6 +69,7 @@
   [flvector->cpointer (known-procedure 2)]
   [free (known-procedure 2)]
   [free-immobile-cell (known-procedure 2)]
+  [gcable-cpointer-convert (known-procedure 8)]
   [lookup-errno (known-procedure 2)]
   [make-array-type (known-procedure 4)]
   [make-cstruct-type (known-procedure 14)]

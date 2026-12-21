@@ -552,6 +552,38 @@
   (lambda (for-whom dest-c offset s)
     (fptr-pointer-set! for-whom dest-c offset (cptr->fptr for-whom s))))
 
+;; Used by `cast` in "ffi/unsafe.rkt": converts a GCable pointer `p`
+;; that refers to the start of its object to a value of `type`, the
+;; same as storing `p` as a `_gcpointer` into nonatomic memory and
+;; reading it back with `type`, but without the memory round trip.
+;; That equivalence holds only when the primitive base of `type`
+;; reads a stored GCable pointer as an object fptr, so for other
+;; cases, the result is `fail` and the caller uses memory.
+(define/who (gcable-cpointer-convert p type fail)
+  (check who ctype? type)
+  (let ([m (cond
+             [(authentic-cpointer? p) (cpointer-fptr p)]
+             [(bytes? p) (make-ftype-scheme-object-pointer p)]
+             [else #f])])
+    (if (and m
+             (ftype-scheme-object-pointer? m)
+             (eqv? (ftype-scheme-object-pointer-offset m) 0)
+             ;; memory would hold NULL for #f
+             (ftype-scheme-object-pointer-object m)
+             (let loop ([t type])
+               (let ([b (ctype-basetype t)])
+                 (if (ctype? b)
+                     (loop b)
+                     (or (eq? t _bytes)
+                         (eq? t _short_bytes)
+                         (eq? t _string/utf-16)
+                         (eq? t _string/ucs-4)
+                         (eq? t _symbol)
+                         (eq? t _gcpointer))))))
+        ;; a fresh fptr, as a read from memory would produce
+        ((ctype-c->s type) (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object m)))
+        fail)))
+
 (define/who _pointer
   (create-ctype 'ftype-pointer 'ftype-pointer 'pointer 'pointer
                 identity-c->scheme

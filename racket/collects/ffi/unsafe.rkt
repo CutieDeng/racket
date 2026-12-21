@@ -1420,6 +1420,8 @@
 (define/assert-representation _cpointer/null _pointer
   (cpointer-maker #t))
 
+(define no-direct-cast (string->uninterned-symbol "no-direct-cast"))
+
 (define (cast p from-type to-type)
   (unless (ctype? from-type)
     (raise-argument-error 'cast "ctype?" from-type))
@@ -1489,14 +1491,29 @@
                (memcpy p2 p len)
                (loop p2)])]
            [else
-            ;; `p` is GCable with no offset. The scratch cell must be
-            ;; GC-traced so that `p`'s address stays current if the
-            ;; object moves between the store and the read; that's the
-            ;; default for `_gcpointer` on BC, but not on CS, where
-            ;; `(malloc _gcpointer)` allocates atomic memory
-            (convert p (pointer->gcpointer from-type) (pointer->gcpointer to-type)
-                     (and (memq (ctype-coretype from-type) '(pointer gcpointer))
-                          'nonatomic))])]
+            ;; `p` is GCable with no offset. With a plain pointer type
+            ;; as `from-type`, storing `p` applies no conversion, so CS
+            ;; can convert directly when `to-type` reads a stored GCable
+            ;; pointer as is; `gcable-cpointer-convert` returns
+            ;; `no-direct-cast` otherwise, and always on BC
+            (define gc-to-type (pointer->gcpointer to-type))
+            (define v (if (or (eq? from-type _pointer)
+                              (eq? from-type _gcpointer))
+                          (gcable-cpointer-convert p gc-to-type no-direct-cast)
+                          no-direct-cast))
+            (cond
+              [(eq? v no-direct-cast)
+               ;; The scratch cell must be GC-traced so that `p`'s
+               ;; address stays current if the object moves between
+               ;; the store and the read; that's the default for
+               ;; `_gcpointer` on BC, but not on CS, where
+               ;; `(malloc _gcpointer)` allocates atomic memory
+               (convert p (pointer->gcpointer from-type) gc-to-type
+                        (and (memq (ctype-coretype from-type) '(pointer gcpointer))
+                             'nonatomic))]
+              [else
+               (void/reference-sink p)
+               v])])]
         [else
          (convert p from-type to-type)]))]
    [else

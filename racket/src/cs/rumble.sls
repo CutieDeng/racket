@@ -885,7 +885,7 @@
           _bool _bytes _short_bytes _double _double* _fixint _fixnum _float _fpointer _gcpointer
           _int16 _int32 _int64 _int8 _longdouble _pointer _scheme _stdbool _void
           _string/ucs-4 _string/utf-16 _symbol _ufixint _ufixnum _uint16 _uint32 _uint64 _uint8
-          compiler-sizeof cpointer-gcable? cpointer-tag cpointer?
+          compiler-sizeof cpointer-gcable? cpointer-tag cpointer? gcable-cpointer-convert
           ctype-alignof ctype-basetype ctype-c->scheme ctype-scheme->c ctype-sizeof ctype?
           end-stubborn-change extflvector->cpointer
           assert-ctype-representation ffi-maybe-call-and-callback-core
