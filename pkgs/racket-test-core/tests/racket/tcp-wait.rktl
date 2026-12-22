@@ -121,6 +121,65 @@
   (close-input-port ci)
   (close-output-port co))
 
+;; the same, when several threads wait, and in different ways
+(let-values ([(ci co si so) (tcp-pair)])
+  (define gets
+    (for/list ([wait (list (lambda () (read-byte si))
+                           (lambda () (peek-byte si))
+                           (lambda () (peek-bytes 1 10 si))
+                           (lambda () (sync si) 'closed)
+                           (lambda () (sync (read-bytes-evt 3 si)))
+                           (lambda () (sync/timeout wait-limit (port-closed-evt si)) 'closed))])
+      (in-thread (lambda ()
+                   (with-handlers ([exn:fail? (lambda (exn) 'closed)])
+                     (wait))))))
+  (let-block)
+  (close-input-port si)
+  (test #t (lambda () (for/and ([get (in-list gets)])
+                        (and (memq (get) (list 'closed eof)) #t))))
+  (close-output-port so)
+  (close-input-port ci)
+  (close-output-port co))
+
+;; ----------------------------------------
+;; Input that is in the port's buffer, but that is not enough for a
+;; waiting peek, doesn't keep the process busy
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (define get (in-thread (lambda () (peek-bytes 2 8 si))))
+  (let-block)
+  (send co #"01234")
+  (test #"0" (in-thread (lambda () (peek-bytes 1 0 si))))
+  (let-block)
+  (define start (current-process-milliseconds))
+  (sleep 0.5)
+  (test #t < (- (current-process-milliseconds) start) 250)
+  (send co #"56789")
+  (test #"89" get)
+  (test #"0123456789" (in-thread (lambda () (read-bytes 10 si))))
+  (for-each close-input-port (list ci si))
+  (for-each close-output-port (list co so)))
+
+;; ----------------------------------------
+;; A parallel thread closes the port, while the scheduler may be sleeping
+;; on behalf of a thread that waits
+
+(for ([i (in-range 20)])
+  (define-values (ci co si so) (tcp-pair))
+  (define get (in-thread (lambda ()
+                           (with-handlers ([exn:fail? (lambda (exn) 'closed)])
+                             (read-byte si)))))
+  (let-block)
+  (define t (thread #:pool 'own
+                    (lambda ()
+                      (for ([j (in-range (* i 2000))]) (random))
+                      (close-input-port si))))
+  (test #t (lambda () (and (memq (get) (list 'closed eof)) #t)))
+  (test #t thread? (sync/timeout wait-limit t))
+  (close-output-port so)
+  (close-input-port ci)
+  (close-output-port co))
+
 ;; ----------------------------------------
 ;; An output port of the same socket that has to wait, while its input
 ;; port also waits
