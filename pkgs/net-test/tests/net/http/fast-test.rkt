@@ -10,6 +10,7 @@
 (require rackunit
          racket/tcp
          net/http/wire/util/scan
+         net/http/wire/util/head-match
          net/http/wire/util/parser
          net/http/wire/util/limits
          net/http/message/util/message
@@ -95,6 +96,63 @@
   (for ([k '(8 9 10 11 12)])
     (define-values (r v) (scan (list-ref bases k)))
     (check-eq? r 'other (format "base ~a" k))))
+
+;; the names come from the table that the scanner's matcher is generated from
+(test-case "scanner: field classes, in any spelling"
+  (define (answer name value)
+    (define bs (bytes-append #"GET / HTTP/1.1\r\nHost: h\r\n" name #": " value #"\r\n\r\n"))
+    (define r (check-one bs))
+    (count! r)
+    r)
+  (define (spellings name)
+    (define s (bytes->string/latin-1 name))
+    (map string->bytes/latin-1 (list s (string-upcase s) (string-titlecase s))))
+  (check-equal? (length field-classes) 6)
+  (for* ([c field-classes] [name (spellings (car c))])
+    (case (cdr c)
+      [(special host) (check-eq? (answer name #"1") 'other (format "~s" name))]
+      [(connection)
+       (for ([v '(#"keep-alive" #"Keep-Alive" #"KEEP-ALIVE" #"close" #"Close")])
+         (check-eq? (answer name v) 'accepted (format "~s: ~s" name v)))
+       (for ([v '(#"" #"keep-aliv" #"keep-alivee" #"keep-alive, close" #"keep\ralive" #"clos" #"upgrade")])
+         (check-eq? (answer name v) 'other (format "~s: ~s" name v)))])
+    ;; one byte less or more is another name, which does not matter to the scanner
+    (check-eq? (answer (subbytes name 1) #"1") 'accepted)
+    (check-eq? (answer (bytes-append name #"x") #"1") 'accepted)))
+
+(test-case "scanner: Host values"
+  (define (answer host) (check-one (bytes-append #"GET / HTTP/1.1\r\nHost:" host #"\r\n\r\n")))
+  (for ([h '(#" h" #"h" #" \t h \t" #" a-b.C9" #" h:0" #" h:80" #" h:65535" #" h:00080 ")])
+    (check-eq? (answer h) 'accepted (format "~s" h)))
+  (for ([h '(#" h:" #" h:65536" #" h:99999" #" h:000080" #" h:8x" #" h:80:80" #" h_x" #" h x" #" [::1]" #" h,i")])
+    (check-eq? (answer h) 'other (format "~s" h))))
+
+;; the scanner's operations are unchecked, so it must not look outside [start, end): bytes there
+;; that would go on with the head, or end it, change nothing
+(test-case "scanner: the bytes outside the range"
+  (define v (make-rview))
+  (for* ([bs bases] [k (in-range (add1 (bytes-length bs)))] [before '(#"" #"G" #"\r\n")])
+    (define s (bytes-length before))
+    (define inside (scan-request-head! v (subbytes bs 0 k) 0 k limits))
+    (define r (scan-request-head! v (bytes-append before bs #"\r\n\r\n") s (+ s k) limits))
+    (check-equal? (if (fixnum? r) (- r s) r) inside (format "~s up to ~a" bs k)))
+  (define bs (car bases))
+  (define n (bytes-length bs))
+  (for ([args (list (list v bs -1 n limits) (list v bs 0 (add1 n) limits) (list v bs 2 1 limits) (list v bs 0 1.0 limits)
+                    (list v "GET" 0 1 limits) (list #f bs 0 n limits) (list v bs 0 n #f))])
+    (check-exn exn:fail:contract? (lambda () (apply scan-request-head! args)))))
+
+(test-case "scanner: limits"
+  (define bs #"GET /abc HTTP/1.1\r\nHost: h\r\nX: 123456\r\n\r\n")
+  (define (answer . l) (define r (scan-request-head! (make-rview) bs 0 (bytes-length bs) (apply make-limits l))) (if (fixnum? r) 'accepted r))
+  (define (make-limits rl fl hb fc) (make-http-limits #:request-line rl #:field-line fl #:header-bytes hb #:field-count fc))
+  ;; request line 17 bytes; field lines 7 and 9; both with CRLF 20; two fields
+  (check-eq? (answer 17 9 20 2) 'accepted)
+  (check-eq? (answer (expt 2 80) (expt 2 80) (expt 2 80) (expt 2 80)) 'accepted)
+  (check-eq? (answer 16 9 20 2) 'other)
+  (check-eq? (answer 17 8 20 2) 'other)
+  (check-eq? (answer 17 9 19 2) 'other)
+  (check-eq? (answer 17 9 20 1) 'other))
 
 (test-case "scanner: seeded mutations"
   (define rng (make-pseudo-random-generator))

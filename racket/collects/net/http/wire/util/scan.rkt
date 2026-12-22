@@ -12,11 +12,16 @@
 ;;   'more: the bytes so far are a prefix of a head that may still be plain;
 ;;   'other: not a plain head (unusual, a body, or an error); the full parser must look at it.
 
-(require racket/fixnum
-         (only-in racket/unsafe/ops unsafe-bytes-ref unsafe-fx< unsafe-fx+ unsafe-fx= unsafe-fxand)
+(require (for-syntax racket/base)
+         racket/fixnum
          "../../message/util/syntax.rkt"
-         "limits.rkt"
-         (submod "parser.rkt" fast))
+         "head-match.rkt"
+         "limits.rkt")
+
+;; Unchecked fixnum, bytes and struct operations in this module: scan-request-head! checks its
+;; arguments, and then every index below is in [i0, end] of bs, and read only where it is less than
+;; end. What the operations cost: README, "H18".
+(#%declare #:unsafe)
 
 (provide (struct-out rview)
          make-rview
@@ -30,29 +35,27 @@
 (define (make-rview) (rview #"" 0 0 0 0 0 'http/1.1 #t))
 
 (define (scan-request-head! v bs i0 end limits)
+  (unless (and (rview? v) (bytes? bs) (fixnum? i0) (fixnum? end) (http-limits? limits))
+    (raise-arguments-error 'scan-request-head! "expected a view, bytes, two indices and limits"
+                           "view" v "bytes" bs "start" i0 "end" end "limits" limits))
   (unless (and (fx<= 0 i0) (fx<= i0 end) (fx<= end (bytes-length bs)))
     (raise-arguments-error 'scan-request-head! "range outside the bytes" "start" i0 "end" end))
-  ;; every index below is in [i0, end] of bs (checked above), and a byte indexes the 256 classes
-  (define (run bit j)
-    (let loop ([j j])
-      (if (and (unsafe-fx< j end)
-               (unsafe-fx= bit (unsafe-fxand bit (unsafe-bytes-ref byte-classes (unsafe-bytes-ref bs j)))))
-          (loop (unsafe-fx+ j 1))
-          j)))
   ;; empty lines before the request line are skipped (RFC 9112 §2.2), as the parser does
   (define i (let skip ([i i0])
               (if (and (fx< (fx+ i 1) end) (fx= (bytes-ref bs i) 13) (fx= (bytes-ref bs (fx+ i 1)) 10))
                   (skip (fx+ i 2))
                   i)))
-  (define sp1 (run 1 i))
+  (define sp1 (span 1 bs i end))
+  (define ts (fx+ sp1 1))
   (cond
     [(fx= sp1 end) 'more]
     [(not (and (fx> sp1 i) (fx= (bytes-ref bs sp1) 32))) 'other]
     [else
-     (define sp2 (run 4 (fx+ sp1 1)))
+     (define pe (span 16 bs ts end))
+     (define sp2 (if (and (fx< pe end) (fx= (bytes-ref bs pe) 63)) (span 4 bs pe end) pe))
      (cond
        [(fx= sp2 end) 'more]
-       [(not (and (fx> sp2 (fx+ sp1 1)) (fx= (bytes-ref bs sp2) 32) (fx= (bytes-ref bs (fx+ sp1 1)) 47))) 'other]
+       [(not (and (fx> sp2 ts) (fx= (bytes-ref bs sp2) 32) (fx= (bytes-ref bs ts) 47))) 'other]
        [(fx> (fx+ sp2 11) end) 'more]
        [else
         (define v0 (fx+ sp2 1))
@@ -61,66 +64,95 @@
           [(not version) 'other]
           [(> (fx- (fx+ v0 8) i) (http-limits-request-line limits)) 'other]
           [else
-           (set-rview-bs! v bs)
+           ;; a store of a pointer costs a record for the collector; these two rarely change
+           (unless (eq? bs (rview-bs v)) (set-rview-bs! v bs))
+           (unless (eq? version (rview-version v)) (set-rview-version! v version))
            (set-rview-ms! v i) (set-rview-me! v sp1)
-           (set-rview-ts! v (fx+ sp1 1)) (set-rview-te! v sp2)
-           (set-rview-pe! v (let q ([j (fx+ sp1 1)]) (if (or (fx= j sp2) (fx= (bytes-ref bs j) 63)) j (q (fx+ j 1)))))
-           (set-rview-version! v version)
-           (scan-fields v bs (fx+ v0 10) end run limits version)])])]))
+           (set-rview-ts! v ts) (set-rview-te! v sp2) (set-rview-pe! v pe)
+           (scan-fields v bs (fx+ v0 10) end limits)])])]))
 
-;; the field lines from k to the empty line
-(define (scan-fields v bs k end run limits version)
+;; The field lines from k0 to the empty line. Most requests have Host and Connection: keep-alive, so
+;; those are compared first and the class span goes on behind them: it need not read them again,
+;; because their bytes are in the class.
+(define (scan-fields v bs k0 end limits)
   (define line-limit (http-limits-field-line limits))
-  (define bytes-limit (http-limits-header-bytes limits))
-  (define count-limit (http-limits-field-count limits))
+  ;; hc, he: in the value of the last Host, the end of the reg-name and of the value;
   ;; conn: 0 none, 1 keep-alive, 2 close
-  (let loop ([k k] [count 0] [total 0] [hosts 0] [hs 0] [he 0] [conn 0])
+  (let loop ([k k0] [count 0] [hosts 0] [hc 0] [he 0] [conn 0])
     (cond
       [(fx>= (fx+ k 1) end) 'more]
       [(fx= (bytes-ref bs k) 13)
        (cond
          [(not (fx= (bytes-ref bs (fx+ k 1)) 10)) 'other]
-         [(and (fx= hosts 1) (plain-host? bs hs he))
-          (set-rview-keep-alive?! v (if (eq? version 'http/1.1) (not (fx= conn 2)) (fx= conn 1)))
+         [(and (fx= hosts 1) (plain-port? bs hc he))
+          (set-rview-keep-alive?! v (if (eq? (rview-version v) 'http/1.1) (not (fx= conn 2)) (fx= conn 1)))
           (fx+ k 2)]
          [else 'other])]
       [else
-       (define colon (run 1 k))
+       (define name-end (cond
+                          [(at? bs k end #"host") (fx+ k 4)]
+                          [(at? bs k end #"connection") (fx+ k 10)]
+                          [else k]))
+       (define colon (span 1 bs name-end end))
        (cond
          [(fx= colon end) 'more]
          [(not (and (fx> colon k) (fx= (bytes-ref bs colon) 58))) 'other]
          [else
+          (define class (cond
+                          [(or (fx= name-end k) (not (fx= colon name-end))) (field-class bs k colon)]
+                          [(fx= (fx- colon k) 4) 'host]
+                          [else 'connection]))
           (define vs (let skip ([j (fx+ colon 1)])
-                       (if (and (fx< j end) (ows-byte? (bytes-ref bs j))) (skip (fx+ j 1)) j)))
-          (define ve0 (run 8 vs))
+                       (if (and (fx< j end) (ows? (bytes-ref bs j))) (skip (fx+ j 1)) j)))
+          ;; the end of the part of the value that is known already
+          (define known (cond
+                          [(eq? class 'host) (span 32 bs vs end)]
+                          [(and (eq? class 'connection) (at? bs vs end #"keep-alive")) (fx+ vs 10)]
+                          [else vs]))
+          (define ve0 (span 8 bs known end))
+          (define next (fx+ ve0 2))
+          (define count* (fx+ count 1))
           (cond
-            [(fx>= (fx+ ve0 1) end) 'more]
+            [(fx> next end) 'more]
             [(not (and (fx= (bytes-ref bs ve0) 13) (fx= (bytes-ref bs (fx+ ve0 1)) 10))) 'other]
+            [(not (and (<= (fx- ve0 k) line-limit)
+                       ;; the field lines so far, with their line ends
+                       (<= (fx- next k0) (http-limits-header-bytes limits))
+                       (<= count* (http-limits-field-count limits))))
+             'other]
+            [(not class) (loop next count* hosts hc he conn)]
             [else
-             (define ve (let trim ([e ve0]) (if (and (fx> e vs) (ows-byte? (bytes-ref bs (fx- e 1)))) (trim (fx- e 1)) e)))
-             (define len (fx- ve0 k))
-             (define total* (fx+ total (fx+ len 2)))
-             (define count* (fx+ count 1))
-             (define class (let ([kn (known-field bs k colon)]) (and kn (known-class kn))))
+             (define ve (let trim ([e ve0]) (if (and (fx> e vs) (ows? (bytes-ref bs (fx- e 1)))) (trim (fx- e 1)) e)))
              (cond
-               [(not (and (fx<= len line-limit) (fx<= total* bytes-limit) (fx<= count* count-limit))) 'other]
-               [(eq? class 'special) 'other]
-               [(eq? class 'host) (loop (fx+ ve0 2) count* total* (fx+ hosts 1) vs ve conn)]
+               [(eq? class 'host) (loop next count* (fx+ hosts 1) known ve conn)]
                [(eq? class 'connection)
                 (define c (cond
-                            [(range-ci=? bs vs ve #"keep-alive") 1]
-                            [(range-ci=? bs vs ve #"close") 2]
-                            [else #f]))
+                            [(and (fx> known vs) (fx= known ve)) 1]
+                            [(and (fx= (fx- ve vs) 5) (ascii-ci-at? bs vs #"close")) 2]
+                            [else 0]))
                 ;; another Connection value (a list, an option) goes to the full parser
-                (if (and c (or (fx= conn 0) (fx= conn c)))
-                    (loop (fx+ ve0 2) count* total* hosts hs he c)
+                (if (and (not (fx= c 0)) (or (fx= conn 0) (fx= conn c)))
+                    (loop next count* hosts hc he c)
                     'other)]
-               [else (loop (fx+ ve0 2) count* total* hosts hs he conn)])])])])))
+               [else 'other])])])])))
 
-;; [s, e) of bs is the lowercase ASCII bytes c, ignoring case
-(define (range-ci=? bs s e c)
-  (and (fx= (fx- e s) (bytes-length c))
-       (let loop ([i s] [j 0])
-         (or (fx= i e)
-             (let ([b (bytes-ref bs i)])
-               (and (fx= (if (fx<= 65 b 90) (fx+ b 32) b) (bytes-ref c j)) (loop (fx+ i 1) (fx+ j 1))))))))
+;; lit, ignoring case, is at s and ends by end
+(define-syntax (at? stx)
+  (syntax-case stx ()
+    [(_ bs s end lit)
+     #`(and (fx<= (fx+ s #,(bytes-length (syntax-e #'lit))) end) (ascii-ci-at? bs s lit))]))
+
+(define-syntax-rule (ows? e) (let ([b e]) (or (fx= b 32) (fx= b 9))))
+
+;; [colon, e) of bs, behind the reg-name of a Host value, is empty, or ":" and a port of 1 to 5
+;; digits, up to 65535; with the reg-name it is what the parser's plain-host? takes
+(define (plain-port? bs colon e)
+  (or (fx= colon e)
+      (and (fx= (bytes-ref bs colon) 58)
+           (fx<= 2 (fx- e colon))
+           (fx<= (fx- e colon) 6)
+           (let loop ([i (fx+ colon 1)] [n 0])
+             (if (fx= i e)
+                 (fx<= n 65535)
+                 (let ([d (fx- (bytes-ref bs i) 48)])
+                   (and (fx<= 0 d) (fx<= d 9) (loop (fx+ i 1) (fx+ (fx* n 10) d)))))))))

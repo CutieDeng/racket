@@ -40,7 +40,8 @@
          "error.rkt"
          "limits.rkt"
          "buffer.rkt"
-         "framing.rkt")
+         "framing.rkt"
+         "head-match.rkt")
 
 (provide (struct-out http-body-data)
          (struct-out http-message-end)
@@ -236,14 +237,6 @@
          (and (request-target-form method target)
               (fast-fields p bs (fx+ v 10) end run (vector method target version))))))
 
-;; 'http/1.0 or 'http/1.1 for "HTTP/1.<digit>" CRLF at v (a later 1.x is 1.1, as parse-version)
-(define (version-at bs v)
-  (and (fx= (bytes-ref bs v) 72) (fx= (bytes-ref bs (fx+ v 1)) 84) (fx= (bytes-ref bs (fx+ v 2)) 84)
-       (fx= (bytes-ref bs (fx+ v 3)) 80) (fx= (bytes-ref bs (fx+ v 4)) 47) (fx= (bytes-ref bs (fx+ v 5)) 49)
-       (fx= (bytes-ref bs (fx+ v 6)) 46) (fx= (bytes-ref bs (fx+ v 8)) 13) (fx= (bytes-ref bs (fx+ v 9)) 10)
-       (let ([d (bytes-ref bs (fx+ v 7))])
-         (cond [(fx= d 48) 'http/1.0] [(fx<= 49 d 57) 'http/1.1] [else #f]))))
-
 (define (method-at bs s e)
   (let loop ([ms common-methods])
     (cond
@@ -337,7 +330,7 @@
       [else
        (define b (bytes-ref bs i))
        (cond
-         [(or (fx<= 97 b 122) (fx<= 65 b 90) (fx<= 48 b 57) (fx= b 45) (fx= b 46)) (loop (fx+ i 1))]
+         [(fx= 32 (fxand 32 (bytes-ref byte-classes b))) (loop (fx+ i 1))]
          [(fx= b 58)
           (define port (parse-decimal bs (fx+ i 1) n #:max-digits 5))
           (and port (<= port 65535))]
@@ -348,10 +341,6 @@
 (struct known (key name class))
 (struct known/exact known ())
 (define (known-exact? k) (known/exact? k))
-
-;; for the allocation-free head scanner (scan.rkt), which accepts what fast-request-head accepts
-(module+ fast
-  (provide known-field known-class plain-host? version-at))
 
 ;; names of 1 to 31 bytes
 (define (known-slot n b0)
@@ -368,11 +357,7 @@
                            #"Sec-WebSocket-Key" #"Sec-WebSocket-Version" #"Sec-WebSocket-Protocol"
                            #"Sec-WebSocket-Extensions" #"X-Forwarded-For" #"X-Request-Id"))])
       (define key (bytes->immutable-bytes (ascii-downcase name)))
-      (define class (cond
-                      [(equal? key #"host") 'host]
-                      [(equal? key #"connection") 'connection]
-                      [(member key '(#"transfer-encoding" #"content-length" #"upgrade" #"expect")) 'special]
-                      [else #f]))
+      (define class (let ([c (assoc key field-classes)]) (and c (cdr c))))
       (define i (known-slot (bytes-length name) (bytes-ref name 0)))
       (vector-set! v i (cons (cons (known key name class) (known/exact key name class)) (vector-ref v i))))
     v))

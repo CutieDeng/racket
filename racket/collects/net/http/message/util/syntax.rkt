@@ -14,8 +14,9 @@
          parse-quoted-string)
 
 ;; one class byte per octet: 1 tchar, 2 field-vchar (VCHAR or obs-text), 4 request-target char
-;; (VCHAR only), 8 a byte of a field value (field-vchar, SP or HTAB). Exported as byte-classes for
-;; scanners that test a class with one bytes-ref (the parser's whole-head path, README "H10").
+;; (VCHAR only), 8 a byte of a field value (field-vchar, SP or HTAB), 16 a request-target char other
+;; than "?", 32 a letter, digit, "-" or "." (a plain reg-name). Exported as byte-classes for
+;; scanners that test a class with one bytes-ref (the whole-head paths, README "H10" and "H18").
 (define classes
   (let ([t (make-bytes 256 0)])
     (define tchar-specials (bytes->list #"!#$%&'*+-.^_`|~"))
@@ -25,7 +26,9 @@
                    (if (or (<= 48 b 57) (<= 65 b 90) (<= 97 b 122) (memv b tchar-specials)) 1 0)
                    (if (or (<= #x21 b #x7e) (>= b #x80)) 2 0)
                    (if (<= #x21 b #x7e) 4 0)
-                   (if (or (<= #x21 b #x7e) (>= b #x80) (= b 32) (= b 9)) 8 0))))
+                   (if (or (<= #x21 b #x7e) (>= b #x80) (= b 32) (= b 9)) 8 0)
+                   (if (and (<= #x21 b #x7e) (not (= b 63))) 16 0)
+                   (if (or (<= 48 b 57) (<= 65 b 90) (<= 97 b 122) (= b 45) (= b 46)) 32 0))))
     (bytes->immutable-bytes t)))
 (define byte-classes classes)
 
