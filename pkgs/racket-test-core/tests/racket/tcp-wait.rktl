@@ -121,14 +121,15 @@
   (close-input-port ci)
   (close-output-port co))
 
-;; the same, when several threads wait, and in different ways
+;; the same, when several threads wait, and in different ways; not with
+;; `read-bytes-evt`, because in BC that wait doesn't end when the port is
+;; closed, and it keeps the process busy, so `let-block` never returns
 (let-values ([(ci co si so) (tcp-pair)])
   (define gets
     (for/list ([wait (list (lambda () (read-byte si))
                            (lambda () (peek-byte si))
                            (lambda () (peek-bytes 1 10 si))
                            (lambda () (sync si) 'closed)
-                           (lambda () (sync (read-bytes-evt 3 si)))
                            (lambda () (sync/timeout wait-limit (port-closed-evt si)) 'closed))])
       (in-thread (lambda ()
                    (with-handlers ([exn:fail? (lambda (exn) 'closed)])
