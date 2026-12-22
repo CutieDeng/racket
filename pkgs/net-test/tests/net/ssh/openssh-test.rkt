@@ -215,7 +215,7 @@
   ;; a login with a key that lives in a security key, which the software authenticator stands in for.
   ;; Their sshd verifies the signature, so a key type it does not know is left out.
   (define sk-types
-    (let ([known (string-split (bytes->string/utf-8 (cadr (run keygen "-Q" "key"))))])
+    (let ([known (string-split (bytes->string/utf-8 (cadr (run ssh "-Q" "key"))))])
       (for/list ([t '(ed25519 p256 p384)]
                  #:when (member (case t
                                   [(ed25519) "sk-ssh-ed25519@openssh.com"]
@@ -223,6 +223,7 @@
                                   [else "sk-ecdsa-sha2-nistp384@openssh.com"])
                                 known))
         t)))
+  (when (null? sk-types) (printf "this OpenSSH has no security key types; skipped\n"))
   (define (connect #:agent [a #f])
     (let try ([n 100])
       (define c (with-handlers ([(lambda (e) (and (exn:fail:network? e) (positive? n))) (lambda (e) #f)])
