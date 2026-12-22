@@ -665,7 +665,8 @@
 
     [(ast-directive 'extern name args _)
      ;; 将 extern 符号添加到 CFG 的 info 中
-     ;; args: '(func) / '(var) 表示符号类型，可附带 '(abi <name>) 作为调用 ABI。
+     ;; args: '(func) / '(var) 表示符号类型，可附带 '(abi <name>) 作为调用 ABI、'noreturn
+     ;; 表示调用它不返回 ('extern-noreturn, 见 assembler/util/stages.rkt)。
      (define cfg (builder-cfg b))
      (define kind (extern-arg-kind args))
      (define abi-name (extern-arg-abi args))
@@ -681,7 +682,10 @@
                          (cfg-set-info cfg* 'extern-abi-names
                                        (hash-set extern-abi-names name abi-name))
                          cfg*)])
-         cfg**))
+         (if (memq 'noreturn args)
+             (cfg-set-info cfg** 'extern-noreturn
+                           (set-add (cfg-get-info cfg 'extern-noreturn (set)) name))
+             cfg**)))
      (struct-copy builder b [cfg new-cfg])]
 
     [(ast-directive 'section name _ _)
@@ -833,22 +837,33 @@
 ;;   'instruction  最后一条指令不是返回、无条件跳转 (b、br ..., 含尾调用)、brk、udf;
 ;;                 条件分支不取时落出去, 调用返回后落出去
 ;;   'directive    最后一项是 .call、.inline、.save、.restore 一类展开成指令的指示
+;;   'label        最后一条指令之后还有标号, 本函数的分支以它为目标 (项是标号名); 先于
+;;                 'instruction: 最后一条是对不返回的函数的调用时 'instruction 免查 (stages.rkt)
 ;; 不占指令位置的 .align、.reg_interfere 跳过。只看源码顺序的最后一项: 前面的块落到的是
-;; 本函数的下一块。末尾后面没有指令的标号不另查: 被引用时是 "未定义的标签" 错误。
+;; 本函数的下一块。末尾的标号只被取地址 (adr、数据引用) 时不算。
 ;; 每次构建都重算 (内联展开之后的重建不带旧值: inline.rkt internal-fn-info-keys)。
 (define (compute-end-fallthrough instructions label-positions)
   (define n (pvector-length instructions))
-  (define last-item
+  (define last-index
     (let loop ([i (sub1 n)])
       (cond
         [(< i 0) #f]
         [else
-         (define item (pvector-ref instructions i))
-         (match item
+         (match (pvector-ref instructions i)
            [(ast-directive (or 'align 'reg-interfere) _ _ _) (loop (sub1 i))]
-           [_ item])])))
+           [_ i])])))
+  (define last-item (and last-index (pvector-ref instructions last-index)))
+  ;; 最后一条指令之后、被本函数的分支引用的标号
+  (define (branched-end-label)
+    (for*/first ([ins (in-pvector instructions)]
+                 #:when (and (ast-ins? ins) (branch-instruction? ins))
+                 [name (in-list (instruction-label-refs ins))]
+                 #:when (> (hash-ref label-positions name -1) last-index))
+      name))
   (cond
     [(not last-item) (list 'empty #f #f)]
+    [(branched-end-label)
+     => (lambda (name) (list 'label name (ast-srcloc (pvector-ref instructions (sub1 n)))))]
     [(ast-ins? last-item)
      (if (or (return-instruction? last-item)
              (and (unconditional-branch? last-item) (not (call-instruction? last-item)))
@@ -865,10 +880,39 @@
   (define v (fn-get-info fn 'noreturn #f))
   (and v (not (memq v '(false no |0|))) (not (eqv? v 0))))
 
+;; 函数末尾没有指令跟着的标号 (1: 之后就是下一个函数; .inline 在函数末尾时的出口标号) 被引用时,
+;; 在它之后放一个 .align 2, 让它有自己的块。代码本来按 4 字节对齐, .align 2 不占位置。
+;; 原先这样的标号没有块: 源码里的报 "未定义的标签"; 内联展开之后的不报, 输出到没有定义的符号
+;; 的跳转, 链接时才失败
+(define (anchor-end-labels fn-name instructions label-positions items)
+  (define n (pvector-length instructions))
+  (define end-labels
+    (for/set ([(name pos) (in-hash label-positions)]
+              #:when (and (= pos n) (not (eq? name fn-name))))
+      name))
+  (define referenced?
+    (and (> n 0)
+         (not (set-empty? end-labels))
+         (or (for/or ([name (in-set end-labels)]) (set-member? (current-data-label-names) name))
+             (for*/or ([ins (in-pvector instructions)]
+                       #:when (ast-ins? ins)
+                       [name (in-list (instruction-label-refs ins))])
+               (set-member? end-labels name)))))
+  (cond
+    [(not referenced?) instructions]
+    [else
+     (define loc
+       (for/first ([item (in-list (reverse items))]
+                   #:when (and (ast-directive? item) (eq? (ast-directive-kind item) 'label)
+                               (set-member? end-labels (ast-directive-name item))))
+         (ast-directive-loc item)))
+     (pvector-cons-right instructions (ast-directive 'align #f (list 2) loc))]))
+
 ;; 构建单个函数
 (define (build-single-function fn-id fn-name items start-bb-id)
-  (define-values (instructions label-positions max-internal-align)
+  (define-values (instructions0 label-positions max-internal-align)
     (collect-instructions-and-labels items))
+  (define instructions (anchor-end-labels fn-name instructions0 label-positions items))
 
   (define n-instructions (pvector-length instructions))
 

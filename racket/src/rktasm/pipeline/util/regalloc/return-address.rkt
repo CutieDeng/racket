@@ -18,8 +18,7 @@
 ;; 函数内子程序从它的标号另算一遍: 进入时 x30 是它的返回地址。bl 到的本函数标号与取了地址的标号
 ;; (可以经 blr 进入; 含跳转表里紧接其后的表项) 都算; 后者即使是跳转表的一项, 进入之后又调用而不保存就返回同样是错的。
 ;; 没有覆盖 (docs/abi-contract.md 第 3 节): 调用之后才用手写的指令存或复制 x30、再写回来或经它
-;; 返回的, 按已恢复算; 末尾是标号加 .align 的函数落入下一个函数。bl 到本函数里不返回的子程序,
-;; 其后的代码照算。
+;; 返回的, 按已恢复算。bl 到本函数里不返回的子程序, 其后的代码照算。
 ;;
 ;; 被调方返不返回由 returns? 给出 (stages.rkt): 名字 -> 'yes | 'no (noreturn) | 'unknown (本次
 ;; 构建之外, 或间接跳转)。可疑而不是错误的 (certain? 为 #f):
@@ -45,7 +44,7 @@
          lost-returns)
 
 (struct lost-return
-  (exit      ; ast-ins - 返回、尾调用, 或落入下一个函数的最后一条
+  (exit      ; 语句 - 返回、尾调用, 或落入下一个函数的最后一条 (可以是末尾标号之后的 .align)
    how       ; 'return | 'tail-call | 'fall-through
    call      ; ast-ins - 改写 x30 的调用 (有几条时取其中一条)
    certain?) ; #t: 错误; #f: 可疑
@@ -90,8 +89,12 @@
   (define (local-label? l) (and (fn-get-id fn l) #t))
   ;; 标号起头的函数的最后一条语句, 其后落入下一个函数
   (define falls-out
-    (let ([e (function-end-fallthrough fn)])
-      (and e (fn-get-info fn 'label-function #f) (not (function-noreturn? fn)) (cadr e))))
+    (and (function-end-fallthrough fn)
+         (fn-get-info fn 'label-function #f)
+         (not (function-noreturn? fn))
+         (for*/last ([kv (in-intmap-pairs (asm-function-blocks fn))]
+                     [stmt (in-pvector (basic-block-instructions (cdr kv)))])
+           stmt)))
 
   ;; 一条语句 -> 语句之后的状态; report! 收 (语句 离开方式 调用 确定?)
   (define (step stmt state k report!)

@@ -782,15 +782,30 @@
        (values (string->symbol (string-downcase (string-trim key))) #t)]
       [_ (error 'gnu-parser "invalid .asmp.function attribute: ~a" part)])))
 
+;; .asmp.extern 的属性: func | var | kind=func|var、abi=<名字>、noreturn[=false]。
+;; 不认识的报错: 原先静默忽略, 写了 noreturn 以为生效
 (define (asmp-extern-args attrs)
+  (for ([(key value) (in-hash attrs)])
+    (unless (case key
+              [(func var) (eq? value #t)]
+              [(kind) (memq value '(func var))]
+              [(abi) (not (eq? value #t))]
+              [(noreturn) (memq value '(#t true yes |1| false no |0|))]
+              [else #f])
+      (error 'gnu-parser ".asmp.extern 的属性不认识: ~a; 可选: func、var、abi=<名字>、noreturn"
+             (if (eq? value #t) key (format "~a=~a" key value)))))
   (define kind
     (cond
       [(eq? (hash-ref attrs 'kind #f) 'var) 'var]
       [(hash-ref attrs 'var #f) 'var]
       [else 'func]))
   (define abi-name (hash-ref attrs 'abi #f))
+  (define noreturn? (not (memq (hash-ref attrs 'noreturn 'false) '(false no |0|))))
+  (when (and noreturn? (eq? kind 'var))
+    (error 'gnu-parser ".asmp.extern 的 noreturn 只用于函数, 不能与 var 同用"))
   (filter values
           (list kind
+                (and noreturn? 'noreturn)
                 (and abi-name (list 'abi abi-name)))))
 
 (define (parse-named-binding kind part source line)

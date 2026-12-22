@@ -16,6 +16,10 @@
          "../../semantic/util/ipa-callconv.rkt"
          (only-in "../../pipeline/util/regalloc/return-address.rkt"
                   lost-return-exit lost-return-how lost-return-call lost-return-certain?)
+         (only-in "../../semantic/util/branch-info.rkt" extract-branch-target tail-call-target target-info)
+         (only-in "../../semantic/util/tail-call-outs.rkt"
+                  discarded-out-exit discarded-out-def discarded-out-formal)
+         racket/match
          racket/string
          racket/pvector)
 
@@ -25,6 +29,8 @@
          format-linear-fallthrough-warning
          format-end-fallthrough-error
          format-lost-return
+         format-tail-call-missing-out
+         format-discarded-out
          format-sp-write-error
          format-frame-problem
          format-outside-function-error
@@ -148,15 +154,16 @@
     (case kind
       [(empty) "函数体没有指令"]
       [(instruction) (format "最后一条指令 '~a' 之后控制继续往下" (ast->string what))]
+      [(label) (format "有分支到末尾的标号 '~a', 它之后没有指令 (函数以 .inline 结尾时, 标号是展开体的出口)" what)]
       [else "最后一项是展开成指令的指示, 其后没有指令"]))
-  (format "~a: 函数 '~a' 的末尾会落到函数之外: ~a。函数须以 ret、无条件跳转 (b、br) 或 brk/udf 结束; 最后一项确实不返回时 (调用不返回的函数) 给函数加 noreturn 属性"
+  (format "~a: 函数 '~a' 的末尾会落到函数之外: ~a。函数须以 ret、无条件跳转 (b、br) 或 brk/udf 结束; 最后一项确实不返回时 (调用不返回的函数) 给函数加 noreturn 属性, 被调用的是外部函数时也可以给它写 .asmp.extern 名字 noreturn"
           loc-str fn-name detail))
 
 ;; 返回时 x30 已被调用改写 (pipeline/util/regalloc/return-address.rkt)
 (define (format-lost-return fn-name p)
   (define exit (lost-return-exit p))
   (define certain? (lost-return-certain? p))
-  (define (loc-of ins) (if (ast-ins-loc ins) (format-srcloc (ast-ins-loc ins)) "<unknown>"))
+  (define (loc-of stmt) (let ([loc (ast-srcloc stmt)]) (if loc (format-srcloc loc) "<unknown>")))
   (define-values (what result advice)
     (case (lost-return-how p)
       [(return)
@@ -166,17 +173,42 @@
       [(tail-call)
        (values "从这里尾调用时没有带着返回地址"
                "目标返回时控制会回到那次调用之后"
-               (if certain?
-                   "; 目标不返回时给它的 .function 加 noreturn 属性"
-                   "; 目标不返回时改用 bl (blr), 其后写 brk"))]
+               (cond
+                 [certain? "; 目标不返回时给它的 .function 加 noreturn 属性"]
+                 [(tail-call-target exit (lambda (l) #f))
+                  => (lambda (name) (format "; 目标不返回时写 .asmp.extern ~a noreturn" name))]
+                 [else "; 目标不返回时改用 blr, 其后写 brk"]))]
       [else
        (values "从这里落入下一个函数时没有带着返回地址"
                "下一个函数不恢复 x30 就返回时, 控制会回到那次调用之后"
                "")]))
-  (format "~a: ~a: 函数 '~a' ~a: x30 已被 ~a 处的调用 (~a) 改写, ~a。调用之前用 .save all 或 .save fp, lr 保存, 离开之前 .restore~a"
-          (loc-of exit) (ast->string exit) fn-name what
+  (format "~a: ~a函数 '~a' ~a: x30 已被 ~a 处的调用 (~a) 改写, ~a。调用之前用 .save all 或 .save fp, lr 保存, 离开之前 .restore~a"
+          (loc-of exit) (if (ast-ins? exit) (format "~a: " (ast->string exit)) "") fn-name what
           (loc-of (lost-return-call p)) (ast->string (lost-return-call p))
           result advice))
+
+;; 尾调用与出参 (semantic/util/tail-call-outs.rkt)
+(define (format-tail-call-missing-out fn-name ins target regs)
+  (format "~a: ~a: 函数 '~a' 尾调用 '~a', 它的调用方从 ~a 读出参, 而 '~a' 不在那里返回值 (不是它的出参, 也不是它写的上下文字段)。改用 .call ~a (…), 把出参写好再 ret; 或给 '~a' 声明同样位置的出参"
+          (format-srcloc (ast-srcloc ins)) (ast->string ins) fn-name target
+          (string-join (for/list ([r (in-list regs)]) (format "~a~a" (car r) (cdr r))) ", ")
+          target target target))
+(define (format-discarded-out fn-name d)
+  (define exit (discarded-out-exit d))
+  (define target (tail-call-target exit (lambda (l) #f)))
+  (define formal (ast->string (discarded-out-formal d)))
+  (define return?   ; br x30
+    (match (extract-branch-target exit)
+      [(target-info 'register (? ast-reg? r)) (eqv? (ast-reg-id r) 30)]
+      [_ #f]))
+  (format "~a: ~a: 函数 '~a' 从这里~a, ~a 处写的出参 ~a 没有用: 不经 ret 离开时出参不搬进返回槽, ~a"
+          (format-srcloc (ast-srcloc exit)) (ast->string exit) fn-name
+          (if return? "返回" "尾调用")
+          (format-srcloc (ast-srcloc (discarded-out-def d))) formal
+          (if return?
+              "改用 ret"
+              (format "调用方读到的是~a返回的值。要返回 ~a, 改用调用再 ret"
+                      (if target (format " '~a' " target) "目标") formal))))
 
 ;; 源码层 SP 写入诊断
 (define (format-sp-write-error err)

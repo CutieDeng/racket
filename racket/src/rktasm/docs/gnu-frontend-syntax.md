@@ -135,6 +135,12 @@ racket cli/as.rkt --gnu-input --public-c-header asmp_public.h input.asm
 .asmp.extern puts abi=aapcs64
 ```
 
+属性：`abi=<名字>`；`func`（默认）或 `var`，也可写 `kind=func`、`kind=var`；`noreturn` 声明调用它不返回（`abort`、`exit`），`noreturn=false` 与不写相同。函数定义在本次构建里时看定义自己的 `noreturn`，这里的声明不起作用，两者矛盾时警告（因此报错时附在错误后面）。声明之后，函数可以以 `bl` 它结尾，返回地址的检查不算它之后的代码，尾调用它不报警告。不认识的属性报错（原先静默忽略，写了 `noreturn` 没有作用）。
+
+```asm
+.asmp.extern abort abi=aapcs64, noreturn
+```
+
 如果外部调用没有单独 ABI，未知调用会按内建 AAPCS64 scratch 集保守处理。`--default-abi <name>` 仍可作为兼容选项，影响未指定 ABI 的未知/动态调用以及旧式函数 ABI 选择。
 
 ## 内联模板
@@ -212,6 +218,8 @@ entry:
 实参按形参声明的视图传送，通用寄存器与浮点/向量寄存器相同：`w.u=x9` 是 32 位传送，`s.u=d8` 是 `fmov s0, s8` / `fmov s8, s0`（复制回时清掉高位），`q.v=d9` 传整个 128 位。形参与实参须是同一类寄存器（通用、浮点/向量、谓词），`x.u=d8` 报错。原先浮点按实参的视图，`s.u=d8` 写出 `fmov d8, s0`，汇编器不收。
 
 出参在被调方每条返回之前搬进返回槽：`ret`、`ret Xn`、`retaa`、`retab` 与 PAuth_LR 的返回都算（原先只认 `ret`，用 `retab` 返回的函数的出参丢失，不报错）；`eret`、`drps` 不回到调用方，不搬。返回指令读的寄存器（`ret Xn`、`retaasppcr Xn` 的 Xn）是出参的返回槽时报错。
+
+以尾调用（`b h`）离开时出参不搬：调用方读到的是 `h` 返回的值，适合把调用转交给返回同样值的函数。`h` 不在对应的位置返回值时报错；写了出参而值只流到尾调用时警告（`docs/abi-contract.md`“尾调用与出参”）。
 
 `.call` 降低出的 `bl` 改写 x30。有 `.call`（含经 `.inline` 展开进来的）的函数要在调用之前保存 x30、返回之前恢复：写 `.save all` / `.restore all`、`.save fp, lr` / `.restore fp, lr`，或手写帧记录。某条路径上 x30 已被调用改写而到了 `ret` 时报错，规则见 `docs/abi-contract.md` 第 3 节"返回地址"。
 
