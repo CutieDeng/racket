@@ -44,6 +44,12 @@
   (define version (let ([v (run ssh "-V")]) (car (regexp-match #rx"[^,\r\n]*" (cadr v)))))
   (printf "OpenSSH: ~a\n" version)
   (define me (car (regexp-match #rx"[^\n]+" (bytes->string/utf-8 (cadr (run (find-executable-path "id") "-un"))))))
+  ;; an sshd run by root without PAM refuses, whatever the key, an account whose password in /etc/shadow starts with "!",
+  ;; as root's does on Ubuntu; with PAM it does not look at that
+  (define shadow "/etc/shadow")
+  (define locked? (and (file-exists? shadow) (memq 'read (file-or-directory-permissions shadow))
+                       (for/or ([l (file->lines shadow)]) (string-prefix? l (string-append me ":!")))))
+  (define use-pam (if locked? "UsePAM yes" "UsePAM no"))
   (for ([k '("host" "me")]) (ssh-generate-key (path k)))
   (put "ak" (string-trim (file->string (path "me.pub"))))
   ;; an agent with the key; what is started here is stopped at the end
@@ -69,20 +75,22 @@
               (check-equal? (car r) 7) (check-true (regexp-match? #rx#"42\r\n" (cadr r)) (format "~a" r))]
    ["ssh -A" (define r (their-ssh #:env (list (cons "SSH_AUTH_SOCK" (path "agent"))) "-A" "127.0.0.1" "ssh-add -l"))
              (check-equal? (car r) 0) (check-true (regexp-match? #rx#"ED25519" (cadr r)) (format "~a" r))]
-   ["ssh -Y" ;; a display that answers with the setup it got
-    (define l (make-unix-listener (path "x:0")))
-    (define t (thread (lambda () (define s (sync (ssh-listener-accept-evt l))) (define b (read-bytes 12 (ssh-stream-in s))) (write-bytes b (ssh-stream-out s)) ((ssh-stream-close s)))))
+   ["ssh -Y" ;; a display that answers with the setup it got; over TCP, as only the ssh of macOS takes a socket's path for one
+    (define l (tcp-listen 0 5 #t "127.0.0.1"))
+    (define display (let-values ([(a p b c) (tcp-addresses l #t)]) (format "127.0.0.1:~a" (- p 6000))))
+    (define t (thread (lambda () (define-values (i o) (tcp-accept l)) (write-bytes (read-bytes 12 i) o) (close-output-port o) (close-input-port i))))
     (define script "import os,socket,struct\nd=os.environ['DISPLAY'].split(':')[1].split('.')[0]\nc=open(os.environ['XAUTHORITY'],'rb').read()[-16:]\ns=socket.create_connection(('127.0.0.1',6000+int(d)))\ns.sendall(b'l\\0'+struct.pack('<HHHHH',11,0,18,16,0)+b'MIT-MAGIC-COOKIE-1\\0\\0'+c)\nprint(len(s.recv(100)))\n")
     (when (file-exists? "/usr/bin/python3")
-      (define r (their-ssh #:input (string->bytes/utf-8 script) #:env (list (cons "DISPLAY" (path "x:0"))) "-Y" "127.0.0.1" "/usr/bin/python3 -I -"))
+      (define r (their-ssh #:input (string->bytes/utf-8 script) #:env (list (cons "DISPLAY" display)) "-Y" "127.0.0.1" "/usr/bin/python3 -I -"))
       (check-true (regexp-match? #rx#"12\n$" (cadr r)) (format "~a" r)))
-    (kill-thread t) ((ssh-listener-close l))]
+    (kill-thread t) (tcp-close l)]
    ["sftp and scp"
     (check-equal? (car (apply run sftp #:input (string->bytes/utf-8 (format "put ~a one\nmkdir d\nrename one d/two\nls -l d\nget d/two ~a\n" (path "big") (path "back")))
                               (append options (list "-P" port "-b" "-" "me@127.0.0.1")))) 0)
     (check-true (equal? big (file->bytes (path "back")))) (check-true (equal? big (file->bytes (path "files/d/two"))))
-    (check-equal? (car (apply run scp (append options (list "-P" port "-p" (path "big") "me@127.0.0.1:/three")))) 0) (check-true (equal? big (file->bytes (path "files/three"))))
-    (check-equal? (car (apply run scp (append options (list "-P" port "-r" "me@127.0.0.1:/d" (path "copied"))))) 0) (check-true (equal? big (file->bytes (path "copied/two"))))]
+    ;; -s: over SFTP, the default only from OpenSSH 9.0; the older protocol runs scp here, outside of the SFTP root
+    (check-equal? (car (apply run scp (append options (list "-s" "-P" port "-p" (path "big") "me@127.0.0.1:/three")))) 0) (check-true (equal? big (file->bytes (path "files/three"))))
+    (check-equal? (car (apply run scp (append options (list "-s" "-P" port "-r" "me@127.0.0.1:/d" (path "copied"))))) 0) (check-true (equal? big (file->bytes (path "copied/two"))))]
    ["ssh -W through ssh -J" (check-equal? (their-ssh "-o" (format "ProxyCommand=~a ~a -W %h:%p -l me -p ~a 127.0.0.1" ssh (string-join options " ") port) "127.0.0.1" "echo two hops") '(0 #"two hops\n"))])
   (ssh-server-stop! s)
 
@@ -116,8 +124,8 @@
       (check-equal? (run ssh "-F" "none" "-o" "Ciphers=aes256-ctr" "-o" (string-append "MACs=" m)
                          "-o" "StrictHostKeyChecking=yes" "-o" (string-append "UserKnownHostsFile=" (path "kh-mac"))
                          "-o" "IdentitiesOnly=yes" "-i" (path "me") "-o" "LogLevel=ERROR" "-p" port "-l" "me" "127.0.0.1"
-                         "head -c 200000 /dev/zero | wc -c")
-                    (list 0 #"  200000\n") m)
+                         "head -c 200000 /dev/zero | wc -c | tr -d ' '")
+                    (list 0 #"200000\n") m)
       (ssh-server-stop! s)))
 
   ;; ================ hybrid keys, with OpenSSH 10.6 and later (ssh-mldsa87-p384: later than that), with OpenSSH's defaults
@@ -170,7 +178,7 @@
          (define port (free-port))
          (put (format "ak2-~a" type) (line "ours") (line "locked") (line "theirs-locked") (string-append "cert-authority " ca))
          (put (format "sshd-~a" type) (format "Port ~a" port) "ListenAddress 127.0.0.1" (format "HostKey ~a" (path "host")) (format "HostKey ~a" (file "their-host"))
-              (format "HostCertificate ~a-cert.pub" (file "their-host")) (format "AuthorizedKeysFile ~a" (path (format "ak2-~a" type))) "StrictModes no" (format "PidFile ~a" (file "pid")))
+              (format "HostCertificate ~a-cert.pub" (file "their-host")) (format "AuthorizedKeysFile ~a" (path (format "ak2-~a" type))) "StrictModes no" use-pam (format "PidFile ~a" (file "pid")))
          (define d (spawn-with-pipes sshd (map string->bytes/utf-8 (list "-D" "-e" "-f" (path (format "sshd-~a" type)))) (list (cons #"PATH" #"/usr/bin:/bin"))))
          (define log (open-output-bytes)) (define logger (thread (lambda () (copy-port (program-err d) log))))
          (put (format "kh-key-~a" type) (format "[127.0.0.1]:~a ~a" port (key-of (line "their-host"))))
@@ -198,7 +206,7 @@
   (define their-port (let* ([l (tcp-listen 0 5 #t "127.0.0.1")] [p (let-values ([(a b c d) (tcp-addresses l #t)]) b)]) (tcp-close l) p))
   (define internal (if prefix (program "sftp-server" "libexec")
                        (for/or ([p '("/usr/libexec/sftp-server" "/usr/lib/openssh/sftp-server" "/usr/libexec/openssh/sftp-server")]) (and (file-exists? p) p))))
-  (put "sshd_config" (format "Port ~a" their-port) "ListenAddress 127.0.0.1" (format "HostKey ~a" (path "host")) (format "AuthorizedKeysFile ~a" (path "ak")) "StrictModes no" "UsePAM no"
+  (put "sshd_config" (format "Port ~a" their-port) "ListenAddress 127.0.0.1" (format "HostKey ~a" (path "host")) (format "AuthorizedKeysFile ~a" (path "ak")) "StrictModes no" use-pam
        ;; their sshd offers no finite-field exchange by default, so name the ones to test here
        (format "KexAlgorithms ~a" (string-join shared-kex ","))
        (format "PidFile ~a" (path "pid")) "AllowAgentForwarding yes" (format "Subsystem sftp ~a" (or internal "internal-sftp")))
