@@ -936,7 +936,11 @@ macOS（已验证；`dt/tc.rkt`，50 个连接，1 KiB 明文 keep-alive，5 个
 - macOS：`thread` 2114、`sync` 2511、`will` 116、`param` 488、`parallel` 1729、`place` 188、`udp` 856、`tcp-wait` 46、`port` 833 项全部通过；net/http 13 个文件 214 项通过。
 - 注入错误（Linux，`inject-h17.rkt`；每个错误重新构建，依次跑 `will`、`thread`、`parallel`、`sync`，遇到第一个失败的文件就停，每个文件 300 s）：6 个测出 5 个。
   - 测出：回收后不加 `gc-epoch`（`will` 超时）；快速返回不看 ready 表（`will` 失败）；计时器开关不打开、处理器不安装（两项都是 `thread` 超时：没有抢占）；`current-breakable-atomic` 和计时器共用一格（`thread` 失败）。
-  - 没测出：`current-breakable-atomic` 的缺省值改成 1。这样 `thread/thread.rkt` 的 break 检查在 `current-atomic` 为 2 时也会送出 break，也就是在一层普通原子区里送出。这不是等价变异。推断：现有测试没有在原子区里挂着 break 时检查 break 的用例。没有补测试。
+  - 没测出：`current-breakable-atomic` 的缺省值改成 1。这是等价变异，不是测试缺口。`thread/thread.rkt` 的 `check-for-break` 开头就排除了原子模式（`in-atomic-mode?`，提交 `c02631755f`），走到 `(>= (add1 (current-breakable-atomic)) (current-atomic))` 时 `current-atomic` 总是 1，缺省值是 0 或 1 都成立。
+- 补充测试（2026-12-22，`thread.rktl` 增 4 项，Linux 和 macOS 都是 2118 项通过）：挂着 break 进入 0 到 3 层原子区，在里面允许 break；原子区里不送出，退出后送出。再注入 3 种错误（Linux，`inject-h17b.rkt`，只跑 `thread`）：
+  - 只改缺省值：通过。只去掉 `in-atomic-mode?` 判断：通过，因为后面的比较仍然挡住 break。
+  - 两处都改：失败 1 项，就是新测试的 1 层原子区（得到 `(1 break no-break)`，应为 `(1 no-break break)`）。
+- 与文档不符（H17 之前就有，没有改）：文档说 `start-breakable-atomic` 不暂停 break 的送出，实测挂着的 break 在里面不送出，Homebrew 装的 9.3.38.1（没有 H17）也一样。推断：原因是同一个 `in-atomic-mode?` 判断，它不区分可 break 的原子区。
 
 floor 还剩 9.5k 条，Zig 是 1.2k。按 H16 的分项，剩下的是：
 - fd 信号量登记 1.6k；
@@ -988,7 +992,7 @@ floor 还剩 9.5k 条，Zig 是 1.2k。按 H16 的分项，剩下的是：
 | H14 | 性能：rktio 在 macOS 上读写套接字改用 `read`/`write` | macOS 上每个请求的指令少于 H13（2026-12-21：少 1,994 条，3.1%，达到；请求/s 为 H13 的 1.011，在波动范围内；Linux 上 `read`/`write` 使请求/s 降到 0.963，所以只在 macOS 上改；net/http、`udp`、`tcp-wait`、`port` 测试在两个平台通过；见「H14 的实现」） |
 | H15 | 性能：rktio 在短读之后跳过下一次读 | 两个平台上每个请求少 1 次系统调用（2026-12-21：macOS 3.06 → 2.06，与 Node 的 2.04 持平，指令少 2,379 条，3.8%，请求/s 为 H14 的 1.013，在波动范围内；Linux 2.99 → 2.03，内核态指令少 1.6k，请求/s 为 H14 的 1.050，6 轮都更高，是 Go 的 1.508 倍、Zig 的 0.590；达到；net/http、`udp`、`tcp-wait`、`port` 测试和 rktio 演示程序在两个平台通过；6 个注入错误 macOS 全部测出，Linux 测出 5 个，另 1 个在 Linux 上等价；见「H15 的实现」） |
 | H16 | 分析：Linux 上快速通道与 Zig 的用户态差距，逐项归到函数，不改代码 | 26.1k 条用户态指令逐项归因（2026-12-21：13.7k 是 Racket 运行时的下限，即最小循环 floor 的实测值，其中调度器每轮的 will 轮询、线程参数赋值和 fd 信号量登记共 6.0k；12.4k 在 net/http，其中请求头扫描 4.9k；单步跟踪与 `perf stat` 在 floor 上一致；见「H16 的分析」） |
-| H17 | 性能：运行时两次 GC 之间不轮询 will，线程参数和引擎计时器处理器不经 Chez 的线程参数赋值 | floor 和快速通道每请求各少约 4k 条用户态指令（2026-12-22：Linux floor 13,754 → 9,489，快速通道 26,142 → 21,778，请求/s 分别为 H15 的 1.048 和 1.057 倍，4 轮都更高，快速通道是 Zig 的 0.622；macOS 每请求少 5.16k 条指令；达到；6 个注入错误测出 5 个，没测出的 1 个是测试缺口；两个平台的 `thread`、`sync`、`will`、`param`、`parallel`、`place`、`udp`、`tcp-wait`、`port` 测试和 net/http 通过；见「H17 的实现」） |
+| H17 | 性能：运行时两次 GC 之间不轮询 will，线程参数和引擎计时器处理器不经 Chez 的线程参数赋值 | floor 和快速通道每请求各少约 4k 条用户态指令（2026-12-22：Linux floor 13,754 → 9,489，快速通道 26,142 → 21,778，请求/s 分别为 H15 的 1.048 和 1.057 倍，4 轮都更高，快速通道是 Zig 的 0.622；macOS 每请求少 5.16k 条指令；达到；6 个注入错误测出 5 个，没测出的 1 个是等价变异；两个平台的 `thread`、`sync`、`will`、`param`、`parallel`、`place`、`udp`、`tcp-wait`、`port` 测试和 net/http 通过；见「H17 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -1009,7 +1013,7 @@ floor 还剩 9.5k 条，Zig 是 1.2k。按 H16 的分项，剩下的是：
 | H13 | 增 421 行、删 13 行（实测：新文件 308 行，其中 `fast.rkt` 182 行、`scan.rkt` 126 行；改动 113 行） | 测试 270 行，压测服务端 35 行（实测） |
 | H14 | rktio 增 16 行、删 2 行（实测） | — |
 | H15 | rktio 增 91 行、删 13 行（实测） | rktio 演示程序增 141 行（实测） |
-| H17 | `racket/src/cs` 增 171 行、删 79 行（实测；其中 `will-executor.ss` 增 94 行、删 72 行，不计缩进变化是增 44 行、删 22 行） | 注入错误驱动程序 81 行（实测，未放进仓库） |
+| H17 | `racket/src/cs` 增 171 行、删 79 行（实测；其中 `will-executor.ss` 增 94 行、删 72 行，不计缩进变化是增 44 行、删 22 行） | `thread.rktl` 增 27 行；注入错误驱动程序 81 行和 70 行（实测，未放进仓库） |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 
