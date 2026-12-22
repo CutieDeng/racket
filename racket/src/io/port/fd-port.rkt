@@ -64,6 +64,7 @@
   [custodian-reference #f]
   [is-converted #f]
   [wait-mode 'read] ; 'read or 'read-kept, see `fd-semaphore-update!`
+  [waiter #f] ; #f or an `fd-waiter`, see `fd-input-wait-evt`
   [polled-box #f] ; #f or a box shared with `fd-evt`s, see `fd-input-wait-evt`
   
   #:public
@@ -95,11 +96,17 @@
         (send fd-input-port this raise-read-error n)]
        [(eqv? n 0) (fd-input-wait-evt this)]
        [else
-        (when (and to-buffer? polled-box)
-          ;; other threads can no longer see this input by polling `fd`
-          (start-rktio-sleep-relevant)
-          (wake-fd-input-pollers! this)
-          (end-rktio-sleep-relevant))
+        (when to-buffer?
+          ;; other threads can no longer see this input through `fd`;
+          ;; usually, only a signaled waiter is left from the wait for
+          ;; this input
+          (cond
+            [(or polled-box
+                 (and waiter (not (fd-waiter-signaled? waiter))))
+             (start-rktio-sleep-relevant)
+             (wake-fd-input-waiters! this)
+             (end-rktio-sleep-relevant)]
+            [waiter (set! waiter #f)]))
         (if (eqv? n RKTIO_READ_EOF) eof n)]))]
 
   [byte-ready/inner
@@ -116,7 +123,7 @@
      (unsafe-uninterruptible-custodian-lock-acquire)
      ;; ---
      (send fd-input-port this on-close)
-     (wake-fd-input-pollers! this)
+     (wake-fd-input-waiters! this)
      (define err (fd-close fd fd-refcount))
      (unsafe-custodian-unregister this custodian-reference)
      ;; ---
@@ -144,25 +151,42 @@
 ;; ----------------------------------------
 
 ;; with lock held
-;; Returns an event or semaphore to wait until `p` may have input. When
-;; the OS-level table behind `fd-semaphore-update!` is not available for
-;; the fd (always the case on Windows), waiting threads poll the fd.
-;; Polling doesn't show that another thread has moved input from the fd
-;; to the port's buffer or that it has closed the port (when the fd
-;; stays open for an output port), so those actions set the content of
-;; `polled-box`, and the box is dropped so that later waits start fresh.
+;; Returns an event or semaphore to wait until `p` may have input. The OS
+;; reports only input that is still in the fd, so it doesn't end the wait
+;; when another thread has moved the input from the fd to the port's
+;; buffer, and it may not end the wait when another thread has closed the
+;; port (when the fd stays open for an output port). Those actions use
+;; `wake-fd-input-waiters!`, which needs to know what threads wait for:
+;;  * `waiter` is for the OS-level table behind `fd-semaphore-update!`;
+;;    if it's not signaled, then threads may be waiting for its semaphore
+;;  * `polled-box` is for threads that poll the fd, because that table is
+;;    not available for it (always the case on Windows); setting the
+;;    content of the box ends their wait
 (define (fd-input-wait-evt p)
   (define fd (fd-input-port-fd p))
-  (or (fd-semaphore-update! fd (fd-input-port-wait-mode p))
-      (fd-evt fd RKTIO_POLL_READ (fd-input-port-fd-refcount p)
-              (or (fd-input-port-polled-box p)
-                  (let ([b (box #f)])
-                    (set-fd-input-port-polled-box! p b)
-                    b)))))
+  (define w (fd-waiter-update! fd (fd-input-port-wait-mode p)))
+  (cond
+    [w
+     (set-fd-input-port-waiter! p w)
+     (fd-waiter-sema w)]
+    [else
+     (fd-evt fd RKTIO_POLL_READ (fd-input-port-fd-refcount p)
+             (or (fd-input-port-polled-box p)
+                 (let ([b (box #f)])
+                   (set-fd-input-port-polled-box! p b)
+                   b)))]))
 
 ;; with lock held and in rktio-sleep-relevant mode, where the latter
 ;; wakes up the scheduler if it's sleeping while a parallel thread is here
-(define (wake-fd-input-pollers! p)
+(define (wake-fd-input-waiters! p)
+  (define w (fd-input-port-waiter p))
+  (when w
+    ;; the check is reliable here, because a waiter is signaled in
+    ;; rktio-sleep-relevant mode; a 'remove signals the waiter, and the
+    ;; next wait registers the fd again
+    (unless (fd-waiter-signaled? w)
+      (fd-semaphore-update!* (fd-input-port-fd p) 'remove))
+    (set-fd-input-port-waiter! p #f))
   (define b (fd-input-port-polled-box p))
   (when b
     (set-box! b #t)
@@ -771,7 +795,7 @@
                                   (cond
                                     [(input-port? port)
                                      (send fd-input-port port on-close)
-                                     (wake-fd-input-pollers! port)]
+                                     (wake-fd-input-waiters! port)]
                                     [else
                                      (send fd-output-port port on-close)
                                      (send fd-output-port port drop-buffer!)])
