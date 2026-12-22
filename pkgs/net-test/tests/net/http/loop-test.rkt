@@ -1,8 +1,10 @@
 #lang racket/base
-;; The event loop (README "H19"): net/http/transport/component/poll-set, server/component/loop, and
-;; http-serve with #:event-loop. fast-test and server-test run their end-to-end tests through the
+;; The event loop (README "H19") and several in parallel threads ("H20"):
+;; net/http/transport/component/poll-set, server/component/loop, and http-serve with #:event-loop and
+;; #:loops. fast-test and server-test run their end-to-end tests through the
 ;; loop too; here is what only the loop has: which thread answers, moving in and out with input and
-;; output left, many connections at once, descriptors used again, its timeouts and its stop.
+;; output left, many connections at once, descriptors used again, its timeouts and its stop. The
+;; tests of a server run with one loop and with 3 in parallel threads.
 ;; Prints one datum with the counts at the end.
 
 (require rackunit
@@ -58,6 +60,7 @@
 (define-response-head ok 200 ())
 ;; thread -> how many requests it answered
 (define answered-by (make-hasheq))
+;; only the thread itself changes its count
 (define (note!) (hash-update! answered-by (current-thread) add1 0))
 (define router
   (fast-router
@@ -66,74 +69,116 @@
    [GET "/boom" (lambda (v out) (error "failed"))]
    [GET "/raise" (lambda (v out) (raise 'not-an-exn))]
    [GET "/half" (lambda (v out) (fast-respond! out v ok #"half") #f)]
+   ;; declines after 5 ms of computing
+   [GET "/late" (lambda (v out)
+                  (define end (+ (current-inexact-milliseconds) 5))
+                  (let on () (if (< (current-inexact-milliseconds) end) (on) #f)))]
    [GET "/block" (lambda (v out) (sync/timeout 0.6 never-evt) (fast-respond! out v ok #"blocked"))]))
+;; the #:loops of the servers
+(define loops (make-parameter #f))
 (define (serve after #:timeouts [timeouts default-http-timeouts] #:limits [limits default-http-limits]
                #:handler [handler (lambda (r) (http-response 200 '() "full"))] #:read-buffer [read-buffer 16384])
   (hash-clear! answered-by)
-  (http-serve #:host "127.0.0.1" #:fast router #:event-loop after
+  (http-serve #:host "127.0.0.1" #:fast router #:event-loop after #:loops (loops)
               #:config (make-http-server-config #:timeouts timeouts #:limits limits #:log void #:read-buffer read-buffer)
               #:handler handler))
 (define tests 0)
-(define-syntax-rule (server-case name (srv arg ...) body ...)
-  (test-case name
-    (define srv (serve arg ...))
-    (dynamic-wind void (lambda () body ... (void)) (lambda () (http-server-stop! srv #:grace 1)))
+(define-syntax-rule (server-case/loops n name (srv arg ...) body ...)
+  (test-case (if n (format "~a [~a loops]" name n) name)
+    (parameterize ([loops n])
+      (define srv (serve arg ...))
+      (dynamic-wind void (lambda () body ... (void)) (lambda () (http-server-stop! srv #:grace 1))))
     (set! tests (add1 tests))))
+(define-syntax-rule (server-case name rest ...)
+  (for ([n '(#f 3)]) (server-case/loops n name rest ...)))
 
 ;; ---- the poll set
 
-(test-case "poll set: readiness, reading, removal, waiting"
-  (define ps (make-tcp-http-poll-set))
+(for ([parallel? '(#f #t)])
+ (test-case (format "poll set: readiness, reading, removal, waiting~a" (if parallel? " [parallel]" ""))
+  (define ps (make-tcp-http-poll-set #:parallel? parallel?))
+  ;; everything but `key` in the kind of thread that the set is for; the checks are done here
+  (define (there f) (thread-wait (thread f #:pool (and parallel? 'own) #:keep 'results)))
   (check-true (http-poll-set? ps))
-  (define poll! (http-poll-set-poll! ps))
+  (define (poll!) (there (http-poll-set-poll! ps)))
+  (define (ready i) (there (lambda () ((http-poll-set-ready ps) i))))
+  (define (read! key buf) (there (lambda () ((http-poll-set-read! ps) key buf))))
+  (define (add! in) (define key ((http-poll-set-key ps) in)) (and key (there (lambda () ((http-poll-set-add! ps) key))) key))
+  (define (remove! key) (there (lambda () ((http-poll-set-remove! ps) key))))
+  ;; a wait may end early with 0: until something is ready, wake? is true or ms are over
+  (define (wait! ms)
+    (define end (+ (current-inexact-milliseconds) ms))
+    (there (lambda ()
+             (let again ()
+               (define left (- end (current-inexact-milliseconds)))
+               (define n ((http-poll-set-wait! ps) (max 0 left) (lambda () wake?)))
+               (if (and (= n 0) (not wake?) (> left 0)) (again) n)))))
   (define l (tcp-listen 0 4 #t "127.0.0.1"))
   (define-values (lh port rh rp) (tcp-addresses l #t))
   (define (pair) (define-values (ci co) (tcp-connect "127.0.0.1" port)) (define-values (si so) (tcp-accept l)) (list (cons ci co) (cons si so)))
   (define a (pair)) (define b (pair))
-  (define ka ((http-poll-set-add! ps) (car (cadr a)))) (define kb ((http-poll-set-add! ps) (car (cadr b))))
+  (define ka (add! (car (cadr a)))) (define kb (add! (car (cadr b))))
   (define buf (make-bytes 10))
   (define wake? #f)
-  (define evt ((http-poll-set-wait-evt ps) (lambda () wake?)))
   (check-true (and (fixnum? ka) (fixnum? kb) (not (= ka kb))))
   (check-equal? (poll!) 0)
-  (check-false (sync/timeout 0.05 evt))
-  (check-equal? ((http-poll-set-read! ps) ka buf) 0)
+  ;; past the time that a parallel thread waits without the scheduler
+  (check-equal? (wait! 250) 0)
+  (check-equal? (read! ka buf) 0)
   (send! (car b) #"hello, more than ten")
-  (check-equal? (sync/timeout 5 evt) 1)
-  (check-equal? ((http-poll-set-ready ps) 0) kb)
+  (check-equal? (wait! 5000) 1)
+  (check-equal? (ready 0) kb)
   ;; what a read leaves is reported again
-  (check-equal? ((http-poll-set-read! ps) kb buf) 10)
+  (check-equal? (read! kb buf) 10)
   (check-equal? buf #"hello, mor")
   (check-equal? (poll!) 1)
-  (check-equal? ((http-poll-set-read! ps) kb buf) 10)
+  (check-equal? (read! kb buf) 10)
   (check-equal? (poll!) 0)
   (send! (car a) #"x") (send! (car b) #"y")
   (check-true (wait-until (lambda () (= 2 (poll!)))))
-  (check-equal? (sort (list ((http-poll-set-ready ps) 0) ((http-poll-set-ready ps) 1)) <) (sort (list ka kb) <))
-  ((http-poll-set-remove! ps) kb)
+  (check-equal? (sort (list (ready 0) (ready 1)) <) (sort (list ka kb) <))
+  (remove! kb)
   (check-equal? (poll!) 1)
-  (check-equal? ((http-poll-set-read! ps) ka buf) 1)
+  (check-equal? (read! ka buf) 1)
   ;; the port of a removed connection still reads
   (check-equal? (read-byte (car (cadr b))) (char->integer #\y))
   (close-output-port (cdr (car a)))
-  (check-equal? (sync/timeout 5 evt) 1)
-  (check-equal? ((http-poll-set-read! ps) ka buf) eof)
-  ((http-poll-set-remove! ps) ka)
+  (check-equal? (wait! 5000) 1)
+  (check-equal? (read! ka buf) eof)
+  (remove! ka)
   (thread (lambda () (sync/timeout 0.1 never-evt) (set! wake? #t) ((http-poll-set-wake! ps))))
-  (check-equal? (sync/timeout 5 evt) 0)
+  (define woken-at (current-inexact-milliseconds))
+  (check-equal? (wait! 5000) 0)
+  (check-true (< (- (current-inexact-milliseconds) woken-at) 1000))
+  ;; a wake that comes before the wait is not lost
+  ((http-poll-set-wake! ps))
+  (check-equal? (wait! 5000) 0)
+  ;; from a parallel thread, once the wait has gone to the scheduler, which has nothing else to do;
+  ;; the waking thread goes on, because its end would make the scheduler look too
+  (set! wake? #f)
+  (define waker (thread #:pool 'own
+                        (lambda ()
+                          (define (spin ms) (define end (+ (current-inexact-milliseconds) ms)) (let on () (when (< (current-inexact-milliseconds) end) (on))))
+                          (spin 400) (set! wake? #t) ((http-poll-set-wake! ps)) (spin 800))))
+  (define slept-at (current-inexact-milliseconds))
+  (check-equal? (wait! 5000) 0)
+  (check-true (< 350 (- (current-inexact-milliseconds) slept-at) 900))
+  (sync waker)
   ;; not a TCP port
-  (check-false ((http-poll-set-add! ps) (open-input-bytes #"")))
+  (check-false ((http-poll-set-key ps) (open-input-bytes #"")))
   (tcp-close l)
-  (set! tests (add1 tests)))
+  (set! tests (add1 tests))))
 
 (test-case "arguments"
   (check-exn #rx"needs #:fast" (lambda () (http-serve #:event-loop #t)))
   (check-exn exn:fail:contract? (lambda () (http-serve #:fast router #:event-loop -1)))
+  (check-exn exn:fail:contract? (lambda () (http-serve #:fast router #:event-loop #t #:loops 0)))
+  (check-exn #rx"needs #:event-loop" (lambda () (http-serve #:fast router #:loops 2)))
   (set! tests (add1 tests)))
 
 ;; ---- moving in and out
 
-(server-case "a connection enters the loop after that many fast requests in a row, not before; one thread serves all" (srv 5)
+(server-case/loops #f "a connection enters the loop after that many fast requests in a row, not before; one thread serves all" (srv 5)
   (define a (connect srv)) (define b (connect srv))
   (for ([k 4]) (ask a #"/echo/a") (ask b #"/echo/b"))
   (check-equal? (sort (hash-values answered-by) <) '(4 4))
@@ -152,6 +197,40 @@
   (check-equal? (stat srv http-stats-responses) (stat srv http-stats-requests))
   (close! a) (close! b)
   (check-true (wait-until (lambda () (= 0 (stat srv http-stats-active))))))
+
+(server-case/loops 3 "connections take turns between the loops, and each stays in its loop" (srv 2)
+  (define cs (for/list ([k 6]) (define c (connect srv)) (ask c #"/echo/0") (ask c #"/echo/0") c))
+  (for* ([turn 10] [c cs]) (check-equal? (ask c #"/echo/1") '(200 . #"1")))
+  ;; 6 connection threads with 2 requests each, 3 loops with 2 connections each
+  (check-equal? (sort (hash-values answered-by) <) '(2 2 2 2 2 2 20 20 20))
+  (check-equal? (stat srv http-stats-requests) 72)
+  (for-each close! cs)
+  (check-true (wait-until (lambda () (= 0 (stat srv http-stats-active))))))
+
+(server-case/loops 3 "a router that blocks stops only the connections of its loop" (srv 0)
+  (define cs (for/list ([k 6]) (define c (connect srv)) (ask c #"/echo/0") c))
+  (send! (car cs) (req #"/block"))
+  (sync/timeout 0.1 never-evt)
+  (define t0 (current-inexact-milliseconds))
+  (for ([c (cdr cs)]) (send! c (req #"/echo/1")))
+  (define times (map thread-wait
+                     (for/list ([c (cdr cs)])
+                       (thread (lambda () (check-equal? (response c) '(200 . #"1")) (- (current-inexact-milliseconds) t0))
+                               #:keep 'results))))
+  (check-equal? (length (filter (lambda (t) (< t 250)) times)) 4 (format "~a" times))
+  (check-equal? (response (car cs)) '(200 . #"blocked"))
+  (for-each close! cs))
+
+;; a wait that missed its input or a new connection would last up to 100 ms with parallel loops
+(server-case "waiting loops answer, and take connections, at once" (srv 0)
+  (define c (connect srv))
+  (ask c #"/echo/0")
+  (define-syntax-rule (time-of e) (let ([t (current-inexact-milliseconds)]) e (- (current-inexact-milliseconds) t)))
+  (define answers (time-of (for ([k 40]) (ask c #"/echo/1"))))
+  (check-true (< answers 1000) (format "~a ms" answers))
+  (define entries (time-of (for ([k 40]) (define d (connect srv)) (ask d #"/echo/1") (ask d #"/echo/2") (close! d))))
+  (check-true (< entries 1000) (format "~a ms" entries))
+  (close! c))
 
 (server-case "a declined request takes what is behind it to the thread, in order; a declined response leaves nothing" (srv 0)
   (define c (connect srv))
@@ -203,6 +282,16 @@
     (check-equal? (response c) '(200 . #"released"))
     (semaphore-post release)
     (check-equal? (car (response c)) 200))
+  (close! c))
+
+(server-case "loops with little to do use little time" (srv 0)
+  (define c (connect srv))
+  (ask c #"/echo/0")
+  (define cpu (current-process-milliseconds #f))
+  (define t0 (current-inexact-milliseconds))
+  (for ([k 30]) (ask c #"/echo/1") (sync/timeout 0.02 never-evt))
+  (define used (/ (- (current-process-milliseconds #f) cpu) (- (current-inexact-milliseconds) t0)))
+  (check-true (< used 0.5) (format "~a of one processor" used))
   (close! c))
 
 (server-case "a response that does not go out at once: complete for a slow reader, the others go on" (srv 0)
@@ -357,27 +446,99 @@
 
 ;; ---- the stop
 
-(test-case "stop: idle connections close at once; a request that came before it is answered with close"
+(define-syntax-rule (stop-case name body ...)
+  (for ([n '(#f 3)])
+    (test-case (if n (format "~a [~a loops]" name n) name) (parameterize ([loops n]) body ...) (set! tests (add1 tests)))))
+
+(stop-case "stop: idle connections close at once; a request that came before it is answered with close"
   (define srv (serve 0))
   (define cs (for/list ([k 100]) (define c (connect srv)) (ask c #"/echo/0") c))
   (define t0 (current-inexact-milliseconds))
   ;; the loop is in /block when the stop and the other requests come
   (send! (car cs) (req #"/block"))
   (sync/timeout 0.1 never-evt)
-  (for ([c (take (cdr cs) 10)]) (send! c (req #"/echo/1")))
+  ;; with several loops, connections of its loop: every third
+  (define late (for/list ([c (cdr cs)] [k (in-naturals 1)] #:when (= 0 (modulo k (or (loops) 1)))) c))
+  (for ([c (take late 10)]) (send! c (req #"/echo/1")))
   (define stopper (thread (lambda () (http-server-stop! srv #:grace 5))))
   (check-equal? (response (car cs)) '(200 . #"blocked"))
-  (for ([c (take (cdr cs) 10)]) (check-equal? (response c) '(200 . #"full")))
+  (for ([c (take late 10)]) (check-equal? (response c) '(200 . #"full")))
   (for ([c cs]) (check-equal? (next-byte c) eof))
   (check-not-false (sync/timeout 5 stopper))
   (check-true (< (- (current-inexact-milliseconds) t0) 3000))
   (check-equal? (stat srv http-stats-active) 0)
-  (for-each close! cs)
+  (for-each close! cs))
+
+(stop-case "a custodian shutdown while the loops wait, and while they answer"
+  (for ([busy? '(#f #t)])
+    (define cust (make-custodian))
+    (define srv (parameterize ([current-custodian cust]) (serve 0)))
+    (define cs (for/list ([k 6]) (define c (connect srv)) (ask c #"/echo/0") c))
+    (define clients
+      (if busy?
+          (for/list ([c cs])
+            (thread (lambda ()
+                      (with-handlers ([exn:fail? void])
+                        (let again () (when (pair? (ask c #"/echo/1")) (again)))))))
+          '()))
+    (sync/timeout 0.3 never-evt)
+    (define t0 (current-inexact-milliseconds))
+    (custodian-shutdown-all cust)
+    ;; a parallel thread can be stopped at its check-ins, 100 ms apart
+    (check-true (< (- (current-inexact-milliseconds) t0) 1000))
+    (for ([t clients]) (check-not-false (sync/timeout 5 t)))
+    (unless busy? (for ([c cs]) (check-not-false (memq (next-byte c) (list eof 'reset)))))
+    (for-each close! cs)))
+
+;; count-requests! raises, which ends a loop; a step of the server raises, which ends nothing
+(test-case "parallel loops: after one fails, or a step for it, the others go on"
+  (define l (tcp-listen 0 50 #t "127.0.0.1"))
+  (define-values (lh port rh rp) (tcp-addresses l #t))
+  (define stopped? #f) (define fail? #t) (define released 0) (define logged '())
+  (define handed-off (make-semaphore 0))
+  (define loop
+    ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops 3))
+     (http-loop-host (make-http-server-config) (make-system-http-clock) router (lambda () stopped?)
+                     (lambda (n) (when fail? (set! fail? #f) (error "count failed")))
+                     void (lambda (level message x) (set! logged (cons level logged)))
+                     (lambda (c input output end?) (semaphore-post handed-off))
+                     (lambda (c)
+                       (set! released (add1 released))
+                       (when stopped? (sync/timeout 0.05 never-evt))
+                       (when (= released 1) (error "release failed"))))))
+  (define cs (for/list ([k 14])
+               (define-values (ci co) (tcp-connect "127.0.0.1" port))
+               (define-values (si so) (tcp-accept l))
+               (list (cons ci co) (http-transport si so void void #f #f #f))))
+  (define (enter! c) ((http-loop-enter! loop) (loop-conn (cadr c) #f 0 #f +inf.0)))
+  (check-true (enter! (car cs)))
+  (send! (caar cs) (req #"/echo/1"))
+  (check-true (wait-until (lambda () (= released 1))))
+  (for ([c (cdr cs)]) (check-true (enter! c)))
+  (for ([c (cdr cs)]) (check-equal? (ask (car c) #"/echo/2") '(200 . #"2")))
+  (check-equal? released 1)
+  ;; a step runs at once also when the scheduler sleeps, as it does by the time /late declines, and
+  ;; the loop, which has just answered another request, then waits without the scheduler
+  (define delays
+    (for/list ([c (take (cdr cs) 5)])
+      (sync/timeout 0.15 never-evt)
+      (ask (car c) #"/echo/3")
+      (define t0 (current-inexact-milliseconds))
+      (send! (car c) (req #"/late"))
+      (check-not-false (sync/timeout 5 handed-off))
+      (- (current-inexact-milliseconds) t0)))
+  (check-true (< (list-ref (sort delays <) 2) 50) (format "~a ms" delays))
+  ;; the steps after the first pile up behind it, with the end of the outbox
+  (set! stopped? #t)
+  (check-not-false (sync/timeout 5 ((http-loop-stop! loop))))
+  (check-equal? released 9)
+  (check-equal? (sort logged symbol<?) '(error fatal))
+  (tcp-close l)
   (set! tests (add1 tests)))
 
 ;; the loop by itself: whether a connection that comes in around the stop is taken or refused, one
 ;; side ends it
-(test-case "stop: every connection the loop took is given back"
+(stop-case "stop: every connection the loop took is given back"
   (define l (tcp-listen 0 50 #t "127.0.0.1"))
   (define-values (lh port rh rp) (tcp-addresses l #t))
   (define taken 0) (define released 0)
@@ -386,7 +547,7 @@
     (define-values (si so) (tcp-accept l))
     (define stopped? (even? k))
     (define loop
-      ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0))
+      ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops (loops)))
        (http-loop-host (make-http-server-config) (make-system-http-clock) router (lambda () stopped?) void void void void
                        (lambda (c) (set! released (add1 released))))))
     (when ((http-loop-enter! loop) (loop-conn (http-transport si so void void #f #f #f) #f 0 #f +inf.0))
@@ -397,7 +558,6 @@
     (for-each close-input-port (list ci si)) (for-each close-output-port (list co so)))
   (check-true (> taken 0))
   (check-equal? released taken)
-  (tcp-close l)
-  (set! tests (add1 tests)))
+  (tcp-close l))
 
 (writeln (list 'loop-test (list 'cases tests) (list 'descriptors-above-255 (if wide? 'tested 'skipped))))

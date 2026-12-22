@@ -3,9 +3,10 @@
 ;; and responses of every body kind, keep-alive and pipelining, request content through the body port,
 ;; 100-continue, errors from handlers and content, Upgrade, connection limits, timeouts, the idle
 ;; read between requests and its reaper, the write timeout, graceful stop, statistics.
-;; Every test runs twice: with a thread per connection, and with an event loop whose router declines
-;; every request, so that each connection goes to the loop when it waits for a request and comes back
-;; to a thread with it (README "H19"). TLS connections and L2 have no loop.
+;; Every test runs three times: with a thread per connection, and with an event loop, and 2 in parallel
+;; threads, whose router declines every request, so that each connection goes to a loop when it waits
+;; for a request and comes back to a thread with it (README "H19", "H20"). TLS connections and L2 have
+;; no loop.
 (require rackunit
          racket/tcp
          racket/port
@@ -32,12 +33,13 @@
 (define-runtime-path certs "certs")
 ;; prints each test's name to stderr when PLT_HTTP_TEST_TRACE is set, to find one that hangs
 (define trace? (getenv "PLT_HTTP_TEST_TRACE"))
-(define with-loop? (make-parameter #f))
+;; #f, 1 for the loop in an ordinary thread, or the number of loops in parallel threads
+(define loops (make-parameter #f))
 (define-syntax-rule (test-case* name body ...)
-  (for ([loop? '(#f #t)])
-    (define full-name (if loop? (string-append name " [loop]") name))
+  (for ([mode '(#f 1 2)])
+    (define full-name (case mode [(#f) name] [(1) (string-append name " [loop]")] [else (string-append name " [loops]")]))
     (when trace? (eprintf "start ~a\n" full-name))
-    (parameterize ([with-loop? loop?]) (test-case full-name body ...))))
+    (parameterize ([loops mode]) (test-case full-name body ...))))
 (define (cert f) (build-path certs f))
 
 ;; ---- helpers
@@ -46,8 +48,9 @@
 
 (define (start handler #:config [config default-http-server-config] #:listener [listener (make-tcp-http-listener #:host "127.0.0.1")])
   (define srv (make-http-server config #:listener listener #:handler handler #:clock clock
-                                #:fast (and (with-loop?) (fast-router))
-                                #:loop (and (with-loop?) (make-http-loop-maker make-tcp-http-poll-set #:after 0))))
+                                #:fast (and (loops) (fast-router))
+                                #:loop (and (loops) (make-http-loop-maker make-tcp-http-poll-set #:after 0
+                                                                          #:loops (and (> (loops) 1) (loops))))))
   (http-server-start! srv)
   srv)
 

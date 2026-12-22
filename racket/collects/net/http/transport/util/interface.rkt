@@ -32,17 +32,18 @@
 (struct http-listener (accept-evt close port)
   #:sealed)
 
-;; Connections that one thread waits for and reads (README, "H19"). A connection in the set is named
-;; by a key, a small natural number, unique among those in it.
-;; add!: input-port -> key, or #f when it cannot be added; the port holds no input, and is not read
-;;   until the connection is removed
+;; Connections that one thread waits for and reads (README, "H19"), an ordinary or a parallel one
+;; ("H20"). A connection in the set is named by a key, a small natural number, unique among those in it.
+;; key: input-port -> the key of its connection, or #f when no set can hold it; the port holds no
+;;   input, and is not read until the connection is removed. In an ordinary thread, before add!
+;; add!: key -> whether the connection is now in the set
 ;; remove!: key -> void, before the connection is closed or its port is read
 ;; poll!: -> the number n of connections with input (or its end), without blocking
 ;; ready: i -> the key of the i-th of them, i < n, until the next poll!
 ;; read!: key bytes -> the number of bytes read, 0 for nothing now, eof, or 'error (the connection is
 ;;   broken); without blocking
-;; wait-evt: (-> any) -> an event ready when poll! would find input, with its n, or when the
-;;   procedure, which must be quick, returns a true value
+;; wait!: ms (-> any) -> n, as poll!, once there is input, or once the procedure, which must be quick,
+;;   returns a true value, or ms milliseconds later; n may be 0, also earlier than that
 ;; wake!: -> void: makes a wait look at its procedure again; from any thread
-(struct http-poll-set (add! remove! poll! ready read! wait-evt wake!)
+(struct http-poll-set (key add! remove! poll! ready read! wait! wake!)
   #:sealed)

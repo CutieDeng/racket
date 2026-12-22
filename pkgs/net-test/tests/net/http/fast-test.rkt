@@ -5,8 +5,8 @@
 ;;  - engine: http1-conn-answered-outside!;
 ;;  - end to end: http-serve with #:fast; what the fast lane declines or cannot take goes the full
 ;;    way, in order, with the full engine's timeouts and counters. Each of these tests runs with a
-;;    thread per connection and with an event loop that takes a connection at every wait (#:event-loop
-;;    0, README "H19").
+;;    thread per connection, with an event loop that takes a connection at every wait (#:event-loop
+;;    0, README "H19"), and with 2 such loops in parallel threads (#:loops 2, "H20").
 ;; Prints one datum with the counts at the end.
 
 (require rackunit
@@ -195,17 +195,20 @@
                                (define n (bytes-length (read-bytes 100 (http-request-body req))))
                                (http-response 201 '() (string->bytes/utf-8 (number->string n)))))))
 
-;; #f, or the #:event-loop of the server under test
+;; #f: a thread per connection; or the #:loops of the server under test, 0 for the loop without it
+(define modes '(#f 0 2))
+(define (mode-event-loop mode) (and mode 0))
+(define (mode-loops mode) (and mode (> mode 0) mode))
 (define loop-mode (make-parameter #f))
-(define-syntax-rule (in-both-modes name (mode-name) body ...)
-  (for ([mode '(#f 0)])
-    (define mode-name (if mode (string-append name " [loop]") name))
+(define-syntax-rule (in-all-modes name (mode-name) body ...)
+  (for ([mode modes])
+    (define mode-name (case mode [(#f) name] [(0) (string-append name " [loop]")] [else (string-append name " [loops]")]))
     (parameterize ([loop-mode mode]) body ...)))
-(define-syntax-rule (test-case* name body ...) (in-both-modes name (full-name) (test-case full-name body ...)))
+(define-syntax-rule (test-case* name body ...) (in-all-modes name (full-name) (test-case full-name body ...)))
 
 (define servers
-  (for/hasheqv ([mode '(#f 0)])
-    (values mode (http-serve #:port 0 #:fast fast #:event-loop mode #:routes routes #:server-header #"t"))))
+  (for/hasheqv ([mode modes])
+    (values mode (http-serve #:port 0 #:fast fast #:event-loop (mode-event-loop mode) #:loops (mode-loops mode) #:routes routes #:server-header #"t"))))
 (define (srv) (hash-ref servers (loop-mode)))
 
 ;; sends each piece (flushed separately, 50 ms apart), then reads until the server closes or 1.5 s
@@ -228,10 +231,10 @@
 
 (define e2e 0)
 (define-syntax-rule (e2e-case name (piece ...) expected-statuses expected-closed check ...)
-  ;; the exchanges of both modes at the same time: they mostly wait
+  ;; the exchanges of all modes at the same time: they mostly wait
   (let ([results (make-hasheqv)])
     (for-each thread-wait
-              (for/list ([mode '(#f 0)])
+              (for/list ([mode modes])
                 (thread (lambda ()
                           (parameterize ([loop-mode mode])
                             (define-values (bs closed?) (exchange piece ...))
@@ -290,7 +293,7 @@
 (for ([s (in-hash-values servers)]) (http-server-stop! s #:grace 1))
 
 (test-case* "idle timeout runs from the last fast request"
-  (define s (http-serve #:port 0 #:fast fast #:event-loop (loop-mode) #:routes routes #:timeouts (make-http-timeouts #:keep-alive 1)))
+  (define s (http-serve #:port 0 #:fast fast #:event-loop (mode-event-loop (loop-mode)) #:loops (mode-loops (loop-mode)) #:routes routes #:timeouts (make-http-timeouts #:keep-alive 1)))
   ;; requests 0.6 s apart for 1.8 s: each restarts the 1 s idle time, so the connection stays
   (define-values (bs closed?) (exchange #:server s #:pause 0.6 (req #"/b/3") (req #"/b/3") (req #"/b/3") (req #"/b/3")))
   (check-equal? (statuses bs) '(200 200 200 200))
@@ -302,7 +305,7 @@
   (http-server-stop! s #:grace 1))
 
 (test-case* "a stop sends the requests the full way, with Connection: close"
-  (define s (http-serve #:port 0 #:fast fast #:event-loop (loop-mode) #:routes routes))
+  (define s (http-serve #:port 0 #:fast fast #:event-loop (mode-event-loop (loop-mode)) #:loops (mode-loops (loop-mode)) #:routes routes))
   (define-values (in out) (tcp-connect "127.0.0.1" (http-server-port s)))
   (write-bytes (req #"/b/3") out) (flush-output out)
   (sync/timeout 1 in)

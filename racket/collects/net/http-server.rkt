@@ -120,9 +120,16 @@
 ;; to that thread, 16 for #t. Only for a fast-router whose handlers never block: one that waits (for
 ;; a semaphore, a port, a database) stops every connection in the loop, not only its own. Linux and
 ;; macOS; elsewhere every connection keeps its thread.
+;; loops: with event-loop, #f for that one ordinary thread, or how many such loops to run, each in a
+;; parallel thread, at best on a processor of its own (README "H20"). Then the handlers of `fast` run
+;; at the same time as each other and as the rest of the program. Besides never blocking, they must
+;; not use what makes parallel threads wait for each other or for the scheduler: a mutable `equal?`-
+;; based hash table that they share, call-with-semaphore, sync, thread. Data that changes is best an
+;; immutable value in a box, replaced as a whole.
 (define (http-serve #:handler [handler not-found]
                     #:fast [fast #f]
                     #:event-loop [event-loop #f]
+                    #:loops [loops #f]
                     #:routes [routes '()]
                     #:websocket [websocket '()]
                     #:host [host #f]
@@ -144,6 +151,10 @@
     (raise-argument-error who "(or/c boolean? exact-nonnegative-integer?)" event-loop))
   (when (and event-loop (not fast))
     (raise-arguments-error who "#:event-loop needs #:fast: the loop answers only what a fast-router answers"))
+  (unless (or (not loops) (exact-positive-integer? loops))
+    (raise-argument-error who "(or/c #f exact-positive-integer?)" loops))
+  (when (and loops (not event-loop))
+    (raise-arguments-error who "#:loops needs #:event-loop: it is the number of event loops"))
   (define ws-paths
     (for/hash ([r (in-list websocket)])
       (unless (and (pair? r) (or (string? (car r)) (bytes? (car r))) (procedure-arity-includes? (cdr r) 2))
@@ -162,7 +173,8 @@
                       #:fast fast
                       #:loop (and event-loop
                                   (make-http-loop-maker make-tcp-http-poll-set
-                                                        #:after (if (eq? event-loop #t) default-loop-after event-loop)))
+                                                        #:after (if (eq? event-loop #t) default-loop-after event-loop)
+                                                        #:loops loops))
                       #:handler (if (zero? (hash-count ws-paths))
                                     http-handler
                                     (lambda (req)
