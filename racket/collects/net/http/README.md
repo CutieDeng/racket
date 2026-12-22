@@ -878,6 +878,71 @@ net/http 快速通道（单步跟踪，每请求指令）：
 
 分析程序在 lan-12 的 `~/a3`：`step.c`、`trace.sh`、`names.rkt`（已有），`fnc.rkt`（按函数）、`ph16.rkt`（按阶段）、`callers.rkt`（调用来源）、`incl.rkt`（包含计数）、`combine.rkt`（把采样分到阶段），本次新增；还没有放进仓库。
 
+### H17 的实现（2026-12-22）
+
+目标：实现 H16 推断的两项运行时改动，floor 和快速通道每请求各少约 4k 条用户态指令。两项是：两次 GC 之间不轮询 will executor 和 guardian；线程参数不经 Chez Scheme 的 `set-thread-parameter!`。
+
+结论（Linux，lan-12，已验证）：
+- floor：用户态指令 13,754 → 9,489（−4,265，−31.0%），请求/s 122,587 → 128,416（1.048 倍），是 Zig 的 0.811（H15 0.774）。
+- 快速通道：用户态指令 26,142 → 21,778（−4,364，−16.7%），请求/s 93,150 → 98,467（1.057 倍），是 Zig 的 0.622（H15 0.588）。
+- 4 轮里每一轮 H17 都快于 H15：快速通道 1.029–1.069 倍，floor 1.040–1.057 倍。内核态指令没有变化。
+- floor 的单步跟踪：will 轮询 2,398 → 139 条，`set-thread-parameter!` 每请求 4.07 次 → 0 次，`mutex-acquire` 674 → 196 条。
+
+实测（`perf stat`，H15 和 H17 的快速通道、floor 和 Zig 交替 4 轮，取中位数；两个构建只有运行时不同，net/http 都是 `~/a3/h13`）：
+
+| 服务端 | 请求/s | 用户态指令/请求 | 用户态周期/请求 | 内核态指令/请求 | 与同轮 Zig 之比 |
+|---|---|---|---|---|---|
+| H17 快速通道 | 98,467 | 21.8k | 14.8k | 20.1k | 0.622（0.605–0.635） |
+| H15 快速通道 | 93,150 | 26.1k | 17.0k | 20.2k | 0.588（0.582–0.599） |
+| H17 floor | 128,416 | 9.5k | 7.2k | 19.5k | 0.811（0.806–0.815） |
+| H15 floor | 122,587 | 13.8k | 9.1k | 19.4k | 0.774（0.771–0.775） |
+| Zig | 158,451 | 1.2k | 0.8k | 20.1k | 1.000 |
+
+macOS（已验证；`dt/tc.rkt`，50 个连接，1 KiB 明文 keep-alive，5 个服务端交替 4 轮，取中位数；指令含内核）：
+
+| 服务端 | 请求/s | 指令/请求 | 周期/请求 | 系统调用/请求 |
+|---|---|---|---|---|
+| H17 快速通道 | 167,203 | 55,338 | 24,186 | 2.06 |
+| H15 快速通道 | 165,922 | 60,496 | 24,464 | 2.06 |
+| H17 floor | 174,931 | 42,213 | 23,059 | 2.06 |
+| H15 floor | 172,514 | 47,375 | 23,368 | 2.06 |
+| Node | 154,072 | 68,928 | 26,752 | 2.04 |
+
+- 每请求少 5.16k 条指令（快速通道 −8.5%，floor −10.9%）。4 轮里每轮都少：快速通道 4.96k–5.20k，floor 5.13k–5.20k。
+- 测量时本机负载平均约 10（另一个会话的任务在跑）。请求/s 的轮间比为 0.959–1.019，所以 macOS 上的吞吐提升未确证。H17 快速通道是 Node 的 1.085 倍（1.074–1.097）。
+- 用户态时间每请求 49.8 → 44.5 ns。系统态时间 90.2 → 93.7 ns，floor 101.5 → 105.4 ns，4 轮都更高；系统调用次数相同，原因未知。
+
+改动（`racket/src/cs`，6 个文件，增 171 行、删 79 行）：
+1. will 轮询（`rumble/will-executor.ss`、`rumble/memory.ss`）：
+   - `collect/report*` 是所有回收的入口，每次回收后把 `gc-epoch` 加 1。
+   - guardian 只在回收时得到对象。所以每个 guardian 和它的 will 表合成一个 `will-queue`，记下上次取空时的 epoch。epoch 没变就不轮询，也不拿全局锁。
+   - `will-try-execute` 在 epoch 没变、ready 表为空时直接返回 `#f`。
+2. 线程参数（`rumble/thread-local.ss`、`thread.sls`、`rumble.sls`）：
+   - Chez 的 16 个虚拟寄存器已经用完：rumble 13 个，线程层 3 个。
+   - 改用已有的每 pthread 向量 `thread-local-table`，`define-thread-local` 从高位分配，最低 3 格留出来。
+   - `thread.sls` 识别 `current-thread/in-racket` 和 `current-breakable-atomic` 的定义，改成读写第 0、1 格：一次向量读或写，不取 tc mutex，也不走 `dynamic-wind`。
+3. 引擎的计时器处理器（`rumble/engine.ss`）：
+   - H16 记的 4.07 次 `set-thread-parameter!` 里，有 2.04 次是 Chez 的 `timer-interrupt-handler`。它也是线程参数，引擎每次开始和阻塞各设一次。
+   - 现在 `engine-timer-handler` 装上后不再更换，是否让计时器阻塞引擎由第 2 格决定。
+
+只做 1、2 的第一次构建：floor 10,546 条，快速通道 22,884 条。之后跟踪 `set-thread-parameter!` 的调用来源，才找到第 3 项。
+
+行为差异：
+- 新 pthread 的这 3 格从 `#f` 开始：`current-thread/in-racket` 为 `#f`，`current-breakable-atomic` 为 0，计时器处于关闭状态。原来 Chez 的线程参数会继承创建者的值，现在不再继承。
+- `thread/os-thread.rkt` 原来就显式把 `current-thread/in-racket` 设为 `#f`（注释 "don't inherit"），`thread/future.rkt` 也一样。推断：没有代码依赖继承。依据是 place、parallel、future 测试都通过；没有逐个检查 pthread 的创建点。
+
+测试（Linux 和 macOS 都从同一份 H17 源码构建）：
+- Linux：`thread` 2114、`sync` 2497、`will` 116、`param` 488、`parallel` 1729、`place` 188、`udp` 856、`tcp-wait` 46、`port` 833 项全部通过。`future.rktl` 不汇总，H15 和 H17 都退出码 0，没有失败行。`place1`、`place2`、`place-and-future`、`place-channel-compete` 通过。net/http 13 个文件 208 项通过。
+- macOS：`thread` 2114、`sync` 2511、`will` 116、`param` 488、`parallel` 1729、`place` 188、`udp` 856、`tcp-wait` 46、`port` 833 项全部通过；net/http 13 个文件 214 项通过。
+- 注入错误（Linux，`inject-h17.rkt`；每个错误重新构建，依次跑 `will`、`thread`、`parallel`、`sync`，遇到第一个失败的文件就停，每个文件 300 s）：6 个测出 5 个。
+  - 测出：回收后不加 `gc-epoch`（`will` 超时）；快速返回不看 ready 表（`will` 失败）；计时器开关不打开、处理器不安装（两项都是 `thread` 超时：没有抢占）；`current-breakable-atomic` 和计时器共用一格（`thread` 失败）。
+  - 没测出：`current-breakable-atomic` 的缺省值改成 1。这样 `thread/thread.rkt` 的 break 检查在 `current-atomic` 为 2 时也会送出 break，也就是在一层普通原子区里送出。这不是等价变异。推断：现有测试没有在原子区里挂着 break 时检查 break 的用例。没有补测试。
+
+floor 还剩 9.5k 条，Zig 是 1.2k。按 H16 的分项，剩下的是：
+- fd 信号量登记 1.6k；
+- 端口读写 3.3k；
+- 其余调度、continuation 和 GC 的 dirty card 扫描。
+
 ## 2. 先决条件（C）
 
 1. v1 只用现有的 `racket/tcp` 和 `openssl/rkttls`，不改 C 代码。例外：H11、H14 和 H15 改了 rktio（性能，不影响接口）。H7 改了 Racket CS 在 macOS 上的构建配置（`cs/c/configure.ac` 加 `-D_DARWIN_UNLIMITED_SELECT`，见「H7 的实现」缺陷 4），C 源码不变。
@@ -923,6 +988,7 @@ net/http 快速通道（单步跟踪，每请求指令）：
 | H14 | 性能：rktio 在 macOS 上读写套接字改用 `read`/`write` | macOS 上每个请求的指令少于 H13（2026-12-21：少 1,994 条，3.1%，达到；请求/s 为 H13 的 1.011，在波动范围内；Linux 上 `read`/`write` 使请求/s 降到 0.963，所以只在 macOS 上改；net/http、`udp`、`tcp-wait`、`port` 测试在两个平台通过；见「H14 的实现」） |
 | H15 | 性能：rktio 在短读之后跳过下一次读 | 两个平台上每个请求少 1 次系统调用（2026-12-21：macOS 3.06 → 2.06，与 Node 的 2.04 持平，指令少 2,379 条，3.8%，请求/s 为 H14 的 1.013，在波动范围内；Linux 2.99 → 2.03，内核态指令少 1.6k，请求/s 为 H14 的 1.050，6 轮都更高，是 Go 的 1.508 倍、Zig 的 0.590；达到；net/http、`udp`、`tcp-wait`、`port` 测试和 rktio 演示程序在两个平台通过；6 个注入错误 macOS 全部测出，Linux 测出 5 个，另 1 个在 Linux 上等价；见「H15 的实现」） |
 | H16 | 分析：Linux 上快速通道与 Zig 的用户态差距，逐项归到函数，不改代码 | 26.1k 条用户态指令逐项归因（2026-12-21：13.7k 是 Racket 运行时的下限，即最小循环 floor 的实测值，其中调度器每轮的 will 轮询、线程参数赋值和 fd 信号量登记共 6.0k；12.4k 在 net/http，其中请求头扫描 4.9k；单步跟踪与 `perf stat` 在 floor 上一致；见「H16 的分析」） |
+| H17 | 性能：运行时两次 GC 之间不轮询 will，线程参数和引擎计时器处理器不经 Chez 的线程参数赋值 | floor 和快速通道每请求各少约 4k 条用户态指令（2026-12-22：Linux floor 13,754 → 9,489，快速通道 26,142 → 21,778，请求/s 分别为 H15 的 1.048 和 1.057 倍，4 轮都更高，快速通道是 Zig 的 0.622；macOS 每请求少 5.16k 条指令；达到；6 个注入错误测出 5 个，没测出的 1 个是测试缺口；两个平台的 `thread`、`sync`、`will`、`param`、`parallel`、`place`、`udp`、`tcp-wait`、`port` 测试和 net/http 通过；见「H17 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -943,6 +1009,7 @@ net/http 快速通道（单步跟踪，每请求指令）：
 | H13 | 增 421 行、删 13 行（实测：新文件 308 行，其中 `fast.rkt` 182 行、`scan.rkt` 126 行；改动 113 行） | 测试 270 行，压测服务端 35 行（实测） |
 | H14 | rktio 增 16 行、删 2 行（实测） | — |
 | H15 | rktio 增 91 行、删 13 行（实测） | rktio 演示程序增 141 行（实测） |
+| H17 | `racket/src/cs` 增 171 行、删 79 行（实测；其中 `will-executor.ss` 增 94 行、删 72 行，不计缩进变化是增 44 行、删 22 行） | 注入错误驱动程序 81 行（实测，未放进仓库） |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 

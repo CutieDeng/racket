@@ -58,8 +58,21 @@
                 #'(define-syntax id
                     (syntax-rules ()
                       [(_) (virtual-register n)]
-                      [(_ v) (set-virtual-register! n v)]))))])
+                      [(_ v) (set-virtual-register! n v)]))))]
+          [define-as-thread-slot
+            ;; No virtual register is left for these, and setting a Chez
+            ;; Scheme thread parameter takes a mutex; a slot starts
+            ;; as #f, which reads as `default`
+            (lambda (stx n default)
+              (with-syntax ([(_ id _) stx]
+                            [n (datum->syntax #'here n)]
+                            [default (datum->syntax #'here default)])
+                #'(define-syntax id
+                    (syntax-rules ()
+                      [(_) (let ([v (thread-slot-ref n)]) (if v v default))]
+                      [(_ v) (thread-slot-set! n v)]))))])
       (syntax-case stx (current-atomic end-atomic-callback 1/current-future
+                                       current-thread/in-racket current-breakable-atomic
                                        lambda make-pthread-parameter unsafe-make-place-local)
         ;; Recognize definition of `current-atomic`:
         [(_ current-atomic (make-pthread-parameter 0))
@@ -70,6 +83,11 @@
         ;; Recognize definition of `current-future`:
         [(_ 1/current-future (make-pthread-parameter #f))
          (define-as-virtual-register stx current-future-virtual-register)]
+        ;; Recognize definitions of `current-thread/in-racket` and `current-breakable-atomic`:
+        [(_ current-thread/in-racket (make-pthread-parameter #f))
+         (define-as-thread-slot stx 0 #f)]
+        [(_ current-breakable-atomic (make-pthread-parameter 0))
+         (define-as-thread-slot stx 1 0)]
         ;; Force-inline atomicity-managing functions, at least within the core layers:
         [(_ id (lambda () expr ...))
          (#%memq (syntax->datum #'id) '(start-atomic end-atomic end-atomic/no-barrier-exit
