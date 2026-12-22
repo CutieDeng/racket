@@ -64,6 +64,7 @@
   [custodian-reference #f]
   [is-converted #f]
   [wait-mode 'read] ; 'read or 'read-kept, see `fd-semaphore-update!`
+  [polled-box #f] ; #f or a box shared with `fd-evt`s, see `fd-input-wait-evt`
   
   #:public
   [on-close (lambda () (void))] ; lock held, in rktio and rktio-sleep-relevant mode, and with custodian lock
@@ -92,18 +93,21 @@
        [(rktio-error? n)
         (port-unlock this)
         (send fd-input-port this raise-read-error n)]
-       [(eqv? n RKTIO_READ_EOF) eof]
-       [(eqv? n 0) (or (fd-semaphore-update! fd wait-mode)
-                       (fd-evt fd RKTIO_POLL_READ fd-refcount))]
-       [else n]))]
+       [(eqv? n 0) (fd-input-wait-evt this)]
+       [else
+        (when (and to-buffer? polled-box)
+          ;; other threads can no longer see this input by polling `fd`
+          (start-rktio-sleep-relevant)
+          (wake-fd-input-pollers! this)
+          (end-rktio-sleep-relevant))
+        (if (eqv? n RKTIO_READ_EOF) eof n)]))]
 
   [byte-ready/inner
    (lambda (work-done!)
      (cond
        [(eqv? (rktio_poll_read_ready_r rktio fd) RKTIO_POLL_READY)
         #t]
-       [else (or (fd-semaphore-update! fd wait-mode)
-                 (fd-evt fd RKTIO_POLL_READ fd-refcount))]))]
+       [else (fd-input-wait-evt this)]))]
 
   [close
    (lambda ()
@@ -112,6 +116,7 @@
      (unsafe-uninterruptible-custodian-lock-acquire)
      ;; ---
      (send fd-input-port this on-close)
+     (wake-fd-input-pollers! this)
      (define err (fd-close fd fd-refcount))
      (unsafe-custodian-unregister this custodian-reference)
      ;; ---
@@ -135,6 +140,33 @@
   [prop:place-message (lambda (port)
                         (lambda ()
                           (fd-port->place-message port)))])
+
+;; ----------------------------------------
+
+;; with lock held
+;; Returns an event or semaphore to wait until `p` may have input. When
+;; the OS-level table behind `fd-semaphore-update!` is not available for
+;; the fd (always the case on Windows), waiting threads poll the fd.
+;; Polling doesn't show that another thread has moved input from the fd
+;; to the port's buffer or that it has closed the port (when the fd
+;; stays open for an output port), so those actions set the content of
+;; `polled-box`, and the box is dropped so that later waits start fresh.
+(define (fd-input-wait-evt p)
+  (define fd (fd-input-port-fd p))
+  (or (fd-semaphore-update! fd (fd-input-port-wait-mode p))
+      (fd-evt fd RKTIO_POLL_READ (fd-input-port-fd-refcount p)
+              (or (fd-input-port-polled-box p)
+                  (let ([b (box #f)])
+                    (set-fd-input-port-polled-box! p b)
+                    b)))))
+
+;; with lock held and in rktio-sleep-relevant mode, where the latter
+;; wakes up the scheduler if it's sleeping while a parallel thread is here
+(define (wake-fd-input-pollers! p)
+  (define b (fd-input-port-polled-box p))
+  (when b
+    (set-box! b #t)
+    (set-fd-input-port-polled-box! p #f)))
 
 ;; ----------------------------------------
 
@@ -545,7 +577,7 @@
                                #:custodian [cust (current-custodian)])
   (define fd (fd-output-port-fd p))
   (define fd-refcount (fd-output-port-fd-refcount p))
-  (define evt (fd-evt fd RKTIO_POLL_WRITE fd-refcount))
+  (define evt (fd-evt fd RKTIO_POLL_WRITE fd-refcount #f))
   (define flush-handle (and plumber
                             (plumber-add-flush! plumber
                                                 (lambda (h)
@@ -632,9 +664,10 @@
 ;; ----------------------------------------
 
 ;; The ready value for an `fd-evt` is 0, so it can be used directly
-;; for an input port
+;; for an input port. If `polled-box` is a box, then the event is also
+;; ready when the box contains #t; see `fd-input-wait-evt`
 
-(struct fd-evt (fd mode fd-refcount)
+(struct fd-evt (fd mode fd-refcount polled-box)
   #:property
   prop:evt
   (poller
@@ -643,7 +676,7 @@
    (lambda (fde ctx)
      (start-rktio) ; so the port can't close concurrently
      (cond
-       [(zero? (unbox (fd-evt-fd-refcount fde)))
+       [(fd-evt-done? fde)
         (end-rktio)
         (values '(0) #f)]
        [else
@@ -686,10 +719,16 @@
             ;; adds to it:
             ;; in atomic and in rktio-sleep-relevant (not rktio), must not start nested rktio
             (lambda (ps)
-              (if (zero? (unbox (fd-evt-fd-refcount fde)))
+              (if (fd-evt-done? fde)
                   (rktio_poll_set_add_nosleep rktio ps)
                   (rktio_poll_add rktio (fd-evt-fd fde) ps mode))))
            (values #f fde)])]))))
+
+;; no need to consult the fd, or it must not be used anymore
+(define (fd-evt-done? fde)
+  (define b (fd-evt-polled-box fde))
+  (or (zero? (unbox (fd-evt-fd-refcount fde)))
+      (and b (unbox b))))
 
 ;; ----------------------------------------
 ;; Wait on rktio-level flushing. At the time of writing, this is
@@ -731,7 +770,8 @@
                                   (start-rktio-sleep-relevant)
                                   (cond
                                     [(input-port? port)
-                                     (send fd-input-port port on-close)]
+                                     (send fd-input-port port on-close)
+                                     (wake-fd-input-pollers! port)]
                                     [else
                                      (send fd-output-port port on-close)
                                      (send fd-output-port port drop-buffer!)])
