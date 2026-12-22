@@ -141,7 +141,7 @@
   - `mlkem768nistp256-sha256`：客户端送 ML-KEM-768 公钥 1184 字节接 P-256 未压缩点 65 字节（共 1249），服务端回密文 1088 接点 65（共 1153），密钥是 SHA-256(KEM 密钥‖ECDH 的 x 坐标) 当字符串。与 10.6p2 双向互通，协商到的名字已核对。
   - `diffie-hellman-group18-sha512`：8192 位的 MODP 群（RFC 3526 group 18，公式里的常数 4743158 由 OpenSSL 自己的 `BN_get_rfc3526_prime_8192` 反推得到，不取自记忆）。它要求通用大数能放下 8192 位模数的乘积，`BN_LIMBS` 因此从 160 加到 288；代价实测为零，RSA-2048/4096 的签名与验证、modp4096 交换、P-256/384 签名七项全部持平或略快（260.5→253.5、1868.5→1832.8、11.7→11.6、122.6→118.4、9150→8826、54.8→53.9、9.7→9.7 微秒/次）。私钥指数按群强度取 400 位。注意 `build.zuo` 不跟踪头文件依赖，改 `rktcrypto_bn.h` 后必须删掉 `racket/src/build/cs/c/rktcrypto/*.o` 再构建，否则编出来的结构体宽度不一致，第一次 `bn_mul` 就踩栈哨兵。
   - `webauthn-sk-ecdsa-sha2-nistp256`：用 OpenSSH 自己记录的浏览器签名（`regress/unittests/sshsig/testdata/ecdsa_sk_webauthn.sig`，SSHSIG 容器，namespace `unittest`）验证本库的实现，通过，flags 1、counter 799。仓库里的用例不抄这份数据，自己按 PROTOCOL.u2f 造签名，并反向检查：换消息、换 challenge、换 origin、origin 里带引号、置 AD 位、ED 位与扩展不一致，六种都被拒。
-  - `sk-ecdsa-sha2-nistp384`：软件认证器造的密钥，本库自己签，10.6p2 的 sshd 验签通过（`openssh-test.rkt` 的“security keys, their sshd”用例按 `ssh-keygen -Q key` 取它认识的类型）。系统的 10.5 不认这个类型，相应用例自动跳过。
+  - `sk-ecdsa-sha2-nistp384`：软件认证器造的密钥，本库自己签，主干的 sshd 验签通过（2026-12-22；`openssh-test.rkt` 的“security keys, their sshd”用例按 `ssh -Q key` 取它认识的类型）。10.6p2、系统的 10.5 与 Ubuntu 的 8.9p1 都不认这个类型，只测 ed25519 与 p256 两种，均通过。
 - 连接信息接口 `ssh-details`：`ssh-test.rkt` 端到端核对每个字段（协商结果、双方 KEXINIT、主机密钥指纹、session id 两端一致、ext-info 与本库自己的签名算法表一致、登录的用户与方法、收发计数为正）。
 - 与 MIT KDC、OpenSSH 9.6 的 gssapi-with-mic（双向，4 种加密类型）和 Dropbear 双向互通：`interop/`，需要 Docker，不随测试套件运行。
 - FIDO：软件模拟的认证器；它签出的登录请求被系统 `sshd` 接受。
