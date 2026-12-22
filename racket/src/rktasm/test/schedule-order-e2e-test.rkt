@@ -90,9 +90,9 @@
      (define ls (assemble-sched
                  (string-append
                   ".function sme.clear (\n  inout: x.v\n)\nentry:\n  zero {za}\n  add x.v, x.v, #1\n  ret\n.end\n"
-                  ".function app export ()\nentry:\n  mov x9, #3\n"
+                  ".function app export ()\nentry:\n  .save all\n  mov x9, #3\n"
                   "  fmopa za0.s, p0/m, p0/m, z0.s, z0.s\n  mova z2.s, p0/m, za0h.s[w12, 0]\n"
-                  "  st1w {z2.s}, p0, [x3]\n  .call sme.clear (\n    x.v=x9\n  )\n  str x9, [x1]\n  ret\n.end\n")))
+                  "  st1w {z2.s}, p0, [x3]\n  .call sme.clear (\n    x.v=x9\n  )\n  str x9, [x1]\n  .restore all\n  ret\n.end\n")))
      (check-before ls "mova z2.s" "bl "))))
 
 (module+ main

@@ -121,7 +121,7 @@
 ;; macOS/aarch64 (Apple 芯片) 都有, 返回空表。
 (define cap-instructions
   (list (cons #px"\\bcasp\\b" 'lse)
-        (cons #px"\\bxpac[id]\\b" 'paca)))
+        (cons #px"\\b(?:xpac[id]|reta[ab])\\b" 'paca)))
 (define (native-missing-caps asm-text)
   (if (native-linux-aarch64?)
       (for/list ([p (in-list cap-instructions)]

@@ -40,6 +40,7 @@
          extract-branch-target
          return-instruction?
          unconditional-branch?
+         function-return?
          indirect-jump?
          tail-call-target)
 (define-interface semantic-branch-info
@@ -49,6 +50,12 @@
   (extract-branch-target ins)
   (return-instruction? ins)
   (unconditional-branch? ins))
+
+;; 从函数返回到调用方 (ret、retaa、retab、retaasppc ...)。分支表的 "返回" 还含异常返回 (eret 一族)
+;; 与调试返回 (drps): 它们去 ELR_ELx / DLR_EL0 里的地址, 不是调用方
+(define (function-return? ins)
+  (and (return-instruction? ins)
+       (not (memq (ast-ins-mnemonic ins) '(eret eretaa eretab drps)))))
 
 ;; 间接跳转 (不是调用、不是返回): br、braa ... 的尾调用。按分支表 (branch-patterns.rktd) 判,
 ;; 活跃分析与 ABI 隐式读原先各列一份助记符 (评审 2 S-7)

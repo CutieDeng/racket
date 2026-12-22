@@ -195,17 +195,25 @@ entry:
   out: w.result
 )
 entry:
+  .save all
   mov x.i, #7
   .call lib.hash.fast-v1 (
     x.src=x.buf,
     x.pos=x.i,
     w.hash=w.result
   )
+  .restore all
   ret
 .end
 ```
 
 `.call` 会按固定托管调用约定降低为入参 move、`bl target`、出参 move。GPR、vector/FPR/SVE 和 predicate 参数分别按 ABI 的 `args` slot 计数：`x` / `w` 使用 GPR slot，`s` / `d` 使用 `fmov`，`v` / `q` 使用 128-bit 向量 `mov vN.16b, vM.16b`，`z` 使用 `orr zN.d, zM.d, zM.d` 做 bit-copy，`p` 使用 `mov pN.b, pM.b`。固定 FPR/NEON 和 SVE `z` 共享同一组 vector slot，predicate `p` 使用独立 slot。普通内部函数里，`out` / `inout` 在返回后传回同一个托管 slot；C-like public root 里，输出走 ABI `return` slot。入参和出参搬运按 parallel-copy 语义降低：无冲突时直接搬运，交叉覆盖或环才插入内部临时；同时 lowering 会给同一个 call bundle 的其它 ABI slot 加内部干涉约束，避免虚拟寄存器分配后重新形成隐藏 swap。找不到 `.function` 定义、少传、多传、重复绑定或 slot 数量超过 ABI 配置都会报错。当前 MVP 不做 stack fallback；寄存器组和 lane/index 形参仍是下一阶段能力。直接调用 C/libc/未知外部符号仍使用原始 `bl symbol` 和物理 ABI 寄存器。
+
+实参按形参声明的视图传送，通用寄存器与浮点/向量寄存器相同：`w.u=x9` 是 32 位传送，`s.u=d8` 是 `fmov s0, s8` / `fmov s8, s0`（复制回时清掉高位），`q.v=d9` 传整个 128 位。形参与实参须是同一类寄存器（通用、浮点/向量、谓词），`x.u=d8` 报错。原先浮点按实参的视图，`s.u=d8` 写出 `fmov d8, s0`，汇编器不收。
+
+出参在被调方每条返回之前搬进返回槽：`ret`、`ret Xn`、`retaa`、`retab` 与 PAuth_LR 的返回都算（原先只认 `ret`，用 `retab` 返回的函数的出参丢失，不报错）；`eret`、`drps` 不回到调用方，不搬。返回指令读的寄存器（`ret Xn`、`retaasppcr Xn` 的 Xn）是出参的返回槽时报错。
+
+`.call` 降低出的 `bl` 改写 x30。有 `.call`（含经 `.inline` 展开进来的）的函数要在调用之前保存 x30、返回之前恢复：写 `.save all` / `.restore all`、`.save fp, lr` / `.restore fp, lr`，或手写帧记录。某条路径上 x30 已被调用改写而到了 `ret` 时报错，规则见 `docs/abi-contract.md` 第 3 节"返回地址"。
 
 命令行可以传入多个输入文件，asmp 会先合并构建图再解析 `.call` 目标：
 
@@ -273,12 +281,14 @@ entry:
 
 .function app.worker ()
 entry:
+  .save all
   .call asmp.deflate.fixed variant=neon-extend (
     x.state=x20
   )
   .call asmp.deflate.fixed feature=neon (
     x.state=x20
   )
+  .restore all
   ret
 .end
 ```
