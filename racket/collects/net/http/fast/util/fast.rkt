@@ -30,12 +30,12 @@
          fast-request-bytes
          fast-request-method
          fast-request-path
-         ;; for the server component
+         ;; for the server components
+         fast-answer!
          fast-respond-failure!
          make-wbuf
          wbuf-bs
          wbuf-n
-         set-wbuf-n!
          wbuf-reset!
          wbuf-set-date!
          set-wbuf-extra!)
@@ -48,11 +48,12 @@
 ;; ---- output buffer
 
 ;; extra: field lines the server adds to every response (Server), #"" for none; date: the Date
-;; value it was last given, date-line its field line
-(struct wbuf ([bs #:mutable] [n #:mutable] [extra #:mutable] [date #:mutable] [date-line #:mutable])
+;; value it was last given, date-line its field line; mark: n before the response being made
+(struct wbuf ([bs #:mutable] [n #:mutable] [extra #:mutable] [date #:mutable] [date-line #:mutable]
+                             [mark #:mutable])
   #:authentic #:sealed)
 
-(define (make-wbuf [size 4096]) (wbuf (make-bytes size) 0 #"" #f #""))
+(define (make-wbuf [size 4096]) (wbuf (make-bytes size) 0 #"" #f #"" 0))
 (define (wbuf-reset! w) (set-wbuf-n! w 0))
 
 (define (wbuf-set-date! w date)
@@ -122,9 +123,22 @@
   (add! w #"\r\n\r\n")
   (unless (head-method? v) (add! w body)))
 
-;; 500 with Connection: close, for a fast handler that raised; the server closes the connection
-;; after it
+;; The request whose head starts at start in bs: when the head is complete and plain HTTP/1.1, keeps
+;; the connection, and router answers it, adds the response to w and returns the index after the
+;; head; otherwise #f, with w as it was. When router raises, what it added is still in w.
+(define (fast-answer! router v w bs start end limits)
+  (define n (wbuf-n w))
+  (set-wbuf-mark! w n)
+  (define next (scan-request-head! v bs start end limits))
+  (and (fixnum? next) (rview-keep-alive? v) (eq? (rview-version v) 'http/1.1)
+       (cond
+         [(router v w) next]
+         [else (set-wbuf-n! w n) #f])))
+
+;; 500 with Connection: close, for a router that raised in fast-answer!, in place of what it added;
+;; the server closes the connection after it
 (define (fast-respond-failure! w)
+  (set-wbuf-n! w (wbuf-mark w))
   (add! w #"HTTP/1.1 500 Internal Server Error\r\n")
   (add! w (wbuf-extra w))
   (add! w (wbuf-date-line w))

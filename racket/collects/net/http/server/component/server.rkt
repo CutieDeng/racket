@@ -25,6 +25,11 @@
 ;; waiting this way; the blocked read then fails and the connection ends as on a timeout or a stop.
 ;; Closing only the input lets a request that raced with it be answered: its response still goes out,
 ;; and the connection ends at its next wait.
+;;
+;; Event loop (README, "H19"): with #:loop, a plaintext TCP connection whose last requests were all
+;; answered by the fast lane leaves its thread at the wait for the next request and goes to the loop,
+;; one thread for all of them (server/component/loop.rkt). What the loop cannot answer comes back to
+;; a new thread, with the bytes read and the output not written.
 
 (require racket/tcp
          "../../message/util/headers.rkt"
@@ -38,6 +43,7 @@
          "../../wire/util/scan.rkt"
          "../../fast/util/fast.rkt"
          "../util/config.rkt"
+         "../util/loop.rkt"
          "../util/message.rkt"
          "../util/stats.rkt")
 
@@ -85,6 +91,11 @@
       (f level message e)
       (log-message http-server-logger level 'http-server message e)))
 
+;; a connection of a server, in a thread or in the loop
+;; host: its peer's address, counted in per-address; cust: everything it holds
+(struct connection (host cust)
+  #:authentic #:sealed)
+
 ;; ---- idle slots
 
 ;; One per connection of a server. deadline: the clock time when the connection, blocked in an idle
@@ -107,20 +118,27 @@
 ;; ---- the server
 
 ;; threads: connection thread -> its idle-slot
+;; loop-maker: http-loop-maker or #f; loop: the http-loop while the server runs, or #f
 (struct http-server (config listener handler clock cust stop-sema stop-flag counters slots per-address lock
-                            threads fast [accept-thread #:mutable])
+                            threads fast loop-maker [loop #:mutable] [accept-thread #:mutable])
   #:authentic #:sealed)
 
-(define (make-http-server config #:listener listener #:handler handler #:clock clock #:fast [fast #f])
+;; loop: #f, or an http-loop-maker (server/component/loop.rkt), which needs fast
+(define (make-http-server config #:listener listener #:handler handler #:clock clock #:fast [fast #f]
+                          #:loop [loop-maker #f])
   (unless (http-server-config? config) (raise-argument-error 'make-http-server "http-server-config?" config))
   (unless (http-listener? listener) (raise-argument-error 'make-http-server "http-listener?" listener))
   (unless (procedure-arity-includes? handler 1) (raise-argument-error 'make-http-server "(-> http-request? any)" handler))
   (unless (http-clock? clock) (raise-argument-error 'make-http-server "http-clock?" clock))
   (check-fast 'make-http-server fast)
+  (unless (or (not loop-maker) (http-loop-maker? loop-maker))
+    (raise-argument-error 'make-http-server "(or/c #f http-loop-maker?)" loop-maker))
+  (when (and loop-maker (not fast))
+    (raise-arguments-error 'make-http-server "#:loop needs #:fast: the loop answers only what a fast-router answers"))
   (define limits (http-conn-config-limits (http-server-config-conn config)))
   (http-server config listener handler clock (make-custodian) (make-semaphore 0) (box #f) (make-counters)
                (make-semaphore (http-limits-connections limits)) (make-hash) (make-semaphore 1) (make-hasheq)
-               fast #f))
+               fast loop-maker #f #f))
 
 (define (check-fast who fast)
   (unless (or (not fast) (procedure-arity-includes? fast 2))
@@ -134,9 +152,30 @@
   (define flag (http-server-stop-flag srv))
   (define c (ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv) (http-server-counters srv)
                  (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag)) (http-server-fast srv)))
+  (define maker (http-server-loop-maker srv))
+  (when maker
+    (define loop (parameterize ([current-custodian (http-server-cust srv)]) ((http-loop-maker-start maker) (loop-host srv c))))
+    (unless loop (log! c 'warning "no event loop on this platform: every connection keeps its thread" #f))
+    (set-http-server-loop! srv loop))
   (set-http-server-accept-thread! srv (parameterize ([current-custodian (http-server-cust srv)])
                                         (thread (lambda () (reaper srv c)))
                                         (thread (lambda () (accept-loop srv c))))))
+
+(define (loop-host srv c)
+  (define cs (ctx-counters c))
+  (http-loop-host (ctx-config c) (ctx-clock c) (ctx-fast c) (ctx-stopped? c)
+                  (lambda (n)
+                    (add! (counters-requests cs) n)
+                    (add! (counters-responses cs) n))
+                  (lambda (kind) (count-error! cs kind))
+                  ;; an exception from the application's log procedure must not end the loop
+                  (lambda (level message e) (with-handlers ([exn:fail? void]) (log! c level message e)))
+                  (lambda (lc input output end?)
+                    (spawn! srv c (loop-conn-owner lc)
+                            (lambda (slot) (serve-in-thread srv c (loop-conn-transport lc) slot lc input output end?))))
+                  (lambda (lc)
+                    ((http-transport-abandon (loop-conn-transport lc)))
+                    (release! srv c (loop-conn-owner lc)))))
 
 (define (idle-slots srv)
   (call-with-semaphore (http-server-lock srv) (lambda () (hash-values (http-server-threads srv)))))
@@ -171,6 +210,8 @@
   (when at (sync/timeout 2 (thread-dead-evt at)))
   (with-handlers ([exn:fail? void]) ((http-listener-close (http-server-listener srv))))
   (define deadline (+ (current-inexact-milliseconds) (* 1000 grace)))
+  ;; first the loop, which leaves the requests it finds to threads
+  (when (http-server-loop srv) (sync/timeout grace ((http-loop-stop! (http-server-loop srv)))))
   (define threads (call-with-semaphore (http-server-lock srv) (lambda () (hash-keys (http-server-threads srv)))))
   (for ([th (in-list threads)])
     (sync/timeout (max 0 (/ (- deadline (current-inexact-milliseconds)) 1000.0)) (thread-dead-evt th)))
@@ -193,13 +234,8 @@
          (cond
            [(claim-address! srv host per-address)
             (add! (counters-active cs) 1)
-            (call-with-semaphore
-             (http-server-lock srv)
-             (lambda ()
-               (define slot (idle-slot #f #f #f))
-               (define th (parameterize ([current-custodian cust])
-                            (thread (lambda () (connection-thread srv c p cust host slot)))))
-               (hash-set! (http-server-threads srv) th slot)))]
+            (define k (connection host cust))
+            (spawn! srv c k (lambda (slot) (start-connection srv c p k slot)))]
            [else
             (add! (counters-rejected cs) 1)
             ((http-pending-connection-abandon p))
@@ -220,31 +256,61 @@
      (define n (hash-ref (http-server-per-address srv) host 0))
      (and (< n limit) (begin (hash-set! (http-server-per-address srv) host (add1 n)) #t)))))
 
-(define (connection-thread srv c p cust host slot)
-  (dynamic-wind
-   void
+;; Runs (run slot) in a thread of the connection k; its result is true when the connection has gone to
+;; the loop, otherwise it has ended.
+(define (spawn! srv c k run)
+  (define slot (idle-slot #f #f #f))
+  (define (connection-thread)
+    (define moved? #f)
+    (dynamic-wind
+     void
+     (lambda () (set! moved? (run slot)))
+     (lambda ()
+       (call-with-semaphore
+        (http-server-lock srv)
+        (lambda () (hash-remove! (http-server-threads srv) (current-thread))))
+       (unless moved? (release! srv c k #:shutdown? #f))))
+    ;; its ports, TLS threads and anything its handlers left; this thread ends here too
+    (unless moved? (custodian-shutdown-all (connection-cust k))))
+  (call-with-semaphore
+   (http-server-lock srv)
    (lambda ()
-     (define t (with-handlers ([exn:fail? (lambda (e)
-                                            (add! (counters-handshake (ctx-counters c)) 1)
-                                            (log! c 'debug "connection start failed" e)
-                                            #f)])
-                 ((http-pending-connection-start p))))
-     (when t
-       (when (and (not (http-transport-tls t)) (tcp-port? (http-transport-in t)))
-         (set-idle-slot-in! slot (http-transport-in t)))
-       (drive c t slot)))
+     (hash-set! (http-server-threads srv)
+                (parameterize ([current-custodian (connection-cust k)]) (thread connection-thread))
+                slot))))
+
+;; the server's record of an ended connection
+(define (release! srv c k #:shutdown? [shutdown? #t])
+  (define host (connection-host k))
+  (call-with-semaphore
+   (http-server-lock srv)
    (lambda ()
-     (call-with-semaphore
-      (http-server-lock srv)
-      (lambda ()
-        (define m (http-server-per-address srv))
-        (define n (sub1 (hash-ref m host 1)))
-        (if (zero? n) (hash-remove! m host) (hash-set! m host n))
-        (hash-remove! (http-server-threads srv) (current-thread))))
-     (add! (counters-active (ctx-counters c)) -1)
-     (semaphore-post (http-server-slots srv))))
-  ;; its ports, TLS threads and anything its handlers left; this thread ends here too
-  (custodian-shutdown-all cust))
+     (define m (http-server-per-address srv))
+     (define n (sub1 (hash-ref m host 1)))
+     (if (zero? n) (hash-remove! m host) (hash-set! m host n))))
+  (add! (counters-active (ctx-counters c)) -1)
+  (semaphore-post (http-server-slots srv))
+  (when shutdown? (custodian-shutdown-all (connection-cust k))))
+
+(define (start-connection srv c p k slot)
+  (define t (with-handlers ([exn:fail? (lambda (e)
+                                         (add! (counters-handshake (ctx-counters c)) 1)
+                                         (log! c 'debug "connection start failed" e)
+                                         #f)])
+              ((http-pending-connection-start p))))
+  (define maker (http-server-loop-maker srv))
+  (and t
+       (serve-in-thread srv c t slot
+                        (and (http-server-loop srv) (loop-conn t k (http-loop-maker-after maker) #f 0))
+                        #"" #"" #f)))
+
+;; Drives the connection until it ends or goes to the loop (-> true). lc: its loop-conn, or #f
+(define (serve-in-thread srv c t slot lc input output end?)
+  (when (and (not (http-transport-tls t)) (tcp-port? (http-transport-in t)))
+    (set-idle-slot-in! slot (http-transport-in t)))
+  ;; a loop that takes no more connections is stopping: this one, between requests, ends
+  (and (eq? (drive c t slot lc input output end?) 'loop)
+       ((http-loop-enter! (http-server-loop srv)) lc)))
 
 ;; L2: serve one connection over a pair of ports in the current thread, until it ends
 (define (http-serve-connection in out handler #:config [config default-http-server-config] #:clock clock
@@ -257,7 +323,7 @@
               (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t)))
               fast)
          (http-transport in out close-both close-both #f #f #f)
-         #f))
+         #f #f #"" #"" #f))
 
 ;; ---- the connection driver
 
@@ -282,8 +348,11 @@
                                           (http-conn-body-error-status ev) (http-conn-body-error-kind ev)))]
     [else (void)]))
 
-;; slot: the connection's idle-slot, or #f
-(define (drive c t slot)
+;; slot: the connection's idle-slot, or #f. lc: its loop-conn when it may go to a loop, or #f.
+;; What it had when it came back from the loop: input, bytes read and not used; output, the rest of
+;; the responses; end?, whether to close it after that.
+;; -> 'loop when the connection is to go to the loop, otherwise it is closed
+(define (drive c t slot lc input output end?)
   (define cfg (ctx-config c))
   (define conn-cfg (http-server-config-conn cfg))
   (define clock (ctx-clock c))
@@ -293,8 +362,9 @@
   (define in (http-transport-in t))
   (define out (http-transport-out t))
   (define buf (make-bytes (http-server-config-read-buffer cfg)))
+  (bytes-copy! buf 0 input)
   (define bstart 0)
-  (define bend 0)
+  (define bend (bytes-length input))
   (define queue '())        ; engine events not taken yet, oldest first
   (define current #f)       ; bstate of the request being handled
   (define stopped? #f)
@@ -306,6 +376,10 @@
   (define fast-out (and fast (make-wbuf)))
   (when (and fast server-header) (set-wbuf-extra! fast-out (bytes-append #"Server: " server-header #"\r\n")))
   (define limits (http-conn-config-limits conn-cfg))
+  ;; how many requests in a row the fast lane answered here, up to now; whether there was a request
+  (define streak 0)
+  (define served? (and lc (loop-conn-served? lc)))
+  (when served? (http1-conn-answered-outside! e))
   ;; the evts a wait for the next request uses, made once (README, "H7" section)
   (define stop-wait (wrap-evt (ctx-stop-evt c) (lambda (_) 'stop)))
   (define input-or-stop (choice-evt in stop-wait))
@@ -341,24 +415,19 @@
       ;; connection ends.
       (define (fast-batch!)
         (wbuf-set-date! fast-out ((http-clock-date clock)))
-        (define mark 0)
         (define failure
           (catch exn:fail? values
             (let loop ()
-              (define r (scan-request-head! fast-view buf bstart bend limits))
-              (when (and (fixnum? r) (rview-keep-alive? fast-view) (eq? (rview-version fast-view) 'http/1.1))
-                (set! mark (wbuf-n fast-out))
-                (cond
-                  [(fast fast-view fast-out)
-                   (set! bstart r)
-                   (http1-conn-answered-outside! e)
-                   (add! (counters-requests cs) 1)
-                   (add! (counters-responses cs) 1)
-                   (loop)]
-                  [else (set-wbuf-n! fast-out mark)])))
+              (define next (fast-answer! fast fast-view fast-out buf bstart bend limits))
+              (when next
+                (set! bstart next)
+                (set! streak (add1 streak))
+                (http1-conn-answered-outside! e)
+                (add! (counters-requests cs) 1)
+                (add! (counters-responses cs) 1)
+                (loop)))
             #f))
         (when failure
-          (set-wbuf-n! fast-out mark)
           (count-error! cs 'handler)
           (log! c 'error (format "fast handler failed: ~a" (exn-message failure)) failure)
           (add! (counters-requests cs) 1)
@@ -412,9 +481,20 @@
 
       ;; the wait for input, a timeout or a stop (between requests, or inside one)
       (define (wait!)
-        (if (and slot (idle-slot-in slot) (not stopped?) (http1-conn-idle? e))
-            (idle-read!)
-            (sync-wait!)))
+        (cond
+          [(and slot (idle-slot-in slot) (not stopped?) (http1-conn-idle? e))
+           (if (and lc (>= streak (loop-conn-after lc)) (not ((ctx-stopped? c))))
+               (to-loop!)
+               (idle-read!))]
+          [else (sync-wait!)]))
+
+      ;; Leaves for the loop, unless there is input now: the loop does not read the port, which may
+      ;; have some in its buffer.
+      (define (to-loop!)
+        (unless (read-input!)
+          (set-loop-conn-served?! lc (or served? (> streak 0)))
+          (set-loop-conn-deadline! lc (http1-conn-next-deadline e (now)))
+          (abort 'loop)))
 
       ;; the blocking read between requests (see the top of this file)
       (define (idle-read!)
@@ -603,6 +683,8 @@
 
       (define (serve-request! ev)
         (define id (http-conn-request-id ev))
+        (set! streak 0)
+        (set! served? #t)
         (define st (bstate id '() 0 #f #f))
         (set! current st)
         (set! queue (filter (lambda (x) (cond
@@ -624,6 +706,8 @@
         (unless (and (ormap http-conn-request? queue) (eq? (http1-conn-state e) 'open))
           (flush!)))
 
+      (write-all! output 0 (bytes-length output))
+      (when end? (abort 'done))
       (let loop ()
         (define ev (next-request!))
         (when ev
@@ -632,6 +716,7 @@
       (flush!)
       'done))
 
-  (if (memq outcome '(done upgraded))
-      ((http-transport-close t))
-      ((http-transport-abandon t))))
+  (case outcome
+    [(loop) 'loop]
+    [(done upgraded) ((http-transport-close t))]
+    [else ((http-transport-abandon t))]))

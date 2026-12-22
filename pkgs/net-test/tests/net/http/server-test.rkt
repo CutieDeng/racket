@@ -3,6 +3,9 @@
 ;; and responses of every body kind, keep-alive and pipelining, request content through the body port,
 ;; 100-continue, errors from handlers and content, Upgrade, connection limits, timeouts, the idle
 ;; read between requests and its reaper, the write timeout, graceful stop, statistics.
+;; Every test runs twice: with a thread per connection, and with an event loop whose router declines
+;; every request, so that each connection goes to the loop when it waits for a request and comes back
+;; to a thread with it (README "H19"). TLS connections and L2 have no loop.
 (require rackunit
          racket/tcp
          racket/port
@@ -16,6 +19,9 @@
          net/http/conn/util/config
          net/http/transport/util/interface
          net/http/transport/component/tcp
+         net/http/transport/component/poll-set
+         net/http/fast/util/fast
+         net/http/server/component/loop
          net/http/transport/component/rkttls
          net/http/server/util/config
          net/http/server/util/message
@@ -26,8 +32,12 @@
 (define-runtime-path certs "certs")
 ;; prints each test's name to stderr when PLT_HTTP_TEST_TRACE is set, to find one that hangs
 (define trace? (getenv "PLT_HTTP_TEST_TRACE"))
+(define with-loop? (make-parameter #f))
 (define-syntax-rule (test-case* name body ...)
-  (begin (when trace? (eprintf "start ~a\n" name)) (test-case name body ...)))
+  (for ([loop? '(#f #t)])
+    (define full-name (if loop? (string-append name " [loop]") name))
+    (when trace? (eprintf "start ~a\n" full-name))
+    (parameterize ([with-loop? loop?]) (test-case full-name body ...))))
 (define (cert f) (build-path certs f))
 
 ;; ---- helpers
@@ -35,7 +45,9 @@
 (define clock (make-system-http-clock))
 
 (define (start handler #:config [config default-http-server-config] #:listener [listener (make-tcp-http-listener #:host "127.0.0.1")])
-  (define srv (make-http-server config #:listener listener #:handler handler #:clock clock))
+  (define srv (make-http-server config #:listener listener #:handler handler #:clock clock
+                                #:fast (and (with-loop?) (fast-router))
+                                #:loop (and (with-loop?) (make-http-loop-maker make-tcp-http-poll-set #:after 0))))
   (http-server-start! srv)
   srv)
 
@@ -454,8 +466,8 @@
      ;; a client that speaks plaintext to the TLS port fails the handshake
      (define-values (pi po) (connect port))
      (send! po (rq #"GET" #"/"))
-     (sync/timeout 5 pi)
-     (check-true (wait-until (lambda () (= 1 (http-stats-handshake-failures (http-server-stats srv))))))
+     ;; its bytes look like the start of a longer record, so this ends with the handshake timeout, 10 s
+     (check-true (wait-until (lambda () (= 1 (http-stats-handshake-failures (http-server-stats srv)))) 15))
      (close-output-port po))))
 
 (test-case* "L2: responses to pipelined requests go out in one write"

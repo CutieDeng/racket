@@ -4,7 +4,9 @@
 ;;    method, target and version; over base heads, their prefixes and seeded random mutations;
 ;;  - engine: http1-conn-answered-outside!;
 ;;  - end to end: http-serve with #:fast; what the fast lane declines or cannot take goes the full
-;;    way, in order, with the full engine's timeouts and counters.
+;;    way, in order, with the full engine's timeouts and counters. Each of these tests runs with a
+;;    thread per connection and with an event loop that takes a connection at every wait (#:event-loop
+;;    0, README "H19").
 ;; Prints one datum with the counts at the end.
 
 (require rackunit
@@ -193,11 +195,22 @@
                                (define n (bytes-length (read-bytes 100 (http-request-body req))))
                                (http-response 201 '() (string->bytes/utf-8 (number->string n)))))))
 
-(define srv (http-serve #:port 0 #:fast fast #:routes routes #:server-header #"t"))
+;; #f, or the #:event-loop of the server under test
+(define loop-mode (make-parameter #f))
+(define-syntax-rule (in-both-modes name (mode-name) body ...)
+  (for ([mode '(#f 0)])
+    (define mode-name (if mode (string-append name " [loop]") name))
+    (parameterize ([loop-mode mode]) body ...)))
+(define-syntax-rule (test-case* name body ...) (in-both-modes name (full-name) (test-case full-name body ...)))
+
+(define servers
+  (for/hasheqv ([mode '(#f 0)])
+    (values mode (http-serve #:port 0 #:fast fast #:event-loop mode #:routes routes #:server-header #"t"))))
+(define (srv) (hash-ref servers (loop-mode)))
 
 ;; sends each piece (flushed separately, 50 ms apart), then reads until the server closes or 1.5 s
 ;; pass with nothing: (values bytes closed?)
-(define (exchange #:server [s srv] #:pause [pause 0.05] . pieces)
+(define (exchange #:server [s (srv)] #:pause [pause 0.05] . pieces)
   (define-values (in out) (tcp-connect "127.0.0.1" (http-server-port s)))
   (for ([p pieces]) (write-bytes p out) (flush-output out) (sleep pause))
   (define buf (make-bytes 65536))
@@ -215,12 +228,20 @@
 
 (define e2e 0)
 (define-syntax-rule (e2e-case name (piece ...) expected-statuses expected-closed check ...)
-  (test-case name
-    (define-values (bs closed?) (exchange piece ...))
-    (check-equal? (statuses bs) expected-statuses name)
-    (check-equal? closed? expected-closed name)
-    (for ([f (list check ...)]) (f bs))
-    (set! e2e (add1 e2e))))
+  ;; the exchanges of both modes at the same time: they mostly wait
+  (let ([results (make-hasheqv)])
+    (for-each thread-wait
+              (for/list ([mode '(#f 0)])
+                (thread (lambda ()
+                          (parameterize ([loop-mode mode])
+                            (define-values (bs closed?) (exchange piece ...))
+                            (hash-set! results mode (cons bs closed?)))))))
+    (test-case* name
+      (define bs (car (hash-ref results (loop-mode))))
+      (check-equal? (statuses bs) expected-statuses name)
+      (check-equal? (cdr (hash-ref results (loop-mode))) expected-closed name)
+      (for ([f (list check ...)]) (f bs))
+      (set! e2e (add1 e2e)))))
 
 (define (req path [extra #""] #:version [ver #"HTTP/1.1"] #:method [m #"GET"])
   (bytes-append m #" " path #" " ver #"\r\nHost: h\r\n" extra #"\r\n"))
@@ -260,16 +281,16 @@
 (e2e-case "a parameter is one segment" ((req #"/any/a/b") (req #"/any/ab")) '(404 200) #f (has #rx#"ab$"))
 (e2e-case "Upgrade: the full way" ((req #"/b/3" #"Upgrade: x\r\nConnection: Upgrade\r\n")) '(200) #f (has #rx#"slow$"))
 
-(test-case "stats count fast requests"
-  (define before (http-stats-requests (http-server-stats srv)))
+(test-case* "stats count fast requests"
+  (define before (http-stats-requests (http-server-stats (srv))))
   (define-values (bs closed?) (exchange (bytes-append (req #"/b/3") (req #"/b/3") (req #"/b/9"))))
   (check-equal? (statuses bs) '(200 200 200))
-  (check-equal? (- (http-stats-requests (http-server-stats srv)) before) 3))
+  (check-equal? (- (http-stats-requests (http-server-stats (srv))) before) 3))
 
-(http-server-stop! srv #:grace 1)
+(for ([s (in-hash-values servers)]) (http-server-stop! s #:grace 1))
 
-(test-case "idle timeout runs from the last fast request"
-  (define s (http-serve #:port 0 #:fast fast #:routes routes #:timeouts (make-http-timeouts #:keep-alive 1)))
+(test-case* "idle timeout runs from the last fast request"
+  (define s (http-serve #:port 0 #:fast fast #:event-loop (loop-mode) #:routes routes #:timeouts (make-http-timeouts #:keep-alive 1)))
   ;; requests 0.6 s apart for 1.8 s: each restarts the 1 s idle time, so the connection stays
   (define-values (bs closed?) (exchange #:server s #:pause 0.6 (req #"/b/3") (req #"/b/3") (req #"/b/3") (req #"/b/3")))
   (check-equal? (statuses bs) '(200 200 200 200))
@@ -280,8 +301,8 @@
   (check-true closed?)
   (http-server-stop! s #:grace 1))
 
-(test-case "a stop sends the requests the full way, with Connection: close"
-  (define s (http-serve #:port 0 #:fast fast #:routes routes))
+(test-case* "a stop sends the requests the full way, with Connection: close"
+  (define s (http-serve #:port 0 #:fast fast #:event-loop (loop-mode) #:routes routes))
   (define-values (in out) (tcp-connect "127.0.0.1" (http-server-port s)))
   (write-bytes (req #"/b/3") out) (flush-output out)
   (sync/timeout 1 in)
