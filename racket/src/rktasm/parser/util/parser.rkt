@@ -566,15 +566,20 @@
 (define (parse-extern-attrs attrs)
   (define kind 'func)
   (define abi-name #f)
+  (define noreturn? #f)
   (for ([attr (in-list attrs)])
     (match attr
       [(list 'var) (set! kind 'var)]
+      [(list 'noreturn) (set! noreturn? #t)]
       [(list 'func) (set! kind 'func)]
       [(list 'abi name)
        (set! abi-name name)]
       [_ (error 'parse-extern-attrs "无效 extern 属性: ~a" attr)]))
+  (when (and noreturn? (eq? kind 'var))
+    (error 'parse-extern-attrs "noreturn 只用于函数, 不能与 var 同用"))
   (filter values
           (list kind
+                (and noreturn? 'noreturn)
                 (and abi-name (list 'abi abi-name)))))
 
 ;; ------------------------------------------------------------

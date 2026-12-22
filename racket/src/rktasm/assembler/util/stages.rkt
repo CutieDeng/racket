@@ -34,8 +34,11 @@
          (only-in "../../pipeline/util/regalloc/liveness.rkt" analyze-liveness fn-liveness-index-reg get-live-in)
          (only-in "../../pipeline/util/regalloc/types.rkt" reg-id-virtual? reg-id-id)
          (only-in racket/intbits in-intbits)
-         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts abi-arg-pairs abi-return-pairs)
+         (only-in "../../pipeline/util/regalloc/call-clobbers.rkt"
+                  make-call-contracts abi-arg-pairs abi-return-pairs direct-call-target call-contracts-context-writes)
+         (only-in "../../semantic/util/branch-info.rkt" call-instruction?)
          (only-in "../../pipeline/util/regalloc/return-address.rkt" lost-returns lost-return-certain?)
+         (only-in "../../semantic/util/tail-call-outs.rkt" discarded-outs missing-tail-call-outs)
          "../../semantic/util/save-verify.rkt"
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/schedule.rkt"
@@ -530,25 +533,40 @@
   ;; 函数末尾落到函数之外: 错误 (control-flow.rkt function-end-fallthrough, docs/abi-contract.md
   ;; "函数的末尾")。在这里查: 内联展开之后末尾的 .inline/.call 已是指令; 只查要输出的函数,
   ;; 只被 .inline 展开的模板 (不输出函数体, 体的末尾就是展开处的出口) 不查。由标号起头的
-  ;; 普通函数不查 (多入口的写法靠落入下一个全局标号); noreturn 属性免查。
+  ;; 普通函数不查 (多入口的写法靠落入下一个全局标号); noreturn 属性免查; 最后一条是对不返回的
+  ;; 函数的调用时不算落出。
+  ;; 函数返不返回: 构建里的看它的 noreturn 属性, 构建之外的看 .asmp.extern 的声明
+  (define extern-noreturn (cfg-get-info cfg* 'extern-noreturn (set)))
+  (define (returns? name)
+    (define f (and name (cfg-get-function-by-name cfg* name)))
+    (cond [f (if (function-noreturn? f) 'no 'yes)]
+          [(set-member? extern-noreturn name) 'no]
+          [else 'unknown]))
+  (define extern-warnings
+    (for/list ([name (in-list (sort (set->list extern-noreturn) symbol<?))]
+               #:when (eq? (returns? name) 'yes))
+      (format ".asmp.extern ~a noreturn 没有作用: '~a' 定义在本次构建里, 没有 noreturn 属性, 按会返回处理 (给它的 .function / .asmp.function 写 noreturn)" name name)))
+  (define (ends-in-noreturn-call? fn e)
+    (define target (and (eq? (car e) 'instruction)
+                        (call-instruction? (cadr e))
+                        (direct-call-target (cadr e))))
+    (and target (not (fn-get-id fn target)) (eq? (returns? target) 'no)))
+  ;; 报错退出时警告不会打印: 声明不起作用的说明附在错误后面
+  (define (fail msgs)
+    (error 'as "~a" (string-join (append msgs extern-warnings) "\n")))
   (let ([msgs (for*/list ([fn (in-list output-functions)]
                           [e (in-value (function-end-fallthrough fn))]
                           #:when (and e
                                       (not (fn-get-info fn 'label-function #f))
-                                      (not (function-noreturn? fn))))
+                                      (not (function-noreturn? fn))
+                                      (not (ends-in-noreturn-call? fn e))))
                 (format-end-fallthrough-error
                  (asm-function-name fn)
                  (if (caddr e) e (list (car e) (cadr e) (fn-get-info fn 'function-loc #f)))))])
-    (unless (null? msgs)
-      (error 'as "~a" (string-join msgs "\n"))))
+    (unless (null? msgs) (fail msgs)))
 
   ;; 有 .call (含内联进来的) 的函数返回时 x30 须是调用方的返回地址 (return-address.rkt)。只有手写
   ;; bl 的函数不查: 那里 x30 由写的人自己管
-  (define (returns? name)
-    (define f (cfg-get-function-by-name cfg* name))
-    (cond [(not f) 'unknown]
-          [(function-noreturn? f) 'no]
-          [else 'yes]))
   (define return-address-warnings
     (let*-values ([(found) (for*/list ([fn (in-list output-functions)]
                                        #:when (fn-get-info fn 'managed-call #f)
@@ -557,7 +575,7 @@
                   [(errors warnings) (partition (lambda (x) (lost-return-certain? (cdr x))) found)])
       (define (texts xs) (for/list ([x (in-list xs)]) (format-lost-return (car x) (cdr x))))
       (unless (null? errors)
-        (error 'as "~a" (string-join (texts errors) "\n")))
+        (fail (texts errors)))
       (texts warnings)))
 
   ;; 健全性关卡（通用）：拒绝“被用却通篇无定义、又非声明形参”的 GPR 虚拟寄存器
@@ -698,6 +716,44 @@
                                   #:when (direct-bound-function? fn))
                          (asm-function-name fn))))
 
+  ;; 有出参的函数的尾调用 (semantic/util/tail-call-outs.rkt): 目标不在出参的返回槽返回值是
+  ;; 错误; 写了出参而那个值只流到尾调用是警告
+  (define tail-call-warnings
+    (let ()
+      (define (out-pairs name)
+        (define f (hash-ref pre-inline-fns name #f))
+        (and f (param-slot-pairs f param-slot-output)))
+      ;; 目标返回时槽里有没有给调用方的值: 签名的出参, 或它 import 的上下文里它 (含它调用的) 写过
+      ;; 的字段。没有 import 上下文的目标写到别的族的字段寄存器不算。契约保住的寄存器也不算: 尾调用
+      ;; 不读本函数的返回槽, 先写进去的值可以被分配给虚拟寄存器盖掉。没有签名的目标不知道
+      (define (gives? target slot)
+        (define given (out-pairs target))
+        (define f (hash-ref pre-inline-fns target #f))
+        (define own-fields (if f (fn-get-info f 'context-regs '()) '()))
+        (define file (register-kind-file (car slot)))
+        (or (not given)
+            (for/or ([p (in-list given)])
+              (and (eq? (register-kind-file (car p)) file) (eqv? (cdr p) (cdr slot))))
+            (and (eq? file 'gpr)
+                 (memv (cdr slot) own-fields)
+                 (assoc-field (cdr slot) (call-contracts-context-writes contracts target)))))
+      (define (assoc-field n fields) (for/or ([p (in-list fields)]) (eqv? (cdr p) n)))
+      (define errors
+        (for*/list ([fn (in-list output-functions)]
+                    [outs (in-value (out-pairs (asm-function-name fn)))]
+                    #:when (pair? outs)
+                    [m (in-list (missing-tail-call-outs fn outs gives? returns?))])
+          (format-tail-call-missing-out (asm-function-name fn) (car m) (cadr m) (caddr m))))
+      (unless (null? errors) (fail errors))
+      (for*/list ([fn (in-list output-functions)]
+                  [f (in-value (hash-ref pre-inline-fns (asm-function-name fn) fn))]
+                  [formals (in-value (for/list ([p (in-list (or (fn-get-info f 'function-params #f) '()))]
+                                                #:when (memq (car p) '(out inout)))
+                                       (cadr p)))]
+                  #:when (pair? formals)
+                  [d (in-list (discarded-outs fn formals returns? (fn-get-info f 'function-loc #f)))])
+        (format-discarded-out (asm-function-name fn) d))))
+
   ;; 栈帧注记 (docs/frame-ir-design.md 4.3a、4.11): 内联展开之后、分配之前。函数的 frame= 属性
   ;; 覆盖 --frame; auto、strict 下认不出的 sp、x29 写法是错误 (不论这个函数溢出与否), raw 不分析。
   ;; 解析出的方式写回函数信息 ('frame), 分配器据此拒绝 raw 函数溢出到栈
@@ -741,7 +797,7 @@
                  (if (pair? problems) (set-add rejected name) rejected))])))
 
   (allocation-plan cfg* annotated-functions crit-by-name abi-info-map abi-errors frame-errors frame-rejected contracts
-                   return-address-warnings))
+                   (append extern-warnings return-address-warnings tail-call-warnings)))
 
 ;; 逐函数分配 -> (listof pipeline-result)
 (define (allocate-functions plan opts)
