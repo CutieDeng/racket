@@ -237,6 +237,20 @@ racket cli/as.rkt --gnu-input -o out.s caller.asm callee.asm
 .end
 ```
 
+带签名的函数从入参槽取形参的搬移只在进入函数时执行一次，跳回 `entry:` 是循环，形参保持当前的值：
+
+```asm
+.function count (inout: x.a, in: x.n)
+entry:
+  add x.a, x.a, #1
+  sub x.n, x.n, #1
+  cbnz x.n, entry
+  ret
+.end
+```
+
+重新调用本函数写 `b count`（先把新的参数写进入参槽 `x0`、`x1`）。跳回 `entry` 之前可能手写过入参槽时分不出是哪一种，报错；规则见 `docs/abi-contract.md` 第 3 节“入口标号”。
+
 函数名是可链接符号；普通 `entry:` / `loop:` / `done:` label 仍然只在当前函数内可见，后端会输出成函数作用域局部标签。不同函数可以重复使用 `entry:`，同一个函数内仍不应该重复定义同名 label。带 `-` 的函数符号会在输出汇编中按需 quote，以兼容 GNU/Apple assembler。
 
 IR 中会同时保留 logical function identity 和 concrete version identity。源代码里的 `.function crypto.deflate.main` 会得到 canonical version；后续内部 calling convention 或 caller-specialization clone 会使用新的 private linkage symbol，例如 `crypto.deflate.main$asmp.cc1`，但 metadata 仍指向 logical function `crypto.deflate.main`，并记录 version id、clone reason、specialization key 和 debug origin。clone 默认清除 `export` / `public-abi-profile` 等 public boundary metadata，因此不会把内部优化版本误暴露成外部接口。诊断、debug 和 profile 归并应默认回到 logical function，必要时再显示具体 clone version。
