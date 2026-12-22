@@ -194,6 +194,56 @@
     (for-each close-output-port (list co so))))
 
 ;; ----------------------------------------
+;; A thread that doesn't go through the scheduler peeks some or all
+;; input, while other threads wait to read or peek
+
+(for* ([peek-amt (in-list '(1 2 5))]
+       [i (in-range 20)])
+  (define-values (ci co si so) (tcp-pair))
+  (define peeks (for/list ([wait (list (lambda () (peek-byte si))
+                                       (lambda () (peek-bytes 5 0 si))
+                                       (lambda () (peek-bytes 2 3 si))
+                                       (lambda () (sync si) (peek-byte si)))])
+                  (in-thread wait)))
+  (let-block)
+  (send co #"abcde")
+  (test (subbytes #"abcde" 0 peek-amt) peek-bytes peek-amt 0 si)
+  (test (list 97 #"abcde" #"de" 97) (lambda () (for/list ([get (in-list peeks)]) (get))))
+  ;; the same with threads that read
+  (test #"abcde" read-bytes 5 si)
+  (define gets (for/list ([wait (list (lambda () (read-byte si))
+                                      (lambda () (bytes-ref (read-bytes 1 si) 0))
+                                      (lambda () (read-byte si))
+                                      (lambda () (char->integer (read-char si))))])
+                 (in-thread wait)))
+  (let-block)
+  (send co #"12345")
+  (peek-bytes-avail!* (make-bytes peek-amt) 0 #f si) ; doesn't block, since the others can be faster
+  (test (bytes->list #"1234")
+        (lambda () (sort (for/list ([get (in-list gets)]) (get)) <)))
+  (test #"5" read-bytes 1 si)
+  (for-each close-input-port (list ci si))
+  (for-each close-output-port (list co so)))
+
+;; a wait to peek that has some bytes already, while another thread
+;; peeks more
+(let-values ([(ci co si so) (tcp-pair)])
+  (send co #"ab")
+  (test #"ab" peek-bytes 2 0 si)
+  (define gets (for/list ([wait (list (lambda () (peek-bytes 6 0 si))
+                                      (lambda () (peek-bytes 2 4 si)))])
+                 (in-thread wait)))
+  (let-block)
+  (send co #"cd")
+  (test #"abcd" peek-bytes 4 0 si)
+  (let-block)
+  (send co #"ef")
+  (test #"abcdef" peek-bytes 6 0 si)
+  (test (list #"abcdef" #"ef") (lambda () (for/list ([get (in-list gets)]) (get))))
+  (for-each close-input-port (list ci si))
+  (for-each close-output-port (list co so)))
+
+;; ----------------------------------------
 ;; A parallel thread closes the port, while the scheduler may be sleeping
 ;; on behalf of a thread that waits
 

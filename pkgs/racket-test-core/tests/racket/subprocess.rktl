@@ -1164,6 +1164,17 @@
               (if (eqv? 1 (read-bytes-avail!* bstr out))
                   (bytes->list bstr)
                   (loop))))))
+  ;; a thread that doesn't wait peeks all input
+  (test (bytes->list #"abcd") try '(1 1 1 1)
+        (lambda (out send)
+          (send #"abcd")
+          (define end (+ (current-inexact-milliseconds) 2000))
+          (let loop ()
+            (unless (or (positive? (peek-bytes-avail!* (make-bytes 4) 0 #f out))
+                        ;; the waiting threads can be faster
+                        ((current-inexact-milliseconds) . > . end))
+              (loop)))
+          '()))
   ;; more input arrives while the threads still take the previous input
   (test (sort (for*/list ([i 20] [b #"0123456789"]) b) <) try '(100 100)
         (lambda (out send)
