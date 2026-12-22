@@ -337,7 +337,6 @@ static intptr_t tcp_get_string(Scheme_Input_Port *port,
 {
   int read_amt;
   Scheme_Tcp *data;
-  Scheme_Object *sema;
 
   data = (Scheme_Tcp *)port->port_data;
 
@@ -389,17 +388,12 @@ static intptr_t tcp_get_string(Scheme_Input_Port *port,
         return 0;
 
       /* block until data is (probably) available */
-      sema = scheme_rktio_fd_to_semaphore(data->tcp, MZFD_CREATE_READ);
-      if (sema)
-        scheme_wait_sema(sema, nonblock ? -1 : 0);
-      else
-        scheme_block_until_unless((Scheme_Ready_Fun)tcp_byte_ready,
-                                  scheme_need_wakeup,
-                                  (Scheme_Object *)port,
-                                  0.0, unless,
-                                  nonblock);
-      
-      scheme_wait_input_allowed(port, nonblock);
+      if (!scheme_wait_for_fd_input(port, data->tcp, unless, nonblock)) {
+        /* let the caller use the bytes that another thread peeked */
+        if (scheme_unless_ready(unless))
+          return SCHEME_UNLESS_READY;
+        return 0;
+      }
     }
   }
 
@@ -425,6 +419,10 @@ static intptr_t tcp_get_string(Scheme_Input_Port *port,
     memcpy(buffer + offset, data->b.buffer, n);
     data->b.bufpos = n;
 
+    /* other threads can no longer see the rest through the OS */
+    if (n < data->b.bufmax)
+      scheme_wake_rktio_fd_readers(data->tcp);
+
     return n;
   }
 }
@@ -445,8 +443,11 @@ static void tcp_close_input(Scheme_Input_Port *port)
   if (!(data->flags & MZ_TCP_ABANDON_INPUT))
     rktio_socket_shutdown(scheme_rktio, data->tcp, RKTIO_SHUTDOWN_READ);
 
-  if (--data->b.refcount)
+  if (--data->b.refcount) {
+    /* the OS doesn't report an abandoned port */
+    scheme_wake_rktio_fd_readers(data->tcp);
     return;
+  }
 
   (void)scheme_rktio_fd_to_semaphore(data->tcp, MZFD_REMOVE);
 

@@ -3826,6 +3826,9 @@ void scheme_release_fd_semaphores(void);
 
 void scheme_check_fd_semaphores(void);
 Scheme_Object *scheme_rktio_fd_to_semaphore(struct rktio_fd_t *fd, int mode);
+void scheme_wake_rktio_fd_readers(struct rktio_fd_t *fd);
+int scheme_wait_for_fd_input(Scheme_Input_Port *port, struct rktio_fd_t *fd,
+                             Scheme_Object *unless, int nonblock);
 
 struct rktio_envvars_t;
 struct rktio_envvars_t *scheme_environment_variables_to_envvars(Scheme_Object *ev);

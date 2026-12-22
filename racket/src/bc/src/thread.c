@@ -4200,6 +4200,41 @@ Scheme_Object *scheme_rktio_fd_to_semaphore(rktio_fd_t *fd, int mode)
   return *(Scheme_Object **)ib;
 }
 
+void scheme_wake_rktio_fd_readers(rktio_fd_t *fd)
+/* Wakes up threads that wait for a semaphore from MZFD_CREATE_READ.
+   The OS reports only input that is still in `fd`, so this function is
+   needed when a thread moves input from `fd` to a port's buffer or
+   closes one of the ports that share `fd`. */
+{
+  rktio_ltps_handle_t *h;
+  void **ib;
+  Scheme_Object *sema;
+
+  if (!scheme_semaphore_fd_set)
+    return;
+
+  h = rktio_ltps_add(scheme_rktio, scheme_semaphore_fd_set, fd, RKTIO_LTPS_CHECK_READ);
+  if (!h)
+    return; /* no thread waits, or the OS has reported input already */
+
+  ib = rktio_ltps_handle_get_data(scheme_rktio, h);
+  if (!ib)
+    return;
+
+  /* The handle remains registered, so it needs a new semaphore for
+     later waits. Using MZFD_REMOVE instead would also wake up threads
+     that wait to write, and `sync` doesn't check again whether a port
+     is ready after its semaphore is posted. */
+  sema = *(Scheme_Object **)ib;
+  {
+    Scheme_Object *new_sema;
+    new_sema = scheme_make_sema(0);
+    *(Scheme_Object **)ib = new_sema;
+  }
+
+  scheme_post_sema_all(sema);
+}
+
 static int check_fd_semaphores()
 {
   rktio_ltps_handle_t *h;
