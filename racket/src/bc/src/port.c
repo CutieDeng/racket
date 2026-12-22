@@ -4867,6 +4867,11 @@ fd_need_wakeup(Scheme_Input_Port *port, void *fds)
   rktio_poll_add(scheme_rktio, fip->fd, fds, RKTIO_POLL_READ);
 }
 
+static intptr_t fd_get_string(Scheme_Input_Port *port,
+                              char *buffer, intptr_t offset, intptr_t size,
+                              int nonblock,
+                              Scheme_Object *unless);
+
 MZ_DO_NOT_INLINE(static intptr_t fd_get_string_slow(Scheme_Input_Port *port,
                                                     char *buffer, intptr_t offset, intptr_t size,
                                                     int nonblock,
@@ -4915,6 +4920,11 @@ static intptr_t fd_get_string_slow(Scheme_Input_Port *port,
       /* Another thread closed the input port while we were waiting. */
       /* Call scheme_getc to signal the error */
       scheme_get_byte((Scheme_Object *)port);
+    }
+
+    if (fip->bufcount) {
+      /* Another thread filled the buffer while we were waiting. */
+      return fd_get_string(port, buffer, offset, size, nonblock, unless);
     }
 
     if ((size >= MZPORT_FD_DIRECT_THRESHOLD) && (fip->flush != MZ_FLUSH_ALWAYS)) {
@@ -4990,6 +5000,10 @@ static intptr_t fd_get_string_slow(Scheme_Input_Port *port,
         fip->buffpos = bc;
         fip->bufcount -= bc;
 
+        /* other threads can no longer see the rest through the OS */
+        if (fip->bufcount)
+          scheme_wake_rktio_fd_readers(fip->fd);
+
         return bc;
       }
     } else if (nonblock > 0) {
@@ -5051,8 +5065,11 @@ fd_close_input(Scheme_Input_Port *port)
   if (!rc) {
     (void)scheme_rktio_fd_to_semaphore(fip->fd, MZFD_REMOVE);
     rktio_close(scheme_rktio, fip->fd);
-  } else
+  } else {
+    /* the OS doesn't report the close, since the fd stays open */
+    scheme_wake_rktio_fd_readers(fip->fd);
     rktio_forget(scheme_rktio, fip->fd);
+  }
 }
 
 static void

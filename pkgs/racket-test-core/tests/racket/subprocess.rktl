@@ -1131,4 +1131,45 @@
   (when (in-atomic-mode?)
     (error "oops1\n")))
 
+;; ----------------------------------------
+;; Threads that share the input port of a pipe
+
+(let ([try (lambda (counts go)
+             ;; each thread reads `count` bytes; `go` sends input
+             (define-values (sp out in err) (subprocess #f #f #f cat))
+             (define got (make-vector (length counts) '()))
+             (define ts (for/list ([count (in-list counts)]
+                                   [i (in-naturals)])
+                          (thread (lambda ()
+                                    (for ([j (in-range count)])
+                                      (define b (read-byte out))
+                                      (vector-set! got i (cons b (vector-ref got i))))))))
+             (sync (system-idle-evt))
+             (define more (go out (lambda (bstr) (write-bytes bstr in) (flush-output in))))
+             (for ([t (in-list ts)]) (sync/timeout 20 t))
+             (subprocess-kill sp #t)
+             (close-output-port in)
+             (close-input-port out)
+             (close-input-port err)
+             (sort (apply append more (vector->list got)) <))])
+  ;; one of the waiting threads gets all input from the OS
+  (test (bytes->list #"abcde") try '(1 1 1 1 1)
+        (lambda (out send) (send #"abcde") '()))
+  ;; a thread that doesn't wait gets all input from the OS
+  (test (bytes->list #"abcde") try '(1 1 1 1)
+        (lambda (out send)
+          (send #"abcde")
+          (let ([bstr (make-bytes 1)])
+            (let loop ()
+              (if (eqv? 1 (read-bytes-avail!* bstr out))
+                  (bytes->list bstr)
+                  (loop))))))
+  ;; more input arrives while the threads still take the previous input
+  (test (sort (for*/list ([i 20] [b #"0123456789"]) b) <) try '(100 100)
+        (lambda (out send)
+          (for ([i 20])
+            (send #"0123456789")
+            (sleep 0.002))
+          '())))
+
 (report-errs)

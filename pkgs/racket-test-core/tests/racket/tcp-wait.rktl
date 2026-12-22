@@ -121,6 +121,18 @@
   (close-input-port ci)
   (close-output-port co))
 
+;; the same, when the OS is not told that the port is closed
+(let-values ([(ci co si so) (tcp-pair)])
+  (define get (in-thread (lambda ()
+                           (with-handlers ([exn:fail? (lambda (exn) 'closed)])
+                             (read-byte si)))))
+  (let-block)
+  (tcp-abandon-port si)
+  (test 'closed get)
+  (close-output-port so)
+  (close-input-port ci)
+  (close-output-port co))
+
 ;; the same, when several threads wait, and in different ways; not with
 ;; `read-bytes-evt`, because in BC that wait doesn't end when the port is
 ;; closed, and it keeps the process busy, so `let-block` never returns
@@ -163,13 +175,11 @@
 
 ;; ----------------------------------------
 ;; A thread that doesn't go through the scheduler moves all input to the
-;; port's buffer, while other threads wait for input; in BC, the other
-;; threads can miss that input when it uses epoll or kqueue
+;; port's buffer, while other threads wait for input
 
 (for ([thread-to-read (list (lambda (thunk) (thunk) (thread void))
                             (lambda (thunk) (thread #:pool 'own thunk)))]
-      [rounds (in-list '(1 100))]
-      #:when (eq? 'chez-scheme (system-type 'vm)))
+      [rounds (in-list '(1 100))])
   (for ([i (in-range rounds)])
     (define-values (ci co si so) (tcp-pair))
     (define gets (for/list ([i (in-range 4)])

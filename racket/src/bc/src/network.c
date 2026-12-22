@@ -425,6 +425,10 @@ static intptr_t tcp_get_string(Scheme_Input_Port *port,
     memcpy(buffer + offset, data->b.buffer, n);
     data->b.bufpos = n;
 
+    /* other threads can no longer see the rest through the OS */
+    if (n < data->b.bufmax)
+      scheme_wake_rktio_fd_readers(data->tcp);
+
     return n;
   }
 }
@@ -445,8 +449,11 @@ static void tcp_close_input(Scheme_Input_Port *port)
   if (!(data->flags & MZ_TCP_ABANDON_INPUT))
     rktio_socket_shutdown(scheme_rktio, data->tcp, RKTIO_SHUTDOWN_READ);
 
-  if (--data->b.refcount)
+  if (--data->b.refcount) {
+    /* the OS doesn't report an abandoned port */
+    scheme_wake_rktio_fd_readers(data->tcp);
     return;
+  }
 
   (void)scheme_rktio_fd_to_semaphore(data->tcp, MZFD_REMOVE);
 
