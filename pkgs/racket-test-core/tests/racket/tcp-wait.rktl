@@ -162,6 +162,28 @@
   (for-each close-output-port (list co so)))
 
 ;; ----------------------------------------
+;; A thread that doesn't go through the scheduler moves all input to the
+;; port's buffer, while other threads wait for input; in BC, the other
+;; threads can miss that input when it uses epoll or kqueue
+
+(for ([thread-to-read (list (lambda (thunk) (thunk) (thread void))
+                            (lambda (thunk) (thread #:pool 'own thunk)))]
+      [rounds (in-list '(1 100))]
+      #:when (eq? 'chez-scheme (system-type 'vm)))
+  (for ([i (in-range rounds)])
+    (define-values (ci co si so) (tcp-pair))
+    (define gets (for/list ([i (in-range 4)])
+                   (in-thread (lambda () (read-byte si)))))
+    (let-block)
+    (define t (thread-to-read (lambda ()
+                                (send co #"abcde")
+                                (read-byte si))))
+    (test #t thread? (sync/timeout wait-limit t))
+    (test #t (lambda () (for/and ([get (in-list gets)]) (byte? (get)))))
+    (for-each close-input-port (list ci si))
+    (for-each close-output-port (list co so))))
+
+;; ----------------------------------------
 ;; A parallel thread closes the port, while the scheduler may be sleeping
 ;; on behalf of a thread that waits
 

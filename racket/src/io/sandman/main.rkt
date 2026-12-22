@@ -81,7 +81,8 @@
               (fd-adders ps)]))
          (define sleep-secs (and timeout-at
                                  (/ (- timeout-at (current-inexact-monotonic-milliseconds)) 1000.0)))
-         (unless (and sleep-secs (sleep-secs . <= . 0.0))
+         (unless (or (and sleep-secs (sleep-secs . <= . 0.0))
+                     (fd-semaphore-signal-pending?))
            (cond
              [background-sleep
               (rktio_start_sleep rktio (or sleep-secs 0.0) ps shared-ltps background-sleep-fd)
