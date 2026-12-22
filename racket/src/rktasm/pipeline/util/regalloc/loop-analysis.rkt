@@ -31,11 +31,12 @@
 ;;           (listof bb-id-val))             ; rpo: 逆后序
 (define (compute-dominators fn)
   (define entry (asm-function-entry fn))
-  (unless entry
-    (values (make-hash) '()))
+  (cond
+    [entry (dominators-from fn (if (bb-id? entry) (bb-id-val entry) entry))]
+    ;; 没有指令的函数 (文件末尾只有标号的 .globl f_end; f_end:) 没有入口块
+    [else (values (make-hash) '())]))
 
-  (define entry-val (if (bb-id? entry) (bb-id-val entry) entry))
-
+(define (dominators-from fn entry-val)
   ;; 1. DFS 计算逆后序
   (define visited (mutable-set))
   (define rpo-rev '())
@@ -115,10 +116,6 @@
 ;; fn : asm-function
 ;; → hash[bb-id-val -> integer]  (0 = 不在循环中)
 (define (compute-loop-depths fn)
-  (define entry (asm-function-entry fn))
-  (unless entry
-    (make-hash))
-
   (define-values (idom rpo) (compute-dominators fn))
 
   ;; 检测回边：u→v 且 v 支配 u

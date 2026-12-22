@@ -12,6 +12,8 @@
 
 (require "../../parser/util/ast.rkt"
          "control-flow.rkt"
+         "entry-labels.rkt"
+         (only-in "use-def.rkt" extract-use-def use-def-flat-defs reg-ref-kind reg-ref-id)
          (only-in "frame-pointer.rkt" frame-record-push? frame-pointer-mov? frame-directive?)
          (only-in "branch-info.rkt" indirect-jump? call-instruction? return-instruction?
                   function-return? tail-call-target extract-branch-target target-info
@@ -568,13 +570,88 @@
       (frame-pointer-mov? item)
       (frame-directive? item)))
 
-(define (insert-after-entry-prefix body inserted)
-  (let loop ([rest body] [prefix '()])
-    (match rest
-      [(cons item tail)
-       #:when (entry-prefix-directive? item)
-       (loop tail (cons item prefix))]
-      [_ (append (reverse prefix) inserted rest)])))
+;; 函数副本 (调用约定、特化) 在源码里的名字: 副本的函数体仍用它作标号与跳转目标。源码里写的
+;; variant-of 版本是另一个函数, 不算
+(define (source-function-names attrs)
+  (define version (hash-ref attrs 'function-version #f))
+  (remove-duplicates
+   (append (if (and (function-version? version)
+                    (not (function-version-canonical? version))
+                    (not (eq? (function-version-version-kind version) 'source-variant)))
+               (list (function-version-logical-name version))
+               '())
+           (cond [(hash-ref attrs 'ipa-callconv-origin #f) => list] [else '()]))))
+
+;; 在入口前缀之后插入形参的搬移。前缀末尾的标号里被函数体跳回的放到搬移之后 (entry-labels.rkt):
+;; 原先都在搬移之前, 跳回时形参变回入口时的值。同一位置的标号没有先后 (function->items 按名字排)。
+;; source: 展开 .inline/.call 之前的函数体; slot-write?: 语句是否可能手写入参槽
+(define (insert-after-entry-prefix body inserted source fn-names taken slot-write? loc)
+  ;; 报错写源码里的名字
+  (define fn-name (last fn-names))
+  (define fn-text (if (eq? fn-name (first fn-names)) (~a fn-name) (format "~a (调用约定副本 ~a)" fn-name (first fn-names))))
+  (define-values (prefix rest) (splitf-at body entry-prefix-directive?))
+  (define (label? item) (and (ast-directive? item) (eq? (ast-directive-kind item) 'label)))
+  (define-values (setup end-labels) (splitf-at-right prefix label?))
+  (define-values (jumped both)
+    (if (ormap ast-ins? inserted)
+        (classify-entry-labels body (map ast-directive-name (filter label? prefix)) fn-names taken)
+        (values '() '())))
+  (define (jumped? item) (memq (ast-directive-name item) jumped))
+  (define remedy "在它与循环标号之间放一条指令 (如 nop), 跳到后一个标号")
+  (for ([l (in-list setup)] #:when (and (label? l) (jumped? l)))
+    (raise-inline-error loc "函数 ~a 跳回入口标号 ~a, 它在 .save 或建帧之前: 每次跳回都重新保存现场、重新从入参槽取形参。循环: 把标号放到 .save 与建帧之后; 重新调用本函数: 改用 b ~a"
+                        fn-text (ast-directive-name l) fn-name))
+  (when (pair? both)
+    (raise-inline-error loc "函数 ~a 的入口标号 ~a 既被跳转进入又可能被调用进入 (bl, 或取了地址): 调用要从入参槽取形参, 跳转 (循环) 不取。取本函数的地址用函数名 ~a; 循环另用一个标号: ~a"
+                        fn-text (car both) fn-name remedy))
+  (define source-labels
+    (for/list ([i (in-list source)] #:when (and (label? i) (jumped? i))) (ast-directive-name i)))
+  (match (and (pair? source-labels) (slot-write-before-jump source source-labels fn-names taken slot-write?))
+    [(cons jump write)
+     (raise-inline-error (ast-ins-loc jump)
+                         "~a: 函数 ~a 跳回入口标号, 而之前 ~a 处的 ~a 可能改了入参槽: 分不出是循环 (形参保持当前的值) 还是重新调用本函数 (从入参槽取形参)。重新调用: 改用 b ~a; 循环: ~a"
+                         (ast->string jump) fn-text (format-loc (ast-srcloc write))
+                         (if (ast-ins? write)
+                             (ast->string write)
+                             (format ".~a ~a" (ast-directive-kind write) (or (ast-directive-name write) "")))
+                         fn-name remedy)]
+    [_ (void)])
+  (define-values (loop-labels other-labels) (partition jumped? end-labels))
+  (append setup other-labels inserted loop-labels rest))
+
+;; 语句是否可能手写 slots (入参槽) 里的寄存器: 指令按物理名字写它, 手写的 bl/blr 与 svc 一类 (改写
+;; 参数寄存器), .call/.inline 的 out:、inout: 实参是它, 或被内联的函数体里有这样的语句。.call 自己
+;; 的搬移不算
+(define ((slot-writer slots function-bodies function-attrs) item)
+  ;; 选了 variant 的 .call 不查签名, 实参都算
+  (define (input-only? target args formal)
+    (and (not (call-directive-option args 'variant-id #f))
+         (not (call-directive-option args 'target-feature #f))
+         (for/or ([param (in-list (or (inline-target-params (hash-ref function-attrs target (hash))) '()))])
+           (match param
+             [(list 'in (? ast-reg? r)) (equal? (formal-key r) (formal-key formal))]
+             [_ #f]))))
+  (define (slot? file id)
+    (for/or ([s (in-list slots)])
+      (and (eq? file (register-kind-file (ast-reg-kind s))) (equal? id (ast-reg-id s)))))
+  (define (slot-reg? r) (and (ast-reg? r) (exact-integer? (ast-reg-id r))
+                             (slot? (register-kind-file (ast-reg-kind r)) (ast-reg-id r))))
+  (let writes? ([item item] [stack '()])
+    (match item
+      [(? ast-ins?)
+       (or (call-instruction? item)
+           (memq (ast-ins-mnemonic item) '(svc hvc smc))
+           (for/or ([r (in-list (use-def-flat-defs (extract-use-def item)))])
+             (and (exact-integer? (reg-ref-id r))
+                  (slot? (register-kind-file (reg-ref-kind r)) (reg-ref-id r)))))]
+      [(ast-directive (and kind (or 'call 'inline)) target args _)
+       (or (for/or ([b (in-list (call-directive-bindings args))])
+             (and (pair? b) (pair? (cdr b)) (slot-reg? (cadr b)) (not (input-only? target args (car b)))))
+           (and (eq? kind 'inline) (not (memq target stack))
+                (for/or ([i (in-list (hash-ref function-bodies target '()))])
+                  (writes? i (cons target stack)))))]
+      [(ast-directive 'weak-mov _ (list dst _ ...) _) (slot-reg? dst)]
+      [_ #f])))
 
 (define (load-directive? item)
   (and (ast-directive? item)
@@ -664,7 +741,8 @@
                            name (ast-ins-mnemonic indirect-call))]
       [else (void)])))
 
-(define (apply-function-boundary body attrs loc)
+;; source: body 展开 .inline/.call 之前的样子
+(define (apply-function-boundary body attrs loc fn-name source function-bodies function-attrs)
   (define params (hash-ref attrs 'function-params #f))
   (if (not params)
       body
@@ -673,7 +751,16 @@
              [_ (when (pair? (function-return-moves-from-slots slots loc))
                   (check-no-local-subroutine body loc))]
              [body-with-return-moves (insert-return-moves body slots)])
-        (insert-after-entry-prefix body-with-return-moves entry-moves))))
+        (define moved-slots
+          (for/list ([slot (in-list slots)]
+                     #:when (and (mode-needs-input? (param-slot-mode slot))
+                                 (not (same-reg-location? (param-slot-formal slot) (param-slot-input slot)))))
+            (param-slot-input slot)))
+        (insert-after-entry-prefix body-with-return-moves entry-moves source
+                                   (cons fn-name (source-function-names attrs))
+                                   (hash-ref attrs 'address-taken-labels '())
+                                   (slot-writer moved-slots function-bodies function-attrs)
+                                   loc))))
 
 (define (lower-call target attrs bindings loc)
   (when (hash-ref attrs 'inline-only #f)
@@ -1083,7 +1170,7 @@
           (define expanded/boundary
             (if (hash-ref fn-attrs 'inline-only #f)
                 expanded
-                (apply-function-boundary expanded fn-attrs fn-loc)))
+                (apply-function-boundary expanded fn-attrs fn-loc fn-name (reverse body-rev) function-bodies function-attrs)))
           ;; reversed 视图中顺序应为: end, reverse(expanded), function, ...
           (set! out-rev (cons item (append (reverse expanded/boundary) out-rev)))
           (set! in-fn? #f)
