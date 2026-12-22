@@ -13,7 +13,8 @@
 ;; fragment-size: #f, or the payload size at which outgoing messages are split into frames;
 ;; text: 'string or 'bytes, how received text messages are delivered
 (struct ws-config (max-frame max-message max-fragments ping-interval idle-timeout close-timeout fragment-size text)
-  #:transparent)
+  #:transparent
+  #:sealed)
 
 (define (make-ws-config #:max-frame [max-frame (* 1024 1024)]
                         #:max-message [max-message (* 16 1024 1024)]

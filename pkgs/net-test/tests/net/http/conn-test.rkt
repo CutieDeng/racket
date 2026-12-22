@@ -149,6 +149,21 @@
                 '((200 ((#"Content-Length" . #"1") (#"Connection" . #"keep-alive")) #"k" ())))
   (check-equal? (http1-conn-state d) 'open))
 
+(test-case "HTTP/1.1 Connection: keep-alive: persists, no Connection in the answer; with close it closes"
+  (define c (conn))
+  (feed c (bytes-append (rq #"GET" #"/1" '((#"Connection" . #"keep-alive")))
+                        (rq #"GET" #"/2" '((#"Connection" . #"Keep-Alive")))))
+  (http1-conn-respond! c 0 200 '() #:body #"1")
+  (http1-conn-respond! c 1 200 '() #:body #"2")
+  (check-equal? (responses (http1-conn-take-output! c) '(#"GET" #"GET"))
+                '((200 ((#"Content-Length" . #"1")) #"1" ()) (200 ((#"Content-Length" . #"1")) #"2" ())))
+  (check-equal? (http1-conn-state c) 'open)
+  (define d (conn))
+  (feed d (rq #"GET" #"/" '((#"Connection" . #"keep-alive") (#"Connection" . #"close"))))
+  (http1-conn-respond! d 0 200 '() #:body #"x")
+  (check-equal? (field (car (responses (http1-conn-take-output! d) '(#"GET"))) #"Connection") #"close")
+  (check-equal? (http1-conn-state d) 'closed))
+
 (test-case "Connection: close in a request: answered with close, nothing after it is read"
   (define c (conn))
   (define bs (bytes-append (rq #"GET" #"/1" '((#"Connection" . #"close"))) (rq #"GET" #"/2")))

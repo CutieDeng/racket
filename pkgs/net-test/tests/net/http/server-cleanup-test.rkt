@@ -1,7 +1,8 @@
 #lang racket/base
 ;; However a connection of net/http/server ends, its socket is closed and its place among the open
 ;; connections is given back; and an orderly close over the rkttls port transport sends all of the
-;; output. Each case runs over every transport (TCP, rkttls ports, rkttls engine).
+;; output. Each case runs over every transport (TCP, rkttls ports, rkttls engine), and over TCP also
+;; with the event loop and with 2 parallel loops, which then have the connections between requests.
 (require rackunit
          racket/tcp
          racket/port
@@ -17,26 +18,40 @@
          net/http/server/util/stats
          net/http/server/component/server
          net/http/server/component/clock
+         net/http/server/component/loop
+         net/http/transport/component/poll-set
          net/http/websocket/component/websocket
-         (only-in net/http-server http-serve make-http-timeouts))
+         (only-in net/http-server http-serve make-http-timeouts fast-router))
 
 (define-runtime-path certs "certs")
 (define (cert f) (build-path certs f))
 (define clock (make-system-http-clock))
 
-(define transports (if rkttls-available? '(tcp rkttls engine) '(tcp)))
+(define plain '(tcp loop loops))
+(define transports (if rkttls-available? (append plain '(rkttls engine)) plain))
+
+;; a server for a kind of transport; the router of the loops answers nothing, so that every request
+;; comes back from them to a thread
+(define (make-server kind config #:listener listener #:handler handler #:clock clock)
+  (define (looped loops)
+    (make-http-server config #:listener listener #:handler handler #:clock clock #:fast (fast-router)
+                      #:loop (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops loops)))
+  (case kind
+    [(loop) (looped #f)]
+    [(loops) (looped 2)]
+    [else (make-http-server config #:listener listener #:handler handler #:clock clock)]))
 
 (define (listener kind #:write-timeout [write-timeout 30])
   (define (context) (rkttls-server-context (cert "server.crt") (cert "server.key")))
   (case kind
-    [(tcp) (make-tcp-http-listener #:host "127.0.0.1")]
+    [(tcp loop loops) (make-tcp-http-listener #:host "127.0.0.1")]
     [(rkttls) (make-rkttls-http-listener (context) #:host "127.0.0.1" #:handshake-timeout 1 #:write-timeout write-timeout)]
     [(engine) (make-rkttls-engine-http-listener (context) #:host "127.0.0.1" #:handshake-timeout 1
                                                 #:write-timeout write-timeout)]))
 
 (define (connect kind port)
   (case kind
-    [(tcp) (tcp-connect "127.0.0.1" port)]
+    [(tcp loop loops) (tcp-connect "127.0.0.1" port)]
     [else (rkttls-connect "127.0.0.1" port #:context (rkttls-client-context #:trust (list (cert "ca.crt")))
                           #:server-name "localhost" #:timeout 5)]))
 
@@ -84,7 +99,7 @@
 ;; place that is not given back stop the server. server-errors: where the server's threads print
 ;; exceptions nobody catches.
 (define (check-gives-back kind handler client #:times [times 5] #:server-errors [server-errors (current-error-port)])
-  (define srv (make-http-server (make-http-server-config #:limits (make-http-limits #:connections 2) #:log void
+  (define srv (make-server kind (make-http-server-config #:limits (make-http-limits #:connections 2) #:log void
                                                          #:sweep-interval 0.1)
                                 #:listener (listener kind) #:handler handler #:clock clock))
   (parameterize ([current-error-port server-errors]) (http-server-start! srv))
@@ -155,7 +170,7 @@
                     #:server-errors (open-output-nowhere)))     ; "user break"
 
 (for-each-transport (kind "the handler raises a value that is not an exception: 500, the connection goes on")
-  (define srv (make-http-server (make-http-server-config #:log void) #:listener (listener kind)
+  (define srv (make-server kind (make-http-server-config #:log void) #:listener (listener kind)
                                 #:handler (handler (lambda (req) (raise 'not-an-exception))) #:clock clock))
   (http-server-start! srv)
   (define-values (in out) (connect kind (http-server-port srv)))
@@ -170,7 +185,7 @@
 
 (for-each-transport (kind "stop: a handler that outlives the grace period is cut off")
   (define entered (make-semaphore 0))
-  (define srv (make-http-server (make-http-server-config #:log void) #:listener (listener kind)
+  (define srv (make-server kind (make-http-server-config #:log void) #:listener (listener kind)
                                 #:handler (lambda (req) (semaphore-post entered) (sync never-evt)) #:clock clock))
   (http-server-start! srv)
   (define-values (in out) (connect kind (http-server-port srv)))
@@ -182,7 +197,7 @@
   (close-output-port out)
   (close-input-port in))
 
-(for ([kind (in-list transports)] #:unless (eq? kind 'tcp))
+(for ([kind (in-list transports)] #:unless (memq kind plain))
   (test-case (format "~a: a failed handshake" kind)
     (check-gives-back kind (handler void)
                       (lambda (port)
@@ -255,7 +270,7 @@
   ;; the engine transport writes under its own timeout, in the pump's thread; the rkttls one must not
   ;; wait for its longer one after the pump gave up
   (define l (listener kind #:write-timeout (if (eq? kind 'engine) 1 20)))
-  (define srv (make-http-server (make-http-server-config #:log void) #:listener l #:clock clock
+  (define srv (make-server kind (make-http-server-config #:log void) #:listener l #:clock clock
                                 #:handler (lambda (req)
                                             (websocket-upgrade
                                              req #:write-timeout 1
@@ -274,17 +289,21 @@
 
 ;; ---- stop
 
-(test-case "stop: a thread killed during the grace period is cleaned up before the grace is over"
+(define-syntax-rule (for-each-plain (kind name) body ...)
+  (for ([kind (in-list plain)])
+    (test-case (format "~a: ~a" kind name) body ...)))
+
+(for-each-plain (kind "stop: a thread killed during the grace period is cleaned up before the grace is over")
   (define entered (make-semaphore 0))
   (define threads (make-channel))
-  (define srv (make-http-server (make-http-server-config #:log void #:sweep-interval 0.1) #:listener (listener 'tcp) #:clock clock
+  (define srv (make-server kind (make-http-server-config #:log void #:sweep-interval 0.1) #:listener (listener kind) #:clock clock
                                 #:handler (lambda (req)
                                             (when (equal? (http-request-path req) #"/kill") (channel-put threads (current-thread)))
                                             (semaphore-post entered)
                                             (sync never-evt))))
   (http-server-start! srv)
-  (define-values (in1 out1) (connect 'tcp (http-server-port srv)))
-  (define-values (in2 out2) (connect 'tcp (http-server-port srv)))
+  (define-values (in1 out1) (connect kind (http-server-port srv)))
+  (define-values (in2 out2) (connect kind (http-server-port srv)))
   (request! out1 #"/stay")
   (request! out2 #"/kill")
   (define victim (sync/timeout 5 threads))
@@ -302,11 +321,11 @@
   (for ([p (list in1 in2)]) (close-input-port p))
   (for ([p (list out1 out2)]) (tcp-abandon-port p)))
 
-(test-case "stop: called by a handler"
-  (define srv (make-http-server (make-http-server-config #:log void) #:listener (listener 'tcp) #:clock clock
+(for-each-plain (kind "stop: called by a handler")
+  (define srv (make-server kind (make-http-server-config #:log void) #:listener (listener kind) #:clock clock
                                 #:handler (lambda (req) (http-server-stop! srv #:grace 0.2) (http-response 200 '() #""))))
   (http-server-start! srv)
-  (define-values (in out) (connect 'tcp (http-server-port srv)))
+  (define-values (in out) (connect kind (http-server-port srv)))
   (request! out #"/x")
   (check-not-equal? (read-all in) 'timeout)
   (check-equal? (active srv) 0)
@@ -314,18 +333,18 @@
   (tcp-abandon-port out))
 
 ;; the thread that calls stop ends with its connection, long before another connection's handler does
-(test-case "stop: called by a thread that a handler made, which ends before the grace is over"
-  (define srv (make-http-server (make-http-server-config #:log void) #:listener (listener 'tcp) #:clock clock
+(for-each-plain (kind "stop: called by a thread that a handler made, which ends before the grace is over")
+  (define srv (make-server kind (make-http-server-config #:log void) #:listener (listener kind) #:clock clock
                                 #:handler (lambda (req)
                                             (cond
                                               [(equal? (http-request-path req) #"/slow") (sync never-evt)]
                                               [else (thread (lambda () (http-server-stop! srv #:grace 0.5)))
                                                     (http-response 200 '((#"Connection" . #"close")) #"")]))))
   (http-server-start! srv)
-  (define-values (in1 out1) (connect 'tcp (http-server-port srv)))
+  (define-values (in1 out1) (connect kind (http-server-port srv)))
   (request! out1 #"/slow")
   (check-true (wait-until (lambda () (= 1 (active srv)))))
-  (define-values (in2 out2) (connect 'tcp (http-server-port srv)))
+  (define-values (in2 out2) (connect kind (http-server-port srv)))
   (request! out2 #"/stop")
   (check-not-equal? (read-all in2) 'timeout)
   (check-not-equal? (read-all in1 4) 'timeout "the other connection is cut off after the grace")
@@ -333,13 +352,13 @@
   (for ([p (list in1 in2)]) (close-input-port p))
   (for ([p (list out1 out2)]) (tcp-abandon-port p)))
 
-(test-case "stop: places are given back when the server's owner is shut down during the grace"
+(for-each-plain (kind "stop: places are given back when the server's owner is shut down during the grace")
   (define owner (make-custodian))
   (define srv (parameterize ([current-custodian owner])
-                (make-http-server (make-http-server-config #:log void) #:listener (listener 'tcp) #:clock clock
+                (make-server kind (make-http-server-config #:log void) #:listener (listener kind) #:clock clock
                                   #:handler (lambda (req) (sync never-evt)))))
   (http-server-start! srv)
-  (define-values (in out) (connect 'tcp (http-server-port srv)))
+  (define-values (in out) (connect kind (http-server-port srv)))
   (request! out #"/x")
   (check-true (wait-until (lambda () (= 1 (active srv)))))
   (check-exn exn:fail:contract? (lambda () (http-server-stop! srv #:grace "x")))
@@ -356,9 +375,9 @@
 
 ;; On Linux, without TCP_NODELAY, the response waits for the client's delayed ACK of the session
 ;; tickets, 40 ms; elsewhere this passes either way
-(for ([kind (in-list transports)] #:unless (eq? kind 'tcp))
+(for ([kind (in-list transports)] #:unless (memq kind plain))
   (test-case (format "~a: the first response does not wait for a delayed ACK" kind)
-    (define srv (make-http-server (make-http-server-config #:log void) #:listener (listener kind) #:clock clock
+    (define srv (make-server kind (make-http-server-config #:log void) #:listener (listener kind) #:clock clock
                                   #:handler (lambda (req) (http-response 200 '() #"x"))))
     (http-server-start! srv)
     (define times

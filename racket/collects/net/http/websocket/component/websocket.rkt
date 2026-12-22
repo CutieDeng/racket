@@ -52,7 +52,8 @@
                           [writing-pos #:mutable]
                           drained                     ; posted while the queued output is at most send-buffer
                           [closed #:mutable]          ; #f, or the ws-closed
-                          [done #:mutable]))          ; an event ready when the pump has ended
+                          [done #:mutable])          ; an event ready when the pump has ended
+  #:sealed)
 
 (define-syntax-rule (with-lock ws body ...)
   (call-with-semaphore (websocket-lock ws) (lambda () body ...)))

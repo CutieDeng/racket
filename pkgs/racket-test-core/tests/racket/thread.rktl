@@ -486,6 +486,33 @@
     (test (list k how n) list k how (unbox b))
     (kill-thread t)))
 
+;; A break that is pending when atomic mode starts is not delivered in
+;; atomic mode, even when breaks are enabled there (which checks for a
+;; break); it stays pending, and it is delivered after atomic mode ends
+(let ()
+  (define start-atomic (dynamic-require 'ffi/unsafe/atomic 'start-atomic))
+  (define end-atomic (dynamic-require 'ffi/unsafe/atomic 'end-atomic))
+  (define (enable-breaks)
+    (with-handlers ([exn:break? (lambda (exn) 'break)])
+      (parameterize-break #t 'no-break)))
+  (for ([depth (in-range 0 4)])
+    (define results #f)
+    (thread-wait
+     (thread
+      (lambda ()
+        (parameterize-break #f
+          (break-thread (current-thread))
+          (for ([i (in-range depth)]) (start-atomic))
+          (define during (enable-breaks))
+          (for ([i (in-range depth)]) (end-atomic))
+          (define after (enable-breaks))
+          (set! results (list depth during after))))))
+    (test (if (eqv? depth 0)
+              '(0 break no-break)
+              (list depth 'no-break 'break))
+          values
+          results)))
+
 ;; A parallel thread that polls its custodian is stopped by every way of
 ;; stopping it, including a shutdown of the custodian that it polls
 (when (and (eq? 'chez-scheme (system-type 'vm))

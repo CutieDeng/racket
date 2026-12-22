@@ -22,10 +22,12 @@
 ;; key: the Sec-WebSocket-Key value; protocols: the offered subprotocols (tokens, in order);
 ;; extensions: the offered extension elements as sent (none is supported, so none is accepted);
 ;; origin: the Origin value or #f (the application decides whether to accept it, §10.2)
-(struct ws-handshake (key protocols extensions origin) #:transparent)
+(struct ws-handshake (key protocols extensions origin) #:transparent
+  #:sealed)
 
 ;; status: the response to send; message: why; headers: fields that the response must carry
-(struct ws-handshake-failure (status message headers) #:transparent)
+(struct ws-handshake-failure (status message headers) #:transparent
+  #:sealed)
 
 ;; An http-request-head -> ws-handshake or ws-handshake-failure (§4.2.1)
 (define (websocket-handshake-check head)

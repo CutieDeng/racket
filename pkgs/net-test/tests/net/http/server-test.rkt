@@ -1,8 +1,12 @@
 #lang racket/base
 ;; net/http/transport and net/http/server components over loopback TCP, rkttls and pipes: requests
 ;; and responses of every body kind, keep-alive and pipelining, request content through the body port,
-;; 100-continue, errors from handlers and content, Upgrade, connection limits, timeouts, the write
-;; timeout, graceful stop, statistics.
+;; 100-continue, errors from handlers and content, Upgrade, connection limits, timeouts, the idle
+;; read between requests and its reaper, the write timeout, graceful stop, statistics.
+;; Every test runs three times: with a thread per connection, and with an event loop, and 2 in parallel
+;; threads, whose router declines every request, so that each connection goes to a loop when it waits
+;; for a request and comes back to a thread with it (README "H19", "H20"). TLS connections and L2 have
+;; no loop.
 (require rackunit
          racket/tcp
          racket/port
@@ -16,6 +20,9 @@
          net/http/conn/util/config
          net/http/transport/util/interface
          net/http/transport/component/tcp
+         net/http/transport/component/poll-set
+         net/http/fast/util/fast
+         net/http/server/component/loop
          net/http/transport/component/rkttls
          net/http/server/util/config
          net/http/server/util/message
@@ -26,8 +33,13 @@
 (define-runtime-path certs "certs")
 ;; prints each test's name to stderr when PLT_HTTP_TEST_TRACE is set, to find one that hangs
 (define trace? (getenv "PLT_HTTP_TEST_TRACE"))
+;; #f, 1 for the loop in an ordinary thread, or the number of loops in parallel threads
+(define loops (make-parameter #f))
 (define-syntax-rule (test-case* name body ...)
-  (begin (when trace? (eprintf "start ~a\n" name)) (test-case name body ...)))
+  (for ([mode '(#f 1 2)])
+    (define full-name (case mode [(#f) name] [(1) (string-append name " [loop]")] [else (string-append name " [loops]")]))
+    (when trace? (eprintf "start ~a\n" full-name))
+    (parameterize ([loops mode]) (test-case full-name body ...))))
 (define (cert f) (build-path certs f))
 
 ;; ---- helpers
@@ -35,7 +47,10 @@
 (define clock (make-system-http-clock))
 
 (define (start handler #:config [config default-http-server-config] #:listener [listener (make-tcp-http-listener #:host "127.0.0.1")])
-  (define srv (make-http-server config #:listener listener #:handler handler #:clock clock))
+  (define srv (make-http-server config #:listener listener #:handler handler #:clock clock
+                                #:fast (and (loops) (fast-router))
+                                #:loop (and (loops) (make-http-loop-maker make-tcp-http-poll-set #:after 0
+                                                                          #:loops (and (> (loops) 1) (loops))))))
   (http-server-start! srv)
   srv)
 
@@ -317,6 +332,67 @@
      (check-equal? (hash-ref errs 'idle-timeout) 2)
      (check-equal? (hash-ref errs 'body-timeout) 1))))
 
+;; plaintext connections between requests wait in a blocking read; the reaper closes them
+(test-case* "idle read: the keep-alive timeout is neither early nor much late, for connections idle at different times"
+  ;; the reaper sleeps until the earliest deadline: four connections that go idle 250 ms apart each
+  ;; close within the timeout plus the slack (100 ms) and scheduling, whatever the reaper's phase
+  (with-server
+   echo
+   #:config (make-http-server-config #:timeouts (make-http-timeouts #:header 5 #:keep-alive 1))
+   (lambda (srv port)
+     (define results (make-vector 4 #f))
+     (define threads
+       (for/list ([k 4])
+         (thread
+          (lambda ()
+            (sync/timeout (* k 0.25) never-evt)
+            (define-values (in out) (connect port))
+            (for ([i 3])
+              (send! out (rq #"GET" #"/"))
+              (check-equal? (status-of (car (read-responses in '(#"GET")))) 200))
+            (define t0 (current-inexact-milliseconds))
+            (define early? (sync/timeout 0.8 in))
+            (define end (next-byte in))
+            (vector-set! results k (list early? end (- (current-inexact-milliseconds) t0)))
+            (close-output-port out)))))
+     (for-each thread-wait threads)
+     (for ([r (in-vector results)] [k (in-naturals)])
+       (check-false (car r) (format "connection ~a: input before the timeout" k))
+       (check-true (eof-object? (cadr r)) (format "connection ~a: ~s" k (cadr r)))
+       (check-true (<= 990 (caddr r) 1400) (format "connection ~a closed after ~a ms" k (caddr r))))
+     (check-true (wait-until (lambda () (= 0 (http-stats-active (http-server-stats srv))))))
+     (check-equal? (hash-ref (http-stats-errors (http-server-stats srv)) 'idle-timeout) 4))))
+
+(test-case* "idle read: a handler slower than the keep-alive timeout keeps its connection"
+  (with-server
+   (lambda (req) (sync/timeout 0.6 never-evt) (http-response 200 '() #"slow"))
+   #:config (make-http-server-config #:timeouts (make-http-timeouts #:header 0.3 #:keep-alive 0.3))
+   (lambda (srv port)
+     (define-values (in out) (connect port))
+     ;; each request is handled for longer than the idle timeout that ran before it
+     (for ([i 3])
+       (send! out (rq #"GET" #"/"))
+       (define r (car (read-responses in '(#"GET"))))
+       (check-equal? (body-of r) #"slow")
+       (check-false (field r #"Connection")))
+     (close-output-port out)
+     (close-input-port in))))
+
+(test-case* "idle read: a stop closes every idle connection at once"
+  (define srv (start echo))
+  (define port (http-server-port srv))
+  (define conns (for/list ([i 50])
+                  (define-values (in out) (connect port))
+                  (send! out (rq #"GET" #"/"))
+                  (check-equal? (status-of (car (read-responses in '(#"GET")))) 200)
+                  (cons in out)))
+  (define t0 (current-inexact-milliseconds))
+  (http-server-stop! srv #:grace 5)
+  (check-true (< (- (current-inexact-milliseconds) t0) 2000))
+  (for ([c (in-list conns)])
+    (check-true (eof-object? (next-byte (car c))))
+    (close-output-port (cdr c))))
+
 (test-case* "TCP close with unread input: the write side closes first and what the peer still sends is read"
   (with-server
    ;; answers without reading the content; the wait lets the content reach the server's socket first
@@ -393,8 +469,8 @@
      ;; a client that speaks plaintext to the TLS port fails the handshake
      (define-values (pi po) (connect port))
      (send! po (rq #"GET" #"/"))
-     (sync/timeout 5 pi)
-     (check-true (wait-until (lambda () (= 1 (http-stats-handshake-failures (http-server-stats srv))))))
+     ;; its bytes look like the start of a longer record, so this ends with the handshake timeout, 10 s
+     (check-true (wait-until (lambda () (= 1 (http-stats-handshake-failures (http-server-stats srv)))) 15))
      (close-output-port po))))
 
 (test-case* "L2: responses to pipelined requests go out in one write"
@@ -415,6 +491,26 @@
   (close-output-port pipe-out)
   (check-equal? (map status-of (read-responses cin '(#"GET" #"GET" #"GET"))) '(200 200 200))
   (check-equal? writes 1))
+
+(test-case* "L2: http-serve-connection ends after its #:stop-evt while requests keep coming"
+  ;; every read gives one more request, so the connection never waits for input: the stop must be
+  ;; seen between requests, not only in a wait (README, "H10")
+  (define req (rq #"GET" #"/"))
+  (define served 0)
+  (define in (make-input-port 'endless
+                              (lambda (dest) (bytes-copy! dest 0 req) (bytes-length req))
+                              #f void))
+  (define stop (make-semaphore 0))
+  (define (handler r)
+    (set! served (add1 served))
+    (when (= served 3) (semaphore-post stop))
+    (http-response 200 '() #"ok"))
+  (define th (thread (lambda () (http-serve-connection in (open-output-nowhere) handler #:clock clock
+                                                       #:stop-evt (semaphore-peek-evt stop)))))
+  (define done (sync/timeout 5 (thread-dead-evt th)))
+  (unless done (kill-thread th))
+  (check-not-false done)
+  (check-true (<= 3 served 4)))
 
 (test-case* "L2: http-serve-connection over a pair of pipes"
   (define-values (sin cout) (make-pipe))

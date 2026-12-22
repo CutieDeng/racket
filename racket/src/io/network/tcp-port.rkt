@@ -35,13 +35,15 @@
 ;; with custodian lock
 (define (make-tcp-input-port fd name
                              #:custodian [custodian (current-custodian)]
-                             #:fd-refcount [fd-refcount (box 1)])
+                             #:fd-refcount [fd-refcount (box 1)]
+                             #:wait-mode [wait-mode 'read])
   (finish-fd-input-port
    (new tcp-input-port
         #:field
         [name name]
         [fd fd]
-        [fd-refcount fd-refcount])
+        [fd-refcount fd-refcount]
+        [wait-mode wait-mode])
    #:custodian custodian))
 
 (class tcp-output-port #:extends fd-output-port
@@ -86,6 +88,9 @@
 ;; ----------------------------------------
 
 ;; in rktio mode or with custodian lock
+;; When `close?` is #f, closing the ports doesn't close the fd, so the
+;; fd's owner can close it while it's still registered with the OS;
+;; don't keep it registered between waits in that case
 (define (open-input-output-tcp fd name
                                #:close? [close? #t]
                                #:custodian [custodian (current-custodian)])
@@ -93,7 +98,8 @@
   (values
    (make-tcp-input-port fd name
                         #:fd-refcount refcount
-                        #:custodian custodian)
+                        #:custodian custodian
+                        #:wait-mode (if close? 'read-kept 'read))
    (make-tcp-output-port fd name
                          #:fd-refcount refcount
                          #:custodian custodian)))

@@ -16,6 +16,9 @@
 (provide http1-write-request-head!
          http1-write-response-head!
          http1-write-fields!
+         http1-write-status-line!
+         http1-write-fields-only!
+         http1-write-field!
          http1-write-chunk!
          http1-write-last-chunk!
          http1-request-head->bytes
@@ -52,12 +55,16 @@
 
 ;; reason: bytes or string; #f for the registered phrase of status
 (define (http1-write-response-head! buf status headers #:reason [reason #f] #:version [version 'http/1.1])
+  (http1-write-status-line! buf status reason version)
+  (http1-write-fields! buf headers))
+
+;; the status line alone; a writer that adds its own fields then ends the section with CRLF
+(define (http1-write-status-line! buf status [reason #f] [version 'http/1.1])
   (unless (and (exact-integer? status) (<= 100 status 999))
     (raise-argument-error 'http1-write-response-head! "status code in 100-999" status))
   (if (and (not reason) (eq? version 'http/1.1) (< status 600))
       (byte-buffer-add! buf (status-line status))
-      (write-status-line! buf status reason version))
-  (http1-write-fields! buf headers))
+      (write-status-line! buf status reason version)))
 
 (define (write-status-line! buf status reason version)
   (define r (cond
@@ -73,12 +80,19 @@
   (byte-buffer-add! buf r)
   (byte-buffer-add! buf #"\r\n"))
 
+;; the field lines of a checked table, without the empty line that ends the section
+(define (http1-write-fields-only! buf h)
+  (for ([f (in-list (http-headers-fields h))])
+    (write-field! buf (http-field-name f) (http-field-value f))))
+
+;; one field line; name and value must already be checked (a token, a value without controls); value
+;; may also be an exact nonnegative integer, written in decimal
+(define (http1-write-field! buf name value) (write-field! buf name value))
+
 ;; field lines and the empty line that ends the section
 (define (http1-write-fields! buf headers)
   (cond
-    [(http-headers? headers)
-     (for ([f (in-list (http-headers-fields headers))])
-       (write-field! buf (http-field-name f) (http-field-value f)))]
+    [(http-headers? headers) (http1-write-fields-only! buf headers)]
     [(list? headers)
      (for ([pr (in-list headers)])
        (unless (pair? pr) (raise-argument-error 'http1-write-fields! "(cons name value)" pr))
@@ -87,11 +101,7 @@
     [else (raise-argument-error 'http1-write-fields! "(or/c http-headers? list?)" headers)])
   (byte-buffer-add! buf #"\r\n"))
 
-(define (write-field! buf name value)
-  (byte-buffer-add! buf name)
-  (byte-buffer-add! buf #": ")
-  (byte-buffer-add! buf value)
-  (byte-buffer-add! buf #"\r\n"))
+(define (write-field! buf name value) (byte-buffer-add-field! buf name value))
 
 ;; one chunk: size in hex, CRLF, data, CRLF; nothing for empty data (a zero size is the last chunk)
 (define (http1-write-chunk! buf bs [start 0] [end (bytes-length bs)])
