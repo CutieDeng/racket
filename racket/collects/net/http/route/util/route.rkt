@@ -16,6 +16,7 @@
 ;; gives 400.
 
 (require racket/list
+         racket/fixnum
          racket/string
          racket/bytes
          "../../wire/util/buffer.rkt"
@@ -36,7 +37,8 @@
 (struct route (methods pattern handler segments)
   #:name route-struct #:constructor-name make-route
   #:property prop:custom-write
-  (lambda (r port mode) (fprintf port "#<route ~a ~a>" (or (route-methods r) "*") (route-pattern r))))
+  (lambda (r port mode) (fprintf port "#<route ~a ~a>" (or (route-methods r) "*") (route-pattern r)))
+  #:sealed)
 
 ;; method: '* for any; a method as a symbol, string or bytes; or a list of them
 (define (route method pattern handler)
@@ -76,13 +78,28 @@
 
 ;; ---- the router: a tree of segments
 
-(struct node (literals        ; hash: bytes -> node
+(struct node ([literals #:mutable] ; list of (cons bytes node): few per node, so bytes=? beats hashing
               [param #:mutable]  ; node or #f
               [ends #:mutable]   ; routes ending here, in order
-              [rests #:mutable])) ; routes with a * segment here, in order
-(struct router (root))
+              [rests #:mutable]) ; routes with a * segment here, in order
+  #:authentic #:sealed)
+(struct router (root)
+  #:authentic #:sealed)
 
-(define (new-node) (node (make-hash) #f '() '()))
+(define (new-node) (node '() #f '() '()))
+
+(define (literal-ref n seg)
+  (let loop ([l (node-literals n)])
+    (cond
+      [(null? l) #f]
+      [(bytes=? (car (car l)) seg) (cdr (car l))]
+      [else (loop (cdr l))])))
+
+(define (literal-ref! n seg)
+  (or (literal-ref n seg)
+      (let ([m (new-node)])
+        (set-node-literals! n (cons (cons seg m) (node-literals n)))
+        m)))
 
 (define (make-router routes)
   (for ([r (in-list routes)])
@@ -94,7 +111,7 @@
         [(null? segs) (set-node-ends! n (append (node-ends n) (list r)))]
         [else
          (case (car (car segs))
-           [(literal) (loop (hash-ref! (node-literals n) (cdr (car segs)) new-node) (cdr segs))]
+           [(literal) (loop (literal-ref! n (cdr (car segs))) (cdr segs))]
            [(param)
             (unless (node-param n) (set-node-param! n (new-node)))
             (loop (node-param n) (cdr segs))]
@@ -102,20 +119,21 @@
   ;; the tree is not changed after this
   (router root))
 
-;; The segments of a path (bytes starting with /), percent-decoded; #f when an escape is bad
+;; The segments of a path (bytes starting with /), percent-decoded; #f when an escape is bad. A
+;; segment without "%" is only copied (README, "H10").
 (define (http-path-segments path)
-  (and (positive? (bytes-length path))
-       (= (bytes-ref path 0) 47)
-       (let ([n (bytes-length path)])
-         (let loop ([s 1] [i 1] [acc '()])
-           (cond
-             [(or (= i n) (= (bytes-ref path i) 47))
-              (define d (percent-decode (subbytes path s i)))
-              (cond
-                [(not d) #f]
-                [(= i n) (reverse (cons d acc))]
-                [else (loop (add1 i) (add1 i) (cons d acc))])]
-             [else (loop s (add1 i) acc)])))))
+  (define n (bytes-length path))
+  (and (fx> n 0)
+       (fx= (bytes-ref path 0) 47)
+       (let loop ([s 1] [i 1] [pct? #f] [acc '()])
+         (cond
+           [(or (fx= i n) (fx= (bytes-ref path i) 47))
+            (define d (if pct? (percent-decode (subbytes path s i)) (subbytes path s i)))
+            (cond
+              [(not d) #f]
+              [(fx= i n) (reverse (cons d acc))]
+              [else (loop (fx+ i 1) (fx+ i 1) #f (cons d acc))])]
+           [else (loop s (fx+ i 1) (or pct? (fx= (bytes-ref path i) 37)) acc)]))))
 
 (define (hex-value b)
   (cond [(<= 48 b 57) (- b 48)] [(<= 65 b 70) (- b 55)] [(<= 97 b 102) (- b 87)] [else #f]))
@@ -145,20 +163,36 @@
   (cond
     [(not segs) 'bad-path]
     [else
-     ;; candidates: (cons route bound) in priority order, bound the bound segments in order
-     (define candidates (collect (router-root r) segs '()))
      (define (accepts? rt m) (or (not (route-methods rt)) (member m (route-methods rt))))
-     (define hit (or (findf (lambda (c) (accepts? (car c) method)) candidates)
-                     (and (bytes=? method #"HEAD") (findf (lambda (c) (accepts? (car c) #"GET")) candidates))))
+     ;; the first candidate in priority order that takes the method; all candidates only when none does
+     (define hit (or (first-match (router-root r) segs '() (lambda (rt) (accepts? rt method)))
+                     (and (bytes=? method #"HEAD") (first-match (router-root r) segs '() (lambda (rt) (accepts? rt #"GET"))))))
      (cond
        [hit
         (define params (bind (car hit) (cdr hit)))
         (if params (list 'match (car hit) params) 'bad-path)]
-       [(null? candidates) 'not-found]
        [else
-        (define ms (remove-duplicates (append* (map (lambda (c) (route-methods (car c))) candidates))))
-        (list 'method-not-allowed
-              (sort (if (and (member #"GET" ms) (not (member #"HEAD" ms))) (cons #"HEAD" ms) ms) bytes<?))])]))
+        ;; candidates: (cons route bound) in priority order, bound the bound segments in order
+        (define candidates (collect (router-root r) segs '()))
+        (cond
+          [(null? candidates) 'not-found]
+          [else
+           (define ms (remove-duplicates (append* (map (lambda (c) (route-methods (car c))) candidates))))
+           (list 'method-not-allowed
+                 (sort (if (and (member #"GET" ms) (not (member #"HEAD" ms))) (cons #"HEAD" ms) ms) bytes<?))])])]))
+
+;; the first of collect's candidates whose route satisfies ok?, without making the others; #f if none
+(define (first-match n segs bound ok?)
+  (or (cond
+        [(null? segs)
+         (for/first ([rt (in-list (node-ends n))] #:when (ok? rt)) (cons rt (reverse bound)))]
+        [else
+         (or (let ([next (literal-ref n (car segs))])
+               (and next (first-match next (cdr segs) bound ok?)))
+             (and (node-param n) (first-match (node-param n) (cdr segs) (cons (car segs) bound) ok?)))])
+      (and (pair? segs)
+           (for/first ([rt (in-list (node-rests n))] #:when (ok? rt))
+             (cons rt (reverse (cons (bytes-join segs #"/") bound)))))))
 
 ;; bound: the segments bound so far, newest first
 (define (collect n segs bound)
@@ -167,7 +201,7 @@
      [(null? segs) (for/list ([rt (in-list (node-ends n))]) (cons rt (reverse bound)))]
      [else
       (append
-       (let ([next (hash-ref (node-literals n) (car segs) #f)])
+       (let ([next (literal-ref n (car segs))])
          (if next (collect next (cdr segs) bound) '()))
        (if (node-param n) (collect (node-param n) (cdr segs) (cons (car segs) bound)) '()))])
    (if (null? segs)
@@ -194,7 +228,7 @@
 (define (router->handler r #:not-found [not-found default-not-found])
   (unless (router? r) (raise-argument-error 'router->handler "router?" r))
   (lambda (req)
-    (define m (router-match r (http-request-method req) (http-request-path req)))
+    (define m (router-match r (http-request-method req) (http-request-path/shared req)))
     (cond
       [(eq? m 'not-found) (not-found req)]
       [(eq? m 'bad-path) (text-response 400 "bad path\n")]

@@ -98,7 +98,8 @@
 ;; status: 200, 206, 304, 405, 412 or 416; headers: (cons name value) to send; range: for 206 the
 ;; (cons start end) to send, end exclusive; length: bytes of content to send (for HEAD the length a
 ;; GET gets)
-(struct static-plan (status headers range length) #:transparent)
+(struct static-plan (status headers range length) #:transparent
+  #:sealed)
 
 ;; method: bytes; headers: the request's http-headers; size: bytes; mtime: seconds;
 ;; etag: bytes or #f

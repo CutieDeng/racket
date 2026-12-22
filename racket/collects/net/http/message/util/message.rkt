@@ -12,6 +12,7 @@
          http-version?
          request-target-form
          http-request-head-path
+         http-request-head-path/shared
          http-request-head-query
          http-request-head-host
          http-keep-alive?
@@ -25,10 +26,12 @@
          parse-host)
 
 ;; method: bytes (a token); target: bytes; version: 'http/1.0 or 'http/1.1; headers: http-headers
-(struct http-request-head (method target version headers) #:transparent)
+(struct http-request-head (method target version headers) #:transparent
+  #:sealed)
 
 ;; status: 100-999; reason: bytes
-(struct http-response-head (version status reason headers) #:transparent)
+(struct http-response-head (version status reason headers) #:transparent
+  #:sealed)
 
 (define (http-version? v) (or (eq? v 'http/1.1) (eq? v 'http/1.0)))
 
@@ -78,6 +81,15 @@
      (define path-end (or (index-of t 63 path-start) (bytes-length t)))
      (if (fx= path-start path-end) #"/" (subbytes t path-start path-end))]
     [else t]))
+
+;; http-request-head-path without the copy when an origin-form target has no query: the result may
+;; be the target itself, so the caller must not mutate it (the router and the WebSocket dispatch;
+;; README, "H12")
+(define (http-request-head-path/shared head)
+  (define t (http-request-head-target head))
+  (if (and (fx> (bytes-length t) 0) (fx= (bytes-ref t 0) 47) (not (index-of t 63 0)))
+      t
+      (http-request-head-path head)))
 
 ;; the query (after the first "?", without it), or #f
 (define (http-request-head-query head)
@@ -141,7 +153,8 @@
 
 ;; type, subtype: lower-case bytes; params: list of (cons name value), names lower-cased, values with
 ;; quoting undone
-(struct media-type (type subtype params) #:transparent)
+(struct media-type (type subtype params) #:transparent
+  #:sealed)
 
 ;; media-type = type "/" subtype parameters (RFC 9110 §8.3.1, §5.6.6), or #f
 (define (parse-media-type bs)

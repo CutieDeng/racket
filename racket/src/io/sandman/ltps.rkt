@@ -37,6 +37,11 @@
 
 ;; ----------------------------------------
 
+;; The 'read-kept mode is like 'read, but the fd stays registered with
+;; the OS until a 'remove. It can be used only for a socket whose close
+;; is always preceded by 'remove, and only by a thread that holds the
+;; lock that also covers reads from the fd.
+
 ;; *not* in in rktio-sleep-relevant mode
 (define (fd-semaphore-update! fd mode)
   (start-rktio-sleep-relevant)
@@ -51,6 +56,7 @@
     [else
      (define h (rktio_ltps_add rktio shared-ltps fd (case mode
                                                       [(read) RKTIO_LTPS_CREATE_READ]
+                                                      [(read-kept) RKTIO_LTPS_CREATE_READ_KEPT]
                                                       [(write) RKTIO_LTPS_CREATE_WRITE]
                                                       [(check-read) RKTIO_LTPS_CHECK_READ]
                                                       [(check-write) RKTIO_LTPS_CHECK_WRITE]

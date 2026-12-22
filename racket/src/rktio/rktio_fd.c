@@ -61,6 +61,17 @@ struct rktio_fd_t {
   rktio_result_t wres;  /* writes */
   rktio_result_t rpres; /* read-readiness polls */
   rktio_result_t wpres; /* write-readiness and flushed polls */
+
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+  /* See `rktio_fd_count_read_event` in "rktio_private.h" */
+  unsigned read_events; /* updated by an OS thread that polls, atomic */
+  unsigned read_events_seen; /* `read_events` before the last read */
+  int read_empty; /* whether the last read found nothing, or all that `read_budget` allowed */
+  int read_kept; /* whether the ltps keeps an edge-triggered read registration */
+  int read_final; /* whether an event reported EOF, an error, or urgent data; atomic */
+  intptr_t read_avail; /* bytes that the last event reported, 0 if the OS doesn't say; atomic */
+  intptr_t read_budget; /* `read_avail` for the event before the last read, less what reads took */
+#endif
 };
 
 struct rktio_fd_transfer_t {
@@ -404,6 +415,65 @@ int rktio_system_fd_is_terminal(rktio_t *rktio, intptr_t fd)
 #endif
 }
 
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+void rktio_fd_count_read_event(rktio_fd_t *rfd, int final, intptr_t avail)
+{
+  /* the rest before the count, so that a read that sees the count sees them */
+  if (final)
+    __atomic_store_n(&rfd->read_final, 1, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&rfd->read_avail, avail, __ATOMIC_SEQ_CST);
+  __atomic_add_fetch(&rfd->read_events, 1, __ATOMIC_SEQ_CST);
+}
+
+void rktio_fd_set_read_kept(rktio_fd_t *rfd, int kept)
+{
+  rfd->read_kept = kept;
+}
+
+void rktio_fd_start_socket_read(rktio_fd_t *rfd)
+{
+  unsigned n = __atomic_load_n(&rfd->read_events, __ATOMIC_SEQ_CST);
+  rfd->read_empty = 0;
+  if (n != rfd->read_events_seen)
+    rfd->read_budget = __atomic_load_n(&rfd->read_avail, __ATOMIC_SEQ_CST);
+  rfd->read_events_seen = n;
+}
+
+void rktio_fd_socket_read_empty(rktio_fd_t *rfd)
+{
+  rfd->read_empty = 1;
+}
+
+/* A stream socket's read that gets less than it asks for takes all that
+   the OS has, except before urgent data, EOF, or an error. On Linux, an
+   event that reports any of those makes `read_final` set, and then
+   nothing is known. macOS reports EOF and errors, but not urgent data,
+   at which a read stops; it does report the bytes there are, so reads
+   must take all of those first. Bytes that arrive after an event make
+   another event. */
+void rktio_fd_socket_read_short(rktio_fd_t *rfd, intptr_t got)
+{
+  rfd->read_budget -= got;
+  if ((rfd->read_budget <= 0)
+      && !__atomic_load_n(&rfd->read_final, __ATOMIC_SEQ_CST))
+    rfd->read_empty = 1;
+}
+
+/* Nothing to read, and the OS will report new input with an event */
+int rktio_fd_can_skip_socket_read(rktio_fd_t *rfd)
+{
+  return (rfd->read_kept
+          && !(rfd->modes & RKTIO_OPEN_UDP)
+          && rktio_fd_is_read_empty(rfd));
+}
+
+int rktio_fd_is_read_empty(rktio_fd_t *rfd)
+{
+  return (rfd->read_empty
+          && (rfd->read_events_seen == __atomic_load_n(&rfd->read_events, __ATOMIC_SEQ_CST)));
+}
+#endif
+
 int rktio_fd_is_terminal(rktio_t *rktio, rktio_fd_t *rfd)
 {
 #ifdef RKTIO_USE_PENDING_OPEN
@@ -693,6 +763,12 @@ static int do_poll_read_ready(rktio_t *rktio, rktio_fd_t *rfd, rktio_err_t *err)
     do {
       r = select(rfd->fd + 1, RKTIO_FDS(readfds), NULL, RKTIO_FDS(exnfds), &time);
     } while ((r == -1) && (errno == EINTR));
+# endif
+
+# if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+    /* input is there, so the next read must look */
+    if (r > 0)
+      rfd->read_empty = 0;
 # endif
 
 # ifdef SOME_FDS_ARE_NOT_SELECTABLE

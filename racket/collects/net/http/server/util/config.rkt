@@ -15,7 +15,8 @@
 ;; log: #f (the server's own logger, topic 'http-server), or (level message exn-or-#f) -> void
 ;; sweep-interval: seconds between the server's checks for connections whose thread was killed; about
 ;;   the longest such a connection keeps its socket and its place in the limits
-(struct http-server-config (conn read-buffer server-header log sweep-interval) #:transparent)
+(struct http-server-config (conn read-buffer server-header log sweep-interval) #:transparent
+  #:sealed)
 
 (define (make-http-server-config #:limits [limits default-http-limits]
                                  #:timeouts [timeouts default-http-timeouts]
@@ -39,4 +40,5 @@
 
 ;; now: () -> real, milliseconds from a monotonic origin
 ;; date: () -> bytes, the current time as an IMF-fixdate for the Date field
-(struct http-clock (now date))
+(struct http-clock (now date)
+  #:sealed)

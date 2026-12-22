@@ -52,6 +52,17 @@
   (check-equal? (tag-of r #"GET" #"") 'bad-path)
   (check-equal? (tag-of r #"GET" #"*") 'bad-path))
 
+(test-case "literals: many at one node, prefixes of each other, added in any order"
+  (define names '("a" "ab" "b" "abc" "c" "ba" "x" "y" "z"))
+  (define r (make-router (append (for/list ([n (in-list names)]) (route 'GET (string-append "/" n) (h (string->symbol n))))
+                                 (for/list ([n (in-list names)]) (route 'GET (string-append "/" n "/" n) (h (string->symbol (string-append n "2"))))))))
+  (for ([n (in-list names)])
+    (check-equal? (tag-of r #"GET" (string->bytes/utf-8 (string-append "/" n))) (list (string->symbol n) #hasheq()))
+    (check-equal? (tag-of r #"GET" (string->bytes/utf-8 (string-append "/" n "/" n))) (list (string->symbol (string-append n "2")) #hasheq())))
+  (check-equal? (tag-of r #"GET" #"/abcd") 'not-found)
+  (check-equal? (tag-of r #"GET" #"/a/b") 'not-found)
+  (check-equal? (tag-of r #"GET" #"/A") 'not-found))
+
 (test-case "methods: first route for the method wins, HEAD falls back to GET, 405 lists Allow"
   (define r (make-router (list (route 'GET "/x/me" (h 'get-me))
                                (route 'DELETE "/x/:id" (h 'delete))

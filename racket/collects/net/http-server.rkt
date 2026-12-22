@@ -26,9 +26,12 @@
          "http/server/util/stats.rkt"
          "http/server/component/clock.rkt"
          "http/server/component/server.rkt"
+         "http/server/component/loop.rkt"
          "http/transport/component/tcp.rkt"
+         "http/transport/component/poll-set.rkt"
          "http/ws/util/config.rkt"
          "http/route/util/route.rkt"
+         "http/fast/util/fast.rkt"
          "http/static/component/static.rkt"
          "http/websocket/component/websocket.rkt")
 
@@ -50,7 +53,14 @@
          make-ws-config
          default-ws-config
          ;; handlers
-         (struct-out http-request)
+         http-request
+         http-request?
+         http-request-id
+         http-request-message-head
+         http-request-peer-host
+         http-request-peer-port
+         http-request-tls
+         http-request-body
          http-request-method
          http-request-target
          http-request-version
@@ -63,6 +73,14 @@
          http-response
          http-upgrade
          (struct-out exn:fail:http)
+         ;; the fast lane (README "H13")
+         fast-router
+         define-response-head
+         fast-respond!
+         fast-request-bytes
+         fast-request-method
+         fast-request-path
+         range=?
          ;; routing and files
          route
          make-router
@@ -84,6 +102,9 @@
          (struct-out ws-message)
          (struct-out ws-closed))
 
+;; Going to the loop ends a thread and coming back starts one, so not after every request.
+(define default-loop-after 16)
+
 (define (not-found req)
   (http-response 404 '((#"Content-Type" . #"text/plain; charset=utf-8")) "not found\n"))
 
@@ -91,7 +112,24 @@
 ;; routes: a list of route. websocket: a list of (cons path (request websocket -> any)), path a
 ;; string or bytes.
 ;; config: a whole http-server-config, in place of limits, timeouts, body-limit, server-header, log.
+;; fast: a fast-router, tried first for plain HTTP/1.1 keep-alive requests; what it declines goes to
+;; the websocket paths, routes and handler (README "H13").
+;; event-loop: #t to have one thread answer the requests of all plaintext connections that `fast`
+;; answers, which costs less than a thread per connection (README "H19"); a natural number is the same
+;; with the number of requests in a row that `fast` must have answered for a connection before it moves
+;; to that thread, 16 for #t. Only for a fast-router whose handlers never block: one that waits (for
+;; a semaphore, a port, a database) stops every connection in the loop, not only its own. Linux and
+;; macOS; elsewhere every connection keeps its thread.
+;; loops: with event-loop, #f for that one ordinary thread, or how many such loops to run, each in a
+;; parallel thread, at best on a processor of its own (README "H20"). Then the handlers of `fast` run
+;; at the same time as each other and as the rest of the program. Besides never blocking, they must
+;; not use what makes parallel threads wait for each other or for the scheduler: a mutable `equal?`-
+;; based hash table that they share, call-with-semaphore, sync, thread. Data that changes is best an
+;; immutable value in a box, replaced as a whole.
 (define (http-serve #:handler [handler not-found]
+                    #:fast [fast #f]
+                    #:event-loop [event-loop #f]
+                    #:loops [loops #f]
                     #:routes [routes '()]
                     #:websocket [websocket '()]
                     #:host [host #f]
@@ -109,6 +147,14 @@
                     #:ws-config [ws-config default-ws-config])
   (define who 'http-serve)
   (unless (procedure-arity-includes? handler 1) (raise-argument-error who "(-> http-request? any)" handler))
+  (unless (or (boolean? event-loop) (exact-nonnegative-integer? event-loop))
+    (raise-argument-error who "(or/c boolean? exact-nonnegative-integer?)" event-loop))
+  (when (and event-loop (not fast))
+    (raise-arguments-error who "#:event-loop needs #:fast: the loop answers only what a fast-router answers"))
+  (unless (or (not loops) (exact-positive-integer? loops))
+    (raise-argument-error who "(or/c #f exact-positive-integer?)" loops))
+  (when (and loops (not event-loop))
+    (raise-arguments-error who "#:loops needs #:event-loop: it is the number of event loops"))
   (define ws-paths
     (for/hash ([r (in-list websocket)])
       (unless (and (pair? r) (or (string? (car r)) (bytes? (car r))) (procedure-arity-includes? (cdr r) 2))
@@ -126,10 +172,15 @@
     (make-http-server config
                       #:listener listener
                       #:clock (make-system-http-clock)
+                      #:fast fast
+                      #:loop (and event-loop
+                                  (make-http-loop-maker make-tcp-http-poll-set
+                                                        #:after (if (eq? event-loop #t) default-loop-after event-loop)
+                                                        #:loops loops))
                       #:handler (if (zero? (hash-count ws-paths))
                                     http-handler
                                     (lambda (req)
-                                      (define proc (hash-ref ws-paths (http-request-path req) #f))
+                                      (define proc (hash-ref ws-paths (http-request-path/shared req) #f))
                                       (if proc
                                           (websocket-upgrade req (lambda (ws) (proc req ws)) #:config ws-config)
                                           (http-handler req))))))

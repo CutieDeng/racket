@@ -7,7 +7,8 @@
          net/http/message/util/headers
          net/http/message/util/message
          net/http/message/util/date
-         net/http/message/util/status)
+         net/http/message/util/status
+         net/http/server/util/message)
 
 (define (req method target [headers '()] #:version [version 'http/1.1])
   (http-request-head method target version (make-http-headers headers)))
@@ -89,6 +90,24 @@
   (check-exn exn:fail:contract? (λ () (http-headers-add empty-http-headers #"a" #"b\r\n")))
   (check-exn exn:fail:contract? (λ () (http-headers-set empty-http-headers #"a b" #"c"))))
 
+(test-case "headers: a literal name is lower-cased at expansion; other names at run time"
+  (define h (make-http-headers '((#"Content-Type" . #"a") (#"X-Two" . #"1") (#"x-two" . #"2") (#"Connection" . #"Keep-Alive, CLOSE"))))
+  (define name #"CONTENT-TYPE")
+  (check-equal? (http-headers-ref h #"CONTENT-type") #"a")
+  (check-equal? (http-headers-ref h name) #"a")
+  (check-equal? (http-headers-ref h "content-type") #"a")
+  (check-equal? (http-headers-ref h #"missing") #f)
+  (check-equal? (http-headers-ref h #"missing" 'none) 'none)
+  (check-equal? (http-headers-ref* h #"X-TWO") '(#"1" #"2"))
+  (check-true (http-headers-has? h #"x-Two"))
+  (check-false (http-headers-has? h #"x-three"))
+  (check-equal? (http-headers-tokens h #"CONNECTION") '(#"keep-alive" #"close"))
+  ;; as values
+  (check-equal? (map (lambda (f) (f h 'connection)) (list http-headers-ref* http-headers-tokens))
+                '((#"Keep-Alive, CLOSE") (#"keep-alive" #"close")))
+  (check-equal? (object-name http-headers-has?) 'http-headers-has?)
+  (check-exn exn:fail:contract? (lambda () (http-headers-ref h 42))))
+
 (test-case "headers: token lists"
   (define h (make-http-headers '((#"Connection" . #"Keep-Alive, Upgrade") (#"connection" . #" ,TE"))))
   (check-equal? (http-headers-tokens h #"connection") '(#"keep-alive" #"upgrade" #"te")))
@@ -119,6 +138,36 @@
   (check-equal? (pq #"urn:isbn:1") '(#"isbn:1" #f))
   (check-equal? (pq #"*" #"OPTIONS") '(#"*" #f))
   (check-equal? (pq #"example.com:443" #"CONNECT") '(#"example.com:443" #f)))
+
+(test-case "message: the shared path is the path; the target itself only for an origin form without a query"
+  (for ([mt (in-list '((#"GET" #"/where?q=now") (#"GET" #"/a/b") (#"GET" #"/a?") (#"GET" #"/")
+                       (#"GET" #"http://www.example.org/pub/x.html?y=1") (#"GET" #"http://www.example.org")
+                       (#"GET" #"urn:isbn:1") (#"OPTIONS" #"*") (#"CONNECT" #"example.com:443")
+                       (#"CONNECT" #"/x") (#"GET" #"")))])
+    (define h (req (car mt) (cadr mt)))
+    (check-equal? (http-request-head-path/shared h) (http-request-head-path h) (format "~s" mt)))
+  (define h (req #"GET" #"/a/b"))
+  (check-eq? (http-request-head-path/shared h) (http-request-head-target h))
+  (check-not-eq? (http-request-head-path h) (http-request-head-target h)))
+
+(test-case "response headers: a constant list is checked once; a list that can change is checked every time"
+  (define constant '((#"Content-Type" . #"text/plain") (#"X-N" . 7) (x-sym . "s")))
+  (check-eq? (http-response-headers (http-response 200 constant #""))
+             (http-response-headers (http-response 200 constant #"")))
+  (check-equal? (http-headers->list (http-response-headers (http-response 200 constant #"")))
+                '((#"Content-Type" . #"text/plain") (#"X-N" . #"7") (#"x-sym" . #"s")))
+  ;; names and string values are copied into the table: a mutable one must not be remembered
+  (define n (bytes-copy #"X-One"))
+  (define s (string-copy "one"))
+  (define changing (list (cons n s)))
+  (check-equal? (http-headers->list (http-response-headers (http-response 200 changing #""))) '((#"X-One" . #"one")))
+  (bytes-copy! n 2 #"Two")
+  (string-copy! s 0 "two")
+  (check-equal? (http-headers->list (http-response-headers (http-response 200 changing #""))) '((#"X-Two" . #"two")))
+  ;; a bad list is refused every time, not remembered
+  (define bad '((#"Bad Name" . #"x")))
+  (check-exn exn:fail:contract? (lambda () (http-response 200 bad #"")))
+  (check-exn exn:fail:contract? (lambda () (http-response 200 bad #""))))
 
 ;; ---- persistence, Expect, Upgrade
 

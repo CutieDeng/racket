@@ -28,7 +28,9 @@
 ;; caller's #:body or #:length gives Content-Length; otherwise chunked for an HTTP/1.1 request and
 ;; content until close for HTTP/1.0. The caller must not set Content-Length or Transfer-Encoding
 ;; itself. No content goes out for HEAD, 1xx, 204 and 304 (data given is dropped). Then
-;; http1-conn-send-body! and http1-conn-finish! (not needed after #:body). A 101 (or 2xx to CONNECT)
+;; http1-conn-send-body! and http1-conn-finish! (not needed after #:body). Content of 16 KiB or more
+;; given at once with Content-Length framing (or until close) is kept by reference, not copied: the
+;; caller must not change it before the output is taken or written. A 101 (or 2xx to CONNECT)
 ;; ends HTTP on the connection: state 'upgraded, and the caller's unused bytes belong to the new
 ;; protocol.
 ;;
@@ -46,6 +48,7 @@
          "../../message/util/headers.rkt"
          "../../message/util/message.rkt"
          "../../message/util/status.rkt"
+         "../../message/util/syntax.rkt"
          "../../wire/util/error.rkt"
          "../../wire/util/limits.rkt"
          "../../wire/util/buffer.rkt"
@@ -65,6 +68,7 @@
          http1-conn-timeout!
          http1-conn-next-deadline
          http1-conn-reading?
+         http1-conn-idle?
          http1-conn-current-request
          http1-conn-pending-requests
          http1-conn-continue!
@@ -73,23 +77,31 @@
          http1-conn-send-body!
          http1-conn-finish!
          http1-conn-take-output!
+         http1-conn-write-output!
          http1-conn-output-pending?
          http1-conn-state
-         http1-conn-shutdown!)
+         http1-conn-shutdown!
+         http1-conn-answered-outside!)
 
 ;; ---- events
 
-(struct http-conn-request (id head framing) #:transparent)
-(struct http-conn-body (id bytes) #:transparent)
-(struct http-conn-request-end (id trailers) #:transparent)
-(struct http-conn-body-error (id status kind message) #:transparent)
-(struct http-conn-error (status kind message) #:transparent)
+(struct http-conn-request (id head framing) #:transparent
+  #:sealed)
+(struct http-conn-body (id bytes) #:transparent
+  #:sealed)
+(struct http-conn-request-end (id trailers) #:transparent
+  #:sealed)
+(struct http-conn-body-error (id status kind message) #:transparent
+  #:sealed)
+(struct http-conn-error (status kind message) #:transparent
+  #:sealed)
 
 ;; ---- state
 
 ;; switch?: the response may switch protocols, so parsing waits for it
 (struct req (id head keep-alive? switch? expect-continue?
-                [body-done? #:mutable] [continue-sent? #:mutable]))
+                [body-done? #:mutable] [continue-sent? #:mutable])
+  #:authentic #:sealed)
 
 (struct http1-server-conn
   (config parser out
@@ -106,7 +118,8 @@
    [head-start #:mutable]     ; ms: when the head being received started
    [body-activity #:mutable]  ; ms: last content byte
    [idle-since #:mutable]     ; ms when the connection last became idle, or 'pending (set at the next deadline query)
-   [fresh? #:mutable]))       ; no request yet: the idle timeout is the header timeout
+   [fresh? #:mutable])       ; no request yet: the idle timeout is the header timeout
+  #:authentic #:sealed)
 
 (define (make-http1-server-conn [config default-http-conn-config] [now 0])
   (unless (http-conn-config? config) (raise-argument-error 'make-http1-server-conn "http-conn-config?" config))
@@ -135,6 +148,16 @@
        (or (null? q)
            (let ([last (let l ([q q]) (if (null? (cdr q)) (car q) (l (cdr q))))]) (and (req-keep-alive? last) (not (req-switch? last)))))))
 
+;; between requests: nothing received of the next one, nothing owed, and a new one may be read; the
+;; only timeout that can run is the idle one (the header timeout before the first request)
+(define (http1-conn-idle? c)
+  (and (eq? (http1-server-conn-state c) 'open)
+       (eq? (http1-server-conn-input c) 'open)
+       (null? (http1-server-conn-queue c))
+       (not (http1-server-conn-resp c))
+       (not (http1-server-conn-draining? c))
+       (http1-parser-idle? (parser c))))
+
 (define (http1-conn-reading? c)
   (and (eq? (http1-server-conn-state c) 'open)
        (eq? (http1-server-conn-input c) 'open)
@@ -142,6 +165,18 @@
          [(head body) #t]
          [(idle) (boundary-open? c)]
          [else #f])))
+
+;; A request that the caller took from its bytes and answered itself, while the engine was idle,
+;; without offering those bytes here (the fast lane, README "H13"): a plain HTTP/1.1 head that
+;; keeps the connection, no content, its whole response written by the caller. The engine counts it
+;; as a request (no longer the first, so the idle timeout is the keep-alive one) and the idle time
+;; starts again. The caller writes any output the engine has before its own.
+(define (http1-conn-answered-outside! c)
+  (unless (http1-conn-idle? c)
+    (raise-arguments-error 'http1-conn-answered-outside! "connection is not idle"))
+  (set-http1-server-conn-next-id! c (add1 (http1-server-conn-next-id c)))
+  (set-http1-server-conn-fresh?! c #f)
+  (set-http1-server-conn-idle-since! c 'pending))
 
 ;; (values events next): next is the index in buf after the bytes used
 (define (http1-conn-receive! c buf start end now)
@@ -151,10 +186,10 @@
       [else
        (define p (parser c))
        (when (eq? (http1-parser-phase p) 'idle) (set-http1-server-conn-head-start! c now))
-       (define-values (pevs next failure)
-         (with-handlers ([exn:fail:http? (λ (e) (values '() end e))])
-           (define-values (evs next) (http1-parser-feed! p buf i end))
-           (values evs next #f)))
+       (define r (http1-parser-feed/failure p buf i end))
+       (define pevs (if (pair? r) (car r) '()))
+       (define next (if (pair? r) (cdr r) end))
+       (define failure (and (not (pair? r)) r))
        (define-values (events* stop?) (absorb c pevs events now))
        (cond
          [failure (values (reverse (append (input-failed! c failure) events*)) end)]
@@ -194,11 +229,16 @@
     [(and (exact-integer? framing) (> framing bound)) #f]
     [else
      (define id (http1-server-conn-next-id c))
-     (define r (req id head (http-keep-alive? head)
+     ;; a plain head is HTTP/1.1 keep-alive or has no Connection, and has no Upgrade or Expect
+     ;; (http1-parser-plain?)
+     (define plain? (http1-parser-plain? p))
+     (define r (req id head
+                    (if plain? (eq? (http-request-head-version head) 'http/1.1) (http-keep-alive? head))
                     (or (bytes=? (http-request-head-method head) #"CONNECT")
-                        (and (eq? (http-request-head-version head) 'http/1.1)
+                        (and (not plain?)
+                             (eq? (http-request-head-version head) 'http/1.1)
                              (pair? (http-upgrade-protocols (http-request-head-headers head)))))
-                    (http-expect-continue? head) #f #f))
+                    (and (not plain?) (http-expect-continue? head)) #f #f))
      (set-http1-server-conn-next-id! c (add1 id))
      (set-http1-server-conn-fresh?! c #f)
      (set-http1-server-conn-queue! c (append (http1-server-conn-queue c) (list r)))
@@ -336,7 +376,9 @@
   (when (and body len (not (= len (bytes-length body))))
     (raise-arguments-error who "#:length differs from the length of #:body" "length" len "body" (bytes-length body)))
   (define h (if (http-headers? headers) headers (make-http-headers headers)))
-  (when (or (http-headers-has? h #"content-length") (http-headers-has? h #"transfer-encoding"))
+  ;; one pass over the caller's fields: framing fields (refused), Connection: close, Date
+  (define-values (framed? close-asked? has-date?) (scan-response-fields h))
+  (when framed?
     (raise-arguments-error who "the engine sets Content-Length and Transfer-Encoding; use #:length or #:body"))
   (define head (req-head r))
   (define method (http-request-head-method head))
@@ -352,7 +394,6 @@
                     [(eq? (http-request-head-version head) 'http/1.1) 'chunked]
                     [else 'close]))
   (define q (http1-server-conn-queue c))
-  (define close-asked? (and (member #"close" (http-connection-tokens h)) #t))
   (define close?
     (and (not switch?)
          (or (not (req-keep-alive? r))
@@ -362,23 +403,23 @@
              (and (null? (cdr q))
                   (not (http1-server-conn-pending-error c))
                   (or (not (eq? (http1-server-conn-input c) 'open)) (http1-server-conn-draining? c))))))
-  (define added
-    (append
-     (if (and date (not (http-headers-has? h #"date"))) (list (http-field #"date" #"Date" date)) '())
-     (case framing
-       [(length) (list (http-field #"content-length" #"Content-Length" (string->bytes/latin-1 (number->string content-length))))]
-       [(chunked) (list (http-field #"transfer-encoding" #"Transfer-Encoding" #"chunked"))]
-       [(none) (if (and content-length (or (bytes=? method #"HEAD") (= status 304)))
-                   (list (http-field #"content-length" #"Content-Length" (string->bytes/latin-1 (number->string content-length))))
-                   '())]
-       [else '()])
-     (cond
-       [(and close? (not close-asked?))
-        (list (http-field #"connection" #"Connection" #"close"))]
-       [(and (not close?) (not switch?) (eq? (http-request-head-version head) 'http/1.0))
-        (list (http-field #"connection" #"Connection" #"keep-alive"))]
-       [else '()])))
-  (http1-write-response-head! (out c) status (http-headers-append h (fields->http-headers added)) #:reason reason)
+  ;; the caller's fields, then the engine's: Date, framing, Connection
+  (define buf (out c))
+  (http1-write-status-line! buf status reason)
+  (http1-write-fields-only! buf h)
+  (when (and date (not has-date?)) (http1-write-field! buf #"Date" date))
+  (case framing
+    [(length) (write-content-length! buf content-length)]
+    [(chunked) (http1-write-field! buf #"Transfer-Encoding" #"chunked")]
+    [(none) (when (and content-length (or (bytes=? method #"HEAD") (= status 304)))
+              (write-content-length! buf content-length))]
+    [else (void)])
+  (cond
+    [(and close? (not close-asked?)) (http1-write-field! buf #"Connection" #"close")]
+    [(and (not close?) (not switch?) (eq? (http-request-head-version head) 'http/1.0))
+     (http1-write-field! buf #"Connection" #"keep-alive")]
+    [else (void)])
+  (byte-buffer-add! buf #"\r\n")
   (cond
     [switch?
      (set-http1-server-conn-queue! c (cdr q))
@@ -390,6 +431,19 @@
      (when body
        (http1-conn-send-body! c body)
        (http1-conn-finish! c))]))
+
+;; (values framed? close-asked? has-date?) of a response's own fields
+(define (scan-response-fields h)
+  (for/fold ([framed? #f] [close? #f] [date? #f]) ([f (in-list (http-headers-fields h))])
+    (define k (http-field-key f))
+    (cond
+      [(or (bytes=? k #"content-length") (bytes=? k #"transfer-encoding")) (values #t close? date?)]
+      [(bytes=? k #"connection")
+       (values framed? (or close? (for/or ([e (in-list (http-list-elements (http-field-value f)))]) (ascii-ci=? e #"close"))) date?)]
+      [(bytes=? k #"date") (values framed? close? #t)]
+      [else (values framed? close? date?)])))
+
+(define (write-content-length! buf n) (http1-write-field! buf #"Content-Length" n))
 
 (define (check-resp c who)
   (unless (and (eq? (http1-server-conn-state c) 'open) (http1-server-conn-resp c))
@@ -404,10 +458,19 @@
      (define left (http1-server-conn-resp-remaining c))
      (when (> n left)
        (raise-arguments-error 'http1-conn-send-body! "content past its Content-Length" "remaining" left "given" n))
-     (byte-buffer-add! (out c) bs start end)
+     (add-content! c bs start end n)
      (set-http1-server-conn-resp-remaining! c (- left n))]
     [(chunked) (http1-write-chunk! (out c) bs start end)]
-    [(close) (byte-buffer-add! (out c) bs start end)]))
+    [(close) (add-content! c bs start end n)]))
+
+;; content of ref-threshold bytes or more goes out by reference: one copy fewer, and no output
+;; buffer grown to the size of the largest response
+(define ref-threshold 16384)
+
+(define (add-content! c bs start end n)
+  (if (fx>= n ref-threshold)
+      (byte-buffer-add-ref! (out c) bs start end)
+      (byte-buffer-add! (out c) bs start end)))
 
 ;; end of the response; trailers are sent only with chunked framing
 (define (http1-conn-finish! c [trailers empty-http-headers])
@@ -444,9 +507,18 @@
 ;; the bytes to send, and the output emptied; after this a 'closing connection is 'closed
 (define (http1-conn-take-output! c)
   (begin0 (byte-buffer-take! (out c))
-          (when (eq? (http1-server-conn-state c) 'closing) (set-http1-server-conn-state! c 'closed))))
+          (output-sent! c)))
 
-(define (http1-conn-output-pending? c) (fx> (byte-buffer-length (out c)) 0))
+;; (write bytes start end) for each part of the output in order, without copying, then as
+;; http1-conn-take-output!. When write escapes, the output stays.
+(define (http1-conn-write-output! c write)
+  (byte-buffer-write! (out c) write)
+  (output-sent! c))
+
+(define (output-sent! c)
+  (when (eq? (http1-server-conn-state c) 'closing) (set-http1-server-conn-state! c 'closed)))
+
+(define (http1-conn-output-pending? c) (fx> (byte-buffer-size (out c)) 0))
 
 ;; Graceful stop: no new request is read; the requests already received are answered, then the
 ;; connection closes (at once when it is idle).

@@ -1041,6 +1041,9 @@
           current-lock-status
           meta-if-foreign-checking
 
+          thread-slot-ref       ; syntax, for "thread.sls"
+          thread-slot-set!      ; syntax, for "thread.sls"
+
           ;; compile-time use in "thread.sls"
           current-atomic-virtual-register
           end-atomic-virtual-register

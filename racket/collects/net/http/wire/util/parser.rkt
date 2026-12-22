@@ -26,21 +26,29 @@
 ;;
 ;; On a violation it raises exn:fail:http and stays failed: every later call raises the same
 ;; exception.
+;;
+;; A request head that arrives whole in one feed and has nothing unusual in it takes a one-pass scan
+;; (fast-request-head); every other head, and every response, goes line by line. The scan returns #f
+;; on anything it does not accept, and the line-by-line path then parses the same bytes, so the two
+;; never disagree on what a message is and errors come only from the line-by-line path.
 
 (require racket/fixnum
+         (only-in racket/unsafe/ops unsafe-bytes-ref unsafe-fx< unsafe-fx+ unsafe-fx= unsafe-fxand)
          "../../message/util/syntax.rkt"
          "../../message/util/headers.rkt"
          "../../message/util/message.rkt"
          "error.rkt"
          "limits.rkt"
          "buffer.rkt"
-         "framing.rkt")
+         "framing.rkt"
+         "head-match.rkt")
 
 (provide (struct-out http-body-data)
          (struct-out http-message-end)
          make-http1-parser
          http1-parser?
          http1-parser-feed!
+         http1-parser-feed/failure
          http1-parser-eof!
          http1-parser-head
          http1-parser-framing
@@ -50,11 +58,14 @@
          http1-parser-idle?
          http1-parser-phase
          http1-parser-switched?
+         http1-parser-plain?
          http1-parse-request-head
          http1-parse-response-head)
 
-(struct http-body-data (bytes) #:transparent)
-(struct http-message-end (trailers) #:transparent)
+(struct http-body-data (bytes) #:transparent
+  #:sealed)
+(struct http-message-end (trailers) #:transparent
+  #:sealed)
 
 ;; state:
 ;;   'start       before a start line (leading empty lines skipped in a request)
@@ -83,13 +94,16 @@
    [received #:mutable]      ; content bytes of this message so far
    [body-limit #:mutable]
    [request-method #:mutable]; responses: the method of the request answered, #f for GET
-   [error #:mutable]))
+   [error #:mutable]
+   [plain? #:mutable])      ; the last head was plain (fast-fields): no content, no Connection
+                             ; but an HTTP/1.1 keep-alive, no Upgrade or Expect
+  #:sealed)
 
 ;; role: 'request (parse requests; a server) or 'response (parse responses; a client)
 (define (make-http1-parser role [limits default-http-limits])
   (unless (memq role '(request response)) (raise-argument-error 'make-http1-parser "(or/c 'request 'response)" role))
   (http1-parser role limits (make-byte-buffer 128) 'start #f '() 0 0 0 #f #f 0 0
-                (http-limits-body limits) #f #f))
+                (http-limits-body limits) #f #f #f))
 
 ;; Bound on the content of the current message, from its head on; set it after a head event and
 ;; before feeding its content. Reset to the limits' body value at every new message.
@@ -123,9 +137,20 @@
 
 ;; (values events next): next is the index in bs after the bytes used
 (define (http1-parser-feed! p bs [start 0] [end (bytes-length bs)])
-  (when (eq? (http1-parser-state p) 'failed) (raise (http1-parser-error p)))
-  (with-handlers ([exn:fail:http? (lambda (e) (fail! p e))])
-    (feed p bs start end)))
+  (define r (http1-parser-feed/failure p bs start end))
+  (if (pair? r) (values (car r) (cdr r)) (raise r)))
+
+;; (cons events next), or the exn:fail:http that failed the parser (for a caller that would catch it)
+(define (http1-parser-feed/failure p bs start end)
+  (cond
+    [(eq? (http1-parser-state p) 'failed) (http1-parser-error p)]
+    [else
+     (catch exn:fail:http?
+            (lambda (e)
+              (set-http1-parser-state! p 'failed)
+              (set-http1-parser-error! p e)
+              e)
+            (call-with-values (lambda () (feed p bs start end)) cons))]))
 
 ;; End of input: the events it completes (the end of a close-delimited response), or none when the
 ;; parser is idle or switched; raises exn:fail:http (400 'incomplete) inside a message.
@@ -145,8 +170,13 @@
     (define (done i events) (values (reverse events) i))
     (case (http1-parser-state p)
       [(start fields chunk-size chunk-end trailers)
-       (define-values (line ls le next) (take-line p bs i end))
+       (define fast (and (eq? (http1-parser-state p) 'start)
+                         (eq? (http1-parser-role p) 'request)
+                         (fx= 0 (byte-buffer-length (http1-parser-pending p)))
+                         (fast-request-head p bs i end)))
+       (define-values (line ls le next) (if fast (values #f #f #f #f) (take-line p bs i end)))
        (cond
+         [fast (done (cdr fast) (append (car fast) events))]
          [(not line) (done next events)]
          [else
           (define-values (more stop?) (process-line p line ls le))
@@ -175,6 +205,188 @@
 (define (check-body-total p more)
   (when (> (+ (http1-parser-received p) more) (http1-parser-body-limit p))
     (raise-http-error 413 'body-too-large "content past ~a bytes" (http1-parser-body-limit p))))
+
+;; ---- a whole request head in one pass (README, "H10")
+
+;; (cons events-reversed next) when [i, end) starts with a complete request head that the
+;; line-by-line path would accept as it is; #f otherwise (then that path parses it). Accepts: a
+;; request line of a token, SP, a request target, SP and HTTP/1.x; field lines of a token, a colon
+;; and a value of field-vchar, SP and HTAB; CRLF line ends; every limit respected. Leaves the
+;; parser as the line-by-line path would leave it at the empty line, and finishes with head-done!.
+(define (fast-request-head p bs i end)
+  (unless (and (fx<= 0 i) (fx<= end (bytes-length bs)))
+    (raise-arguments-error 'fast-request-head "range outside the bytes" "start" i "end" end))
+  ;; the first index from j whose byte is not in class bit, at most end. The one loop that runs per
+  ;; byte of a head, so it skips the checks the line above and the j check make redundant: every
+  ;; index is in [0, end) of bs, and a byte is an index into the 256 classes (README, "H12").
+  (define (run bit j)
+    (unless (fx<= 0 j) (raise-argument-error 'fast-request-head "index" j))
+    (let loop ([j j])
+      (if (and (unsafe-fx< j end)
+               (unsafe-fx= bit (unsafe-fxand bit (unsafe-bytes-ref byte-classes (unsafe-bytes-ref bs j)))))
+          (loop (unsafe-fx+ j 1))
+          j)))
+  (define sp1 (run 1 i))
+  (define sp2 (and (fx> sp1 i) (fx< sp1 end) (fx= (bytes-ref bs sp1) 32) (run 4 (fx+ sp1 1))))
+  (define v (and sp2 (fx> sp2 (fx+ sp1 1)) (fx<= (fx+ sp2 11) end) (fx= (bytes-ref bs sp2) 32) (fx+ sp2 1)))
+  (define version (and v (version-at bs v)))
+  (and version
+       (<= (fx- (fx+ v 8) i) (http-limits-request-line (http1-parser-limits p)))
+       (let ([method (method-at bs i sp1)]
+             [target (subbytes bs (fx+ sp1 1) sp2)])
+         (and (request-target-form method target)
+              (fast-fields p bs (fx+ v 10) end run (vector method target version))))))
+
+(define (method-at bs s e)
+  (let loop ([ms common-methods])
+    (cond
+      [(null? ms) (subbytes bs s e)]
+      [(range=? bs s e (car ms)) (car ms)]
+      [else (loop (cdr ms))])))
+
+;; [s, e) of bs is the bytes of c
+(define (range=? bs s e c)
+  (and (fx= (fx- e s) (bytes-length c))
+       (let loop ([i s] [j 0])
+         (or (fx= i e) (and (fx= (bytes-ref bs i) (bytes-ref c j)) (loop (fx+ i 1) (fx+ j 1)))))))
+
+;; A head is plain when it has none of the fields that change framing or the connection
+;; (Transfer-Encoding, Content-Length, Upgrade, Expect, a Connection other than an HTTP/1.1
+;; keep-alive) and one Host of letters, digits,
+;; "-" and "." with an optional port: no content, and nothing left to check (plain-head-done!).
+(define (fast-fields p bs k end run sl)
+  (define l (http1-parser-limits p))
+  (define line-limit (http-limits-field-line l))
+  (define bytes-limit (http-limits-header-bytes l))
+  (define count-limit (http-limits-field-count l))
+  (let loop ([k k] [fields '()] [count 0] [total 0] [hosts 0] [host #f] [special? #f])
+    (cond
+      [(fx>= (fx+ k 1) end) #f]
+      [(fx= (bytes-ref bs k) 13)
+       (and (fx= (bytes-ref bs (fx+ k 1)) 10)
+            (cond
+              [(and (not special?) (fx= hosts 1) (plain-host? host))
+               (cons (plain-head-done! p sl fields) (fx+ k 2))]
+              [else
+               (set-http1-parser-start-line! p sl)
+               (set-http1-parser-fields! p fields)
+               (set-http1-parser-field-count! p count)
+               (set-http1-parser-header-bytes! p total)
+               (let-values ([(events stop?) (head-done! p)])
+                 (cons events (fx+ k 2)))]))]
+      [else
+       (define colon (run 1 k))
+       (define vs (and (fx> colon k) (fx< colon end) (fx= (bytes-ref bs colon) 58)
+                       (let skip ([j (fx+ colon 1)])
+                         (if (and (fx< j end) (ows-byte? (bytes-ref bs j))) (skip (fx+ j 1)) j))))
+       (define ve0 (and vs (run 8 vs)))
+       (cond
+         [(and ve0 (fx< (fx+ ve0 1) end) (fx= (bytes-ref bs ve0) 13) (fx= (bytes-ref bs (fx+ ve0 1)) 10))
+          (define ve (let trim ([e ve0]) (if (and (fx> e vs) (ows-byte? (bytes-ref bs (fx- e 1)))) (trim (fx- e 1)) e)))
+          (define len (fx- ve0 k))
+          (define total* (fx+ total (fx+ len 2)))
+          (define count* (fx+ count 1))
+          (cond
+            [(and (<= len line-limit) (<= total* bytes-limit) (<= count* count-limit))
+             (define known (known-field bs k colon))
+             (define value (subbytes bs vs ve))
+             (define name (cond
+                            [(not known) (subbytes bs k colon)]
+                            [(known-exact? known) (known-name known)]
+                            [else (subbytes bs k colon)]))
+             (define key (if known (known-key known) (ascii-downcase/shared name)))
+             (define class (and known (known-class known)))
+             (loop (fx+ ve0 2) (cons (http-field key name value) fields) count* total*
+                   (if (eq? class 'host) (fx+ hosts 1) hosts)
+                   (if (eq? class 'host) value host)
+                   (or special?
+                       (eq? class 'special)
+                       (and (eq? class 'connection) (not (keep-alive-1.1? sl value)))))]
+            [else #f])]
+         [else #f])])))
+
+;; Connection: keep-alive in HTTP/1.1 says what the version already means, so the head stays plain
+;; (README, "H12"); in HTTP/1.0 it makes the connection persist, which head-done! works out
+(define (keep-alive-1.1? sl value)
+  (and (eq? (vector-ref sl 2) 'http/1.1) (ascii-ci=? value #"keep-alive")))
+
+;; head-done! for a plain head (see fast-fields): framing 0, the message ends with its head
+(define (plain-head-done! p sl fields)
+  (define head (http-request-head (vector-ref sl 0) (vector-ref sl 1) (vector-ref sl 2)
+                                  (fields->http-headers (reverse fields))))
+  (set-http1-parser-received! p 0)
+  (set-http1-parser-body-limit! p (http-limits-body (http1-parser-limits p)))
+  (set-http1-parser-head! p head)
+  (set-http1-parser-plain?! p #t)
+  (set-http1-parser-framing! p 0)
+  (list (message-end! p empty-http-headers) head))
+
+;; [s, n) of bs is a reg-name of letters, digits, "-" and "." (a subset of what parse-host takes),
+;; then an optional ":" and a port up to 65535
+(define (plain-host? bs [s 0] [n (bytes-length bs)])
+  (let loop ([i s])
+    (cond
+      [(fx= i n) #t]
+      [else
+       (define b (bytes-ref bs i))
+       (cond
+         [(fx= 32 (fxand 32 (bytes-ref byte-classes b))) (loop (fx+ i 1))]
+         [(fx= b 58)
+          (define port (parse-decimal bs (fx+ i 1) n #:max-digits 5))
+          (and port (<= port 65535))]
+         [else #f])])))
+
+;; a field name the fast path knows: its key, its usual spelling, and its class ('host, 'connection,
+;; 'special for the other fields that make a head not plain, or #f); exact?: the name is spelled as name
+(struct known (key name class))
+(struct known/exact known ())
+(define (known-exact? k) (known/exact? k))
+
+;; names of 1 to 31 bytes
+(define (known-slot n b0)
+  (fx+ (fx* n 32) (fxand (if (fx<= 65 b0 90) (fx+ b0 32) b0) 31)))
+
+;; known fields by the length of the name and its first letter (known-slot): one entry in most
+;; slots, so a lookup compares one name
+(define known-fields
+  (let ([v (make-vector 1024 '())])
+    (for ([name (in-list '(#"Host" #"User-Agent" #"Accept" #"Accept-Encoding" #"Accept-Language"
+                           #"Connection" #"Content-Length" #"Content-Type" #"Transfer-Encoding" #"Cookie"
+                           #"Authorization" #"Cache-Control" #"Upgrade" #"Origin" #"Referer" #"Expect"
+                           #"If-None-Match" #"If-Modified-Since" #"Pragma" #"Range" #"TE" #"Keep-Alive"
+                           #"Sec-WebSocket-Key" #"Sec-WebSocket-Version" #"Sec-WebSocket-Protocol"
+                           #"Sec-WebSocket-Extensions" #"X-Forwarded-For" #"X-Request-Id"))])
+      (define key (bytes->immutable-bytes (ascii-downcase name)))
+      (define class (let ([c (assoc key field-classes)]) (and c (cdr c))))
+      (define i (known-slot (bytes-length name) (bytes-ref name 0)))
+      (vector-set! v i (cons (cons (known key name class) (known/exact key name class)) (vector-ref v i))))
+    v))
+
+;; the known entry for the name in [s, e), or #f
+(define (known-field bs s e)
+  (define n (fx- e s))
+  (and (fx< n 32)
+       (let loop ([ks (vector-ref known-fields (known-slot n (bytes-ref bs s)))])
+         (cond
+           [(null? ks) #f]
+           [else
+            (define k (caar ks))
+            (define key (known-key k))
+            (define name (known-name k))
+            ;; 2: same spelling so far; 1: same without case; 0: different
+            (define m (let ci ([i s] [j 0] [m 2])
+                        (cond
+                          [(fx= i e) m]
+                          [else
+                           (define b (bytes-ref bs i))
+                           (cond
+                             [(fx= b (bytes-ref name j)) (ci (fx+ i 1) (fx+ j 1) m)]
+                             [(fx= (if (fx<= 65 b 90) (fx+ b 32) b) (bytes-ref key j)) (ci (fx+ i 1) (fx+ j 1) 1)]
+                             [else 0])])))
+            (cond
+              [(fx= m 2) (cdar ks)]
+              [(fx= m 1) k]
+              [else (loop (cdr ks))])]))))
 
 ;; ---- lines
 
@@ -341,6 +553,7 @@
            (cdr (http1-parser-fields p)))))
 
 (define (head-done! p)
+  (set-http1-parser-plain?! p #f)
   (define sl (http1-parser-start-line p))
   (define headers (fields->http-headers (reverse (http1-parser-fields p))))
   (set-http1-parser-fields! p '())

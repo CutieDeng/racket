@@ -468,6 +468,38 @@
     (define-values (head used) (http1-parse-response-head (http1-response-head->bytes status '((#"A" . #"b")))))
     (check-equal? (http-response-head-status head) status)))
 
+(test-case "buffer: byte strings added by reference keep their order, without being copied"
+  (random-seed 23)
+  (for ([round (in-range 200)])
+    (define b (make-byte-buffer 4))
+    (define parts
+      (for/list ([i (in-range (random 8))])
+        (define bs (apply bytes (for/list ([k (in-range (random 40))]) (random 256))))
+        (if (zero? (random 2))
+            (begin (byte-buffer-add! b bs) bs)
+            (begin (byte-buffer-add-ref! b bs) bs))))
+    (define all (apply bytes-append #"" parts))
+    (check-equal? (byte-buffer-size b) (bytes-length all))
+    (check-equal? (byte-buffer->bytes b) all)
+    (define written '())
+    (byte-buffer-write! b (lambda (bs s e) (set! written (cons (subbytes bs s e) written))))
+    (check-equal? (apply bytes-append #"" (reverse written)) all)
+    (check-equal? (byte-buffer-size b) 0)
+    ;; reused after write!
+    (byte-buffer-add! b #"x")
+    (check-equal? (byte-buffer-take! b) #"x"))
+  ;; a referenced string is the same object, not a copy
+  (define b (make-byte-buffer))
+  (define big (make-bytes 100 65))
+  (byte-buffer-add! b #"head")
+  (byte-buffer-add-ref! b big)
+  (byte-buffer-add! b #"tail")
+  (define seen '())
+  (byte-buffer-write! b (lambda (bs s e) (set! seen (cons (list bs s e) seen))))
+  (check-eq? (car (cadr seen)) big)
+  (check-equal? (for/list ([x (in-list (reverse seen))]) (subbytes (car x) (cadr x) (caddr x)))
+                (list #"head" big #"tail")))
+
 (test-case "buffer: growth, decimal and hex"
   (define b (make-byte-buffer 1))
   (for ([i 100]) (byte-buffer-add! b #"abc"))
@@ -480,3 +512,123 @@
   (byte-buffer-add-hex! b 255)
   (byte-buffer-add-hex! b 0)
   (check-equal? (byte-buffer->bytes b) #"0 1234567890123 ff0"))
+
+(test-case "buffer: field lines with one reserve, bytes or decimal values"
+  (define b (make-byte-buffer 1))
+  (byte-buffer-add-field! b #"A" #"x y")
+  (byte-buffer-add-field! b #"Content-Length" 0)
+  (byte-buffer-add-field! b #"N" 1234567890123)
+  (byte-buffer-add-field! b #"Big" (expt 10 30))
+  (byte-buffer-add-field! b #"E" #"")
+  (check-equal? (byte-buffer->bytes b)
+                (bytes-append #"A: x y\r\nContent-Length: 0\r\nN: 1234567890123\r\n"
+                              #"Big: 1000000000000000000000000000000\r\nE: \r\n"))
+  (check-exn #rx"byte-buffer-add-field!" (lambda () (byte-buffer-add-field! b #"N" -1)))
+  (check-exn #rx"byte-buffer-add-field!" (lambda () (byte-buffer-add-field! b #"N" 1.5))))
+
+;; ---- plain heads (README, "H10", "H12")
+
+(test-case "plain heads: an HTTP/1.1 keep-alive Connection stays plain; other Connection values do not"
+  (define (plain? bs)
+    (define p (make-http1-parser 'request))
+    (define-values (evs next) (http1-parser-feed! p bs 0))
+    (check-equal? next (bytes-length bs))
+    (http1-parser-plain? p))
+  (define (head v . fields) (apply crlf (format "GET / HTTP/~a" v) (append fields (list ""))))
+  (check-true (plain? (head "1.1" "Host: a")))
+  (check-true (plain? (head "1.1" "Host: a" "Connection: keep-alive")))
+  (check-true (plain? (head "1.1" "connection:KEEP-ALIVE  " "Host: a")))
+  (check-false (plain? (head "1.0" "Host: a" "Connection: keep-alive")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: close")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keep-alive, close")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keep-alive" "Connection: close")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keep-alive" "Upgrade: websocket")))
+  (check-false (plain? (head "1.1" "Host: a" "Connection: keepalive"))))
+
+;; ---- the whole-head path against the line-by-line path (README, "H10")
+
+;; A request head that arrives whole in one feed takes the one-pass scan. With its first byte fed
+;; alone, the rest goes line by line with the lines whole as before: the events, or the error, must
+;; be the same, for valid heads and for mutations of them. Fed one byte at a time the line path may
+;; name another error first (a line past its bound before its bad ending is seen), so there only
+;; accepting and refusing must agree.
+(define (outcome bs pieces limits)
+  (with-handlers ([exn:fail:http? (λ (e) (list 'error (exn:fail:http-status e) (exn:fail:http-kind e)))])
+    (define p (make-http1-parser 'request limits))
+    (define-values (events left) (run p pieces))
+    (list events left (http1-parser-phase p))))
+
+(define (bytewise bs) (for/list ([b (in-bytes bs)]) (bytes b)))
+
+(define fast-path-bases
+  (list #"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET /b/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: bench\r\nAccept: */*\r\n\r\n"
+        #"POST /p HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello"
+        #"POST /p HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        #"GET / HTTP/1.0\r\n\r\n"
+        #"GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\n\r\n"
+        #"GET / HTTP/1.1\r\nConnection: Keep-Alive \r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n"
+        #"GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+        #"PUT /x HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\nx"
+        #"GET / HTTP/1.1\r\nHost: a.b-c:8080\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n"
+        #"GET / HTTP/1.1\r\nhOsT: a\r\nuSER-agent: x\r\nACCEPT: y\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost:  \ta \t\r\nX-Empty:\r\nX-Sp: a b\r\n\r\n"
+        #"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+        #"OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET http://a/b?c HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nX-Obs: \200\377\r\n\r\n"
+        #"\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.9\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/2.0\r\nHost: a\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nxy"
+        #"GET / HTTP/1.1\r\nHost: a:99999\r\n\r\n"
+        #"FOO /%41 HTTP/1.1\r\nHost: a\r\nX-Folded: a\r\n b\r\n\r\n"
+        #"GET / HTTP/1.1\r\nHost: a\r\n\r\nGET /2 HTTP/1.1\r\nHost: b\r\n\r\n"))
+
+(define mutation-bytes (bytes->list #"\r\n \t:\0\177\200A/%[]0"))
+
+(define (mutate bs)
+  (define n (bytes-length bs))
+  (define i (random (max 1 n)))
+  (define b (list-ref mutation-bytes (random (length mutation-bytes))))
+  (case (random 3)
+    [(0) (bytes-append (subbytes bs 0 i) (bytes b) (subbytes bs i))]
+    [(1) (if (< i n) (bytes-append (subbytes bs 0 i) (bytes b) (subbytes bs (add1 i))) bs)]
+    [else (if (< i n) (bytes-append (subbytes bs 0 i) (subbytes bs (add1 i))) bs)]))
+
+(test-case "whole-head path and line-by-line path agree"
+  (define small (make-http-limits #:request-line 24 #:field-line 20 #:header-bytes 60 #:field-count 3))
+  (define g (make-pseudo-random-generator))
+  (define checked
+    (parameterize ([current-pseudo-random-generator g])
+      (random-seed 20261221)
+      (for*/sum ([base (in-list fast-path-bases)]
+                 [k (in-range 300)]
+                 [limits (in-list (list default-http-limits small))])
+        (define bs (for/fold ([bs base]) ([j (in-range (if (zero? k) 0 (add1 (random 3))))]) (mutate bs)))
+        (define whole (outcome bs (list bs) limits))
+        (define lines (outcome bs (if (zero? (bytes-length bs)) '() (list (subbytes bs 0 1) (subbytes bs 1))) limits))
+        (define split (outcome bs (bytewise bs) limits))
+        (define (error? o) (eq? (car o) 'error))
+        (unless (equal? whole lines)
+          (fail (format "~s:\n whole ~s\n lines ~s" bs whole lines)))
+        (unless (if (error? whole) (error? split) (equal? whole split))
+          (fail (format "~s:\n whole ~s\n bytewise ~s" bs whole split)))
+        1)))
+  (check-equal? checked (* 2 300 (length fast-path-bases))))
+
+(test-case "whole-head path: bytes past the end it is given are never read"
+  ;; the bytes after end complete the head, so a scan past end would finish it early
+  (for* ([bs (in-list fast-path-bases)] [cut (in-range 1 (bytes-length bs))])
+    (define (feed-range buf)
+      (with-handlers ([exn:fail:http? (λ (e) (list 'error (exn:fail:http-status e)))])
+        (define p (make-http1-parser 'request))
+        (define-values (evs next) (http1-parser-feed! p buf 0 cut))
+        (list (show evs) next (http1-parser-phase p))))
+    (check-equal? (feed-range bs) (feed-range (subbytes bs 0 cut)) (format "~s cut at ~a" bs cut))))
