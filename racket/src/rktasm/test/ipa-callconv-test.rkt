@@ -467,10 +467,12 @@ entry:
 
 .function app.main export ()
 entry:
+  .save all
   mov x20, #41
   .call math.inc (
     x.value=x20
   )
+  .restore all
   ret
 .end
 ASM
@@ -522,10 +524,12 @@ entry:
 
 .function app.main export ()
 entry:
+  .save all
   mov x20, #41
   .call math.inc abi=fast20 (
     x.value=x20
   )
+  .restore all
   ret
 .end
 ASM

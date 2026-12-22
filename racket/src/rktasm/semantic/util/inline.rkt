@@ -14,7 +14,8 @@
          "control-flow.rkt"
          (only-in "frame-pointer.rkt" frame-record-push? frame-pointer-mov? frame-directive?)
          (only-in "branch-info.rkt" indirect-jump? call-instruction? return-instruction?
-                  tail-call-target extract-branch-target target-info)
+                  function-return? tail-call-target extract-branch-target target-info
+                  target-info-value)
          "managed-reg-kinds.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
@@ -104,15 +105,11 @@
     (define old (ast-directive-name item))
     (values old (rename-symbol old))))
 
+;; 实参按形参的视图: 编号取实参的, 种类 (w/x、s/d/q/v/z、p/pn) 取形参的。两者须在同一寄存器堆
+;; (validate-named-bindings 查)。原先只有 GPR 这样做, FPR 与谓词取实参的种类: s.o=d8 写出
+;; fmov d8, s0, 汇编器不收
 (define (adapt-bound-reg template actual)
-  (define template-kind (ast-reg-kind template))
-  (define actual-kind (ast-reg-kind actual))
-  (define kind
-    (if (and (gpr-kind? template-kind) (gpr-kind? actual-kind))
-        template-kind
-        actual-kind))
   (struct-copy ast-reg template
-               [kind kind]
                [id (ast-reg-id actual)]))
 
 (define (inline-binding-map bindings)
@@ -150,6 +147,13 @@
                              form
                              target
                              (ast->string formal)))
+       (unless (eq? (register-kind-file (ast-reg-kind formal))
+                    (register-kind-file (ast-reg-kind actual)))
+         (raise-inline-error loc "~a ~a 的形参 ~a 与实参 ~a 不是同一类寄存器 (通用、浮点/向量、谓词): 先用 fmov 一类指令搬到同类的寄存器再绑定"
+                             form
+                             target
+                             (ast->string formal)
+                             (ast->string actual)))
        (set-add! seen key)]
       [_ (raise-inline-error loc "~a ~a 绑定格式非法: ~a" form target binding)]))
   (for ([param (in-list params)]
@@ -576,7 +580,28 @@
   (and (ast-directive? item)
        (eq? (ast-directive-kind item) 'load!)))
 
+;; 一条返回之前的返回 move。返回指令读的寄存器 (ret Xn 的返回地址, retaasppcr Xn 的修饰值) 是
+;; 出参槽时报错: move 先写它
+(define (return-moves-before ret slots)
+  (define loc (ast-ins-loc ret))
+  (define moves (function-return-moves-from-slots slots loc))
+  (define reads
+    (cons (target-info-value (extract-branch-target ret))
+          (filter ast-reg? (ast-ins-operands ret))))
+  (for* ([slot (in-list slots)]
+         [out (in-value (param-slot-output slot))]
+         #:when out
+         [r (in-list reads)]
+         #:when (copy-location=? out r))
+    (raise-inline-error loc "~a 读 ~a, 而它是出参 ~a 的返回槽, 返回之前已写成出参的值: 换别的寄存器"
+                        (ast->string ret) (ast->string r)
+                        (ast->string (param-slot-formal slot))))
+  moves)
+
+;; 返回 = 分支表里回到调用方的指令 (function-return?)。原先只认 ret: 用 retaa / retab 返回的函数
+;; 不搬出参, 调用方从返回槽读到别的值
 (define (insert-return-moves body slots)
+  (define (return? item) (and (ast-ins? item) (function-return? item)))
   (let loop ([rest body])
     (match rest
       ['() '()]
@@ -591,19 +616,17 @@
                  (collect more (cons load-item loads-rev))]
                 [_ (values (reverse loads-rev) xs)])))
           (match after-loads
-            [(cons (ast-ins 'ret suffix operands ret-loc) more)
-             (append (function-return-moves-from-slots slots ret-loc)
+            [(cons (? return? ret) more)
+             (append (return-moves-before ret slots)
                      loads
-                     (list (ast-ins 'ret suffix operands ret-loc))
+                     (list ret)
                      (loop more))]
             [_ (cons item (loop tail))])]
-         [else
-          (match item
-            [(ast-ins 'ret suffix operands ret-loc)
-             (append (function-return-moves-from-slots slots ret-loc)
-                     (list (ast-ins 'ret suffix operands ret-loc))
-                     (loop tail))]
-            [_ (cons item (loop tail))])])])))
+         [(return? item)
+          (append (return-moves-before item slots)
+                  (list item)
+                  (loop tail))]
+         [else (cons item (loop tail))])])))
 
 ;; 带签名的函数体里的函数内子程序: 返回 move 插在每个 ret 之前, 子程序的 ret 也在其中,
 ;; 子程序的返回值被函数的出参覆盖 (独立复审 r11 F6)。分不出哪个 ret 属于子程序, 所以拒绝。
@@ -951,6 +974,13 @@
                       [args (hash-set* attrs 'inlined-context-fields fields
                                        'inlined-context-regs regs)]))]))
 
+(define (with-managed-call header managed-call?)
+  (define attrs (ast-directive-args header))
+  (if managed-call?
+      (struct-copy ast-directive header
+                   [args (hash-set (if (hash? attrs) attrs (hash)) 'managed-call #t)])
+      header))
+
 ;; 展开所有 (: inline target)
 (define (expand-inline-items items)
   (define function-bodies (collect-function-bodies items))
@@ -964,6 +994,9 @@
 
   ;; 正在展开的函数内联进来的被调方 (含嵌套内联) 的属性: 上下文字段归入调用方 (见下)
   (define inlined-attrs '())
+  ;; 正在展开的函数 (含内联进来的函数体) 里有没有 .call: 记在函数信息 'managed-call, 供返回地址的
+  ;; 检查用 (pipeline/util/regalloc/return-address.rkt)
+  (define managed-call? #f)
 
   (define (expand-body caller body stack)
     (for/fold ([out '()]) ([item (in-list body)])
@@ -1007,6 +1040,7 @@
            (define target-attrs (hash-ref function-attrs selected-target #f))
            (unless target-attrs
              (raise-inline-error loc ".call 目标函数不存在: ~a" selected-target))
+           (set! managed-call? #t)
            (lower-call selected-target target-attrs (call-directive-bindings args) loc)]
           [_ (list item)]))
       (append out expanded)))
@@ -1039,8 +1073,11 @@
        (match item
          [(ast-directive 'end-function _ _ loc)
           (set! inlined-attrs '())
+          (set! managed-call? #f)
           (define expanded (expand-body fn-name (reverse body-rev) (list fn-name)))
-          (set! out-rev (cons (with-inlined-context-fields (car out-rev) (reverse inlined-attrs))
+          (set! out-rev (cons (with-managed-call
+                               (with-inlined-context-fields (car out-rev) (reverse inlined-attrs))
+                               managed-call?)
                               (cdr out-rev)))
           (define fn-attrs (hash-ref function-attrs fn-name (hash)))
           (define expanded/boundary

@@ -64,6 +64,22 @@
            ".function c export (in: x.a, out: x.r)" "entry:" "  and x.m, x.a, #0xfffff"
            "  ucvtf d.f, x.m" "  OP g (d.u=d.f)" "  fcvtzu x.r, d.f" "  ret" ".end")
          "2 * (a & 0xfffff)")
+   ;; FPR 实参的视图宽于、窄于形参: 按形参的视图传送, s 的复制清掉高位
+   (list "fpr-narrow-formal"
+         '(".function g (inout: s.u)" "entry:" "  fadd s.u, s.u, s.u" "  ret" ".end"
+           ".function c export (in: x.a, out: x.r)" "entry:" "  fmov d8, x.a"
+           "  OP g (s.u=d8)" "  fmov x.r, d8" "  ret" ".end")
+         #f)
+   (list "fpr-narrow-formal-unwritten"
+         '(".function g (inout: s.u, in: x.v)" "entry:" "  cbz x.v, 1f" "  fmov s.u, w.v" "1:" "  ret" ".end"
+           ".function c export (in: x.a, out: x.r)" "entry:" "  fmov d.k, x.a" "  mov x.z, #0"
+           "  OP g (s.u=d.k, x.v=x.z)" "  fmov x.r, d.k" "  ret" ".end")
+         "(uint64_t)(uint32_t)a")
+   (list "fpr-wide-formal"
+         '(".function g (in: q.v, out: d.o)" "entry:" "  add v.o.2d, v.v.2d, v.v.2d" "  ret" ".end"
+           ".function c export (in: x.a, out: x.r)" "entry:" "  fmov d9, x.a"
+           "  OP g (q.v=d9, d.o=q10)" "  fmov x.r, d10" "  ret" ".end")
+         "2 * a")
    ;; 嵌套内联与循环, w 与 x 混用 (deflate 的 bitbuf/bit_count 的形状)
    (list "nested-bitbuf"
          '(".function flush (inout: x.b, w.n, x.o)" "entry:" "  cmp w.n, #8" "  b.lt 1f"

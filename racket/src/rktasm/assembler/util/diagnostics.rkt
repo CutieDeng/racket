@@ -14,6 +14,8 @@
          "../../syntax/util/validator.rkt"
          "../../semantic/util/control-flow.rkt"
          "../../semantic/util/ipa-callconv.rkt"
+         (only-in "../../pipeline/util/regalloc/return-address.rkt"
+                  lost-return-exit lost-return-how lost-return-call lost-return-certain?)
          racket/string
          racket/pvector)
 
@@ -22,6 +24,7 @@
          format-symbol-name-error
          format-linear-fallthrough-warning
          format-end-fallthrough-error
+         format-lost-return
          format-sp-write-error
          format-frame-problem
          format-outside-function-error
@@ -148,6 +151,32 @@
       [else "最后一项是展开成指令的指示, 其后没有指令"]))
   (format "~a: 函数 '~a' 的末尾会落到函数之外: ~a。函数须以 ret、无条件跳转 (b、br) 或 brk/udf 结束; 最后一项确实不返回时 (调用不返回的函数) 给函数加 noreturn 属性"
           loc-str fn-name detail))
+
+;; 返回时 x30 已被调用改写 (pipeline/util/regalloc/return-address.rkt)
+(define (format-lost-return fn-name p)
+  (define exit (lost-return-exit p))
+  (define certain? (lost-return-certain? p))
+  (define (loc-of ins) (if (ast-ins-loc ins) (format-srcloc (ast-ins-loc ins)) "<unknown>"))
+  (define-values (what result advice)
+    (case (lost-return-how p)
+      [(return)
+       (values (if certain? "从这里返回不到调用方" "从这里可能返回不到调用方")
+               "控制会回到那次调用之后"
+               (if certain? "" "; 经 br 走不到这条返回时没有问题"))]
+      [(tail-call)
+       (values "从这里尾调用时没有带着返回地址"
+               "目标返回时控制会回到那次调用之后"
+               (if certain?
+                   "; 目标不返回时给它的 .function 加 noreturn 属性"
+                   "; 目标不返回时改用 bl (blr), 其后写 brk"))]
+      [else
+       (values "从这里落入下一个函数时没有带着返回地址"
+               "下一个函数不恢复 x30 就返回时, 控制会回到那次调用之后"
+               "")]))
+  (format "~a: ~a: 函数 '~a' ~a: x30 已被 ~a 处的调用 (~a) 改写, ~a。调用之前用 .save all 或 .save fp, lr 保存, 离开之前 .restore~a"
+          (loc-of exit) (ast->string exit) fn-name what
+          (loc-of (lost-return-call p)) (ast->string (lost-return-call p))
+          result advice))
 
 ;; 源码层 SP 写入诊断
 (define (format-sp-write-error err)

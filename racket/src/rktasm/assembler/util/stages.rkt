@@ -35,6 +35,7 @@
          (only-in "../../pipeline/util/regalloc/types.rkt" reg-id-virtual? reg-id-id)
          (only-in racket/intbits in-intbits)
          (only-in "../../pipeline/util/regalloc/call-clobbers.rkt" make-call-contracts abi-arg-pairs abi-return-pairs)
+         (only-in "../../pipeline/util/regalloc/return-address.rkt" lost-returns lost-return-certain?)
          "../../semantic/util/save-verify.rkt"
          "../../pipeline/util/pipeline.rkt"
          "../../pipeline/util/schedule.rkt"
@@ -48,7 +49,7 @@
          "../../codegen/util/emit.rkt"
          "../../codegen/util/debug-reg-map.rkt"
          racket/match
-         (only-in racket/list remove-duplicates)
+         (only-in racket/list partition remove-duplicates)
          racket/set
          racket/string
          racket/pvector
@@ -442,7 +443,8 @@
    abi-errors       ; (listof string) - ABI 推断/验证的警告
    frame-errors     ; (listof string) - 栈帧分析认不出的写法、frame=/spill= 的取值错误
    frame-rejected   ; (setof symbol) - 有上述错误的函数; 不分配、不输出
-   call-contracts)  ; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt)
+   call-contracts   ; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt)
+   warnings)        ; (listof string) - 可疑而不是错误的写法
   #:transparent)
 
 ;; 本文件里对 fn 的 bl 在链接之后是不是直接到达 fn (不经链接器的 stub; contract-check.rkt 的
@@ -539,6 +541,24 @@
                  (if (caddr e) e (list (car e) (cadr e) (fn-get-info fn 'function-loc #f)))))])
     (unless (null? msgs)
       (error 'as "~a" (string-join msgs "\n"))))
+
+  ;; 有 .call (含内联进来的) 的函数返回时 x30 须是调用方的返回地址 (return-address.rkt)。只有手写
+  ;; bl 的函数不查: 那里 x30 由写的人自己管
+  (define (returns? name)
+    (define f (cfg-get-function-by-name cfg* name))
+    (cond [(not f) 'unknown]
+          [(function-noreturn? f) 'no]
+          [else 'yes]))
+  (define return-address-warnings
+    (let*-values ([(found) (for*/list ([fn (in-list output-functions)]
+                                       #:when (fn-get-info fn 'managed-call #f)
+                                       [p (in-list (lost-returns fn returns?))])
+                             (cons (asm-function-name fn) p))]
+                  [(errors warnings) (partition (lambda (x) (lost-return-certain? (cdr x))) found)])
+      (define (texts xs) (for/list ([x (in-list xs)]) (format-lost-return (car x) (cdr x))))
+      (unless (null? errors)
+        (error 'as "~a" (string-join (texts errors) "\n")))
+      (texts warnings)))
 
   ;; 健全性关卡（通用）：拒绝“被用却通篇无定义、又非声明形参”的 GPR 虚拟寄存器
   ;; （无值来源 → 分配器静默错分配 → 运行时段错误）。在此点执行的两个理由：
@@ -720,7 +740,8 @@
                          errs))
                  (if (pair? problems) (set-add rejected name) rejected))])))
 
-  (allocation-plan cfg* annotated-functions crit-by-name abi-info-map abi-errors frame-errors frame-rejected contracts))
+  (allocation-plan cfg* annotated-functions crit-by-name abi-info-map abi-errors frame-errors frame-rejected contracts
+                   return-address-warnings))
 
 ;; 逐函数分配 -> (listof pipeline-result)
 (define (allocate-functions plan opts)

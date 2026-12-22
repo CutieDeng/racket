@@ -274,6 +274,9 @@
     (for ([err (in-list (allocation-plan-abi-errors plan))])
       (eprintf "警告: ~a\n" err)))
 
+  (for ([msg (in-list (allocation-plan-warnings plan))])
+    (eprintf "警告: ~a\n" msg))
+
   (define results (allocate-functions plan opts))
 
   (when (should-dump? opts 'liveness)
