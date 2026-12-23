@@ -4,15 +4,19 @@
 ;; #:loops. fast-test and server-test run their end-to-end tests through the
 ;; loop too; here is what only the loop has: which thread answers, moving in and out with input and
 ;; output left, many connections at once, descriptors used again, its timeouts and its stop. The
-;; tests of a server run with one loop and with 3 in parallel threads.
+;; tests of a server run with one loop and with 3 in parallel threads, each over plain TCP and over
+;; TLS ("H21"); what only TLS has is in loop-tls-test.
 ;; Prints one datum with the counts at the end.
 
 (require rackunit
          racket/tcp
          racket/list
+         racket/runtime-path
+         openssl/rkttls
          (only-in racket/port read-bytes-evt)
          net/http/transport/util/interface
          net/http/transport/component/poll-set
+         net/http/transport/component/rkttls-engine
          net/http/server/component/loop
          net/http/server/component/clock
          net/http/server/util/loop
@@ -22,9 +26,42 @@
 
 ;; ---- helpers
 
-(define (connect srv) (define-values (in out) (tcp-connect "127.0.0.1" (http-server-port srv))) (cons in out))
+(define-runtime-path certs "certs")
+(define (cert f) (path->string (build-path certs f)))
+(define server-tls (rkttls-server-context (cert "server.crt") (cert "server.key") #:alpn '("http/1.1")))
+(define client-tls (rkttls-client-context #:trust (list (cert "ca.crt")) #:alpn '("http/1.1")))
+;; whether the servers and their clients use TLS
+(define tls? (make-parameter #f))
+(define (connect srv)
+  (define-values (in out) (tcp-connect "127.0.0.1" (http-server-port srv)))
+  (if (tls?) (connect-tls in out) (cons in out)))
+;; The ports of the server's own TLS transport, for a client: one write is one record. (The ports of
+;; rkttls-connect go through a pipe, which may cut a write in two.) A handshake that fails leaves the
+;; TCP ports.
+(define (connect-tls in out)
+  (define e (rkttls-engine-client client-tls #:server-name "localhost"))
+  (define buf (make-bytes 16384))
+  (define (send-output!)
+    (define k (rkttls-engine-output! e buf))
+    (unless (zero? k) (write-bytes buf out 0 k) (flush-output out) (send-output!)))
+  (let loop ([pending #""])
+    (define r (rkttls-engine-handshake! e))
+    (send-output!)
+    (cond
+      [(eq? r 'done)
+       (define-values (tls-in tls-out finish abandon records) (rkttls-engine-ports e in out pending))
+       (hash-set! abandons tls-in abandon)
+       (cons tls-in tls-out)]
+      [(eq? r 'want-output) (loop pending)]
+      [(> (bytes-length pending) 0) (loop (subbytes pending (rkttls-engine-input! e pending)))]
+      [else
+       (define n (with-handlers ([exn:fail:network? (lambda (x) eof)]) (read-bytes-avail! buf in)))
+       (if (eof-object? n) (cons in out) (loop (subbytes buf 0 n)))])))
+(define abandons (make-weak-hasheq))
 (define (send! c bs) (write-bytes bs (cdr c)) (flush-output (cdr c)))
-(define (close! c) (close-output-port (cdr c)) (close-input-port (car c)))
+(define (close! c)
+  (define abandon (hash-ref abandons (car c) #f))
+  (if abandon (abandon) (begin (close-output-port (cdr c)) (close-input-port (car c)))))
 (define (req path [extra #""]) (bytes-append #"GET " path #" HTTP/1.1\r\nHost: h\r\n" extra #"\r\n"))
 
 (define secs 5)
@@ -80,7 +117,7 @@
                #:handler [handler (lambda (r) (http-response 200 '() "full"))] #:read-buffer [read-buffer 16384]
                #:sweep-interval [sweep-interval 1])
   (hash-clear! answered-by)
-  (http-serve #:host "127.0.0.1" #:fast router #:event-loop after #:loops (loops)
+  (http-serve #:host "127.0.0.1" #:fast router #:event-loop after #:loops (loops) #:tls (and (tls?) server-tls)
               #:config (make-http-server-config #:timeouts timeouts #:limits limits #:log void #:read-buffer read-buffer
                                                 #:sweep-interval sweep-interval)
               #:handler handler))
@@ -92,7 +129,8 @@
       (dynamic-wind void (lambda () body ... (void)) (lambda () (http-server-stop! srv #:grace 1))))
     (set! tests (add1 tests))))
 (define-syntax-rule (server-case name rest ...)
-  (for ([n '(#f 3)]) (server-case/loops n name rest ...)))
+  (for* ([t '(#f #t)] [n '(#f 3)])
+    (parameterize ([tls? t]) (server-case/loops n (if t (string-append name " [TLS]") name) rest ...))))
 
 ;; ---- the poll set
 
@@ -313,7 +351,8 @@
   (define c (connect srv))
   (ask c #"/echo/0")
   (send! c (req #"/big"))
-  (check-true (wait-until (lambda () (= 1 (errors srv 'write-timeout)))))
+  ;; the TLS ports end the connection themselves, which the server does not count as this
+  (unless (tls?) (check-true (wait-until (lambda () (= 1 (errors srv 'write-timeout))))))
   (check-true (wait-until (lambda () (= 0 (stat srv http-stats-active)))))
   (close! c))
 
@@ -465,7 +504,9 @@
       [(#"/custodian") (set! cust (current-custodian))]
       [(#"/wait") (sync/timeout 5 go)])
     (http-response 200 '() "full"))
-  (server-case "a connection whose custodian is shut down in the loop ends, and its descriptor's next owner loses nothing"
+  ;; plain TCP: the handshake of a TLS client would wait for the server to take its connection
+  (for ([n '(#f 3)])
+   (server-case/loops n "a connection whose custodian is shut down in the loop ends, and its descriptor's next owner loses nothing"
                (srv 0 #:sweep-interval 0.05 #:handler handler #:limits (make-http-limits #:connections 1)
                     #:timeouts (make-http-timeouts #:keep-alive 0.6))
     (define c (connect srv))
@@ -484,13 +525,14 @@
     (check-equal? (response d) '(200 . #"full"))
     (check-equal? (response d) '(200 . #"2"))
     (check-equal? (stat srv http-stats-active) 1)
-    (close! c) (close! d)))
+    (close! c) (close! d))))
 
 ;; ---- the stop
 
 (define-syntax-rule (stop-case name body ...)
-  (for ([n '(#f 3)])
-    (test-case (if n (format "~a [~a loops]" name n) name) (parameterize ([loops n]) body ...) (set! tests (add1 tests)))))
+  (for* ([t '(#f #t)] [n '(#f 3)])
+    (test-case (string-append name (if n (format " [~a loops]" n) "") (if t " [TLS]" ""))
+      (parameterize ([loops n] [tls? t]) body ...) (set! tests (add1 tests)))))
 
 (stop-case "stop: idle connections close at once; a request that came before it is answered with close"
   (define srv (serve 0))
@@ -551,7 +593,7 @@
   (define cs (for/list ([k 14])
                (define-values (ci co) (tcp-connect "127.0.0.1" port))
                (define-values (si so) (tcp-accept l))
-               (list (cons ci co) (http-transport si so void void #f #f #f))))
+               (list (cons ci co) (http-transport si so void void #f #f #f #f))))
   (define (enter! c) ((http-loop-enter! loop) (loop-conn (cadr c) #f 0 #f +inf.0)))
   (check-true (enter! (car cs)))
   (send! (caar cs) (req #"/echo/1"))
@@ -580,7 +622,8 @@
 
 ;; the loop by itself: whether a connection that comes in around the stop is taken or refused, one
 ;; side ends it
-(stop-case "stop: every connection the loop took is given back"
+(for ([n '(#f 3)])
+ (test-case (if n (format "stop: every connection the loop took is given back [~a loops]" n) "stop: every connection the loop took is given back")
   (define l (tcp-listen 0 50 #t "127.0.0.1"))
   (define-values (lh port rh rp) (tcp-addresses l #t))
   (define taken 0) (define released 0)
@@ -589,10 +632,10 @@
     (define-values (si so) (tcp-accept l))
     (define stopped? (even? k))
     (define loop
-      ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops (loops)))
+      ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops n))
        (http-loop-host (make-http-server-config) (make-system-http-clock) router (lambda () stopped?) void void void void
                        (lambda (c) (set! released (add1 released))))))
-    (when ((http-loop-enter! loop) (loop-conn (http-transport si so void void #f #f #f) #f 0 #f +inf.0))
+    (when ((http-loop-enter! loop) (loop-conn (http-transport si so void void #f #f #f #f) #f 0 #f +inf.0))
       (set! taken (add1 taken)))
     (set! stopped? #t)
     (check-not-false (sync/timeout 5 ((http-loop-stop! loop))))
@@ -600,6 +643,7 @@
     (for-each close-input-port (list ci si)) (for-each close-output-port (list co so)))
   (check-true (> taken 0))
   (check-equal? released taken)
-  (tcp-close l))
+  (tcp-close l)
+  (set! tests (add1 tests))))
 
 (writeln (list 'loop-test (list 'cases tests) (list 'descriptors-above-255 (if wide? 'tested 'skipped))))

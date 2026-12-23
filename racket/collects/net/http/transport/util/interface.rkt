@@ -6,6 +6,7 @@
 (provide (struct-out http-transport)
          (struct-out http-pending-connection)
          (struct-out http-listener)
+         (struct-out http-records)
          (struct-out http-poll-set))
 
 ;; An open connection.
@@ -16,7 +17,27 @@
 ;;   thread is in close. Both may be called again, in any order, and then return without waiting
 ;; peer-host, peer-port: the peer's address as text and its port, or #f
 ;; tls: #f, or an immutable hash with 'alpn, 'cipher, 'group, 'resumed? (values or #f)
-(struct http-transport (in out close abandon peer-host peer-port tls)
+;; records: #f, or an http-records when in and out are not the ports of the socket, but an event loop
+;;   can still serve the connection
+(struct http-transport (in out close abandon peer-host peer-port tls records)
+  #:sealed)
+
+;; How an event loop moves the bytes of a connection whose socket carries TLS records (README, "H21"):
+;; it reads and writes the socket itself, and turns ciphertext into plaintext and back.
+;; socket-in, socket-out: the TCP ports
+;; enter!: -> whether a loop may have the connection now; from then until leave!, only the loop uses
+;;   it. Not when input has been read and not taken from the in port. In an ordinary thread
+;; open!: bytes n dest -> (values k more?): takes the first n bytes, just read from the socket, and
+;;   puts the k bytes of plaintext that are complete now into dest. more?: the connection needs what
+;;   only its ports do (its end, a failure, an answer to the peer), after these k bytes
+;; seal!: bytes n box -> the length of the ciphertext of the first n bytes, now at the start of the
+;;   bytes in the box, which it replaces when they are too short; or #f when the connection failed
+;;   open! and seal!: in the loop's thread, which may be a parallel one; without blocking
+;; leave!: ciphertext -> void: the loop is done with the connection, and in and out work again; the
+;;   ciphertext, which the loop could not send, goes before anything else. In an ordinary thread;
+;;   does nothing when no loop has the connection
+;; input-limit: the largest n for open!; open-room: the length that its dest needs
+(struct http-records (socket-in socket-out enter! open! seal! leave! input-limit open-room)
   #:sealed)
 
 ;; An accepted connection before any protocol work: the listener's accept loop decides (connection

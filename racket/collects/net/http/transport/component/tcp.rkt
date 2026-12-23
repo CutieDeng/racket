@@ -50,7 +50,7 @@
                     (close-input-port in))
                   (http-pending-connection
                    peer-host peer-port
-                   (lambda () (http-transport in out close abandon peer-host peer-port #f))
+                   (lambda () (http-transport in out close abandon peer-host peer-port #f #f))
                    abandon)))))
    (lambda () (tcp-close l))
    local-port))

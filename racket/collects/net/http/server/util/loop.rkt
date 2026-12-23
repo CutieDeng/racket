@@ -9,7 +9,8 @@
          (struct-out http-loop)
          (struct-out http-loop-maker))
 
-;; transport: the http-transport, a plaintext TCP connection
+;; transport: the http-transport: a plaintext TCP connection, or one with an http-records, which the
+;;   server has entered
 ;; owner: the server's own record of the connection
 ;; after: how many requests in a row the fast lane must have answered in the connection's thread for
 ;;   the connection to enter the loop; +inf.0 once a loop could not take it
@@ -26,7 +27,7 @@
 ;; count-error!: kind -> void; log!: level message exn-or-#f -> void
 ;; hand-off!: loop-conn input output end? -> void: a thread takes the connection: it writes output,
 ;;   the rest of the responses, then closes the connection (end?) or goes on with input, the bytes
-;;   read and not used
+;;   read and not used. For a connection with an http-records output is ciphertext and input plaintext
 ;; release!: loop-conn -> void: closes the connection and ends the server's record of it
 (struct http-loop-host (config clock router stopped? count-requests! count-error! log! hand-off! release!)
   #:sealed)

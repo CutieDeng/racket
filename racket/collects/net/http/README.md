@@ -49,8 +49,8 @@
 | `message` | 请求、响应、首部的数据类型。首部表：保持顺序，按名字查找时不区分大小写，支持多值。常用首部的解析：`Content-Type`、`Connection` 的 token、`Host`、`Upgrade` | — |
 | `conn` | HTTP/1.1 服务端连接引擎，不做 I/O。状态包括读首部、读消息体、等待处理函数、写响应、协议升级、关闭。负责：keep-alive 和 pipelining 队列、100-continue、Upgrade 交接；超时只做判定（当前时间作为参数传入）；上限检查 | — |
 | `ws` | 握手校验与 `Sec-WebSocket-Accept`（`racket/base` 的 `sha1-bytes` 加 base64）、帧编解码、掩码、分片重组、控制帧、关闭码、增量 UTF-8 校验；WebSocket 连接引擎，不做 I/O | — |
-| `transport` | 接口 `http-transport`：读入到缓冲、写出、关闭写端、放弃连接、对端地址、TLS 信息；接口 `http-listener`：accept、关闭 | `tcp`：基于 `racket/tcp`。`rkttls`：基于 `rkttls-server-context` 和 `rkttls-wrap-server`。`rkttls-engine`（H7）：通过 §2 的 C2 直接驱动 TLS。`poll-set`（H19）：一个线程轮询和读取多个 TCP 连接 |
-| `server` | 配置结构、处理函数协议、统计数据的结构 | 监听循环：总连接数上限、每个来源地址的上限、优雅停止、每个连接一个 custodian。连接驱动：一个连接一条线程，把 `conn` 引擎接到 transport 上。`serve-connection`：在任意一对端口上服务。`loop`（H19，可选）：一个线程回答多个连接的快速通道请求 |
+| `transport` | 接口 `http-transport`：读入到缓冲、写出、关闭写端、放弃连接、对端地址、TLS 信息、供事件循环收发 TLS 记录的 `http-records`（H21）；接口 `http-listener`：accept、关闭 | `tcp`：基于 `racket/tcp`。`rkttls`：基于 `rkttls-server-context` 和 `rkttls-wrap-server`。`rkttls-engine`（H7）：通过 §2 的 C2 直接驱动 TLS。`poll-set`（H19）：一个线程轮询和读取多个 TCP 连接 |
+| `server` | 配置结构、处理函数协议、统计数据的结构 | 监听循环：总连接数上限、每个来源地址的上限、优雅停止、每个连接一个 custodian。连接驱动：一个连接一条线程，把 `conn` 引擎接到 transport 上。`serve-connection`：在任意一对端口上服务。`loop`（H19，可选）：一个线程回答多个连接的快速通道请求，明文和 TLS（H21）都可以 |
 | `websocket` | — | WebSocket 连接：发送队列、接收用的 evt、ping 保活、关闭握手的超时。它从 `server` 的升级回调拿到 transport 接口值，不直接 require `server` |
 | `route`（可选） | 方法加路径模式匹配：静态段、参数段、通配 | — |
 | `fast`（可选，H13） | 快速通道：路由和响应头在编译期由宏展开；按请求字节的下标匹配路径，响应直接写进输出缓冲，不创建请求和响应对象。请求头扫描在 `wire/util/scan.rkt` | — |
@@ -352,7 +352,7 @@ Autobahn|Testsuite（`pkgs/net-test/tests/net/http/autobahn/`）：
 
 文件：
 - `pkgs/net-test/tests/net/http/bench/`：`loadgen.go`（压测程序，只用 Go 标准库）、`goserver.go`（Go `net/http` 对照）、`node-server.mjs`（Node `http` 对照）、`racket-server.rkt`、`run.rkt`（依次启动各服务端、跑各场景、用 `ps` 取 CPU 和 RSS，写 `.rktd` 报告）；诊断用：`stats-server.rkt`（每个请求的 CPU、GC 和线程切换次数）、`micro.rkt`（不经网络，内存端口上的 pipelining）、`idle-floor.rkt`（只用 `racket/tcp` 的空闲连接，缺陷 4）。
-- `openssl/rkttls.rkt`（C2）：公开 engine 接口：`rkttls-engine?`、`rkttls-engine-client`、`rkttls-engine-server`、`rkttls-engine-handshake!`、`rkttls-engine-input!`、`rkttls-engine-input-eof!`、`rkttls-engine-output!`、`rkttls-engine-output-pending`、`rkttls-engine-read!`、`rkttls-engine-write!`、`rkttls-engine-shutdown!`、`rkttls-engine-free!`、`rkttls-engine-info`。端口接口和 engine 接口共用 `new-conn`、`record-info!`、`conn->info`。
+- `openssl/rkttls.rkt`（C2）：公开 engine 接口：`rkttls-engine?`、`rkttls-engine-client`、`rkttls-engine-server`、`rkttls-engine-handshake!`、`rkttls-engine-input!`、`rkttls-engine-input-eof!`、`rkttls-engine-output!`、`rkttls-engine-output-pending`、`rkttls-engine-read!`、`rkttls-engine-write!`、`rkttls-engine-shutdown!`、`rkttls-engine-free!`、`rkttls-engine-info`；供事件循环借用 engine 的 `rkttls-engine-lend!`、`rkttls-engine-return!`、`rkttls-records-open!`、`rkttls-records-seal!`、`rkttls-records-input-limit`、`rkttls-records-open-room`（H21）。端口接口和 engine 接口共用 `new-conn`、`record-info!`、`conn->info`。
 - `transport/component/rkttls-engine.rkt`：`make-rkttls-engine-http-listener`、`rkttls-engine-ports`。握手在连接线程里做；之后由使用端口的线程直接加解密，不用另外的线程和 pipe。`net/http-server.rkt` 的 `#:tls` 改用它；`make-rkttls-http-listener`（端口接口）保留。
 - 热路径：状态行按状态码缓存（`wire/util/writer.rkt`）；字段名转小写只扫描一遍（`message/util/syntax.rkt`）；路径按 `/` 手工切分，不用 `regexp-split`（`route/util/route.rkt`）；`Connection: close` 只查一次，队列末项不用 `reverse`（`conn/util/conn.rkt`）；连接线程的停止 evt 每个连接只造一次，等待改用 `sync/timeout`；没有内容的请求用空的 bytes 端口（`server/component/server.rkt`）。
 - `racket/src/cs/c/configure.ac`、`configure`：darwin 加 `-D_DARWIN_UNLIMITED_SELECT`（缺陷 4）。
@@ -1065,7 +1065,7 @@ macOS（`dt/tc.rkt`，交替 4 轮，含内核）：每请求 55,450 → 52,169 
 阶段：
 1. H19：上面的结构，单个循环，明文。验收：Linux 4 轮中位数不低于 Zig 的 0.88，用户态指令不超过 7k；1 个连接时不慢于 H18；macOS 请求/s 不低于 H18；net/http 全部测试在两种模式下都通过；注入错误覆盖 fd 重用、移交丢字节、归还和超时。
 2. H20：多个循环用多核，见「H20 的实现」。
-3. H21：TLS 连接进循环。
+3. H21：TLS 连接进循环，见「H21 的实现」。
 
 原型和测量程序（`loop-server.rkt`、`h19-conns.sh`、`h19-fair.sh`）没有放进仓库。
 
@@ -1075,7 +1075,7 @@ macOS（`dt/tc.rkt`，交替 4 轮，含内核）：每请求 55,450 → 52,169 
 
 - 只能用于处理函数从不阻塞的 `fast-router`：循环里的处理函数一旦等待（信号量、端口、数据库），循环里的所有连接都停，不只是它自己的连接。
 - `#:event-loop` 也可以是自然数：一个连接连续多少个请求都由快速通道回答之后进循环，`#t` 是 16。
-- 没有 `#:fast` 时报错。TLS 连接、Linux 和 macOS 以外的平台，每个连接仍用自己的线程。
+- 没有 `#:fast` 时报错。Linux 和 macOS 以外的平台，每个连接仍用自己的线程；TLS 连接从 H21 起也进循环。
 
 结果（Linux，lan-12，`perf stat`，50 个连接，交替 4 轮，中位数）：
 
@@ -1231,6 +1231,45 @@ macOS（`dt/tc.rkt`，交替 4 轮，含内核）：每请求 55,450 → 52,169 
 
 未验证：aarch64 Linux；4 个核以上；macOS 上的性能（只跑了测试）；堆很大时 GC 停顿对所有循环的影响；真实应用的负载。
 
+### H21 的实现（2026-12-23）
+
+用法不变：`(http-serve #:fast router #:event-loop #t #:loops n #:tls context ...)`。以前 TLS 连接不进循环，现在和明文连接一样进。
+
+结果（lan-11，Ryzen 9 9950X，TLS 1.3、AES-128-GCM，长连接，请求/s，8 轮中位数）：
+
+| 核数、响应体 | 事件循环 | Go | Node | 与 Go 之比 | 与 Node 之比 |
+|---|---|---|---|---|---|
+| 1 核，0 B | 362,113 | 184,419 | 163,261 | 1.96 | 2.22 |
+| 1 核，1 KiB | 340,625 | 176,233 | 157,709 | 1.93 | 2.16 |
+| 1 核，64 KiB | 97,377 | 43,653 | 69,444 | 2.23 | 1.40 |
+| 4 核，0 B | 1,015,800 | 518,974 | 538,297 | 1.96 | 1.89 |
+| 4 核，1 KiB | 958,780 | 498,244 | 516,494 | 1.93 | 1.86 |
+| 4 核，64 KiB | 236,779 | 126,001 | 183,965 | 1.88 | 1.29 |
+
+- 1 KiB、单核每请求 15.9k 条用户态指令；不进循环的快速通道是 108–109k 条。
+- 改动前的采样（1 KiB 快速通道）：自定义输入端口每次读都分配并清零一块最多 8 KiB 的缓冲，这一项约 9.7k 条；其余分散在端口、`sync`、调度器和 FFI 的包装里；加解密约 3–4k 条。循环不经过端口和 `sync`。
+- 明文循环没有变慢：与 v9.3-dev 之比，单核 1.000（95% 区间 0.993–1.013），4 核 0.999（0.990–1.002）。
+- 不进循环的 TLS（同样的安装方式下与 v9.3-dev 比较，6 轮）：长连接 1 KiB 0.993（0.971–1.018）；每个连接一次完整握手 0.993（0.977–0.996），慢 0.7%。
+- 静态生成的 FFI 包装试过，指令数没有变化（15,921 对 15,941），没有采用。
+
+做法：
+1. **循环借用 engine**。`openssl/rkttls` 的调用平时都在原子模式里，因为 custodian 关闭时可能释放 engine；而并行线程要等调度器才能进入原子模式。`rkttls-engine-lend!` 把 C 指针从连接里移到 `rkttls-records`，循环用它收发记录，不用原子模式、锁和异常；`rkttls-engine-return!` 移回去。借出期间 custodian 关闭，或 engine 被释放，就在归还时真正释放；没有人再引用时由 finalizer 释放。
+2. **transport 多一个字段 `records`**：TLS 时是 `http-records`（套接字端口、借、解、封、还），明文是 `#f`。循环读套接字，解密，用同一个 `fast-answer!` 回答，加密，写套接字。
+3. **记录不完整时留在循环里**，等其余部分；请求头不完整时像明文一样交给线程。
+4. **循环只处理应用数据**。close_notify、告警、验证失败、KeyUpdate 的应答，都连同已解密的输入交给线程，由原来的代码处理。没写完的密文由 transport 保存，在其他输出之前发出。
+5. **循环结束 TLS 连接时也发 close_notify**（空闲超时、停止、处理函数抛异常、循环不再接受连接），由一个线程发。没有它，客户端分不清正常结束和连接被切断（RFC 8446 §6.1）。
+
+限制：应用关闭了循环里某个连接的 custodian 时，它的 engine 要到该连接空闲超时才释放；明文循环的连接记录也是这样。
+
+测试：
+- `loop-tls-test.rkt`（新）25 个用例：记录在任意位置切开、一条记录里有多个请求、大响应写到一半移交、close_notify、验证失败、借出和归还。
+- `loop-test` 的服务端用例在明文和 TLS、一个循环和 3 个并行循环下各跑一遍，共 83 个。
+- 用 OpenSSL 3.6.3 的 `s_client` 发起 KeyUpdate（要求应答和不要求应答），一个循环和两个循环下 5 个请求都得到回答。
+- Linux 上 16 个文件 470 项全部通过。macOS 上同样的文件也都通过，但 `loop-test` 在 4 次完整运行里有 1 次以运行时内部错误 `terminated in atomic mode!` 退出。原因未知。H7 的压测日志里有两次相同的错误，也是 macOS 上的 TLS 服务端，都紧跟在对端重置连接之后，所以推断它在 H21 之前就有；H21 是否改变它出现的频率没有测出来。
+- 注入 20 个错误，抓到 19 个（对照组通过）。没抓到的一个：超时和对端的 TLS 消息落进同一轮时不交给线程处理，推断只影响一个统计计数。
+
+未验证：aarch64 Linux；Racket BC；4 个核以上；真实应用的负载。
+
 ### 与 v9.3-dev 合并（2026-12-22）
 
 H9–H20 与 v9.3-dev 的 `c927224455`（连接不管怎样结束都释放）改的是同一部分代码。合并时以后者的连接记录为准：打开的连接是一个不可变集合，用 `box-cas!` 替换，没有锁；空闲槽挂在连接上，原来的线程表和锁去掉。另有两处要改才正确，不改时 `loop-test` 里对应的用例失败：
@@ -1291,6 +1330,7 @@ H9–H20 与 v9.3-dev 的 `c927224455`（连接不管怎样结束都释放）改
 | H18 | 性能：请求头扫描用不带检查的展开循环，字段名匹配由一张表在编译期生成 | 扫描压测请求头不超过 1.5k 条用户态指令（2026-12-22：Linux 5,006 → 1,169，macOS 4,878 → 1,251，达到；Linux 快速通道每请求 21.8k → 18.0k 条，请求/s 中位数为 H17 的 1.044 倍，4 轮里 3 轮更快，是 Zig 的 0.644；新旧扫描器在 1,200 万个请求头上结果相同；16 个注入错误测出 15 个，没测出的 1 个推断是等价变异；net/http 两个平台通过；见「H18 的实现」） |
 | H19 | 性能：事件循环，一个线程服务多个连接（`#:event-loop`，默认关闭） | Linux 不低于 Zig 的 0.88，用户态指令不超过 7k（2026-12-22：0.902，6.3k；其余见「H19 的实现」） |
 | H20 | 性能：多个事件循环，各在一个并行线程里（`#:loops`，默认关闭） | Linux 3 个核不低于 Zig 的 0.85（2026-12-22：0.877；其余见「H20 的实现」） |
+| H21 | 性能：TLS 连接进事件循环（沿用 `#:event-loop` 和 `#:loops`） | lan-11 上 TLS 长连接的请求/s 超过 Node 和 Go，单核和 4 核、0 B 到 64 KiB（2026-12-23：最低是 64 KiB、4 核时 Node 的 1.29 倍；其余见「H21 的实现」） |
 
 规模推断（按行数，参照 net/quic 各阶段）：
 
@@ -1315,6 +1355,7 @@ H9–H20 与 v9.3-dev 的 `c927224455`（连接不管怎样结束都释放）改
 | H18 | 增 173 行、删 73 行（实测；新文件 `head-match.rkt` 80 行） | `fast-test.rkt` 增 58 行；注入错误、差分和微基准程序未放进仓库 |
 | H19 | 增 622 行、删 64 行（实测；3 个新文件共 424 行） | 增 461 行、删 22 行（`loop-test.rkt` 403 行）；注入错误、连接数和内存的测量程序未放进仓库 |
 | H20 | 增 237 行、删 64 行（实测） | 增 230 行、删 63 行；原型、测量和注入错误程序未放进仓库 |
+| H21 | 增 305 行、删 48 行（实测，不计本文件） | 增 469 行、删 17 行（`loop-tls-test.rkt` 408 行）；测量和注入错误程序未放进仓库 |
 
 ## 5. 对端可驱动的状态与上限（缺省值；全部可以配置）
 
@@ -1356,7 +1397,7 @@ H9–H20 与 v9.3-dev 的 `c927224455`（连接不管怎样结束都释放）改
 3. 响应头写进一块重复使用的缓冲，连同不大的消息体只调用一次 `write-bytes`，每批结束时 flush 一次（pipelining 时多个响应合并写出）。
 4. `Date` 头每秒生成一次。时钟是接口值，util 仍是纯函数。
 5. 明文连接：一个连接一条线程，直接读写 TCP 端口，中间不经过 pipe。两个请求之间用阻塞读等待，空闲超时和停止由巡检线程关闭输入端口来实现（H9）。应用用 `#:event-loop` 打开后，只有快速通道请求的连接由一个线程统一服务（H19）；再给 `#:loops n` 时由 n 个并行线程分担（H20）。
-6. TLS 连接：H4 先用 rkttls 端口，H7 改用 C2 的 engine 直驱（TLS keep-alive 从 26k/s 到 43k/s）。
+6. TLS 连接：H4 先用 rkttls 端口，H7 改用 C2 的 engine 直驱（TLS keep-alive 从 26k/s 到 43k/s）。打开 `#:event-loop` 后，快速通道的 TLS 连接也由循环服务（H21）。
 7. 测量：
    - 机器：macOS arm64 和 lan-11 Linux；
    - 场景：明文和 TLS；keep-alive 和短连接；响应体 0 B、1 KiB、64 KiB；WebSocket 回显；
