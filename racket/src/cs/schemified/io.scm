@@ -28418,18 +28418,33 @@
                    (|#%name|
                     file-position
                     (lambda (self_0)
-                      (let ((pos_0 (|#%app| user-init-position_0)))
+                      (begin
                         (begin
-                          (if (let ((or-part_0 (not pos_0)))
-                                (if or-part_0
-                                  or-part_0
-                                  (exact-positive-integer? pos_0)))
+                          (memory-order-release)
+                          (if (unsafe-struct*-cas! self_0 2 #t #f)
                             (void)
-                            (raise-result-error
-                             '|user port init-position|
-                             "(or/c exact-positive-integer? #f)"
-                             pos_0))
-                          (if pos_0 (sub1 pos_0) #f)))))
+                            (port-unlock-slow self_0))
+                          (assert-pop-lock-level! 'port)
+                          (unsafe-end-atomic))
+                        (let ((pos_0 (|#%app| user-init-position_0)))
+                          (begin
+                            (if (let ((or-part_0 (not pos_0)))
+                                  (if or-part_0
+                                    or-part_0
+                                    (exact-positive-integer? pos_0)))
+                              (void)
+                              (raise-result-error
+                               '|user port init-position|
+                               "(or/c exact-positive-integer? #f)"
+                               pos_0))
+                            (begin
+                              (unsafe-start-uninterruptible)
+                              (assert-push-lock-level! 'port)
+                              (if (unsafe-struct*-cas! self_0 2 #f #t)
+                                (void)
+                                (port-lock-slow self_0))
+                              (memory-order-acquire))
+                            (if pos_0 (sub1 pos_0) #f))))))
                    #f)))))
         (values init-offset_0 file-position_0)))))
 (define check-buffer-mode

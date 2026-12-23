@@ -2063,5 +2063,89 @@
     (test total apply + (map unbox counts))))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When the initial position of a custom port is a procedure, it is
+;; called without holding the port's lock: it can raise an exception,
+;; escape, block, or use the port. If the lock is held, then the
+;; process blocks or exits instead of reporting a failure.
+
+(let ()
+  (local-require (only-in ffi/unsafe/atomic in-atomic-mode?))
+  (define (make-in init) (make-input-port 'in (lambda (bstr) (bytes-set! bstr 0 65) 1) #f void
+                                          #f #f #f void init))
+  (define (make-out init) (make-output-port 'out always-evt (lambda (bstr s e nb? eb?) (- e s)) void
+                                            #f #f #f #f void init))
+  (define (use p) (if (input-port? p) (read-byte p) (write-bytes #"A" p)))
+  (define (close p) (if (input-port? p) (close-input-port p) (close-output-port p)))
+  (define (next-position p)
+    (define-values (line col pos) (port-next-location p))
+    (and pos (sub1 pos)))
+  ;; the port must be usable by this thread and by others
+  (define (check-usable p)
+    (define expected (if (input-port? p) 65 1))
+    (test #f in-atomic-mode?)
+    (test expected use p)
+    (define result #f)
+    (sync (thread (lambda () (set! result (use p)))))
+    (test expected values result))
+
+  (for* ([make (list make-in make-out)]
+         [position (list file-position file-position* next-position)]
+         ;; the procedure is called directly, or through another port
+         ;; that uses the first port as its position
+         [wrap (list values make-in make-out)])
+    (define (check-result expected proc)
+      (define p (make (lambda () (proc p))))
+      (test expected position (wrap p))
+      (check-usable p))
+    (define (check-exn proc pred)
+      (define p (make (lambda () (proc p))))
+      (err/rt-test (position (wrap p)) pred)
+      (check-usable p))
+
+    (check-result 6 (lambda (p) 7))
+    (check-result 6 (lambda (p) (sleep) 7))
+    (check-result 6 (lambda (p) (sync (system-idle-evt)) 7))
+    ;; uses the port, in the same thread or in another one
+    (check-result 6 (lambda (p) (use p) (file-stream-buffer-mode p) 7))
+    (check-result 6 (lambda (p) (sync (thread (lambda () (use p)))) 7))
+
+    (check-exn (lambda (p) (raise 'oops)) (lambda (v) (eq? v 'oops)))
+    (for ([bad (list 'bad 0 -1 1.0)])
+      (check-exn (lambda (p) bad) exn:fail:contract?))
+    (check-exn (lambda (p) (values 1 2)) exn:fail:contract:arity?)
+    (check-exn (lambda (p) (break-thread (current-thread)) (sleep) 7) exn:break?)
+
+    ;; no position
+    (let ([p (make (lambda () #f))])
+      (if (eq? position file-position)
+          (err/rt-test (position (wrap p)) exn:fail:filesystem?)
+          (test #f position (wrap p)))
+      (check-usable p))
+
+    ;; escape
+    (let* ([k #f]
+           [p (make (lambda () (k 'escaped)))])
+      (test 'escaped values (let/ec esc
+                              (set! k esc)
+                              (position (wrap p))))
+      (check-usable p))
+
+    ;; a thread is killed while it runs the procedure
+    (let* ([started (make-semaphore)]
+           [p (make (lambda () (semaphore-post started) (sync never-evt)))]
+           [t (thread (lambda () (position (wrap p))))])
+      (sync started)
+      (check-usable p)
+      (kill-thread t)
+      (check-usable p))
+
+    ;; the procedure closes the port
+    (let ()
+      (define p (make (lambda () (close p) 7)))
+      (test 6 position (wrap p))
+      (test #t port-closed? p)
+      (err/rt-test (file-position p) exn:fail?))))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)
