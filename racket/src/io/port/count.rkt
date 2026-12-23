@@ -22,7 +22,8 @@
          port-count-byte!
 
          port-count-all!
-         port-count-byte-all!)
+         port-count-byte-all!
+         port-prepare-count-evt-result!)
 
 (define port-count-lines-enabled
   (make-parameter #f (lambda (v) (and v #t)) 'port-count-lines-enabled))
@@ -211,6 +212,19 @@
   (port-count-byte! in b)
   (for ([in (in-list extra-ins)])
     (port-count-byte! in b)))
+
+;; with lock held
+;; For a count `v` that is the result of an event, use this function
+;; before `port-count-all!`: if the port's buffer is enabled, then
+;; `increment-offset!` assumes that the port has already added the
+;; count to the offset, but the buffer was enabled by some other read
+;; or peek while the event was not ready.
+(define (port-prepare-count-evt-result! in v)
+  (when (and (exact-positive-integer? v)
+             (direct-bstr (core-port-buffer in)))
+    (define old-offset (core-port-offset in))
+    (when old-offset
+      (set-core-port-offset! in (+ v old-offset)))))
 
 ;; with lock held
 (define (increment-offset! in amt)

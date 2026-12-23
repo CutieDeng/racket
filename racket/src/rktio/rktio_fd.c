@@ -1075,13 +1075,13 @@ void rktio_poll_add(rktio_t *rktio, rktio_fd_t *rfd, rktio_poll_set_t *fds, int 
 /*========================================================================*/
 
 static intptr_t do_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len,
-                                  char *is_converted, rktio_err_t *err)
+                                  char *is_converted, int will_wait, rktio_err_t *err)
 {
 #ifdef RKTIO_SYSTEM_UNIX
   intptr_t bc;
 
   if (rfd->modes & RKTIO_OPEN_SOCKET)
-    return rktio_socket_read(rktio, rfd, buffer, len, err);
+    return rktio_socket_read(rktio, rfd, buffer, len, will_wait, err);
 
 # ifdef SOME_FDS_ARE_NOT_SELECTABLE
   if (rfd->bufcount && len) {
@@ -1145,7 +1145,7 @@ static intptr_t do_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer,
 #endif
 #ifdef RKTIO_SYSTEM_WINDOWS
   if (rfd->modes & RKTIO_OPEN_SOCKET)
-    return rktio_socket_read(rktio, rfd, buffer, len, err);
+    return rktio_socket_read(rktio, rfd, buffer, len, will_wait, err);
 
   init_read_fd(rktio, rfd);
 
@@ -1282,20 +1282,20 @@ static intptr_t do_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer,
 intptr_t rktio_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len,
                               char *is_converted)
 {
-  return do_read_converted(rktio, rfd, buffer, len, is_converted, &rktio->err);
+  return do_read_converted(rktio, rfd, buffer, len, is_converted, 0, &rktio->err);
 }
 
 intptr_t rktio_read_converted_in(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end,
                                  char *is_converted, intptr_t converted_start)
 {
-  return do_read_converted(rktio, rfd, buffer+start, end-start, is_converted+converted_start, &rktio->err);
+  return do_read_converted(rktio, rfd, buffer+start, end-start, is_converted+converted_start, 0, &rktio->err);
 }
 
 rktio_result_t *rktio_read_converted_in_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end,
                                           char *is_converted, intptr_t converted_start)
 {
   return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, is_converted+converted_start,
-                                         &rfd->res.err),
+                                         0, &rfd->res.err),
                        &rfd->res,
                        RKTIO_READ_ERROR);
 }
@@ -1312,7 +1312,14 @@ intptr_t rktio_read_in(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t s
 
 rktio_result_t *rktio_read_in_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end)
 {
-  return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, NULL, &rfd->res.err),
+  return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, NULL, 0, &rfd->res.err),
+                       &rfd->res,
+                       RKTIO_READ_ERROR);
+}
+
+rktio_result_t *rktio_read_in_or_wait_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end)
+{
+  return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, NULL, 1, &rfd->res.err),
                        &rfd->res,
                        RKTIO_READ_ERROR);
 }

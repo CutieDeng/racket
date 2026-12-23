@@ -31,6 +31,7 @@ Sforeign_symbol("rktio_read_in", (void *)rktio_read_in);
 Sforeign_symbol("rktio_write_in", (void *)rktio_write_in);
 Sforeign_symbol("rktio_read_converted_in", (void *)rktio_read_converted_in);
 Sforeign_symbol("rktio_read_in_r", (void *)rktio_read_in_r);
+Sforeign_symbol("rktio_read_in_or_wait_r", (void *)rktio_read_in_or_wait_r);
 Sforeign_symbol("rktio_write_in_r", (void *)rktio_write_in_r);
 Sforeign_symbol("rktio_read_converted_in_r", (void *)rktio_read_converted_in_r);
 Sforeign_symbol("rktio_buffered_byte_count", (void *)rktio_buffered_byte_count);

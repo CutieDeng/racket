@@ -81,7 +81,7 @@
           (define read-in (method core-input-port in read-in))
           (cond
             [(procedure? read-in)
-             (define v (read-in in bstr start end copy-bstr?))
+             (define v (read-in in bstr start end copy-bstr? (not zero-ok?)))
              (let result-loop ([v v])
                (cond
                  [(and (integer? v) (not (eq? v 0)))
@@ -103,6 +103,7 @@
                                             "result" v
                                             "byte-string length" (- end start))])]
                  [(eof-object? v) eof]
+                 [(eq? v 'retry) (loop in extra-count-ins)]
                  [(semaphore? v)
                   ;; A semaphore is treated as a special case, making
                   ;; it equivalent to an evt that returns 0
@@ -130,6 +131,7 @@
                      0]
                     [else
                      (port-lock in)
+                     (port-prepare-count-evt-result! in next-v)
                      (result-loop next-v)])]
                  [(procedure? v)
                   (if special-ok?
@@ -187,7 +189,7 @@
           (define peek-in (method core-input-port in peek-in))
           (cond
             [(procedure? peek-in)
-             (define v (peek-in in bstr start end skip progress-evt copy-bstr?))
+             (define v (peek-in in bstr start end skip progress-evt copy-bstr? (not zero-ok?)))
              (port-unlock in)
              (let result-loop ([v v])
                (cond
@@ -204,6 +206,10 @@
                                             "result" v
                                             "byte-string length" (- end start))])]
                  [(eof-object? v) eof]
+                 [(eq? v 'retry) (loop in)]
+                 [(not v)
+                  ;; `progress-evt` became ready
+                  0]
                  [(semaphore? v)
                   (cond
                     [zero-ok? 0]

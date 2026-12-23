@@ -204,7 +204,7 @@
      (pause-waiting-commit))]
 
   [read-in
-   (lambda (dest-bstr dest-start dest-end copy?)
+   (lambda (dest-bstr dest-start dest-end copy? will-wait?)
      (slow-mode!)
      (with-object pipe-data d
        (cond
@@ -237,7 +237,7 @@
           amt])))]
 
   [peek-in
-   (lambda (dest-bstr dest-start dest-end skip progress-evt copy?)
+   (lambda (dest-bstr dest-start dest-end skip progress-evt copy? will-wait?)
      (with-object pipe-data d
        (sync-both)
        (define content-amt (content-length))

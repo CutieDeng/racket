@@ -13,6 +13,7 @@
 (class peek-via-read-input-port #:extends commit-input-port
   #:field
   [bstr (make-bytes 4096)]
+  [pull-bstr #f] ; #f or a `bstr` value that a user procedure or event may still write to
   [pos 0]
   [end-pos 0]
   [peeked-eof? #f]
@@ -20,8 +21,11 @@
 
   #:public
   ;; with lock held; must override
+  ;; A port with a true `byte-ready-calls-user?` may release and
+  ;; reacquire the lock. When `to-buffer?` is true, an event result must
+  ;; not produce a byte count or EOF; use `finish-pull` for those.
   [read-in/inner
-   (lambda (dest-bstr start end copy? to-buffer?)
+   (lambda (dest-bstr start end copy? to-buffer? will-wait?)
      0)]
 
   ;; with lock held
@@ -69,45 +73,108 @@
       [() buffer-mode]
       [(mode) (set! buffer-mode mode)])]
 
-  #:private
-  ;; with lock held
-  [pull-some-bytes
-   (lambda ([amt (if (eq? 'block buffer-mode) (bytes-length bstr) 1)] [offset 0] [init-pos 0])
-     (define get-end (min (+ amt offset) (bytes-length bstr)))
-     (define v (send peek-via-read-input-port this read-in/inner bstr offset get-end #f #t))
-     (cond
-       [(eof-object? v)
-        (set! peeked-eof? #t)
-        eof]
-       [(evt? v) v]
-       [(eqv? v 0) 0]
-       [else
-        (set! pos init-pos)
-        (set! end-pos (fx+ offset v))
-        v]))]
+  ;; with lock held; `bstr` is about to be changed or passed to
+  ;; `read-in/inner`, so leave the current byte string to a call or an
+  ;; event that may still write to it
+  [unshare-buffer!
+   (lambda ()
+     (when (eq? bstr pull-bstr)
+       (cond
+         [(fx= pos end-pos)
+          (set! bstr (make-bytes 4096))
+          (set! pos 0)
+          (set! end-pos 0)]
+         [else
+          (set! bstr (bytes-copy bstr))])
+       (set! pull-bstr #f)))]
 
   ;; with lock held
+  ;; Handles the result `v` of a `read-in/inner` call for the buffer that
+  ;; was given `to-bstr` and `offset`, or a result of the event that the
+  ;; call produced. If the port calls user procedures, other threads may
+  ;; have used, refilled, or closed the port meanwhile, so `v` new bytes
+  ;; go after the ones that are in the buffer now. The result is `v`,
+  ;; but 0 if the port is closed; a result that is not 0 or an event
+  ;; leaves the port in slow mode.
+  [finish-pull
+   (lambda (v to-bstr offset)
+     (when (and (eq? to-bstr pull-bstr) (not (evt? v)))
+       (set! pull-bstr #f))
+     (cond
+       [(evt? v) v]
+       [(eqv? v 0) 0]
+       [closed? 0]
+       [(eof-object? v)
+        (slow-mode!)
+        (set! peeked-eof? #t)
+        eof]
+       [else
+        (slow-mode!)
+        (cond
+          [(eq? bstr to-bstr)
+           ;; no one else has added bytes, which would replace `bstr`
+           (set! end-pos (fx+ offset v))]
+          [else
+           (unshare-buffer!)
+           (define used (fx- end-pos pos))
+           (when ((fx+ end-pos v) . fx> . (bytes-length bstr))
+             (define new-bstr (if ((fx+ used v) . fx> . (bytes-length bstr))
+                                  (make-bytes (fxmax (fx+ used v) (fx* 2 (bytes-length bstr))))
+                                  bstr))
+             (bytes-copy! new-bstr 0 bstr pos end-pos)
+             (set! bstr new-bstr)
+             (set! pos 0)
+             (set! end-pos used))
+           (bytes-copy! bstr end-pos to-bstr offset (fx+ offset v))
+           (set! end-pos (fx+ end-pos v))])
+        v]))]
+
+  #:private
+  ;; with lock held and in slow mode
+  [reset-if-empty!
+   (lambda ()
+     (when (fx= pos end-pos)
+       (set! pos 0)
+       (set! end-pos 0)))]
+
+  ;; with lock held and in slow mode, but may release and reacquire the
+  ;; lock if the port calls user procedures; adds to the end of the buffer
+  [pull-some-bytes
+   (lambda (will-wait? [amt (if (eq? 'block buffer-mode) (bytes-length bstr) 1)])
+     (reset-if-empty!)
+     (when (method peek-via-read-input-port this byte-ready-calls-user?)
+       (unshare-buffer!)
+       (set! pull-bstr bstr))
+     (define to-bstr bstr)
+     (define offset end-pos)
+     (define get-end (min (+ amt offset) (bytes-length to-bstr)))
+     (define v (send peek-via-read-input-port this read-in/inner to-bstr offset get-end #f #t will-wait?))
+     (finish-pull v to-bstr offset))]
+
+  ;; with lock held and in slow mode, like `pull-some-bytes`
   [pull-more-bytes
-   (lambda (amt)
+   (lambda (will-wait? amt)
+     (reset-if-empty!)
      (cond
        [(end-pos . fx< . (bytes-length bstr))
         ;; add to end of buffer
         (define pull-amt (if (eq? 'block buffer-mode)
                              (fx- (bytes-length bstr) end-pos)
                              amt))
-        (pull-some-bytes pull-amt end-pos pos)]
+        (pull-some-bytes will-wait? pull-amt)]
        [(fx= pos 0)
         ;; extend buffer
         (define new-bstr (make-bytes (fx* 2 (bytes-length bstr))))
         (bytes-copy! new-bstr 0 bstr 0 end-pos)
         (set! bstr new-bstr)
-        (pull-some-bytes amt end-pos)]
+        (pull-some-bytes will-wait? amt)]
        [else
         ;; shift to start of buffer and retry
+        (unshare-buffer!)
         (bytes-copy! bstr 0 bstr pos end-pos)
         (set! end-pos (fx- end-pos pos))
         (set! pos 0)
-        (pull-more-bytes amt)]))]
+        (pull-more-bytes will-wait? amt)]))]
 
   ;; with lock held
   [retry-pull?
@@ -147,7 +214,7 @@
   
   ;; with lock held
   [read-in
-   (lambda (dest-bstr start end copy?)
+   (lambda (dest-bstr start end copy? will-wait?)
      (slow-mode!)
      (let try-again ()
        (cond
@@ -166,19 +233,22 @@
           (cond
             [(and (eq? 'block buffer-mode)
                   (fx< (fx- end start) (fxrshift (bytes-length bstr) 1)))
-             (define v (pull-some-bytes))
+             (define v (pull-some-bytes will-wait?))
              (cond
                [(or (eqv? v 0) (evt? v)) v]
                [else (try-again)])]
             [else
-             (define v (send peek-via-read-input-port this read-in/inner dest-bstr start end copy? #f))
+             (define v (send peek-via-read-input-port this read-in/inner dest-bstr start end copy? #f will-wait?))
+             ;; another thread may have switched to fast mode meanwhile,
+             ;; but the caller has yet to count the bytes of `v`
+             (slow-mode!)
              (unless (eqv? v 0)
                (progress!))
              v])])))]
 
   ;; with lock held, and in atomic mode if `progress-evt`
   [peek-in
-   (lambda (dest-bstr start end skip progress-evt copy?)
+   (lambda (dest-bstr start end skip progress-evt copy? will-wait?)
      (let try-again ()
        (cond
          [(and progress-evt
@@ -200,8 +270,10 @@
              eof]
             [else
              (slow-mode!)
-             (define v (pull-more-bytes (+ (- skip peeked-amt) (fx- end start))))
-             (if (retry-pull? v)
+             (define v (pull-more-bytes will-wait? (+ (- skip peeked-amt) (fx- end start))))
+             (if (or (retry-pull? v)
+                     ;; another thread may have added bytes before the EOF
+                     (eof-object? v))
                  (try-again)
                  v)])])))]
 
@@ -214,15 +286,17 @@
        (cond
          [(peeked-amt . fx> . 0) #t]
          [peeked-eof? #t]
+         ;; possibly closed while a user procedure was called
+         [closed? #t]
          [(send peek-via-read-input-port this byte-ready/inner work-done!)
           => (lambda (status) (and (not (eq? status 'not-ready))
                                    status))]
          [else
           (slow-mode!)
-          (define v (pull-some-bytes))
+          (define v (pull-some-bytes #f))
           (work-done!)
           (cond
-            [(retry-pull? v)
+            [(or closed? (retry-pull? v))
              (loop)]
             [(evt? v) v]
             [else

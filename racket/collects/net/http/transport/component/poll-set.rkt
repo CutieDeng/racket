@@ -3,10 +3,8 @@
 ;; (Linux) or kqueue (macOS) descriptor of its own, asked without blocking through the FFI. The
 ;; Racket scheduler sees only that one descriptor, and only when nothing is ready.
 ;;
-;; Reads go to read(2), not to the connection's input port: after a read that took all there was, a
-;; TCP port skips its next system call until the scheduler's own poll reports input (README, "H15"),
-;; and here that poll does not run. So a connection is added only when its port holds no input, and
-;; its port is not read while it is in the set.
+;; Reads go to read(2), which costs less than the connection's input port. So a connection is added
+;; only when its port holds no input, and its port is not read while it is in the set.
 ;;
 ;; A set for a parallel thread (README, "H20") waits in the kernel, in a second set that holds the
 ;; first one and something to wake it with: to wait in the Racket scheduler, a parallel thread has to

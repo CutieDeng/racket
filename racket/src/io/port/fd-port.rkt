@@ -74,7 +74,7 @@
 
   #:override
   [read-in/inner
-   (lambda (dest-bstr start end copy? to-buffer?)
+   (lambda (dest-bstr start end copy? to-buffer? will-wait?)
      ;; avoiding rktio mode here, so use only atomic operations
      (define n
        (cond
@@ -88,6 +88,10 @@
               (bytes-copy! new-is-converted 0 is-converted))
             (set! is-converted new-is-converted))
           (rktio_read_converted_in_r rktio fd dest-bstr start end is-converted start)]
+         [will-wait?
+          ;; may return 0 without looking when only an event that ends
+          ;; the wait below can tell that there's more input
+          (rktio_read_in_or_wait_r rktio fd dest-bstr start end)]
          [else
           (rktio_read_in_r rktio fd dest-bstr start end)]))
      (cond

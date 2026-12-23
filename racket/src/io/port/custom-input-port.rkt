@@ -68,23 +68,23 @@
     (define user-bstr
       (if (or copy?
               (not (zero? dest-start))
-              (not (= len dest-end)))
+              (not (= len (bytes-length dest-bstr))))
           (make-bytes (min len 8192))
           dest-bstr))
     (define n (user-read-in user-bstr))
-    (cond
-      [(eq? user-bstr dest-bstr)
-       n]
-      [(evt? n)
-       (wrap-evt n
-                 (lambda (n)
-                   (when (exact-positive-integer? n)
-                     (bytes-copy! dest-bstr dest-start user-bstr 0 n))
-                   n))]
-      [else
-       (when (exact-positive-integer? n)
-         (bytes-copy! dest-bstr dest-start user-bstr 0 n))
-       n]))
+    (define (copy-result n)
+      (cond
+        [(pipe-input-port? n) n]
+        [(evt? n)
+         ;; the event's value can be another event
+         (wrap-evt n copy-result)]
+        [else
+         (when (exact-positive-integer? n)
+           (bytes-copy! dest-bstr dest-start user-bstr 0 n))
+         n]))
+    (if (eq? user-bstr dest-bstr)
+        n
+        (copy-result n)))
 
   ;; with lock held, but may release and reacquire the lock if `r` is a pipe
   (define (check-read-result who r self dest-start dest-end #:peek? [peek? #f] #:ok-false? [ok-false? #f])
@@ -163,15 +163,15 @@
        four-args]))
 
   ;; with lock held, which implies in atomic mode if `input-pipe` is a pipe
-  (define (read-in self dest-bstr dest-start dest-end copy?)
+  (define (read-in self dest-bstr dest-start dest-end copy? will-wait?)
     (cond
       [input-pipe
        (cond
          [(zero? (pipe-content-length input-pipe))
           (set! input-pipe #f)
-          (read-in self dest-bstr dest-start dest-end copy?)]
+          (read-in self dest-bstr dest-start dest-end copy? will-wait?)]
          [else
-          (send core-input-port input-pipe read-in dest-bstr dest-start dest-end copy?)])]
+          (send core-input-port input-pipe read-in dest-bstr dest-start dest-end copy? will-wait?)])]
       [else
        (define r
          (parameterize-break #f
@@ -180,7 +180,7 @@
        (check-read-result '|user port read| r self dest-start dest-end)
        (cond
          [(pipe-input-port? r)
-          (read-in self dest-bstr dest-start dest-end copy?)]
+          (read-in self dest-bstr dest-start dest-end copy? will-wait?)]
          [(evt? r)
           (wrap-check-read-evt-result '|user port read| r self dest-start dest-end #f #f)]
          [(procedure? r)
@@ -188,20 +188,35 @@
          [else r])]))
 
   ;; with lock held, which implies in atomic mode if `input-pipe` is a pipe
-  (define (read-in/inner self dest-bstr dest-start dest-end copy? to-buffer)
-    (read-in self dest-bstr dest-start dest-end copy?))
+  (define (read-in/inner self dest-bstr dest-start dest-end copy? to-buffer? will-wait?)
+    (define r (read-in self dest-bstr dest-start dest-end copy? will-wait?))
+    (if (and to-buffer? (evt? r))
+        (buffer-evt-result self r dest-bstr dest-start)
+        r))
+
+  ;; possibly with lock held
+  ;; Bytes or an EOF from an event go to the port's buffer, and then the
+  ;; read or peek that waited for the event has to try again
+  (define (buffer-evt-result self evt dest-bstr dest-start)
+    (wrap-evt evt (lambda (r)
+                    (cond
+                      [(evt? r) (buffer-evt-result self r dest-bstr dest-start)]
+                      [else
+                       (define v (with-lock self
+                                   (send peek-via-read-input-port self finish-pull r dest-bstr dest-start)))
+                       (if (eqv? v 0) 0 'retry)]))))
 
   ;; with lock held, which implies in atomic mode if `input-pipe` is a pipe
   ;; Used only if `user-peek-in` is a function:
-  (define (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy?)
+  (define (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy? will-wait?)
     (cond
       [input-pipe
        (cond
          [((pipe-content-length input-pipe) . <= . skip-k)
           (set! input-pipe #f)
-          (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy?)]
+          (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy? will-wait?)]
          [else
-          (send core-input-port input-pipe peek-in dest-bstr dest-start dest-end skip-k progress-evt copy?)])]
+          (send core-input-port input-pipe peek-in dest-bstr dest-start dest-end skip-k progress-evt copy? will-wait?)])]
       [else
        (define r
          (parameterize-break #f
@@ -211,7 +226,7 @@
        (check-read-result '|user port peek| r self dest-start dest-end #:peek? #t #:ok-false? progress-evt)
        (cond
          [(pipe-input-port? r)
-          (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy?)]
+          (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy? will-wait?)]
          [(evt? r)
           (wrap-check-read-evt-result '|user port peek| r self dest-start dest-end #t progress-evt)]
          [(procedure? r)
@@ -227,7 +242,7 @@
        #t]
       [else
        (define bstr (make-bytes 1))
-       (define v (peek-in self bstr 0 1 0 #f #f))
+       (define v (peek-in self bstr 0 1 0 #f #f #f))
        (work-done!)
        (cond
          [(evt? v) v]

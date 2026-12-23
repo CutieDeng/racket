@@ -1738,5 +1738,330 @@
                       never (lambda (n) pipe-out) hello/evt))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When threads share a custom input port that has no peeking procedure,
+;; the reading procedure can be called while another call is in progress
+;; or while an event from an earlier call is not ready. The bytes of
+;; every call must be delivered exactly once. (BC loses bytes when two
+;; `sync`s overlap, and it does not buffer the bytes of an event.)
+
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define (wait what evt) (or (sync/timeout 10 evt) (error 'shared-port "stuck: ~a" what)))
+  ;; Each operation returns the list of bytes that it consumed
+  (define ops
+    (list (cons 'read-byte (lambda (p) (define v (read-byte p)) (if (eof-object? v) null (list v))))
+          (cons 'read-bytes (lambda (p) (define v (read-bytes 3 p)) (if (eof-object? v) null (bytes->list v))))
+          (cons 'read-direct (lambda (p)
+                               (define b (make-bytes 5000))
+                               (define v (read-bytes-avail! b p))
+                               (if (eof-object? v) null (bytes->list (subbytes b 0 v)))))
+          (cons 'peek-byte (lambda (p) (peek-byte p) null))
+          (cons 'peek-skip (lambda (p) (peek-bytes 2 3 p) null))
+          (cons 'sync (lambda (p) (sync p) null))))
+
+  ;; Starts `op1` and `op2` so that both are waiting for a call of the
+  ;; reading procedure, and then lets the calls complete in the given order.
+  ;; Returns the bytes that were delivered and the final position.
+  (define (overlap op1 op2 amt event? eof-call second-first? buffered)
+    (define produced 0)
+    (define calls 0)
+    (define gates null)
+    (define entered (make-semaphore))
+    (define open? #f)
+    (define done? #f)
+    (define (read-in bstr)
+      (cond
+        [done? eof]
+        [else
+         (define call calls)
+         (define eof? (eqv? call eof-call))
+         (define n (if eof? 0 (min amt (bytes-length bstr))))
+         (define base produced)
+         (define (finish)
+           (for ([i (in-range n)]) (bytes-set! bstr i (+ base i)))
+           (if eof? eof n))
+         (define gate (make-semaphore))
+         (set! calls (add1 calls))
+         (set! produced (+ produced n))
+         (cond
+           [open? (finish)]
+           [else
+            (set! gates (append gates (list gate)))
+            (semaphore-post entered)
+            (cond
+              [event? (wrap-evt (semaphore-peek-evt gate) (lambda (v) (finish)))]
+              [else (semaphore-wait gate) (finish)])])]))
+    (define p (make-input-port 'shared read-in #f void))
+    ;; leave some bytes in the buffer, for operations that need more
+    (define consumed
+      (cond
+        [buffered
+         (set! open? #t)
+         (define b (read-byte p))
+         (set! open? #f)
+         (list b)]
+        [else null]))
+    (define failed #f)
+    (define (start op)
+      (define t (thread (lambda ()
+                          (with-handlers ([exn:fail? (lambda (x) (set! failed (exn-message x)))])
+                            (define got (op p))
+                            (set! consumed (append got consumed))))))
+      (wait 'enter entered)
+      t)
+    (define t1 (start op1))
+    (define t2 (start op2))
+    (set! open? #t)
+    (for ([i (if second-first? '(1 0) '(0 1))])
+      (semaphore-post (list-ref gates i))
+      (wait 'operation (list-ref (list t1 t2) i)))
+    (set! done? #t)
+    (define rest
+      (let loop ([eofs 0])
+        (define v (read-byte p))
+        (cond
+          [(byte? v) (cons v (loop 0))]
+          [(= eofs 3) null]
+          [else (loop (add1 eofs))])))
+    (define-values (line col pos) (port-next-location p))
+    (list failed (sort (append rest consumed) <) (sub1 pos) produced))
+
+  (for* ([op1 (in-list ops)]
+         [op2 (in-list ops)]
+         [amt '(1 4)]
+         [event? '(#f #t)]
+         [eof-call '(#f 0 1)]
+         [second-first? '(#f #t)])
+    (define r (overlap (cdr op1) (cdr op2) amt event? eof-call second-first? #f))
+    (define produced (cadddr r))
+    (test (list #f (for/list ([i produced]) i) produced produced)
+          `(shared ,(car op1) ,(car op2) ,amt ,event? ,eof-call ,second-first?)
+          r))
+  ;; with 3 bytes in the buffer, `peek-skip` calls the reading procedure
+  (for* ([event? '(#f #t)]
+         [second-first? '(#f #t)])
+    (define skip (cdr (assq 'peek-skip ops)))
+    (define r (overlap skip skip 4 event? #f second-first? #t))
+    (define produced (cadddr r))
+    (test (list #f (for/list ([i produced]) i) produced produced)
+          `(shared buffered ,event? ,second-first?)
+          r))
+
+  ;; bytes in the buffer are read while a peek is in the reading procedure
+  (let ()
+    (define calls 0)
+    (define entered (make-semaphore))
+    (define go (make-semaphore))
+    (define p (make-input-port 'shared
+                               (lambda (bstr)
+                                 (set! calls (add1 calls))
+                                 (case calls
+                                   [(1) (bytes-copy! bstr 0 #"ab") 2]
+                                   [(2) (semaphore-post entered) (semaphore-wait go)
+                                        (bytes-copy! bstr 0 #"cd") 2]
+                                   [else eof]))
+                               #f
+                               void))
+    (test (char->integer #\a) peek-byte p)
+    (define peeked #f)
+    (define t (thread (lambda () (set! peeked (peek-bytes 2 2 p)))))
+    (wait 'enter entered)
+    (test #"ab" read-bytes 2 p)
+    (semaphore-post go)
+    (wait 'peek t)
+    ;; the peek skips the 2 bytes that are now first
+    (test eof values peeked)
+    (test #"cd" read-bytes 2 p)
+    (test eof read-byte p))
+
+  ;; the reading procedure gets a byte string of the size that it can fill,
+  ;; also when the buffer has been emptied and in unbuffered mode
+  (for* ([mode '(block none)]
+         [event? '(#f #t)]
+         [peek (list peek-byte
+                     (lambda (p) (sync p) (peek-byte p))
+                     (lambda (p) (bytes-ref (peek-bytes 2 0 p) 0))
+                     (lambda (p) (bytes-ref (peek-bytes 5000 0 p) 0)))])
+    (define produced 0)
+    (define first? #t)
+    (define p (make-input-port 'fill
+                               (lambda (bstr)
+                                 (define n (if first? (min 10 (bytes-length bstr)) (bytes-length bstr)))
+                                 (set! first? #f)
+                                 (define (finish)
+                                   (for ([i (in-range n)])
+                                     (bytes-set! bstr i (modulo (+ produced i) 251)))
+                                   (set! produced (+ produced n))
+                                   n)
+                                 (if event?
+                                     (wrap-evt always-evt (lambda (v) (finish)))
+                                     (finish)))
+                               #f
+                               void))
+    (file-stream-buffer-mode p mode)
+    (define (check-read n)
+      (define-values (line col pos) (port-next-location p))
+      (define start (sub1 pos))
+      (test (modulo start 251) peek p)
+      (test (for/list ([i n]) (modulo (+ start i) 251)) bytes->list (read-bytes n p)))
+    (for ([n '(10 1 4096 3 5000 9000 2)])
+      (check-read n)))
+
+  ;; progress while a peek with a progress event is in the reading procedure
+  (for ([result (list #"cd" eof)])
+    (define calls 0)
+    (define entered (make-semaphore))
+    (define go (make-semaphore))
+    (define p (make-input-port 'progress
+                               (lambda (bstr)
+                                 (set! calls (add1 calls))
+                                 (case calls
+                                   [(1) (bytes-copy! bstr 0 #"ab") 2]
+                                   [(2) (semaphore-post entered) (semaphore-wait go)
+                                        (cond
+                                          [(bytes? result) (bytes-copy! bstr 0 result) 2]
+                                          [else result])]
+                                   [else eof]))
+                               #f
+                               void))
+    (test (char->integer #\a) peek-byte p)
+    (define progress (port-progress-evt p))
+    (define r #f)
+    (define t (thread (lambda ()
+                        (set! r (with-handlers ([exn:fail? exn-message])
+                                  (peek-bytes-avail! (make-bytes 2) 2 progress p))))))
+    (wait 'enter entered)
+    (test #"ab" read-bytes 2 p)
+    (semaphore-post go)
+    (wait 'peek t)
+    (test 0 values r)
+    (test result read-bytes 2 p))
+
+  ;; an event that supplies bytes, more than the operation asked for
+  (define (event-port strs [make-ready (lambda (v) always-evt)])
+    (make-input-port 'events
+                     (lambda (bstr)
+                       (cond
+                         [(null? strs) eof]
+                         [else
+                          (define str (car strs))
+                          (set! strs (cdr strs))
+                          (wrap-evt (make-ready str)
+                                    (lambda (v)
+                                      (cond
+                                        [(bytes? str)
+                                         (bytes-copy! bstr 0 str)
+                                         (bytes-length str)]
+                                        [else str])))]))
+                     #f
+                     void))
+  (test #"ABCDE" read-bytes 6 (event-port '(#"ABC" #"DE")))
+  (test "ABCDE" read-string 6 (event-port '(#"ABC" 0 #"DE")))
+  (test "ABCDE" read-line (event-port '(#"ABC" #"DE\n")))
+  (for ([first (list peek-byte
+                     (lambda (p) (sync p) (peek-byte p))
+                     (lambda (p) (sync/timeout 0 p) (peek-byte p))
+                     (lambda (p) (peek-bytes-avail!* (make-bytes 1) 0 #f p) (peek-byte p)))])
+    (define p (event-port '(#"ABC" #"DE")))
+    (test 65 first p)
+    (test 65 read-byte p)
+    (test #"BCDE" peek-bytes 4 0 p)
+    (test #"BCDE" read-bytes 10 p)
+    (test eof read-byte p))
+  ;; an event whose value is an event
+  (for ([size '(3 5000)])
+    (define p (make-input-port 'nested
+                               (lambda (bstr)
+                                 (wrap-evt always-evt
+                                           (lambda (v)
+                                             (wrap-evt always-evt
+                                                       (lambda (v) (bytes-copy! bstr 0 #"ABC") 3)))))
+                               #f
+                               void))
+    (define b (make-bytes size))
+    (test 3 read-bytes-avail! b p)
+    (test #"ABC" subbytes b 0 3))
+  (let ([p (event-port (list #"A" eof #"B"))])
+    (test 65 read-byte p)
+    (test eof peek-byte p)
+    (test eof read-byte p)
+    (test 66 read-byte p)
+    (test eof read-byte p))
+  ;; an event that becomes ready only after later calls have supplied bytes
+  (let ()
+    (define s (make-semaphore))
+    (define p (event-port '(#"ABC" #"DE" #"FG")
+                          (lambda (str) (if (equal? str #"ABC") (semaphore-peek-evt s) always-evt))))
+    (define r #f)
+    (define t (thread (lambda () (set! r (read-byte p)))))
+    (sync (system-idle-evt))
+    (test (char->integer #\D) read-byte p)
+    (semaphore-post s)
+    (wait 'read t)
+    (test (char->integer #\E) values r)
+    (test #"ABCFG" read-bytes 10 p))
+
+  ;; closed while the reading procedure is called
+  (for ([op (list read-byte peek-byte (lambda (p) (read-bytes 5000 p)))]
+        [direct? '(#f #f #t)])
+    (define entered (make-semaphore))
+    (define go (make-semaphore))
+    (define p (make-input-port 'closed
+                               (lambda (bstr)
+                                 (semaphore-post entered)
+                                 (semaphore-wait go)
+                                 (bytes-set! bstr 0 65)
+                                 1)
+                               #f
+                               void))
+    (define r #f)
+    (define t (thread (lambda () (set! r (with-handlers ([exn:fail? (lambda (x) 'closed)]) (op p))))))
+    (wait 'enter entered)
+    (close-input-port p)
+    (semaphore-post go)
+    (wait 'close t)
+    (test 'closed values r))
+  (let ()
+    (define entered (make-semaphore))
+    (define go (make-semaphore))
+    (define p (make-input-port 'closed
+                               (lambda (bstr) (semaphore-post entered) (semaphore-wait go) 1)
+                               #f
+                               void))
+    (define r #f)
+    (define t (thread (lambda () (set! r (sync/timeout 10 p)))))
+    (wait 'enter entered)
+    (close-input-port p)
+    (semaphore-post go)
+    (wait 'close t)
+    (test p values r))
+
+  ;; preemptive switches
+  (for ([use (list read-byte
+                   (lambda (p) (sync p) (read-byte p))
+                   (lambda (p) (peek-byte p) (read-byte p)))])
+    (define total 20000)
+    (define left (box total))
+    (define (take!)
+      (let loop ()
+        (define v (unbox left))
+        (cond
+          [(zero? v) #f]
+          [(box-cas! left v (sub1 v)) #t]
+          [else (loop)])))
+    (define p (make-input-port 'shared
+                               (lambda (bstr) (cond [(take!) (bytes-set! bstr 0 7) 1] [else eof]))
+                               #f
+                               void))
+    (define counts (for/list ([i 4]) (box 0)))
+    (for-each sync
+              (for/list ([c (in-list counts)])
+                (thread (lambda ()
+                          (let loop ()
+                            (when (byte? (use p))
+                              (set-box! c (add1 (unbox c)))
+                              (loop)))))))
+    (test total apply + (map unbox counts))))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)

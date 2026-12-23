@@ -640,6 +640,17 @@ RKTIO_EXTERN_ERR(RKTIO_READ_ERROR) intptr_t rktio_read_converted_in(
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_read_in_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end);
 
 /**
+ * Like `rktio_read_in_r`, but for a caller that will wait for input
+ * when the result is 0. For an `rfd` that is added to a long-term poll
+ * set with `RKTIO_LTPS_CREATE_READ_KEPT`, the result can be 0 without
+ * checking for input when the previous read left none; if input or EOF
+ * has arrived since then, adding `rfd` again in that mode creates a
+ * handle that the next `rktio_ltps_poll` signals. Do not use this
+ * function to find out whether input is available.
+ */
+RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_read_in_or_wait_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end);
+
+/**
  * Like `rktio_write_in`, but using the `rktio_result_t` protocol.
  * Concurrent calls with any other function must not supply the same
  * `rfd`. Reads, writes, read-readiness polls, and write-readiness
