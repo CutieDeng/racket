@@ -1669,5 +1669,74 @@
     (test (list p 0) outcome (lambda () (sync p)))))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When a custom output port's procedure returns a bad result, the
+;; port must still be usable after the exception, both in the same
+;; thread and in others. If the port's lock is not released, then the
+;; next use of the port blocks the whole process.
+
+(let ()
+  (local-require (only-in ffi/unsafe/atomic in-atomic-mode?))
+  (define (evt-of r) (wrap-evt always-evt (lambda (v) r)))
+  ;; `write-result` and `evt-result` get the byte count and whether the
+  ;; write is non-blocking; they produce a bad result while `bad?`
+  (define (check-usable-after what rx write-result evt-result go)
+    (for ([in-thread (list (lambda (thunk) (thunk))
+                           (lambda (thunk) (sync (thread thunk))))])
+      (define bad? #t)
+      (define total 0)
+      (define (ok n) (set! total (+ total n)) n)
+      (define p (make-output-port what
+                                  always-evt
+                                  (lambda (bstr s e non-block? breakable?)
+                                    (or (and bad? (write-result (- e s) non-block?))
+                                        (ok (- e s))))
+                                  void
+                                  #f
+                                  (lambda (bstr s e)
+                                    (evt-of (or (and bad? (evt-result (- e s)))
+                                                (- e s))))
+                                  #f))
+      (err/rt-test (go p) (lambda (exn)
+                            (and (exn:fail:contract? exn)
+                                 (regexp-match? rx (exn-message exn)))))
+      (test #f in-atomic-mode?)
+      (set! bad? #f)
+      (set! total 0)
+      (define result #f)
+      (in-thread (lambda ()
+                   (define n (write-bytes #"again" p))
+                   (flush-output p)
+                   (close-output-port p)
+                   (set! result n)))
+      (test 5 values result)
+      (test 5 values total)
+      (test #t port-closed? p)))
+  (define (hello p) (write-bytes #"hello" p))
+  (define (hello/avail p) (write-bytes-avail* #"hello" p))
+  (define (hello/evt p) (sync (write-bytes-avail-evt #"hello" p)))
+  (define (never . args) #f)
+  (define-values (pipe-in pipe-out) (make-pipe))
+
+  (define too-large #rx"result integer is larger than the supplied byte string")
+  (define not-result #rx"exact-nonnegative-integer[?]")
+  ;; returned by the writing procedure
+  (check-usable-after 'zero #rx"bad result for non-flush write" (lambda (n nb?) 0) never hello)
+  (check-usable-after 'large too-large (lambda (n nb?) (add1 n)) never hello)
+  (check-usable-after 'symbol not-result (lambda (n nb?) 'bad) never hello)
+  (check-usable-after 'symbol-avail not-result (lambda (n nb?) 'bad) never hello/avail)
+  (check-usable-after 'pipe-flush #rx"bad result for a flushing write"
+                      (lambda (n nb?) (and (zero? n) pipe-out)) never flush-output)
+  (check-usable-after 'pipe-avail #rx"bad result for a non-blocking write"
+                      (lambda (n nb?) (and nb? pipe-out)) never hello/avail)
+  ;; result of an event that is returned by the writing procedure
+  (check-usable-after 'evt-large too-large (lambda (n nb?) (evt-of (add1 n))) never hello)
+  (check-usable-after 'evt-symbol not-result (lambda (n nb?) (evt-of 'bad)) never hello)
+  ;; result of an event from the procedure that makes write events
+  (check-usable-after 'write-evt-large too-large never add1 hello/evt)
+  (check-usable-after 'write-evt-symbol not-result never (lambda (n) 'bad) hello/evt)
+  (check-usable-after 'write-evt-pipe #rx"^user port write-evt: " ; message differs in BC
+                      never (lambda (n) pipe-out) hello/evt))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)
