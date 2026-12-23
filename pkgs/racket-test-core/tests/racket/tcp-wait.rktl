@@ -121,36 +121,46 @@
 
 (let ()
   (define buf (make-bytes 10))
+  ;; a port that reads the socket's port without waiting; it has no
+  ;; peeking procedure, so in BC it doesn't provide progress events
+  (define (wrap-without-peek in)
+    (define (get bstr)
+      (define n (read-bytes-avail!* bstr in))
+      (if (eqv? n 0) (wrap-evt in (lambda (v) 0)) n))
+    (make-input-port 'wrap get #f void))
   ;; the port to use, given the socket's port
   (define wraps
     (list values
-          ;; a port that reads the socket's port without waiting
-          (lambda (in)
-            (define (get bstr)
-              (define n (read-bytes-avail!* bstr in))
-              (if (eqv? n 0) (wrap-evt in (lambda (v) 0)) n))
-            (make-input-port 'wrap get #f void))
+          wrap-without-peek
           (lambda (in)
             (make-input-port 'redirect in in void
                              (lambda () (port-progress-evt in))
                              (lambda (k progress done) (port-commit-peeked k progress done in))))))
   ;; each returns 'data, eof, or something else
   (define (n->result n) (if (eqv? n 3) 'data n))
+  (define (bytes->result v) (if (equal? v #"xyz") 'data v))
   (define ops
     (list (lambda (in) (n->result (read-bytes-avail!* buf in)))
           (lambda (in) (n->result (peek-bytes-avail!* buf 0 #f in)))
-          (lambda (in) (n->result (peek-bytes-avail!* buf 0 (port-progress-evt in) in)))
-          (lambda (in) (n->result (sync/timeout 0 (read-bytes-avail!-evt buf in))))
-          (lambda (in) (n->result (sync/timeout 0 (peek-bytes-avail!-evt buf 0 #f in))))
           (lambda (in)
             (and (char-ready? in)
                  (n->result (read-bytes-avail! buf in))))
+          ;; in BC, a sync on a port without a peeking procedure takes one
+          ;; byte, and the next read returns only that byte
           (lambda (in)
             (and (sync/timeout 0 in)
-                 (n->result (read-bytes-avail! buf in))))
-          (lambda (in)
-            (define v (sync/timeout 0 (read-bytes-evt 3 in)))
-            (if (equal? v #"xyz") 'data v))))
+                 (bytes->result (read-bytes 3 in))))))
+  ;; these need a port that provides progress events
+  (define progress-ops
+    (list (lambda (in) (n->result (peek-bytes-avail!* buf 0 (port-progress-evt in) in)))
+          (lambda (in) (n->result (sync/timeout 0 (read-bytes-avail!-evt buf in))))
+          (lambda (in) (n->result (sync/timeout 0 (peek-bytes-avail!-evt buf 0 #f in))))
+          (lambda (in) (bytes->result (sync/timeout 0 (read-bytes-evt 3 in))))))
+  (define (ops-for wrap)
+    (if (and (eq? wrap wrap-without-peek)
+             (eq? 'racket (system-type 'vm)))
+        ops
+        (append ops progress-ops)))
   (define (check how-first op wrap end?)
     (define-values (ci co si so) (tcp-pair))
     (define in (wrap si))
@@ -167,7 +177,7 @@
   (for* ([how-first (in-list (list (lambda (in) (read-bytes-avail! buf in))
                                    (lambda (in) (read-bytes-avail! (make-bytes 8192) in))))]
          [wrap (in-list wraps)]
-         [op (in-list ops)]
+         [op (in-list (ops-for wrap))]
          [end? (in-list '(#f #t))])
     (check how-first op wrap end?))
 
