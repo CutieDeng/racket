@@ -103,6 +103,7 @@
                                             "result" v
                                             "byte-string length" (- end start))])]
                  [(eof-object? v) eof]
+                 [(eq? v 'retry) (loop in extra-count-ins)]
                  [(semaphore? v)
                   ;; A semaphore is treated as a special case, making
                   ;; it equivalent to an evt that returns 0
@@ -130,6 +131,7 @@
                      0]
                     [else
                      (port-lock in)
+                     (port-prepare-count-evt-result! in next-v)
                      (result-loop next-v)])]
                  [(procedure? v)
                   (if special-ok?
@@ -204,6 +206,10 @@
                                             "result" v
                                             "byte-string length" (- end start))])]
                  [(eof-object? v) eof]
+                 [(eq? v 'retry) (loop in)]
+                 [(not v)
+                  ;; `progress-evt` became ready
+                  0]
                  [(semaphore? v)
                   (cond
                     [zero-ok? 0]

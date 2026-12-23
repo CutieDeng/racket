@@ -7103,10 +7103,10 @@
            (set-commit-input-port-progress-sema! this-id_0 (make-semaphore))
            (port-lock-require-atomic! this-id_0 #t)))
        (semaphore-peek-evt (commit-input-port-progress-sema this-id_0))))))
-(define finish_2316
+(define finish_2574
   (make-struct-type-install-properties
    '(peek-via-read-input-port)
-   5
+   6
    0
    struct:commit-input-port
    (list (cons prop:authentic #t))
@@ -7122,8 +7122,8 @@
    (|#%nongenerative-uid| peek-via-read-input-port)
    #f
    #f
-   '(5 . 31)))
-(define effect_2578 (finish_2316 struct:peek-via-read-input-port))
+   '(6 . 63)))
+(define effect_2578 (finish_2574 struct:peek-via-read-input-port))
 (define create-peek-via-read-input-port
   (|#%name|
    create-peek-via-read-input-port
@@ -7140,42 +7140,50 @@
   (|#%name|
    peek-via-read-input-port-bstr
    (record-accessor struct:peek-via-read-input-port 0)))
+(define peek-via-read-input-port-pull-bstr
+  (|#%name|
+   peek-via-read-input-port-pull-bstr
+   (record-accessor struct:peek-via-read-input-port 1)))
 (define peek-via-read-input-port-pos
   (|#%name|
    peek-via-read-input-port-pos
-   (record-accessor struct:peek-via-read-input-port 1)))
+   (record-accessor struct:peek-via-read-input-port 2)))
 (define peek-via-read-input-port-end-pos
   (|#%name|
    peek-via-read-input-port-end-pos
-   (record-accessor struct:peek-via-read-input-port 2)))
+   (record-accessor struct:peek-via-read-input-port 3)))
 (define peek-via-read-input-port-peeked-eof?
   (|#%name|
    peek-via-read-input-port-peeked-eof?
-   (record-accessor struct:peek-via-read-input-port 3)))
+   (record-accessor struct:peek-via-read-input-port 4)))
 (define peek-via-read-input-port-buffer-mode
   (|#%name|
    peek-via-read-input-port-buffer-mode
-   (record-accessor struct:peek-via-read-input-port 4)))
+   (record-accessor struct:peek-via-read-input-port 5)))
 (define set-peek-via-read-input-port-bstr!
   (|#%name|
    set-peek-via-read-input-port-bstr!
    (record-mutator struct:peek-via-read-input-port 0)))
+(define set-peek-via-read-input-port-pull-bstr!
+  (|#%name|
+   set-peek-via-read-input-port-pull-bstr!
+   (record-mutator struct:peek-via-read-input-port 1)))
 (define set-peek-via-read-input-port-pos!
   (|#%name|
    set-peek-via-read-input-port-pos!
-   (record-mutator struct:peek-via-read-input-port 1)))
+   (record-mutator struct:peek-via-read-input-port 2)))
 (define set-peek-via-read-input-port-end-pos!
   (|#%name|
    set-peek-via-read-input-port-end-pos!
-   (record-mutator struct:peek-via-read-input-port 2)))
+   (record-mutator struct:peek-via-read-input-port 3)))
 (define set-peek-via-read-input-port-peeked-eof?!
   (|#%name|
    set-peek-via-read-input-port-peeked-eof?!
-   (record-mutator struct:peek-via-read-input-port 3)))
+   (record-mutator struct:peek-via-read-input-port 4)))
 (define set-peek-via-read-input-port-buffer-mode!
   (|#%name|
    set-peek-via-read-input-port-buffer-mode!
-   (record-mutator struct:peek-via-read-input-port 4)))
+   (record-mutator struct:peek-via-read-input-port 5)))
 (define finish_2372
   (make-struct-type-install-properties
    '(peek-via-read-input-port-methods)
@@ -7197,7 +7205,7 @@
    #f
    '(2 . 0)))
 (define effect_2499 (finish_2372 struct:peek-via-read-input-port-methods.1))
-(define peek-via-read-input-port-methods10.1
+(define peek-via-read-input-port-methods13.1
   (|#%name|
    peek-via-read-input-port-methods
    (record-constructor
@@ -7262,8 +7270,8 @@
         (let ((app_3
                (core-input-port-methods-byte-ready-calls-user?.1
                 commit-input-port-vtable.1)))
-          (peek-via-read-input-port-methods10.1
-           (|#%name| close (lambda (this-id_0) (temp7.1 this-id_0)))
+          (peek-via-read-input-port-methods13.1
+           (|#%name| close (lambda (this-id_0) (temp8.1 this-id_0)))
            app_0
            app_1
            app_2
@@ -7271,19 +7279,19 @@
             buffer-mode
             (case-lambda
              ((this-id_0) (peek-via-read-input-port-buffer-mode this-id_0))
-             ((this-id_0 mode43_0)
-              (set-peek-via-read-input-port-buffer-mode! this-id_0 mode43_0))))
+             ((this-id_0 mode50_0)
+              (set-peek-via-read-input-port-buffer-mode! this-id_0 mode50_0))))
            (|#%name| prepare-change (lambda (this-id_0) (temp2.1 this-id_0)))
            (|#%name|
             read-in
             (lambda (this-id_0
-                     dest-bstr135_0
-                     start136_0
-                     end137_0
-                     copy?138_0
-                     will-wait?139_0)
+                     dest-bstr154_0
+                     start155_0
+                     end156_0
+                     copy?157_0
+                     will-wait?158_0)
               (begin
-                (temp5.1$2 this-id_0)
+                (temp6.1$2 this-id_0)
                 (letrec*
                  ((try-again_0
                    (|#%name|
@@ -7303,15 +7311,15 @@
                                          app_4
                                          (peek-via-read-input-port-pos
                                           this-id_0)))))
-                                 (min app_4 (fx- end137_0 start136_0)))))
+                                 (min app_4 (fx- end156_0 start155_0)))))
                           (begin
                             (let ((app_4
                                    (peek-via-read-input-port-bstr this-id_0)))
                               (let ((app_5
                                      (peek-via-read-input-port-pos this-id_0)))
                                 (unsafe-bytes-copy!
-                                 dest-bstr135_0
-                                 start136_0
+                                 dest-bstr154_0
+                                 start155_0
                                  app_4
                                  app_5
                                  (fx+
@@ -7323,7 +7331,7 @@
                               (peek-via-read-input-port-pos this-id_0)
                               amt_0))
                             (temp1.1 this-id_0)
-                            (temp4.1$2 this-id_0 amt_0)
+                            (temp5.1$2 this-id_0 amt_0)
                             amt_0))
                         (if (peek-via-read-input-port-peeked-eof? this-id_0)
                           (begin
@@ -7335,7 +7343,7 @@
                                    'block
                                    (peek-via-read-input-port-buffer-mode
                                     this-id_0))
-                                (let ((app_4 (fx- end137_0 start136_0)))
+                                (let ((app_4 (fx- end156_0 start155_0)))
                                   (fx<
                                    app_4
                                    (unsafe-fxrshift
@@ -7343,7 +7351,7 @@
                                      (peek-via-read-input-port-bstr this-id_0))
                                     1)))
                                 #f)
-                            (let ((v_0 (temp1.1$2 this-id_0 will-wait?139_0)))
+                            (let ((v_0 (temp2.1$2 this-id_0 will-wait?158_0)))
                               (if (let ((or-part_0 (eqv? v_0 0)))
                                     (if or-part_0 or-part_0 (evt? v_0)))
                                 v_0
@@ -7353,33 +7361,34 @@
                                     (peek-via-read-input-port-methods-read-in/inner.1
                                      (core-port-vtable this-id_0))
                                     this-id_0
-                                    dest-bstr135_0
-                                    start136_0
-                                    end137_0
-                                    copy?138_0
+                                    dest-bstr154_0
+                                    start155_0
+                                    end156_0
+                                    copy?157_0
                                     #f
-                                    will-wait?139_0)))
+                                    will-wait?158_0)))
                               (begin
+                                (temp6.1$2 this-id_0)
                                 (if (eqv? v_0 0) (void) (temp1.1 this-id_0))
                                 v_0)))))))))
                  (try-again_0)))))
            (|#%name|
             peek-in
             (lambda (this-id_0
-                     dest-bstr175_0
-                     start176_0
-                     end177_0
-                     skip178_0
-                     progress-evt179_0
-                     copy?180_0
-                     will-wait?181_0)
+                     dest-bstr198_0
+                     start199_0
+                     end200_0
+                     skip201_0
+                     progress-evt202_0
+                     copy?203_0
+                     will-wait?204_0)
               (letrec*
                ((try-again_0
                  (|#%name|
                   try-again
                   (lambda ()
-                    (if (if progress-evt179_0
-                          (sync/timeout 0 progress-evt179_0)
+                    (if (if progress-evt202_0
+                          (sync/timeout 0 progress-evt202_0)
                           #f)
                       #f
                       (let ((b_0 (core-port-buffer this-id_0)))
@@ -7391,48 +7400,52 @@
                                  (fx-
                                   (peek-via-read-input-port-end-pos this-id_0)
                                   s_0)))
-                            (if (> peeked-amt_0 skip178_0)
+                            (if (> peeked-amt_0 skip201_0)
                               (let ((amt_0
                                      (let ((app_4
-                                            (fx- peeked-amt_0 skip178_0)))
-                                       (min app_4 (fx- end177_0 start176_0)))))
-                                (let ((s-pos_0 (fx+ s_0 skip178_0)))
+                                            (fx- peeked-amt_0 skip201_0)))
+                                       (min app_4 (fx- end200_0 start199_0)))))
+                                (let ((s-pos_0 (fx+ s_0 skip201_0)))
                                   (begin
                                     (let ((app_4
                                            (peek-via-read-input-port-bstr
                                             this-id_0)))
                                       (unsafe-bytes-copy!
-                                       dest-bstr175_0
-                                       start176_0
+                                       dest-bstr198_0
+                                       start199_0
                                        app_4
                                        s-pos_0
                                        (fx+ s-pos_0 amt_0)))
                                     (if (commit-input-port-progress-sema
                                          this-id_0)
                                       (void)
-                                      (temp4.1$2 this-id_0 0))
+                                      (temp5.1$2 this-id_0 0))
                                     amt_0)))
                               (if (peek-via-read-input-port-peeked-eof?
                                    this-id_0)
                                 eof
                                 (begin
-                                  (temp5.1$2 this-id_0)
+                                  (temp6.1$2 this-id_0)
                                   (let ((v_0
-                                         (temp2.1$2
+                                         (temp3.1$3
                                           this-id_0
-                                          will-wait?181_0
+                                          will-wait?204_0
                                           (let ((app_4
-                                                 (- skip178_0 peeked-amt_0)))
+                                                 (- skip201_0 peeked-amt_0)))
                                             (+
                                              app_4
-                                             (fx- end177_0 start176_0))))))
-                                    (if (temp3.1$3 this-id_0 v_0)
+                                             (fx- end200_0 start199_0))))))
+                                    (if (let ((or-part_0
+                                               (temp4.1$2 this-id_0 v_0)))
+                                          (if or-part_0
+                                            or-part_0
+                                            (eof-object? v_0)))
                                       (try-again_0)
                                       v_0)))))))))))))
                (try-again_0))))
            (|#%name|
             byte-ready
-            (lambda (this-id_0 work-done!219_0)
+            (lambda (this-id_0 work-done!246_0)
               (letrec*
                ((loop_0
                  (|#%name|
@@ -7452,26 +7465,33 @@
                           #t
                           (if (peek-via-read-input-port-peeked-eof? this-id_0)
                             #t
-                            (let ((cond-val_0
-                                   (|#%app|
-                                    (peek-via-read-input-port-methods-byte-ready/inner.1
-                                     (core-port-vtable this-id_0))
-                                    this-id_0
-                                    work-done!219_0)))
-                              (if cond-val_0
-                                (if (not (eq? cond-val_0 'not-ready))
-                                  cond-val_0
-                                  #f)
-                                (begin
-                                  (temp5.1$2 this-id_0)
-                                  (let ((v_0 (temp1.1$2 this-id_0 #f)))
-                                    (begin
-                                      (|#%app| work-done!219_0)
-                                      (if (temp3.1$3 this-id_0 v_0)
-                                        (loop_0)
-                                        (if (evt? v_0)
-                                          v_0
-                                          (not (eqv? v_0 0)))))))))))))))))
+                            (if (core-port-closed? this-id_0)
+                              #t
+                              (let ((cond-val_0
+                                     (|#%app|
+                                      (peek-via-read-input-port-methods-byte-ready/inner.1
+                                       (core-port-vtable this-id_0))
+                                      this-id_0
+                                      work-done!246_0)))
+                                (if cond-val_0
+                                  (if (not (eq? cond-val_0 'not-ready))
+                                    cond-val_0
+                                    #f)
+                                  (begin
+                                    (temp6.1$2 this-id_0)
+                                    (let ((v_0 (temp2.1$2 this-id_0 #f)))
+                                      (begin
+                                        (|#%app| work-done!246_0)
+                                        (if (let ((or-part_0
+                                                   (core-port-closed?
+                                                    this-id_0)))
+                                              (if or-part_0
+                                                or-part_0
+                                                (temp4.1$2 this-id_0 v_0)))
+                                          (loop_0)
+                                          (if (evt? v_0)
+                                            v_0
+                                            (not (eqv? v_0 0))))))))))))))))))
                (loop_0))))
            app_3
            (|#%name|
@@ -7486,7 +7506,7 @@
                     (port-lock-slow this-id_0))
                   (memory-order-acquire))
                 (begin0
-                  (begin (temp5.1$2 this-id_0) (temp4.1 this-id_0))
+                  (begin (temp6.1$2 this-id_0) (temp4.1 this-id_0))
                   (begin
                     (memory-order-release)
                     (if (unsafe-struct*-cas! this-id_0 2 #t #f)
@@ -7497,16 +7517,16 @@
            (|#%name|
             commit
             (lambda (this-id_0
-                     amt281_0
-                     progress-evt282_0
-                     ext-evt283_0
-                     finish284_0)
+                     amt316_0
+                     progress-evt317_0
+                     ext-evt318_0
+                     finish319_0)
               (begin
-                (temp5.1$2 this-id_0)
+                (temp6.1$2 this-id_0)
                 (temp3.1
                  this-id_0
-                 progress-evt282_0
-                 ext-evt283_0
+                 progress-evt317_0
+                 ext-evt318_0
                  (lambda ()
                    (begin
                      (begin
@@ -7519,7 +7539,7 @@
                      (begin0
                        (let ((amt_0
                               (fxmin
-                               amt281_0
+                               amt316_0
                                (let ((app_4
                                       (peek-via-read-input-port-end-pos
                                        this-id_0)))
@@ -7527,7 +7547,7 @@
                                   app_4
                                   (peek-via-read-input-port-pos this-id_0))))))
                          (if (fx= 0 amt_0)
-                           (|#%app| finish284_0 #vu8())
+                           (|#%app| finish319_0 #vu8())
                            (let ((dest-bstr_0 (make-bytes amt_0)))
                              (begin
                                (let ((app_4
@@ -7550,7 +7570,7 @@
                                  (peek-via-read-input-port-pos this-id_0)
                                  amt_0))
                                (temp1.1 this-id_0)
-                               (|#%app| finish284_0 dest-bstr_0)))))
+                               (|#%app| finish319_0 dest-bstr_0)))))
                        (begin
                          (memory-order-release)
                          (if (unsafe-struct*-cas! this-id_0 2 #t #f)
@@ -7563,37 +7583,37 @@
            (|#%name|
             read-in/inner
             (lambda (this-id_0
-                     dest-bstr319_0
-                     start320_0
-                     end321_0
-                     copy?322_0
-                     to-buffer?323_0
-                     will-wait?324_0)
+                     dest-bstr358_0
+                     start359_0
+                     end360_0
+                     copy?361_0
+                     to-buffer?362_0
+                     will-wait?363_0)
               0))
            (|#%name|
             byte-ready/inner
-            (lambda (this-id_0 work-done!361_0) #f))))))))
-(define temp6.1$2
+            (lambda (this-id_0 work-done!404_0) #f))))))))
+(define temp7.1$2
   (|#%name|
    purge-buffer
    (lambda (this-id_0)
      (begin
-       (temp5.1$2 this-id_0)
+       (temp6.1$2 this-id_0)
        (set-peek-via-read-input-port-pos! this-id_0 0)
        (set-peek-via-read-input-port-end-pos! this-id_0 0)
        (set-peek-via-read-input-port-peeked-eof?! this-id_0 #f)))))
-(define temp7.1
+(define temp8.1
   (|#%name|
    close-peek-buffer
    (lambda (this-id_0)
      (begin
-       (temp6.1$2 this-id_0)
+       (temp7.1$2 this-id_0)
        (set-peek-via-read-input-port-bstr! this-id_0 #vu8())
        (temp1.1 this-id_0)))))
-(define temp8.1$1
+(define temp9.1$1
   (|#%name|
    buffer-adjust-pos
-   (lambda (this-id_0 i453_0 is-converted454_0)
+   (lambda (this-id_0 i508_0 is-converted509_0)
      (let ((b_0 (core-port-buffer this-id_0)))
        (let ((start-pos_0
               (if (direct-bstr b_0)
@@ -7601,11 +7621,11 @@
                 (peek-via-read-input-port-pos this-id_0))))
          (let ((r_0
                 (-
-                 i453_0
+                 i508_0
                  (fx-
                   (peek-via-read-input-port-end-pos this-id_0)
                   start-pos_0))))
-           (if is-converted454_0
+           (if is-converted509_0
              (letrec*
               ((loop_0
                 (|#%name|
@@ -7616,180 +7636,271 @@
                      (let ((app_0 (fx+ pos_0 1)))
                        (loop_0
                         app_0
-                        (if (eqv? 0 (unsafe-bytes-ref is-converted454_0 pos_0))
+                        (if (eqv? 0 (unsafe-bytes-ref is-converted509_0 pos_0))
                           r_1
                           (- r_1 1)))))))))
               (loop_0 start-pos_0 r_0))
              r_0)))))))
-(define temp9.1
+(define temp10.1
   (|#%name|
    default-buffer-mode
    (case-lambda
     ((this-id_0) (peek-via-read-input-port-buffer-mode this-id_0))
-    ((this-id_0 mode487_0)
-     (set-peek-via-read-input-port-buffer-mode! this-id_0 mode487_0)))))
+    ((this-id_0 mode546_0)
+     (set-peek-via-read-input-port-buffer-mode! this-id_0 mode546_0)))))
+(define temp11.1$1
+  (|#%name|
+   unshare-buffer!
+   (lambda (this-id_0)
+     (if (let ((app_0 (peek-via-read-input-port-bstr this-id_0)))
+           (eq? app_0 (peek-via-read-input-port-pull-bstr this-id_0)))
+       (begin
+         (if (let ((app_0 (peek-via-read-input-port-pos this-id_0)))
+               (fx= app_0 (peek-via-read-input-port-end-pos this-id_0)))
+           (begin
+             (set-peek-via-read-input-port-bstr! this-id_0 (make-bytes 4096))
+             (set-peek-via-read-input-port-pos! this-id_0 0)
+             (set-peek-via-read-input-port-end-pos! this-id_0 0))
+           (set-peek-via-read-input-port-bstr!
+            this-id_0
+            (bytes-copy (peek-via-read-input-port-bstr this-id_0))))
+         (set-peek-via-read-input-port-pull-bstr! this-id_0 #f))
+       (void)))))
+(define temp12.1
+  (|#%name|
+   finish-pull
+   (lambda (this-id_0 v650_0 to-bstr651_0 offset652_0)
+     (begin
+       (if (if (eq?
+                to-bstr651_0
+                (peek-via-read-input-port-pull-bstr this-id_0))
+             (not (evt? v650_0))
+             #f)
+         (set-peek-via-read-input-port-pull-bstr! this-id_0 #f)
+         (void))
+       (if (evt? v650_0)
+         v650_0
+         (if (eqv? v650_0 0)
+           0
+           (if (core-port-closed? this-id_0)
+             0
+             (if (eof-object? v650_0)
+               (begin
+                 (temp6.1$2 this-id_0)
+                 (set-peek-via-read-input-port-peeked-eof?! this-id_0 #t)
+                 eof)
+               (begin
+                 (temp6.1$2 this-id_0)
+                 (if (eq?
+                      (peek-via-read-input-port-bstr this-id_0)
+                      to-bstr651_0)
+                   (set-peek-via-read-input-port-end-pos!
+                    this-id_0
+                    (fx+ offset652_0 v650_0))
+                   (begin
+                     (temp11.1$1 this-id_0)
+                     (let ((used_0
+                            (let ((app_0
+                                   (peek-via-read-input-port-end-pos
+                                    this-id_0)))
+                              (fx-
+                               app_0
+                               (peek-via-read-input-port-pos this-id_0)))))
+                       (begin
+                         (if (let ((app_0
+                                    (fx+
+                                     (peek-via-read-input-port-end-pos
+                                      this-id_0)
+                                     v650_0)))
+                               (fx>
+                                app_0
+                                (unsafe-bytes-length
+                                 (peek-via-read-input-port-bstr this-id_0))))
+                           (let ((new-bstr_0
+                                  (if (let ((app_0 (fx+ used_0 v650_0)))
+                                        (fx>
+                                         app_0
+                                         (unsafe-bytes-length
+                                          (peek-via-read-input-port-bstr
+                                           this-id_0))))
+                                    (make-bytes
+                                     (let ((app_0 (fx+ used_0 v650_0)))
+                                       (fxmax
+                                        app_0
+                                        (fx*
+                                         2
+                                         (unsafe-bytes-length
+                                          (peek-via-read-input-port-bstr
+                                           this-id_0))))))
+                                    (peek-via-read-input-port-bstr
+                                     this-id_0))))
+                             (begin
+                               (let ((app_0
+                                      (peek-via-read-input-port-bstr
+                                       this-id_0)))
+                                 (let ((app_1
+                                        (peek-via-read-input-port-pos
+                                         this-id_0)))
+                                   (unsafe-bytes-copy!
+                                    new-bstr_0
+                                    0
+                                    app_0
+                                    app_1
+                                    (peek-via-read-input-port-end-pos
+                                     this-id_0))))
+                               (set-peek-via-read-input-port-bstr!
+                                this-id_0
+                                new-bstr_0)
+                               (set-peek-via-read-input-port-pos! this-id_0 0)
+                               (set-peek-via-read-input-port-end-pos!
+                                this-id_0
+                                used_0)))
+                           (void))
+                         (let ((app_0
+                                (peek-via-read-input-port-bstr this-id_0)))
+                           (let ((app_1
+                                  (peek-via-read-input-port-end-pos
+                                   this-id_0)))
+                             (unsafe-bytes-copy!
+                              app_0
+                              app_1
+                              to-bstr651_0
+                              offset652_0
+                              (fx+ offset652_0 v650_0))))
+                         (set-peek-via-read-input-port-end-pos!
+                          this-id_0
+                          (fx+
+                           (peek-via-read-input-port-end-pos this-id_0)
+                           v650_0))))))
+                 v650_0)))))))))
 (define temp1.1$2
+  (|#%name|
+   reset-if-empty!
+   (lambda (this-id_0)
+     (if (let ((app_0 (peek-via-read-input-port-pos this-id_0)))
+           (fx= app_0 (peek-via-read-input-port-end-pos this-id_0)))
+       (begin
+         (set-peek-via-read-input-port-pos! this-id_0 0)
+         (set-peek-via-read-input-port-end-pos! this-id_0 0))
+       (void)))))
+(define temp2.1$2
   (let ((pull-some-bytes_0
          (|#%name|
           pull-some-bytes
-          (lambda (this-id556_0
-                   will-wait?549557_0
-                   amt550553_0
-                   offset551554_0
-                   init-pos552555_0)
-            (let ((amt550_0
-                   (if (eq? amt550553_0 unsafe-undefined)
+          (lambda (this-id727_0 will-wait?724728_0 amt725726_0)
+            (let ((amt725_0
+                   (if (eq? amt725726_0 unsafe-undefined)
                      (if (eq?
                           'block
-                          (peek-via-read-input-port-buffer-mode this-id556_0))
+                          (peek-via-read-input-port-buffer-mode this-id727_0))
                        (unsafe-bytes-length
-                        (peek-via-read-input-port-bstr this-id556_0))
+                        (peek-via-read-input-port-bstr this-id727_0))
                        1)
-                     amt550553_0)))
-              (let ((offset551_0
-                     (if (eq? offset551554_0 unsafe-undefined)
-                       0
-                       offset551554_0)))
-                (let ((init-pos552_0
-                       (if (eq? init-pos552555_0 unsafe-undefined)
-                         0
-                         init-pos552555_0)))
-                  (let ((get-end_0
-                         (let ((app_0 (+ amt550_0 offset551_0)))
-                           (min
-                            app_0
-                            (unsafe-bytes-length
-                             (peek-via-read-input-port-bstr this-id556_0))))))
-                    (let ((v_0
-                           (let ((app_0
-                                  (peek-via-read-input-port-methods-read-in/inner.1
-                                   (core-port-vtable this-id556_0))))
-                             (|#%app|
-                              app_0
-                              this-id556_0
-                              (peek-via-read-input-port-bstr this-id556_0)
-                              offset551_0
-                              get-end_0
-                              #f
-                              #t
-                              will-wait?549557_0))))
-                      (if (eof-object? v_0)
-                        (begin
-                          (set-peek-via-read-input-port-peeked-eof?!
-                           this-id556_0
-                           #t)
-                          eof)
-                        (if (evt? v_0)
-                          v_0
-                          (if (eqv? v_0 0)
-                            0
-                            (begin
-                              (set-peek-via-read-input-port-pos!
-                               this-id556_0
-                               init-pos552_0)
-                              (set-peek-via-read-input-port-end-pos!
-                               this-id556_0
-                               (fx+ offset551_0 v_0))
-                              v_0)))))))))))))
+                     amt725726_0)))
+              (begin
+                (temp1.1$2 this-id727_0)
+                (begin
+                  (if (core-input-port-methods-byte-ready-calls-user?.1
+                       (core-port-vtable this-id727_0))
+                    (begin
+                      (temp11.1$1 this-id727_0)
+                      (set-peek-via-read-input-port-pull-bstr!
+                       this-id727_0
+                       (peek-via-read-input-port-bstr this-id727_0)))
+                    (void))
+                  (let ((to-bstr_0
+                         (peek-via-read-input-port-bstr this-id727_0)))
+                    (let ((offset_0
+                           (peek-via-read-input-port-end-pos this-id727_0)))
+                      (let ((get-end_0
+                             (let ((app_0 (+ amt725_0 offset_0)))
+                               (min app_0 (unsafe-bytes-length to-bstr_0)))))
+                        (let ((v_0
+                               (|#%app|
+                                (peek-via-read-input-port-methods-read-in/inner.1
+                                 (core-port-vtable this-id727_0))
+                                this-id727_0
+                                to-bstr_0
+                                offset_0
+                                get-end_0
+                                #f
+                                #t
+                                will-wait?724728_0)))
+                          (temp12.1
+                           this-id727_0
+                           v_0
+                           to-bstr_0
+                           offset_0))))))))))))
     (|#%name|
      pull-some-bytes
      (case-lambda
-      ((this-id_0 will-wait?549_0)
-       (pull-some-bytes_0
-        this-id_0
-        will-wait?549_0
-        unsafe-undefined
-        unsafe-undefined
-        unsafe-undefined))
-      ((this-id_0 will-wait?549_0 amt550_0 offset551_0 init-pos552555_0)
-       (pull-some-bytes_0
-        this-id_0
-        will-wait?549_0
-        amt550_0
-        offset551_0
-        init-pos552555_0))
-      ((this-id_0 will-wait?549_0 amt550_0 offset551554_0)
-       (pull-some-bytes_0
-        this-id_0
-        will-wait?549_0
-        amt550_0
-        offset551554_0
-        unsafe-undefined))
-      ((this-id_0 will-wait?549_0 amt550553_0)
-       (pull-some-bytes_0
-        this-id_0
-        will-wait?549_0
-        amt550553_0
-        unsafe-undefined
-        unsafe-undefined))))))
-(define temp2.1$2
-  (|#%name|
-   pull-more-bytes
-   (lambda (this-id_0 will-wait?688_0 amt689_0)
-     (if (let ((app_0 (peek-via-read-input-port-end-pos this-id_0)))
-           (fx<
-            app_0
-            (unsafe-bytes-length (peek-via-read-input-port-bstr this-id_0))))
-       (let ((pull-amt_0
-              (if (eq? 'block (peek-via-read-input-port-buffer-mode this-id_0))
-                (let ((app_0
-                       (unsafe-bytes-length
-                        (peek-via-read-input-port-bstr this-id_0))))
-                  (fx- app_0 (peek-via-read-input-port-end-pos this-id_0)))
-                amt689_0)))
-         (let ((app_0 (peek-via-read-input-port-end-pos this-id_0)))
-           (temp1.1$2
-            this-id_0
-            will-wait?688_0
-            pull-amt_0
-            app_0
-            (peek-via-read-input-port-pos this-id_0))))
-       (if (fx= (peek-via-read-input-port-pos this-id_0) 0)
-         (let ((new-bstr_0
-                (make-bytes
-                 (fx*
-                  2
-                  (unsafe-bytes-length
-                   (peek-via-read-input-port-bstr this-id_0))))))
-           (begin
-             (let ((app_0 (peek-via-read-input-port-bstr this-id_0)))
-               (unsafe-bytes-copy!
-                new-bstr_0
-                0
-                app_0
-                0
-                (peek-via-read-input-port-end-pos this-id_0)))
-             (set-peek-via-read-input-port-bstr! this-id_0 new-bstr_0)
-             (temp1.1$2
-              this-id_0
-              will-wait?688_0
-              amt689_0
-              (peek-via-read-input-port-end-pos this-id_0))))
-         (begin
-           (let ((app_0 (peek-via-read-input-port-bstr this-id_0)))
-             (let ((app_1 (peek-via-read-input-port-bstr this-id_0)))
-               (let ((app_2 (peek-via-read-input-port-pos this-id_0)))
-                 (unsafe-bytes-copy!
-                  app_0
-                  0
-                  app_1
-                  app_2
-                  (peek-via-read-input-port-end-pos this-id_0)))))
-           (set-peek-via-read-input-port-end-pos!
-            this-id_0
-            (let ((app_0 (peek-via-read-input-port-end-pos this-id_0)))
-              (fx- app_0 (peek-via-read-input-port-pos this-id_0))))
-           (set-peek-via-read-input-port-pos! this-id_0 0)
-           (temp2.1$2 this-id_0 will-wait?688_0 amt689_0)))))))
+      ((this-id_0 will-wait?724_0)
+       (pull-some-bytes_0 this-id_0 will-wait?724_0 unsafe-undefined))
+      ((this-id_0 will-wait?724_0 amt725726_0)
+       (pull-some-bytes_0 this-id_0 will-wait?724_0 amt725726_0))))))
 (define temp3.1$3
   (|#%name|
-   retry-pull?
-   (lambda (this-id_0 v722_0)
-     (if (integer? v722_0) (not (eqv? v722_0 0)) #f))))
+   pull-more-bytes
+   (lambda (this-id_0 will-wait?800_0 amt801_0)
+     (begin
+       (temp1.1$2 this-id_0)
+       (if (let ((app_0 (peek-via-read-input-port-end-pos this-id_0)))
+             (fx<
+              app_0
+              (unsafe-bytes-length (peek-via-read-input-port-bstr this-id_0))))
+         (let ((pull-amt_0
+                (if (eq?
+                     'block
+                     (peek-via-read-input-port-buffer-mode this-id_0))
+                  (let ((app_0
+                         (unsafe-bytes-length
+                          (peek-via-read-input-port-bstr this-id_0))))
+                    (fx- app_0 (peek-via-read-input-port-end-pos this-id_0)))
+                  amt801_0)))
+           (temp2.1$2 this-id_0 will-wait?800_0 pull-amt_0))
+         (if (fx= (peek-via-read-input-port-pos this-id_0) 0)
+           (let ((new-bstr_0
+                  (make-bytes
+                   (fx*
+                    2
+                    (unsafe-bytes-length
+                     (peek-via-read-input-port-bstr this-id_0))))))
+             (begin
+               (let ((app_0 (peek-via-read-input-port-bstr this-id_0)))
+                 (unsafe-bytes-copy!
+                  new-bstr_0
+                  0
+                  app_0
+                  0
+                  (peek-via-read-input-port-end-pos this-id_0)))
+               (set-peek-via-read-input-port-bstr! this-id_0 new-bstr_0)
+               (temp2.1$2 this-id_0 will-wait?800_0 amt801_0)))
+           (begin
+             (temp11.1$1 this-id_0)
+             (let ((app_0 (peek-via-read-input-port-bstr this-id_0)))
+               (let ((app_1 (peek-via-read-input-port-bstr this-id_0)))
+                 (let ((app_2 (peek-via-read-input-port-pos this-id_0)))
+                   (unsafe-bytes-copy!
+                    app_0
+                    0
+                    app_1
+                    app_2
+                    (peek-via-read-input-port-end-pos this-id_0)))))
+             (set-peek-via-read-input-port-end-pos!
+              this-id_0
+              (let ((app_0 (peek-via-read-input-port-end-pos this-id_0)))
+                (fx- app_0 (peek-via-read-input-port-pos this-id_0))))
+             (set-peek-via-read-input-port-pos! this-id_0 0)
+             (temp3.1$3 this-id_0 will-wait?800_0 amt801_0))))))))
 (define temp4.1$2
   (|#%name|
+   retry-pull?
+   (lambda (this-id_0 v838_0)
+     (if (integer? v838_0) (not (eqv? v838_0 0)) #f))))
+(define temp5.1$2
+  (|#%name|
    fast-mode!
-   (lambda (this-id_0 amt754_0)
+   (lambda (this-id_0 amt874_0)
      (let ((b_0 (core-port-buffer this-id_0)))
        (begin
          (set-direct-bstr! b_0 (peek-via-read-input-port-bstr this-id_0))
@@ -7802,9 +7913,9 @@
                 (peek-via-read-input-port-end-pos this-id_0))
                (let ((o_0 (core-port-offset this-id_0)))
                  (if o_0
-                   (set-core-port-offset! this-id_0 (- (+ o_0 amt754_0) s_0))
+                   (set-core-port-offset! this-id_0 (- (+ o_0 amt874_0) s_0))
                    (void)))))))))))
-(define temp5.1$2
+(define temp6.1$2
   (|#%name|
    slow-mode!
    (lambda (this-id_0)
@@ -8701,6 +8812,16 @@
               (values))))))
        (for-loop_0 extra-ins_0))
       (void))))
+(define port-prepare-count-evt-result!
+  (lambda (in_0 v_0)
+    (if (if (exact-positive-integer? v_0)
+          (direct-bstr (core-port-buffer in_0))
+          #f)
+      (let ((old-offset_0 (core-port-offset in_0)))
+        (if old-offset_0
+          (set-core-port-offset! in_0 (+ v_0 old-offset_0))
+          (void)))
+      (void))))
 (define increment-offset!
   (lambda (in_0 amt_0)
     (if (direct-bstr (core-port-buffer in_0))
@@ -8960,7 +9081,7 @@
                                           this-id_0))
                                         (unsafe-uninterruptible-custodian-lock-release)
                                         (end-rktio-sleep-relevant)
-                                        (temp7.1 this-id_0)
+                                        (temp8.1 this-id_0)
                                         (end-rktio)
                                         (if err_0
                                           (raise-close-error this-id_0 err_0)
@@ -8975,17 +9096,17 @@
                                  (get-file-position
                                   (fd-input-port-fd this-id_0))))
                             (if pos_0
-                              (temp8.1$1
+                              (temp9.1$1
                                this-id_0
                                pos_0
                                (fd-input-port-is-converted this-id_0))
                               #f)))
-                         ((this-id_0 pos78_0)
+                         ((this-id_0 pos81_0)
                           (begin
-                            (temp6.1$2 this-id_0)
+                            (temp7.1$2 this-id_0)
                             (set-file-position
                              (fd-input-port-fd this-id_0)
-                             pos78_0
+                             pos81_0
                              this-id_0)))))
                        app_2
                        app_3
@@ -9000,14 +9121,14 @@
                        (|#%name|
                         read-in/inner
                         (lambda (this-id_0
-                                 dest-bstr144_0
-                                 start145_0
-                                 end146_0
-                                 copy?147_0
-                                 to-buffer?148_0
-                                 will-wait?149_0)
+                                 dest-bstr153_0
+                                 start154_0
+                                 end155_0
+                                 copy?156_0
+                                 to-buffer?157_0
+                                 will-wait?158_0)
                           (let ((n_0
-                                 (if (if to-buffer?148_0
+                                 (if (if to-buffer?157_0
                                        (let ((app_10
                                               (unsafe-place-local-ref cell.1)))
                                          (|#%app|
@@ -9026,9 +9147,9 @@
                                               (unsafe-bytes-length
                                                (fd-input-port-is-converted
                                                 this-id_0))
-                                              end146_0)))
+                                              end155_0)))
                                        (let ((new-is-converted_0
-                                              (make-bytes end146_0)))
+                                              (make-bytes end155_0)))
                                          (begin
                                            (if (fd-input-port-is-converted
                                                 this-id_0)
@@ -9050,31 +9171,31 @@
                                           rktio_read_converted_in_r
                                           app_10
                                           app_11
-                                          dest-bstr144_0
-                                          start145_0
-                                          end146_0
+                                          dest-bstr153_0
+                                          start154_0
+                                          end155_0
                                           (fd-input-port-is-converted
                                            this-id_0)
-                                          start145_0))))
-                                   (if will-wait?149_0
+                                          start154_0))))
+                                   (if will-wait?158_0
                                      (let ((app_10
                                             (unsafe-place-local-ref cell.1)))
                                        (|#%app|
                                         rktio_read_in_or_wait_r
                                         app_10
                                         (fd-input-port-fd this-id_0)
-                                        dest-bstr144_0
-                                        start145_0
-                                        end146_0))
+                                        dest-bstr153_0
+                                        start154_0
+                                        end155_0))
                                      (let ((app_10
                                             (unsafe-place-local-ref cell.1)))
                                        (|#%app|
                                         rktio_read_in_r
                                         app_10
                                         (fd-input-port-fd this-id_0)
-                                        dest-bstr144_0
-                                        start145_0
-                                        end146_0))))))
+                                        dest-bstr153_0
+                                        start154_0
+                                        end155_0))))))
                             (if (vector? n_0)
                               (begin
                                 (begin
@@ -9092,7 +9213,7 @@
                               (if (eqv? n_0 0)
                                 (fd-input-wait-evt this-id_0)
                                 (begin
-                                  (if to-buffer?148_0
+                                  (if to-buffer?157_0
                                     (if (let ((or-part_0
                                                (fd-input-port-polled-box
                                                 this-id_0)))
@@ -9118,7 +9239,7 @@
                                   (if (eqv? n_0 -1) eof n_0)))))))
                        (|#%name|
                         byte-ready/inner
-                        (lambda (this-id_0 work-done!188_0)
+                        (lambda (this-id_0 work-done!200_0)
                           (if (eqv?
                                (let ((app_10 (unsafe-place-local-ref cell.1)))
                                  (|#%app|
@@ -9131,10 +9252,10 @@
                        (|#%name| on-close (lambda (this-id_0) (void)))
                        (|#%name|
                         raise-read-error
-                        (lambda (this-id_0 n254_0)
+                        (lambda (this-id_0 n272_0)
                           (raise-filesystem-error
                            #f
-                           n254_0
+                           n272_0
                            "error reading from stream port")))))))))))))))
 (define fd-input-wait-evt
   (lambda (p_0)
@@ -9180,7 +9301,7 @@
                 (current-custodian)
                 custodian3_0)))
          (let ((app_0 (direct2.1 #f 0 0)))
-           (let ((temp288_0
+           (let ((temp309_0
                   (create-fd-input-port
                    fd-input-port-vtable.1
                    name7_0
@@ -9195,6 +9316,7 @@
                    #f
                    #f
                    (make-bytes 4096)
+                   #f
                    0
                    0
                    #f
@@ -9206,7 +9328,7 @@
                    'read
                    #f
                    #f)))
-             (finish-fd-input-port.1 cust_0 temp288_0))))))))
+             (finish-fd-input-port.1 cust_0 temp309_0))))))))
 (define finish-fd-input-port.1
   (|#%name|
    finish-fd-input-port
@@ -9521,7 +9643,7 @@
                               (fd-output-port-end-pos this-id_0))))
                        (fx- app_4 (fd-output-port-start-pos this-id_0))))
                     #f))))
-             ((this-id_0 pos323_0)
+             ((this-id_0 pos344_0)
               (begin
                 (temp14.1$1 this-id_0 #f)
                 (if (fd-output-port-bstr this-id_0)
@@ -9529,24 +9651,24 @@
                   (check-not-closed.1 #f 'file-position this-id_0))
                 (set-file-position
                  (fd-output-port-fd this-id_0)
-                 pos323_0
+                 pos344_0
                  this-id_0)))))
            (|#%name|
             buffer-mode
             (case-lambda
              ((this-id_0) (fd-output-port-buffer-mode this-id_0))
-             ((this-id_0 mode385_0)
-              (set-fd-output-port-buffer-mode! this-id_0 mode385_0))))
+             ((this-id_0 mode406_0)
+              (set-fd-output-port-buffer-mode! this-id_0 mode406_0))))
            (|#%name|
             write-out
             (lambda (this-id_0
-                     src-bstr445_0
-                     src-start446_0
-                     src-end447_0
-                     nonbuffer/nonblock?448_0
-                     enable-break?449_0
-                     copy?450_0
-                     no-escape?451_0)
+                     src-bstr466_0
+                     src-start467_0
+                     src-end468_0
+                     nonbuffer/nonblock?469_0
+                     enable-break?470_0
+                     copy?471_0
+                     no-escape?472_0)
               (begin
                 (temp18.1$1 this-id_0)
                 (if (not (fd-output-port-bstr this-id_0))
@@ -9570,7 +9692,7 @@
                                 exn:fail
                                 app_4
                                 (current-continuation-marks))))))))
-                    (if no-escape?451_0
+                    (if no-escape?472_0
                       raise-closed_0
                       (begin
                         (begin
@@ -9581,9 +9703,9 @@
                           (assert-pop-lock-level! 'port)
                           (unsafe-end-atomic))
                         (raise-closed_0))))
-                  (if (fx= src-start446_0 src-end447_0)
+                  (if (fx= src-start467_0 src-end468_0)
                     (let ((or-part_0
-                           (let ((r_0 (temp13.1$1 this-id_0 no-escape?451_0)))
+                           (let ((r_0 (temp13.1$1 this-id_0 no-escape?472_0)))
                              (if r_0 (if (procedure? r_0) r_0 0) #f))))
                       (if or-part_0
                         or-part_0
@@ -9594,7 +9716,7 @@
                              (eq?
                               (fd-output-port-buffer-mode this-id_0)
                               'none))
-                          (if (not nonbuffer/nonblock?448_0)
+                          (if (not nonbuffer/nonblock?469_0)
                             (let ((app_4 (fd-output-port-end-pos this-id_0)))
                               (fx<
                                app_4
@@ -9603,7 +9725,7 @@
                             #f)
                           #f)
                       (let ((amt_0
-                             (let ((app_4 (fx- src-end447_0 src-start446_0)))
+                             (let ((app_4 (fx- src-end468_0 src-start467_0)))
                                (fxmin
                                 app_4
                                 (let ((app_5
@@ -9618,9 +9740,9 @@
                               (unsafe-bytes-copy!
                                app_4
                                app_5
-                               src-bstr445_0
-                               src-start446_0
-                               (fx+ src-start446_0 amt_0))))
+                               src-bstr466_0
+                               src-start467_0
+                               (fx+ src-start467_0 amt_0))))
                           (set-fd-output-port-end-pos!
                            this-id_0
                            (fx+ (fd-output-port-end-pos this-id_0) amt_0))
@@ -9629,14 +9751,14 @@
                                'line)
                             (temp15.1
                              this-id_0
-                             src-bstr445_0
-                             src-start446_0
-                             src-end447_0
-                             enable-break?449_0)
+                             src-bstr466_0
+                             src-start467_0
+                             src-end468_0
+                             enable-break?470_0)
                             (void))
                           (temp17.1$1 this-id_0 amt_0)
                           amt_0))
-                      (if (not (temp13.1$1 this-id_0 no-escape?451_0))
+                      (if (not (temp13.1$1 this-id_0 no-escape?472_0))
                         (wrap-evt
                          (core-output-port-evt this-id_0)
                          (lambda (v_0) #f))
@@ -9646,11 +9768,11 @@
                                   rktio_write_in_r
                                   app_4
                                   (fd-output-port-fd this-id_0)
-                                  src-bstr445_0
-                                  src-start446_0
-                                  src-end447_0))))
+                                  src-bstr466_0
+                                  src-start467_0
+                                  src-end468_0))))
                           (if (vector? n_0)
-                            (if no-escape?451_0
+                            (if no-escape?472_0
                               (lambda ()
                                 (|#%app|
                                  (fd-output-port-methods-raise-write-error.1
@@ -9682,20 +9804,20 @@
            (|#%name| on-close (lambda (this-id_0) (void)))
            (|#%name|
             raise-write-error
-            (lambda (this-id_0 n517_0)
+            (lambda (this-id_0 n538_0)
               (raise-filesystem-error
                #f
-               n517_0
+               n538_0
                "error writing to stream port")))
            (|#%name|
             write-bytes-list-fully
-            (lambda (this-id_0 who548_0 bstrs549_0)
+            (lambda (this-id_0 who569_0 bstrs570_0)
               (let ((check-open_0
                      (|#%name|
                       check-open
                       (lambda ()
                         (begin
-                          (check-not-closed.1 #f who548_0 this-id_0)
+                          (check-not-closed.1 #f who569_0 this-id_0)
                           (if (fd-output-port-bstr this-id_0)
                             (void)
                             (begin
@@ -9715,7 +9837,7 @@
                                               (error-value->string
                                                this-id_0))))
                                         (error-message->adjusted-string
-                                         who548_0
+                                         who569_0
                                          'racket/primitive
                                          msg_0
                                          'racket/primitive))))
@@ -9818,11 +9940,11 @@
                                             (values fold-var_1)))))
                                    (for-loop_0 fold-var_1 rest_0))))
                              fold-var_0)))))
-                      (for-loop_0 null bstrs549_0)))))))))))))))
+                      (for-loop_0 null bstrs570_0)))))))))))))))
 (define temp17.1$1
   (|#%name|
    fast-mode!
-   (lambda (this-id_0 amt583_0)
+   (lambda (this-id_0 amt604_0)
      (if (if (fd-output-port-bstr this-id_0)
            (eq? (fd-output-port-buffer-mode this-id_0) 'block)
            #f)
@@ -9838,7 +9960,7 @@
                   (unsafe-bytes-length (fd-output-port-bstr this-id_0)))
                  (let ((o_0 (core-port-offset this-id_0)))
                    (if o_0
-                     (set-core-port-offset! this-id_0 (- (+ o_0 amt583_0) e_0))
+                     (set-core-port-offset! this-id_0 (- (+ o_0 amt604_0) e_0))
                      (void))))))))
        (void)))))
 (define temp18.1$1
@@ -9887,7 +10009,7 @@
 (define temp13.1$1
   (|#%name|
    flush-buffer
-   (lambda (this-id_0 no-escape?730_0)
+   (lambda (this-id_0 no-escape?751_0)
      (begin
        (temp18.1$1 this-id_0)
        (if (not
@@ -9909,7 +10031,7 @@
              (begin
                (set-fd-output-port-start-pos! this-id_0 0)
                (set-fd-output-port-end-pos! this-id_0 0)
-               (if no-escape?730_0
+               (if no-escape?751_0
                  (lambda ()
                    (|#%app|
                     (fd-output-port-methods-raise-write-error.1
@@ -9945,7 +10067,7 @@
 (define temp14.1$1
   (|#%name|
    flush-buffer-fully
-   (lambda (this-id_0 enable-break?761_0)
+   (lambda (this-id_0 enable-break?782_0)
      (letrec*
       ((loop_0
         (|#%name|
@@ -9961,7 +10083,7 @@
                    (port-unlock-slow this-id_0))
                  (assert-pop-lock-level! 'port)
                  (unsafe-end-atomic))
-               (if enable-break?761_0
+               (if enable-break?782_0
                  (sync/enable-break (core-output-port-evt this-id_0))
                  (sync (core-output-port-evt this-id_0)))
                (begin
@@ -9977,18 +10099,18 @@
   (|#%name|
    flush-buffer-fully-if-newline
    (lambda (this-id_0
-            src-bstr792_0
-            src-start793_0
-            src-end794_0
-            enable-break?795_0)
+            src-bstr813_0
+            src-start814_0
+            src-end815_0
+            enable-break?816_0)
      (begin
        (call-with-values
         (lambda ()
           (unsafe-normalise-inputs
            unsafe-bytes-length
-           src-bstr792_0
-           src-start793_0
-           src-end794_0
+           src-bstr813_0
+           src-start814_0
+           src-end815_0
            1))
         (lambda (v*_0 start*_0 stop*_0 step*_0)
           (letrec*
@@ -10007,7 +10129,7 @@
                                (if or-part_0 or-part_0 (eqv? b_0 13))))
                           (begin
                             (if newline?_0
-                              (temp14.1$1 this-id_0 enable-break?795_0)
+                              (temp14.1$1 this-id_0 enable-break?816_0)
                               (void))
                             (if newline?_0 (values) (next-k-proc_0)))))))
                   (values))))))
@@ -10059,7 +10181,7 @@
                   (current-custodian)
                   custodian27_0)))
            (let ((app_0 (direct2.1 #f 0 0)))
-             (let ((temp858_0
+             (let ((temp879_0
                     (create-fd-output-port
                      fd-output-port-vtable.1
                      name34_0
@@ -10083,7 +10205,7 @@
                        (if is-terminal?23_0 'line 'block)
                        buffer-mode24_0)
                      #f)))
-               (finish-fd-output-port.1 cust_0 plumber_0 temp858_0)))))))))
+               (finish-fd-output-port.1 cust_0 plumber_0 temp879_0)))))))))
 (define count-slices!
   (lambda (p_0 rem_0 n_0)
     (if (let ((or-part_0 (eqv? n_0 0))) (if or-part_0 or-part_0 (null? rem_0)))
@@ -11269,79 +11391,85 @@
                                                 (- end17_0 start16_0))))
                                            (if (eof-object? v_1)
                                              eof
-                                             (if (semaphore? v_1)
-                                               (if zero-ok?1_0
-                                                 (if (semaphore-try-wait? v_1)
-                                                   (loop_0
-                                                    in_0
-                                                    extra-count-ins_0)
-                                                   0)
-                                                 (begin
-                                                   (if enable-break?2_0
-                                                     (semaphore-wait/enable-break
-                                                      v_1)
-                                                     (semaphore-wait v_1))
-                                                   (loop_0
-                                                    in_0
-                                                    extra-count-ins_0)))
-                                               (if (evt? v_1)
-                                                 (let ((timeout_0
-                                                        (if zero-ok?1_0
-                                                          (|#%name|
-                                                           timeout
-                                                           (lambda () 0))
-                                                          #f)))
-                                                   (let ((next-v_0
-                                                          (if enable-break?2_0
-                                                            (sync/timeout/enable-break
-                                                             timeout_0
-                                                             v_1)
-                                                            (sync/timeout
-                                                             timeout_0
-                                                             v_1))))
-                                                     (if (if zero-ok?1_0
-                                                           (evt? next-v_0)
-                                                           #f)
-                                                       0
-                                                       (begin
+                                             (if (eq? v_1 'retry)
+                                               (loop_0 in_0 extra-count-ins_0)
+                                               (if (semaphore? v_1)
+                                                 (if zero-ok?1_0
+                                                   (if (semaphore-try-wait?
+                                                        v_1)
+                                                     (loop_0
+                                                      in_0
+                                                      extra-count-ins_0)
+                                                     0)
+                                                   (begin
+                                                     (if enable-break?2_0
+                                                       (semaphore-wait/enable-break
+                                                        v_1)
+                                                       (semaphore-wait v_1))
+                                                     (loop_0
+                                                      in_0
+                                                      extra-count-ins_0)))
+                                                 (if (evt? v_1)
+                                                   (let ((timeout_0
+                                                          (if zero-ok?1_0
+                                                            (|#%name|
+                                                             timeout
+                                                             (lambda () 0))
+                                                            #f)))
+                                                     (let ((next-v_0
+                                                            (if enable-break?2_0
+                                                              (sync/timeout/enable-break
+                                                               timeout_0
+                                                               v_1)
+                                                              (sync/timeout
+                                                               timeout_0
+                                                               v_1))))
+                                                       (if (if zero-ok?1_0
+                                                             (evt? next-v_0)
+                                                             #f)
+                                                         0
                                                          (begin
-                                                           (unsafe-start-uninterruptible)
-                                                           (assert-push-lock-level!
-                                                            'port)
-                                                           (if (unsafe-struct*-cas!
-                                                                in_0
-                                                                2
-                                                                #f
-                                                                #t)
-                                                             (void)
-                                                             (port-lock-slow
-                                                              in_0))
-                                                           (memory-order-acquire))
-                                                         (result-loop_0
-                                                          next-v_0)))))
-                                                 (if (procedure? v_1)
-                                                   (if special-ok?5_0
-                                                     (if limit-special-arity?6_0
-                                                       (lambda (a_0
-                                                                b_0
-                                                                c_0
-                                                                d_0)
-                                                         (|#%app|
-                                                          v_1
-                                                          a_0
-                                                          b_0
-                                                          c_0
-                                                          d_0))
-                                                       v_1)
-                                                     (raise-arguments-error
-                                                      who13_0
-                                                      "non-character in an unsupported context"
-                                                      "port"
-                                                      orig-in14_0))
-                                                   (internal-error
-                                                    (format
-                                                     "weird read-bytes result ~s"
-                                                     v_1))))))))))))
+                                                           (begin
+                                                             (unsafe-start-uninterruptible)
+                                                             (assert-push-lock-level!
+                                                              'port)
+                                                             (if (unsafe-struct*-cas!
+                                                                  in_0
+                                                                  2
+                                                                  #f
+                                                                  #t)
+                                                               (void)
+                                                               (port-lock-slow
+                                                                in_0))
+                                                             (memory-order-acquire))
+                                                           (port-prepare-count-evt-result!
+                                                            in_0
+                                                            next-v_0)
+                                                           (result-loop_0
+                                                            next-v_0)))))
+                                                   (if (procedure? v_1)
+                                                     (if special-ok?5_0
+                                                       (if limit-special-arity?6_0
+                                                         (lambda (a_0
+                                                                  b_0
+                                                                  c_0
+                                                                  d_0)
+                                                           (|#%app|
+                                                            v_1
+                                                            a_0
+                                                            b_0
+                                                            c_0
+                                                            d_0))
+                                                         v_1)
+                                                       (raise-arguments-error
+                                                        who13_0
+                                                        "non-character in an unsupported context"
+                                                        "port"
+                                                        orig-in14_0))
+                                                     (internal-error
+                                                      (format
+                                                       "weird read-bytes result ~s"
+                                                       v_1)))))))))))))
                                   (result-loop_0 v_0)))
                                (begin
                                  (begin
@@ -11492,51 +11620,58 @@
                                                   (- end35_0 start34_0))))
                                              (if (eof-object? v_1)
                                                eof
-                                               (if (semaphore? v_1)
-                                                 (if zero-ok?20_0
+                                               (if (eq? v_1 'retry)
+                                                 (loop_0 in_0)
+                                                 (if (not v_1)
                                                    0
-                                                   (begin
-                                                     (if enable-break?21_0
-                                                       (semaphore-wait/enable-break
-                                                        v_1)
-                                                       (semaphore-wait v_1))
-                                                     (loop_0 in_0)))
-                                                 (if (evt? v_1)
-                                                   (if zero-ok?20_0
-                                                     (let ((r_0
-                                                            (sync/timeout
-                                                             0
-                                                             v_1)))
-                                                       (if r_0
-                                                         (result-loop_0 r_0)
-                                                         0))
-                                                     (result-loop_0
-                                                      (if enable-break?21_0
-                                                        (sync/enable-break v_1)
-                                                        (sync v_1))))
-                                                   (if (procedure? v_1)
-                                                     (if special-ok?23_0
-                                                       (if limit-special-arity?24_0
-                                                         (lambda (a_0
-                                                                  b_0
-                                                                  c_0
-                                                                  d_0)
-                                                           (|#%app|
-                                                            v_1
-                                                            a_0
-                                                            b_0
-                                                            c_0
-                                                            d_0))
-                                                         v_1)
-                                                       (raise-arguments-error
-                                                        who31_0
-                                                        "non-character in an unsupported context"
-                                                        "port"
-                                                        orig-in32_0))
-                                                     (internal-error
-                                                      (format
-                                                       "weird peek-bytes result ~s"
-                                                       v_1)))))))))))
+                                                   (if (semaphore? v_1)
+                                                     (if zero-ok?20_0
+                                                       0
+                                                       (begin
+                                                         (if enable-break?21_0
+                                                           (semaphore-wait/enable-break
+                                                            v_1)
+                                                           (semaphore-wait
+                                                            v_1))
+                                                         (loop_0 in_0)))
+                                                     (if (evt? v_1)
+                                                       (if zero-ok?20_0
+                                                         (let ((r_0
+                                                                (sync/timeout
+                                                                 0
+                                                                 v_1)))
+                                                           (if r_0
+                                                             (result-loop_0
+                                                              r_0)
+                                                             0))
+                                                         (result-loop_0
+                                                          (if enable-break?21_0
+                                                            (sync/enable-break
+                                                             v_1)
+                                                            (sync v_1))))
+                                                       (if (procedure? v_1)
+                                                         (if special-ok?23_0
+                                                           (if limit-special-arity?24_0
+                                                             (lambda (a_0
+                                                                      b_0
+                                                                      c_0
+                                                                      d_0)
+                                                               (|#%app|
+                                                                v_1
+                                                                a_0
+                                                                b_0
+                                                                c_0
+                                                                d_0))
+                                                             v_1)
+                                                           (raise-arguments-error
+                                                            who31_0
+                                                            "non-character in an unsupported context"
+                                                            "port"
+                                                            orig-in32_0))
+                                                         (internal-error
+                                                          (format
+                                                           "weird peek-bytes result ~s"
+                                                           v_1)))))))))))))
                                       (result-loop_0 v_0))))
                                  (begin
                                    (begin
@@ -12003,7 +12138,7 @@
          (let ((app_0 (temp4.1$1 this-id_0)))
            (>= app_0 (+ l_0 (pipe-data-peeked-amt this-id_0))))
          #f)))))
-(define temp7.1$2
+(define temp7.1$1
   (|#%name|
    check-output-unblocking
    (lambda (this-id_0)
@@ -12012,7 +12147,7 @@
          (semaphore-post (pipe-data-write-ready-sema this-id_0))
          (set-pipe-data-write-ready-sema! this-id_0 #f))
        (void)))))
-(define temp8.1
+(define temp8.1$1
   (|#%name|
    check-input-unblocking
    (lambda (this-id_0)
@@ -12027,13 +12162,13 @@
            (semaphore-post (pipe-data-more-read-ready-sema this-id_0))
            (set-pipe-data-more-read-ready-sema! this-id_0 #f))
          (void))))))
-(define temp9.1$1
+(define temp9.1
   (|#%name|
    peeked!
    (lambda (this-id_0 amt259_0)
      (if (> amt259_0 (pipe-data-peeked-amt this-id_0))
        (begin
-         (temp7.1$2 this-id_0)
+         (temp7.1$1 this-id_0)
          (set-pipe-data-peeked-amt! this-id_0 amt259_0))
        (void)))))
 (define make-ref (lambda (v_0) (make-weak-box v_0)))
@@ -12126,13 +12261,13 @@
             (let ((o_0 (pipe-input-port-d this-id_0)))
               (if (pipe-data-input-ref o_0)
                 (begin
-                  (temp12.1 this-id_0)
+                  (temp12.1$1 this-id_0)
                   (set-pipe-data-input-ref! o_0 #f)
                   (temp1.1 this-id_0)
-                  (temp8.1 o_0)
-                  (temp7.1$2 o_0))
+                  (temp8.1$1 o_0)
+                  (temp7.1$1 o_0))
                 (void)))))
-         (|#%name| count-lines! (lambda (this-id_0) (temp12.1 this-id_0)))
+         (|#%name| count-lines! (lambda (this-id_0) (temp12.1$1 this-id_0)))
          app_0
          app_1
          app_2
@@ -12146,14 +12281,14 @@
                    copy?378_0
                    will-wait?379_0)
             (begin
-              (temp12.1 this-id_0)
+              (temp12.1$1 this-id_0)
               (let ((o_0 (pipe-input-port-d this-id_0)))
                 (if (temp5.1$1 o_0)
                   (if (pipe-data-output-ref o_0)
                     (pipe-data-read-ready-evt o_0)
                     eof)
                   (begin
-                    (temp7.1$2 o_0)
+                    (temp7.1$1 o_0)
                     (let ((s_0 (pipe-data-start o_0)))
                       (let ((e_0 (pipe-data-end o_0)))
                         (let ((amt_0
@@ -12271,7 +12406,7 @@
                                  app_3
                                  peek-start_0
                                  (fx+ peek-start_0 amt_0)))
-                              (temp9.1$1 o_0 (+ skip433_0 amt_0))
+                              (temp9.1 o_0 (+ skip433_0 amt_0))
                               amt_0))
                           (let ((amt_0
                                  (let ((app_3
@@ -12287,7 +12422,7 @@
                                  app_3
                                  peek-start_0
                                  (fx+ peek-start_0 amt_0)))
-                              (temp9.1$1 o_0 (+ skip433_0 amt_0))
+                              (temp9.1 o_0 (+ skip433_0 amt_0))
                               amt_0)))))))))))
          (|#%name|
           byte-ready
@@ -12314,7 +12449,7 @@
                 (let ((o_0 (pipe-input-port-d this-id_0)))
                   (if (not (pipe-data-input-ref o_0))
                     always-evt
-                    (begin (temp12.1 this-id_0) (temp4.1 this-id_0))))
+                    (begin (temp12.1$1 this-id_0) (temp4.1 this-id_0))))
                 (begin
                   (memory-order-release)
                   (if (unsafe-struct*-cas! this-id_0 2 #t #f)
@@ -12347,7 +12482,7 @@
                    (begin0
                      (let ((o_0 (pipe-input-port-d this-id_0)))
                        (begin
-                         (temp12.1 this-id_0)
+                         (temp12.1$1 this-id_0)
                          (let ((amt_0 (min amt581_0 (temp4.1$1 o_0))))
                            (if (fx= 0 amt_0)
                              (|#%app| finish584_0 #vu8())
@@ -12403,9 +12538,9 @@
           no-more-atomic-for-progress
           (lambda (this-id_0) (void))))))))
 (define temp13.1
-  (|#%name| on-resize (lambda (this-id_0) (temp12.1 this-id_0))))
+  (|#%name| on-resize (lambda (this-id_0) (temp12.1$1 this-id_0))))
 (define temp14.1
-  (|#%name| on-output-full (lambda (this-id_0) (temp12.1 this-id_0))))
+  (|#%name| on-output-full (lambda (this-id_0) (temp12.1$1 this-id_0))))
 (define temp11.1
   (|#%name|
    fast-mode!
@@ -12430,7 +12565,7 @@
                           this-id_0
                           (- (+ o_1 amt697_0) s_0))
                          (void))))))))))))))
-(define temp12.1
+(define temp12.1$1
   (|#%name|
    slow-mode!
    (lambda (this-id_0)
@@ -12553,8 +12688,8 @@
                       (begin
                         (temp17.1 this-id_0)
                         (set-pipe-data-output-ref! o_0 #f)
-                        (temp8.1 o_0)
-                        (temp7.1$2 o_0))
+                        (temp8.1$1 o_0)
+                        (temp7.1$1 o_0))
                       (void)))))
                app_0
                app_1
@@ -12607,7 +12742,7 @@
                                                     (pipe-data-input-ref o_0)))
                                                (weak-box-value r_0))))
                                         (begin
-                                          (if in_0 (temp12.1 in_0) (void))
+                                          (if in_0 (temp12.1$1 in_0) (void))
                                           (let ((new-bstr_0
                                                  (make-bytes
                                                   (let ((app_6
@@ -12740,7 +12875,7 @@
                                          (if (fx= amt_0 0)
                                            (pipe-is-full_0)
                                            (begin
-                                             (temp8.1 o_0)
+                                             (temp8.1$1 o_0)
                                              (let ((app_6
                                                     (pipe-data-bstr o_0)))
                                                (let ((app_7
@@ -12781,7 +12916,7 @@
                                              (if (fx= amt_0 0)
                                                (pipe-is-full_0)
                                                (begin
-                                                 (temp8.1 o_0)
+                                                 (temp8.1$1 o_0)
                                                  (let ((app_6
                                                         (pipe-data-bstr o_0)))
                                                    (unsafe-bytes-copy!
@@ -12819,7 +12954,7 @@
                                              (if (fx= amt_0 0)
                                                (pipe-is-full_0)
                                                (begin
-                                                 (temp8.1 o_0)
+                                                 (temp8.1$1 o_0)
                                                  (let ((app_6
                                                         (pipe-data-bstr o_0)))
                                                    (let ((app_7
@@ -13020,7 +13155,7 @@
        (make-pipe_0 limit_0 input-name_0 output-name26_0))
       ((limit_0 input-name25_0) (make-pipe_0 limit_0 input-name25_0 'pipe))
       ((limit24_0) (make-pipe_0 limit24_0 'pipe 'pipe))))))
-(define finish_2435
+(define finish_2441
   (make-struct-type-install-properties
    '(pipe-write-poller)
    1
@@ -13060,7 +13195,7 @@
                             (void)
                             (port-lock-slow in_0))
                           (memory-order-acquire))
-                        (temp12.1 in_0)
+                        (temp12.1$1 in_0)
                         (begin
                           (memory-order-release)
                           (if (unsafe-struct*-cas! in_0 2 #t #f)
@@ -13087,7 +13222,7 @@
    #f
    #f
    '(1 . 0)))
-(define effect_2599 (finish_2435 struct:pipe-write-poller))
+(define effect_2599 (finish_2441 struct:pipe-write-poller))
 (define pipe-write-poller27.1
   (|#%name|
    pipe-write-poller
@@ -20225,7 +20360,7 @@
                                (fxmax
                                 app_6
                                 (bytes-output-port-max-pos this-id_0))))
-                            (temp7.1$1 this-id_0)
+                            (temp7.1 this-id_0)
                             amt_0)))))))
                app_4
                app_5
@@ -20287,7 +20422,7 @@
               this-id_0
               (fxmax s_0 (bytes-output-port-max-pos this-id_0)))))
          (void))))))
-(define temp7.1$1
+(define temp7.1
   (|#%name|
    fast-mode!
    (lambda (this-id_0)
@@ -28555,7 +28690,8 @@
                                                                      (not
                                                                       (=
                                                                        len_0
-                                                                       dest-end_0)))))
+                                                                       (unsafe-bytes-length
+                                                                        dest-bstr_0))))))
                                                              (make-bytes
                                                               (min len_0 8192))
                                                              dest-bstr_0)))
@@ -28563,36 +28699,35 @@
                                                              (|#%app|
                                                               user-read-in_0
                                                               user-bstr_0)))
-                                                        (if (eq?
-                                                             user-bstr_0
-                                                             dest-bstr_0)
-                                                          n_0
-                                                          (if (evt? n_0)
-                                                            (wrap-evt
-                                                             n_0
-                                                             (lambda (n_1)
-                                                               (begin
-                                                                 (if (exact-positive-integer?
-                                                                      n_1)
-                                                                   (unsafe-bytes-copy!
-                                                                    dest-bstr_0
-                                                                    dest-start_0
-                                                                    user-bstr_0
-                                                                    0
-                                                                    n_1)
-                                                                   (void))
-                                                                 n_1)))
-                                                            (begin
-                                                              (if (exact-positive-integer?
-                                                                   n_0)
-                                                                (unsafe-bytes-copy!
-                                                                 dest-bstr_0
-                                                                 dest-start_0
-                                                                 user-bstr_0
-                                                                 0
-                                                                 n_0)
-                                                                (void))
-                                                              n_0))))))))))
+                                                        (letrec*
+                                                         ((copy-result_0
+                                                           (|#%name|
+                                                            copy-result
+                                                            (lambda (n_1)
+                                                              (if (pipe-input-port?*
+                                                                   n_1)
+                                                                n_1
+                                                                (if (evt? n_1)
+                                                                  (wrap-evt
+                                                                   n_1
+                                                                   copy-result_0)
+                                                                  (begin
+                                                                    (if (exact-positive-integer?
+                                                                         n_1)
+                                                                      (unsafe-bytes-copy!
+                                                                       dest-bstr_0
+                                                                       dest-start_0
+                                                                       user-bstr_0
+                                                                       0
+                                                                       n_1)
+                                                                      (void))
+                                                                    n_1)))))))
+                                                         (if (eq?
+                                                              user-bstr_0
+                                                              dest-bstr_0)
+                                                           n_0
+                                                           (copy-result_0
+                                                            n_0))))))))))
                                           (let ((check-read-result_0
                                                  (|#%name|
                                                   check-read-result
@@ -29014,75 +29149,71 @@
                                                                  (wrap-procedure-result_0
                                                                   r_0)
                                                                  r_0))))))))))
-                                                (let ((read-in/inner_0
-                                                       (|#%name|
-                                                        read-in/inner
-                                                        (lambda (self_0
-                                                                 dest-bstr_0
-                                                                 dest-start_0
-                                                                 dest-end_0
-                                                                 copy?_0
-                                                                 to-buffer?_0
-                                                                 will-wait?_0)
-                                                          (read-in_0
+                                                (letrec*
+                                                 ((read-in/inner_0
+                                                   (|#%name|
+                                                    read-in/inner
+                                                    (lambda (self_0
+                                                             dest-bstr_0
+                                                             dest-start_0
+                                                             dest-end_0
+                                                             copy?_0
+                                                             to-buffer?_0
+                                                             will-wait?_0)
+                                                      (let ((r_0
+                                                             (read-in_0
+                                                              self_0
+                                                              dest-bstr_0
+                                                              dest-start_0
+                                                              dest-end_0
+                                                              copy?_0
+                                                              will-wait?_0)))
+                                                        (if (if to-buffer?_0
+                                                              (evt? r_0)
+                                                              #f)
+                                                          (buffer-evt-result_0
                                                            self_0
+                                                           r_0
                                                            dest-bstr_0
-                                                           dest-start_0
-                                                           dest-end_0
-                                                           copy?_0
-                                                           will-wait?_0)))))
-                                                  (letrec*
-                                                   ((peek-in_0
-                                                     (|#%name|
-                                                      peek-in
-                                                      (lambda (self_0
-                                                               dest-bstr_0
-                                                               dest-start_0
-                                                               dest-end_0
-                                                               skip-k_0
-                                                               progress-evt_0
-                                                               copy?_0
-                                                               will-wait?_0)
-                                                        (if input-pipe_0
-                                                          (if (<=
-                                                               (1/pipe-content-length
-                                                                input-pipe_0)
-                                                               skip-k_0)
-                                                            (begin
-                                                              (set! input-pipe_0
-                                                                #f)
-                                                              (peek-in_0
-                                                               self_0
-                                                               dest-bstr_0
-                                                               dest-start_0
-                                                               dest-end_0
-                                                               skip-k_0
-                                                               progress-evt_0
-                                                               copy?_0
-                                                               will-wait?_0))
-                                                            (let ((o_0
-                                                                   input-pipe_0))
-                                                              (|#%app|
-                                                               (core-input-port-methods-peek-in.1
-                                                                (core-port-vtable
-                                                                 o_0))
-                                                               o_0
-                                                               dest-bstr_0
-                                                               dest-start_0
-                                                               dest-end_0
-                                                               skip-k_0
-                                                               progress-evt_0
-                                                               copy?_0
-                                                               will-wait?_0)))
-                                                          (let ((r_0
-                                                                 (with-continuation-mark*
-                                                                  push-authentic
-                                                                  break-enabled-key
-                                                                  (make-thread-cell
-                                                                   #f)
+                                                           dest-start_0)
+                                                          r_0)))))
+                                                  (buffer-evt-result_0
+                                                   (|#%name|
+                                                    buffer-evt-result
+                                                    (lambda (self_0
+                                                             evt_0
+                                                             dest-bstr_0
+                                                             dest-start_0)
+                                                      (wrap-evt
+                                                       evt_0
+                                                       (lambda (r_0)
+                                                         (if (evt? r_0)
+                                                           (buffer-evt-result_0
+                                                            self_0
+                                                            r_0
+                                                            dest-bstr_0
+                                                            dest-start_0)
+                                                           (let ((v_0
                                                                   (begin
-                                                                    (check-for-break)
                                                                     (begin
+                                                                      (unsafe-start-uninterruptible)
+                                                                      (assert-push-lock-level!
+                                                                       'port)
+                                                                      (if (unsafe-struct*-cas!
+                                                                           self_0
+                                                                           2
+                                                                           #f
+                                                                           #t)
+                                                                        (void)
+                                                                        (port-lock-slow
+                                                                         self_0))
+                                                                      (memory-order-acquire))
+                                                                    (begin0
+                                                                      (temp12.1
+                                                                       self_0
+                                                                       r_0
+                                                                       dest-bstr_0
+                                                                       dest-start_0)
                                                                       (begin
                                                                         (memory-order-release)
                                                                         (if (unsafe-struct*-cas!
@@ -29095,396 +29226,465 @@
                                                                            self_0))
                                                                         (assert-pop-lock-level!
                                                                          'port)
-                                                                        (unsafe-end-atomic))
-                                                                      (begin0
-                                                                        (protect-in_0
-                                                                         dest-bstr_0
-                                                                         dest-start_0
-                                                                         dest-end_0
-                                                                         copy?_0
-                                                                         (lambda (user-bstr_0)
-                                                                           (|#%app|
-                                                                            user-peek-in9_0
-                                                                            user-bstr_0
-                                                                            skip-k_0
-                                                                            progress-evt_0)))
-                                                                        (begin
-                                                                          (unsafe-start-uninterruptible)
-                                                                          (assert-push-lock-level!
-                                                                           'port)
-                                                                          (if (unsafe-struct*-cas!
-                                                                               self_0
-                                                                               2
-                                                                               #f
-                                                                               #t)
-                                                                            (void)
-                                                                            (port-lock-slow
-                                                                             self_0))
-                                                                          (memory-order-acquire))))))))
-                                                            (begin
-                                                              (check-read-result_0
-                                                               progress-evt_0
-                                                               #t
-                                                               '|user port peek|
-                                                               r_0
-                                                               self_0
-                                                               dest-start_0
-                                                               dest-end_0)
-                                                              (if (pipe-input-port?*
-                                                                   r_0)
-                                                                (peek-in_0
-                                                                 self_0
-                                                                 dest-bstr_0
-                                                                 dest-start_0
-                                                                 dest-end_0
-                                                                 skip-k_0
-                                                                 progress-evt_0
-                                                                 copy?_0
-                                                                 will-wait?_0)
-                                                                (if (evt? r_0)
-                                                                  (wrap-check-read-evt-result_0
-                                                                   '|user port peek|
-                                                                   r_0
-                                                                   self_0
-                                                                   dest-start_0
-                                                                   dest-end_0
-                                                                   #t
-                                                                   progress-evt_0)
-                                                                  (if (procedure?
-                                                                       r_0)
-                                                                    (wrap-procedure-result_0
-                                                                     r_0)
-                                                                    r_0))))))))))
-                                                   (let ((byte-ready_0
-                                                          (|#%name|
-                                                           byte-ready
-                                                           (lambda (self_0
-                                                                    work-done!_0)
-                                                             (if (if input-pipe_0
-                                                                   (positive?
-                                                                    (1/pipe-content-length
-                                                                     input-pipe_0))
-                                                                   #f)
-                                                               #t
-                                                               (let ((bstr_0
-                                                                      (make-bytes
-                                                                       1)))
-                                                                 (let ((v_0
-                                                                        (peek-in_0
-                                                                         self_0
-                                                                         bstr_0
-                                                                         0
-                                                                         1
-                                                                         0
-                                                                         #f
-                                                                         #f
-                                                                         #f)))
-                                                                   (begin
-                                                                     (|#%app|
-                                                                      work-done!_0)
-                                                                     (if (evt?
-                                                                          v_0)
-                                                                       v_0
-                                                                       (not
-                                                                        (eqv?
-                                                                         v_0
-                                                                         0)))))))))))
-                                                     (let ((close_0
-                                                            (|#%name|
-                                                             close
-                                                             (lambda (self_0)
-                                                               (begin
+                                                                        (unsafe-end-atomic))))))
+                                                             (if (eqv? v_0 0)
+                                                               0
+                                                               'retry)))))))))
+                                                 (letrec*
+                                                  ((peek-in_0
+                                                    (|#%name|
+                                                     peek-in
+                                                     (lambda (self_0
+                                                              dest-bstr_0
+                                                              dest-start_0
+                                                              dest-end_0
+                                                              skip-k_0
+                                                              progress-evt_0
+                                                              copy?_0
+                                                              will-wait?_0)
+                                                       (if input-pipe_0
+                                                         (if (<=
+                                                              (1/pipe-content-length
+                                                               input-pipe_0)
+                                                              skip-k_0)
+                                                           (begin
+                                                             (set! input-pipe_0
+                                                               #f)
+                                                             (peek-in_0
+                                                              self_0
+                                                              dest-bstr_0
+                                                              dest-start_0
+                                                              dest-end_0
+                                                              skip-k_0
+                                                              progress-evt_0
+                                                              copy?_0
+                                                              will-wait?_0))
+                                                           (let ((o_0
+                                                                  input-pipe_0))
+                                                             (|#%app|
+                                                              (core-input-port-methods-peek-in.1
+                                                               (core-port-vtable
+                                                                o_0))
+                                                              o_0
+                                                              dest-bstr_0
+                                                              dest-start_0
+                                                              dest-end_0
+                                                              skip-k_0
+                                                              progress-evt_0
+                                                              copy?_0
+                                                              will-wait?_0)))
+                                                         (let ((r_0
+                                                                (with-continuation-mark*
+                                                                 push-authentic
+                                                                 break-enabled-key
+                                                                 (make-thread-cell
+                                                                  #f)
                                                                  (begin
-                                                                   (memory-order-release)
-                                                                   (if (unsafe-struct*-cas!
-                                                                        self_0
-                                                                        2
-                                                                        #t
-                                                                        #f)
-                                                                     (void)
-                                                                     (port-unlock-slow
-                                                                      self_0))
-                                                                   (assert-pop-lock-level!
-                                                                    'port)
-                                                                   (unsafe-end-atomic))
-                                                                 (|#%app|
-                                                                  user-close10_0)
-                                                                 (begin
-                                                                   (unsafe-start-uninterruptible)
-                                                                   (assert-push-lock-level!
-                                                                    'port)
-                                                                   (if (unsafe-struct*-cas!
-                                                                        self_0
-                                                                        2
-                                                                        #f
-                                                                        #t)
-                                                                     (void)
-                                                                     (port-lock-slow
-                                                                      self_0))
-                                                                   (memory-order-acquire)))))))
-                                                       (let ((get-progress-evt_0
-                                                              (|#%name|
-                                                               get-progress-evt
-                                                               (lambda (self_0)
-                                                                 (let ((r_0
-                                                                        (|#%app|
-                                                                         user-get-progress-evt1_0)))
+                                                                   (check-for-break)
                                                                    (begin
-                                                                     (if (evt?
-                                                                          r_0)
-                                                                       (void)
-                                                                       (raise-result-error
-                                                                        '|user port progress-evt|
-                                                                        "evt?"
-                                                                        r_0))
-                                                                     r_0))))))
-                                                         (let ((commit_0
-                                                                (|#%name|
-                                                                 commit
-                                                                 (lambda (self_0
-                                                                          amt_0
-                                                                          evt_0
-                                                                          ext-evt_0
-                                                                          finish_0)
-                                                                   (let ((r_0
-                                                                          (with-continuation-mark*
-                                                                           push-authentic
-                                                                           break-enabled-key
-                                                                           (make-thread-cell
+                                                                     (begin
+                                                                       (memory-order-release)
+                                                                       (if (unsafe-struct*-cas!
+                                                                            self_0
+                                                                            2
+                                                                            #t
                                                                             #f)
-                                                                           (begin
-                                                                             (check-for-break)
-                                                                             (begin
-                                                                               (begin
-                                                                                 (memory-order-release)
-                                                                                 (if (unsafe-struct*-cas!
-                                                                                      self_0
-                                                                                      2
-                                                                                      #t
-                                                                                      #f)
-                                                                                   (void)
-                                                                                   (port-unlock-slow
-                                                                                    self_0))
-                                                                                 (assert-pop-lock-level!
-                                                                                  'port)
-                                                                                 (unsafe-end-atomic))
-                                                                               (begin0
-                                                                                 (|#%app|
-                                                                                  user-commit2_0
-                                                                                  amt_0
-                                                                                  evt_0
-                                                                                  ext-evt_0)
-                                                                                 (begin
-                                                                                   (unsafe-start-uninterruptible)
-                                                                                   (assert-push-lock-level!
-                                                                                    'port)
-                                                                                   (if (unsafe-struct*-cas!
-                                                                                        self_0
-                                                                                        2
-                                                                                        #f
-                                                                                        #t)
-                                                                                     (void)
-                                                                                     (port-lock-slow
-                                                                                      self_0))
-                                                                                   (memory-order-acquire))))))))
-                                                                     (if (not
-                                                                          r_0)
+                                                                         (void)
+                                                                         (port-unlock-slow
+                                                                          self_0))
+                                                                       (assert-pop-lock-level!
+                                                                        'port)
+                                                                       (unsafe-end-atomic))
+                                                                     (begin0
+                                                                       (protect-in_0
+                                                                        dest-bstr_0
+                                                                        dest-start_0
+                                                                        dest-end_0
+                                                                        copy?_0
+                                                                        (lambda (user-bstr_0)
+                                                                          (|#%app|
+                                                                           user-peek-in9_0
+                                                                           user-bstr_0
+                                                                           skip-k_0
+                                                                           progress-evt_0)))
+                                                                       (begin
+                                                                         (unsafe-start-uninterruptible)
+                                                                         (assert-push-lock-level!
+                                                                          'port)
+                                                                         (if (unsafe-struct*-cas!
+                                                                              self_0
+                                                                              2
+                                                                              #f
+                                                                              #t)
+                                                                           (void)
+                                                                           (port-lock-slow
+                                                                            self_0))
+                                                                         (memory-order-acquire))))))))
+                                                           (begin
+                                                             (check-read-result_0
+                                                              progress-evt_0
+                                                              #t
+                                                              '|user port peek|
+                                                              r_0
+                                                              self_0
+                                                              dest-start_0
+                                                              dest-end_0)
+                                                             (if (pipe-input-port?*
+                                                                  r_0)
+                                                               (peek-in_0
+                                                                self_0
+                                                                dest-bstr_0
+                                                                dest-start_0
+                                                                dest-end_0
+                                                                skip-k_0
+                                                                progress-evt_0
+                                                                copy?_0
+                                                                will-wait?_0)
+                                                               (if (evt? r_0)
+                                                                 (wrap-check-read-evt-result_0
+                                                                  '|user port peek|
+                                                                  r_0
+                                                                  self_0
+                                                                  dest-start_0
+                                                                  dest-end_0
+                                                                  #t
+                                                                  progress-evt_0)
+                                                                 (if (procedure?
+                                                                      r_0)
+                                                                   (wrap-procedure-result_0
+                                                                    r_0)
+                                                                   r_0))))))))))
+                                                  (let ((byte-ready_0
+                                                         (|#%name|
+                                                          byte-ready
+                                                          (lambda (self_0
+                                                                   work-done!_0)
+                                                            (if (if input-pipe_0
+                                                                  (positive?
+                                                                   (1/pipe-content-length
+                                                                    input-pipe_0))
+                                                                  #f)
+                                                              #t
+                                                              (let ((bstr_0
+                                                                     (make-bytes
+                                                                      1)))
+                                                                (let ((v_0
+                                                                       (peek-in_0
+                                                                        self_0
+                                                                        bstr_0
+                                                                        0
+                                                                        1
+                                                                        0
+                                                                        #f
+                                                                        #f
+                                                                        #f)))
+                                                                  (begin
+                                                                    (|#%app|
+                                                                     work-done!_0)
+                                                                    (if (evt?
+                                                                         v_0)
+                                                                      v_0
+                                                                      (not
+                                                                       (eqv?
+                                                                        v_0
+                                                                        0)))))))))))
+                                                    (let ((close_0
+                                                           (|#%name|
+                                                            close
+                                                            (lambda (self_0)
+                                                              (begin
+                                                                (begin
+                                                                  (memory-order-release)
+                                                                  (if (unsafe-struct*-cas!
+                                                                       self_0
+                                                                       2
+                                                                       #t
+                                                                       #f)
+                                                                    (void)
+                                                                    (port-unlock-slow
+                                                                     self_0))
+                                                                  (assert-pop-lock-level!
+                                                                   'port)
+                                                                  (unsafe-end-atomic))
+                                                                (|#%app|
+                                                                 user-close10_0)
+                                                                (begin
+                                                                  (unsafe-start-uninterruptible)
+                                                                  (assert-push-lock-level!
+                                                                   'port)
+                                                                  (if (unsafe-struct*-cas!
+                                                                       self_0
+                                                                       2
                                                                        #f
-                                                                       (if (bytes?
-                                                                            r_0)
-                                                                         (begin
-                                                                           (|#%app|
-                                                                            finish_0
-                                                                            r_0)
-                                                                           #t)
-                                                                         (begin
-                                                                           (|#%app|
-                                                                            finish_0
-                                                                            (make-bytes
-                                                                             amt_0
-                                                                             120))
-                                                                           #t))))))))
-                                                           (let ((get-location_0
-                                                                  (if user-get-location3_0
-                                                                    (make-get-location
-                                                                     user-get-location3_0)
-                                                                    #f)))
-                                                             (let ((count-lines!_0
-                                                                    (if user-count-lines!4_0
-                                                                      (|#%name|
-                                                                       count-lines!
-                                                                       (lambda (self_0)
-                                                                         (begin
-                                                                           (begin
-                                                                             (memory-order-release)
-                                                                             (if (unsafe-struct*-cas!
-                                                                                  self_0
-                                                                                  2
-                                                                                  #t
-                                                                                  #f)
-                                                                               (void)
-                                                                               (port-unlock-slow
-                                                                                self_0))
-                                                                             (assert-pop-lock-level!
-                                                                              'port)
-                                                                             (unsafe-end-atomic))
-                                                                           (|#%app|
-                                                                            user-count-lines!4_0)
-                                                                           (begin
-                                                                             (unsafe-start-uninterruptible)
-                                                                             (assert-push-lock-level!
-                                                                              'port)
-                                                                             (if (unsafe-struct*-cas!
-                                                                                  self_0
-                                                                                  2
-                                                                                  #f
-                                                                                  #t)
-                                                                               (void)
-                                                                               (port-lock-slow
-                                                                                self_0))
-                                                                             (memory-order-acquire)))))
-                                                                      #f)))
-                                                               (call-with-values
-                                                                (lambda ()
-                                                                  (make-init-offset+file-position
-                                                                   user-init-position5_0))
-                                                                (lambda (init-offset_0
-                                                                         file-position_0)
-                                                                  (let ((buffer-mode_0
-                                                                         (if user-buffer-mode6_0
-                                                                           (make-buffer-mode.1
-                                                                            #f
-                                                                            user-buffer-mode6_0)
-                                                                           #f)))
-                                                                    (finish-port/count
-                                                                     (if user-peek-in9_0
-                                                                       (let ((app_0
-                                                                              (let ((app_0
-                                                                                     (core-input-port-methods-prepare-change.1
-                                                                                      core-input-port-vtable.1)))
-                                                                                (let ((app_1
-                                                                                       (if (1/input-port?
-                                                                                            user-read-in8_0)
-                                                                                         user-read-in8_0
-                                                                                         read-in_0)))
-                                                                                  (let ((app_2
-                                                                                         (if (1/input-port?
-                                                                                              user-peek-in9_0)
-                                                                                           user-peek-in9_0
-                                                                                           peek-in_0)))
-                                                                                    (core-input-port-methods6.1
-                                                                                     close_0
-                                                                                     count-lines!_0
-                                                                                     get-location_0
-                                                                                     file-position_0
-                                                                                     buffer-mode_0
-                                                                                     app_0
-                                                                                     app_1
-                                                                                     app_2
-                                                                                     (if (1/input-port?
-                                                                                          user-peek-in9_0)
-                                                                                       user-peek-in9_0
-                                                                                       byte-ready_0)
+                                                                       #t)
+                                                                    (void)
+                                                                    (port-lock-slow
+                                                                     self_0))
+                                                                  (memory-order-acquire)))))))
+                                                      (let ((get-progress-evt_0
+                                                             (|#%name|
+                                                              get-progress-evt
+                                                              (lambda (self_0)
+                                                                (let ((r_0
+                                                                       (|#%app|
+                                                                        user-get-progress-evt1_0)))
+                                                                  (begin
+                                                                    (if (evt?
+                                                                         r_0)
+                                                                      (void)
+                                                                      (raise-result-error
+                                                                       '|user port progress-evt|
+                                                                       "evt?"
+                                                                       r_0))
+                                                                    r_0))))))
+                                                        (let ((commit_0
+                                                               (|#%name|
+                                                                commit
+                                                                (lambda (self_0
+                                                                         amt_0
+                                                                         evt_0
+                                                                         ext-evt_0
+                                                                         finish_0)
+                                                                  (let ((r_0
+                                                                         (with-continuation-mark*
+                                                                          push-authentic
+                                                                          break-enabled-key
+                                                                          (make-thread-cell
+                                                                           #f)
+                                                                          (begin
+                                                                            (check-for-break)
+                                                                            (begin
+                                                                              (begin
+                                                                                (memory-order-release)
+                                                                                (if (unsafe-struct*-cas!
+                                                                                     self_0
+                                                                                     2
                                                                                      #t
-                                                                                     (if user-get-progress-evt1_0
-                                                                                       get-progress-evt_0
-                                                                                       #f)
-                                                                                     (if user-commit2_0
-                                                                                       commit_0
-                                                                                       #f)))))))
-                                                                         (create-core-input-port
-                                                                          app_0
-                                                                          name7_0
+                                                                                     #f)
+                                                                                  (void)
+                                                                                  (port-unlock-slow
+                                                                                   self_0))
+                                                                                (assert-pop-lock-level!
+                                                                                 'port)
+                                                                                (unsafe-end-atomic))
+                                                                              (begin0
+                                                                                (|#%app|
+                                                                                 user-commit2_0
+                                                                                 amt_0
+                                                                                 evt_0
+                                                                                 ext-evt_0)
+                                                                                (begin
+                                                                                  (unsafe-start-uninterruptible)
+                                                                                  (assert-push-lock-level!
+                                                                                   'port)
+                                                                                  (if (unsafe-struct*-cas!
+                                                                                       self_0
+                                                                                       2
+                                                                                       #f
+                                                                                       #t)
+                                                                                    (void)
+                                                                                    (port-lock-slow
+                                                                                     self_0))
+                                                                                  (memory-order-acquire))))))))
+                                                                    (if (not
+                                                                         r_0)
+                                                                      #f
+                                                                      (if (bytes?
+                                                                           r_0)
+                                                                        (begin
+                                                                          (|#%app|
+                                                                           finish_0
+                                                                           r_0)
+                                                                          #t)
+                                                                        (begin
+                                                                          (|#%app|
+                                                                           finish_0
+                                                                           (make-bytes
+                                                                            amt_0
+                                                                            120))
+                                                                          #t))))))))
+                                                          (let ((get-location_0
+                                                                 (if user-get-location3_0
+                                                                   (make-get-location
+                                                                    user-get-location3_0)
+                                                                   #f)))
+                                                            (let ((count-lines!_0
+                                                                   (if user-count-lines!4_0
+                                                                     (|#%name|
+                                                                      count-lines!
+                                                                      (lambda (self_0)
+                                                                        (begin
+                                                                          (begin
+                                                                            (memory-order-release)
+                                                                            (if (unsafe-struct*-cas!
+                                                                                 self_0
+                                                                                 2
+                                                                                 #t
+                                                                                 #f)
+                                                                              (void)
+                                                                              (port-unlock-slow
+                                                                               self_0))
+                                                                            (assert-pop-lock-level!
+                                                                             'port)
+                                                                            (unsafe-end-atomic))
+                                                                          (|#%app|
+                                                                           user-count-lines!4_0)
+                                                                          (begin
+                                                                            (unsafe-start-uninterruptible)
+                                                                            (assert-push-lock-level!
+                                                                             'port)
+                                                                            (if (unsafe-struct*-cas!
+                                                                                 self_0
+                                                                                 2
+                                                                                 #f
+                                                                                 #t)
+                                                                              (void)
+                                                                              (port-lock-slow
+                                                                               self_0))
+                                                                            (memory-order-acquire)))))
+                                                                     #f)))
+                                                              (call-with-values
+                                                               (lambda ()
+                                                                 (make-init-offset+file-position
+                                                                  user-init-position5_0))
+                                                               (lambda (init-offset_0
+                                                                        file-position_0)
+                                                                 (let ((buffer-mode_0
+                                                                        (if user-buffer-mode6_0
+                                                                          (make-buffer-mode.1
+                                                                           #f
+                                                                           user-buffer-mode6_0)
+                                                                          #f)))
+                                                                   (finish-port/count
+                                                                    (if user-peek-in9_0
+                                                                      (let ((app_0
+                                                                             (let ((app_0
+                                                                                    (core-input-port-methods-prepare-change.1
+                                                                                     core-input-port-vtable.1)))
+                                                                               (let ((app_1
+                                                                                      (if (1/input-port?
+                                                                                           user-read-in8_0)
+                                                                                        user-read-in8_0
+                                                                                        read-in_0)))
+                                                                                 (let ((app_2
+                                                                                        (if (1/input-port?
+                                                                                             user-peek-in9_0)
+                                                                                          user-peek-in9_0
+                                                                                          peek-in_0)))
+                                                                                   (core-input-port-methods6.1
+                                                                                    close_0
+                                                                                    count-lines!_0
+                                                                                    get-location_0
+                                                                                    file-position_0
+                                                                                    buffer-mode_0
+                                                                                    app_0
+                                                                                    app_1
+                                                                                    app_2
+                                                                                    (if (1/input-port?
+                                                                                         user-peek-in9_0)
+                                                                                      user-peek-in9_0
+                                                                                      byte-ready_0)
+                                                                                    #t
+                                                                                    (if user-get-progress-evt1_0
+                                                                                      get-progress-evt_0
+                                                                                      #f)
+                                                                                    (if user-commit2_0
+                                                                                      commit_0
+                                                                                      #f)))))))
+                                                                        (create-core-input-port
+                                                                         app_0
+                                                                         name7_0
+                                                                         #f
+                                                                         (direct2.1
                                                                           #f
-                                                                          (direct2.1
+                                                                          0
+                                                                          0)
+                                                                         #f
+                                                                         #f
+                                                                         init-offset_0
+                                                                         #f
+                                                                         #f
+                                                                         #f))
+                                                                      (let ((app_0
+                                                                             (let ((app_0
+                                                                                    (core-input-port-methods-prepare-change.1
+                                                                                     peek-via-read-input-port-vtable.1)))
+                                                                               (let ((app_1
+                                                                                      (core-input-port-methods-read-in.1
+                                                                                       peek-via-read-input-port-vtable.1)))
+                                                                                 (let ((app_2
+                                                                                        (core-input-port-methods-peek-in.1
+                                                                                         peek-via-read-input-port-vtable.1)))
+                                                                                   (let ((app_3
+                                                                                          (core-input-port-methods-byte-ready.1
+                                                                                           peek-via-read-input-port-vtable.1)))
+                                                                                     (let ((app_4
+                                                                                            (core-input-port-methods-get-progress-evt.1
+                                                                                             peek-via-read-input-port-vtable.1)))
+                                                                                       (let ((app_5
+                                                                                              (core-input-port-methods-commit.1
+                                                                                               peek-via-read-input-port-vtable.1)))
+                                                                                         (let ((app_6
+                                                                                                (commit-input-port-methods-no-more-atomic-for-progress.1
+                                                                                                 peek-via-read-input-port-vtable.1)))
+                                                                                           (peek-via-read-input-port-methods13.1
+                                                                                            (values
+                                                                                             (lambda (self_0)
+                                                                                               (begin
+                                                                                                 (close_0
+                                                                                                  self_0)
+                                                                                                 (temp8.1
+                                                                                                  self_0))))
+                                                                                            count-lines!_0
+                                                                                            get-location_0
+                                                                                            file-position_0
+                                                                                            (if buffer-mode_0
+                                                                                              buffer-mode_0
+                                                                                              (case-lambda
+                                                                                               ((self_0)
+                                                                                                (peek-via-read-input-port-buffer-mode
+                                                                                                 self_0))
+                                                                                               ((self_0
+                                                                                                 mode_0)
+                                                                                                (set-peek-via-read-input-port-buffer-mode!
+                                                                                                 self_0
+                                                                                                 mode_0))))
+                                                                                            app_0
+                                                                                            app_1
+                                                                                            app_2
+                                                                                            app_3
+                                                                                            #t
+                                                                                            app_4
+                                                                                            app_5
+                                                                                            app_6
+                                                                                            read-in/inner_0
+                                                                                            (peek-via-read-input-port-methods-byte-ready/inner.1
+                                                                                             peek-via-read-input-port-vtable.1)))))))))))
+                                                                        (let ((app_1
+                                                                               (direct2.1
+                                                                                #f
+                                                                                0
+                                                                                0)))
+                                                                          (create-peek-via-read-input-port
+                                                                           app_0
+                                                                           name7_0
+                                                                           #f
+                                                                           app_1
+                                                                           #f
+                                                                           #f
+                                                                           init-offset_0
+                                                                           #f
+                                                                           #f
+                                                                           #f
+                                                                           #f
+                                                                           #f
+                                                                           (make-bytes
+                                                                            4096)
                                                                            #f
                                                                            0
-                                                                           0)
-                                                                          #f
-                                                                          #f
-                                                                          init-offset_0
-                                                                          #f
-                                                                          #f
-                                                                          #f))
-                                                                       (let ((app_0
-                                                                              (let ((app_0
-                                                                                     (core-input-port-methods-prepare-change.1
-                                                                                      peek-via-read-input-port-vtable.1)))
-                                                                                (let ((app_1
-                                                                                       (core-input-port-methods-read-in.1
-                                                                                        peek-via-read-input-port-vtable.1)))
-                                                                                  (let ((app_2
-                                                                                         (core-input-port-methods-peek-in.1
-                                                                                          peek-via-read-input-port-vtable.1)))
-                                                                                    (let ((app_3
-                                                                                           (core-input-port-methods-byte-ready.1
-                                                                                            peek-via-read-input-port-vtable.1)))
-                                                                                      (let ((app_4
-                                                                                             (core-input-port-methods-get-progress-evt.1
-                                                                                              peek-via-read-input-port-vtable.1)))
-                                                                                        (let ((app_5
-                                                                                               (core-input-port-methods-commit.1
-                                                                                                peek-via-read-input-port-vtable.1)))
-                                                                                          (let ((app_6
-                                                                                                 (commit-input-port-methods-no-more-atomic-for-progress.1
-                                                                                                  peek-via-read-input-port-vtable.1)))
-                                                                                            (peek-via-read-input-port-methods10.1
-                                                                                             (values
-                                                                                              (lambda (self_0)
-                                                                                                (begin
-                                                                                                  (close_0
-                                                                                                   self_0)
-                                                                                                  (temp7.1
-                                                                                                   self_0))))
-                                                                                             count-lines!_0
-                                                                                             get-location_0
-                                                                                             file-position_0
-                                                                                             (if buffer-mode_0
-                                                                                               buffer-mode_0
-                                                                                               (case-lambda
-                                                                                                ((self_0)
-                                                                                                 (peek-via-read-input-port-buffer-mode
-                                                                                                  self_0))
-                                                                                                ((self_0
-                                                                                                  mode_0)
-                                                                                                 (set-peek-via-read-input-port-buffer-mode!
-                                                                                                  self_0
-                                                                                                  mode_0))))
-                                                                                             app_0
-                                                                                             app_1
-                                                                                             app_2
-                                                                                             app_3
-                                                                                             #t
-                                                                                             app_4
-                                                                                             app_5
-                                                                                             app_6
-                                                                                             read-in/inner_0
-                                                                                             (peek-via-read-input-port-methods-byte-ready/inner.1
-                                                                                              peek-via-read-input-port-vtable.1)))))))))))
-                                                                         (let ((app_1
-                                                                                (direct2.1
-                                                                                 #f
-                                                                                 0
-                                                                                 0)))
-                                                                           (create-peek-via-read-input-port
-                                                                            app_0
-                                                                            name7_0
-                                                                            #f
-                                                                            app_1
-                                                                            #f
-                                                                            #f
-                                                                            init-offset_0
-                                                                            #f
-                                                                            #f
-                                                                            #f
-                                                                            #f
-                                                                            #f
-                                                                            (make-bytes
-                                                                             4096)
-                                                                            0
-                                                                            0
-                                                                            #f
-                                                                            'block)))))))))))))))))))))))))))))))))))))))
+                                                                           0
+                                                                           #f
+                                                                           'block)))))))))))))))))))))))))))))))))))))))
     (|#%name|
      make-input-port
      (case-lambda
@@ -38748,10 +38948,10 @@
                                        0)))))
                                (|#%name|
                                 raise-read-error
-                                (lambda (this-id_0 n63_0)
+                                (lambda (this-id_0 n66_0)
                                   (raise-network-error
                                    #f
-                                   n63_0
+                                   n66_0
                                    "error reading from stream port")))))))))))))))))))
 (define make-tcp-input-port.1
   (|#%name|
@@ -38766,7 +38966,7 @@
                 (box 1)
                 fd-refcount3_0)))
          (let ((app_0 (direct2.1 #f 0 0)))
-           (let ((temp98_0
+           (let ((temp104_0
                   (create-tcp-input-port
                    tcp-input-port-vtable.1
                    name9_0
@@ -38781,6 +38981,7 @@
                    #f
                    #f
                    (make-bytes 4096)
+                   #f
                    0
                    0
                    #f
@@ -38793,7 +38994,7 @@
                    #f
                    #f
                    #f)))
-             (finish-fd-input-port.1 custodian_0 temp98_0))))))))
+             (finish-fd-input-port.1 custodian_0 temp104_0))))))))
 (define finish_2476
   (make-struct-type-install-properties
    '(tcp-output-port)
@@ -38906,9 +39107,9 @@
                     buffer-mode
                     (case-lambda
                      ((this-id_0) (fd-output-port-buffer-mode this-id_0))
-                     ((this-id_0 mode104_0)
+                     ((this-id_0 mode110_0)
                       (begin
-                        (set-fd-output-port-buffer-mode! this-id_0 mode104_0)
+                        (set-fd-output-port-buffer-mode! this-id_0 mode110_0)
                         (start-rktio)
                         (begin0
                           (let ((app_8 (unsafe-place-local-ref cell.1)))
@@ -38916,7 +39117,7 @@
                              rktio_tcp_nodelay
                              app_8
                              (fd-output-port-fd this-id_0)
-                             (eq? mode104_0 'block)))
+                             (eq? mode110_0 'block)))
                           (end-rktio))))))
                    app_4
                    app_5
@@ -38935,10 +39136,10 @@
                            1)))))
                    (|#%name|
                     raise-write-error
-                    (lambda (this-id_0 n184_0)
+                    (lambda (this-id_0 n190_0)
                       (raise-network-error
                        #f
-                       n184_0
+                       n190_0
                        "error writing to stream port")))
                    (fd-output-port-methods-write-bytes-list-fully.1
                     fd-output-port-vtable.1)))))))))))
@@ -38955,7 +39156,7 @@
                 (box 1)
                 fd-refcount13_0)))
          (let ((app_0 (direct2.1 #f 0 0)))
-           (let ((temp212_0
+           (let ((temp218_0
                   (create-tcp-output-port
                    tcp-output-port-vtable.1
                    name17_0
@@ -38978,7 +39179,7 @@
                    'block
                    #f
                    #f)))
-             (finish-fd-output-port.1 custodian_0 #f temp212_0))))))))
+             (finish-fd-output-port.1 custodian_0 #f temp218_0))))))))
 (define open-input-output-tcp.1
   (|#%name|
    open-input-output-tcp
@@ -38989,11 +39190,11 @@
               custodian20_0)))
        (let ((refcount_0 (box (if close?19_0 2 3))))
          (let ((app_0
-                (let ((temp219_0 (if close?19_0 'read-kept 'read)))
+                (let ((temp225_0 (if close?19_0 'read-kept 'read)))
                   (make-tcp-input-port.1
                    custodian_0
                    refcount_0
-                   temp219_0
+                   temp225_0
                    fd23_0
                    name24_0))))
            (values

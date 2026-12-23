@@ -82,7 +82,9 @@
   ;; input. The return values are the same as documented for
   ;; `make-input-port`, except that a pipe result is not allowed (or,
   ;; more precisely, it's treated as an event), and a semaphore is
-  ;; treated like an event that produces 0.
+  ;; treated like an event that produces 0. An event can also produce
+  ;; 'retry, which means that the port now has a result to give when the
+  ;; method is called again.
   [read-in (lambda (bstr start end copy? will-wait?) eof)]
 
   ;; port or (bytes start-k end-k skip-k progress-evt copy? will-wait? -*> (or/c integer? ...))
