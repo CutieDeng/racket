@@ -29742,7 +29742,19 @@
                                                             start18_0))
                                                         (void)
                                                         (begin
-                                                          (unsafe-end-atomic)
+                                                          (begin
+                                                            (memory-order-release)
+                                                            (if (unsafe-struct*-cas!
+                                                                 self17_0
+                                                                 2
+                                                                 #t
+                                                                 #f)
+                                                              (void)
+                                                              (port-unlock-slow
+                                                               self17_0))
+                                                            (assert-pop-lock-level!
+                                                             'port)
+                                                            (unsafe-end-atomic))
                                                           (raise-arguments-error
                                                            who15_0
                                                            "result integer is larger than the supplied byte string"
@@ -29761,7 +29773,19 @@
                                                                start18_0
                                                                end19_0)
                                                             (begin
-                                                              (unsafe-end-atomic)
+                                                              (begin
+                                                                (memory-order-release)
+                                                                (if (unsafe-struct*-cas!
+                                                                     self17_0
+                                                                     2
+                                                                     #t
+                                                                     #f)
+                                                                  (void)
+                                                                  (port-unlock-slow
+                                                                   self17_0))
+                                                                (assert-pop-lock-level!
+                                                                 'port)
+                                                                (unsafe-end-atomic))
                                                               (raise-arguments-error
                                                                who15_0
                                                                "bad result for a flushing write"
@@ -29770,7 +29794,19 @@
                                                             (void))
                                                           (if non-block/buffer?20_0
                                                             (begin
-                                                              (unsafe-end-atomic)
+                                                              (begin
+                                                                (memory-order-release)
+                                                                (if (unsafe-struct*-cas!
+                                                                     self17_0
+                                                                     2
+                                                                     #t
+                                                                     #f)
+                                                                  (void)
+                                                                  (port-unlock-slow
+                                                                   self17_0))
+                                                                (assert-pop-lock-level!
+                                                                 'port)
+                                                                (unsafe-end-atomic))
                                                               (raise-arguments-error
                                                                who15_0
                                                                "bad result for a non-blocking write"
@@ -29815,7 +29851,19 @@
                                                         (if (evt? r16_0)
                                                           (void)
                                                           (begin
-                                                            (unsafe-end-atomic)
+                                                            (begin
+                                                              (memory-order-release)
+                                                              (if (unsafe-struct*-cas!
+                                                                   self17_0
+                                                                   2
+                                                                   #t
+                                                                   #f)
+                                                                (void)
+                                                                (port-unlock-slow
+                                                                 self17_0))
+                                                              (assert-pop-lock-level!
+                                                               'port)
+                                                              (unsafe-end-atomic))
                                                             (raise-result-error
                                                              who15_0
                                                              "(or/c exact-nonnegative-integer? #f evt?)"
