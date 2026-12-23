@@ -36,7 +36,7 @@
 ;; Closing only the input lets a request that raced with it be answered: its response still goes out,
 ;; and the connection ends at its next wait.
 ;;
-;; Event loop (README, "H19"): with #:loop, a plaintext TCP connection whose last requests were all
+;; Event loop (README, "H19"): with #:loop, a TCP connection, with TLS or without, whose last requests were all
 ;; answered by the fast lane leaves its thread at the wait for the next request and goes to the loop,
 ;; one thread for all of them (server/component/loop.rkt). What the loop cannot answer comes back to
 ;; a new thread, with the bytes read and the output not written.
@@ -256,9 +256,14 @@
                   ;; an exception from the application's log procedure must not end the loop
                   (lambda (level message e) (with-handlers ([not-break? void]) (log! c level message e)))
                   (lambda (lc input output end?)
+                    (define t (loop-conn-transport lc))
+                    (define r (http-transport-records t))
+                    (when r ((http-records-leave! r) output))
                     (spawn! srv (loop-conn-owner lc)
-                            (lambda (slot) (serve-in-thread srv c (loop-conn-transport lc) slot lc input output end?))))
+                            (lambda (slot) (serve-in-thread srv c t slot lc input (if r #"" output) end?))))
                   (lambda (lc)
+                    (define r (http-transport-records (loop-conn-transport lc)))
+                    (when r ((http-records-leave! r) #""))
                     ((http-transport-abandon (loop-conn-transport lc)))
                     (end-connection! srv (loop-conn-owner lc)))))
 
@@ -422,7 +427,12 @@
     (set-idle-slot-in! slot (http-transport-in t)))
   ;; a loop that takes no more connections is stopping: this one, between requests, ends
   (and (eq? (drive c t slot lc input output end?) 'loop)
-       ((http-loop-enter! (http-server-loop srv)) lc)))
+       (or ((http-loop-enter! (http-server-loop srv)) lc)
+           (let ([r (http-transport-records t)])
+             (when r
+               ((http-records-leave! r) #"")
+               ((http-transport-close t)))
+             #f))))
 
 ;; L2: serve one connection over a pair of ports in the current thread, until it ends
 (define (http-serve-connection in out handler #:config [config default-http-server-config] #:clock clock
@@ -434,7 +444,7 @@
   (drive (ctx config handler clock (make-counters) stop-evt
               (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t)))
               fast)
-         (http-transport in out close-both close-both #f #f #f)
+         (http-transport in out close-both close-both #f #f #f #f)
          #f #f #"" #"" #f))
 
 ;; ---- the connection driver
@@ -473,7 +483,8 @@
   (define e (make-http1-server-conn conn-cfg (now)))
   (define in (http-transport-in t))
   (define out (http-transport-out t))
-  (define buf (make-bytes (http-server-config-read-buffer cfg)))
+  ;; a loop may give back more than one read of input: a TLS record it held until its end came
+  (define buf (make-bytes (max (http-server-config-read-buffer cfg) (bytes-length input))))
   (bytes-copy! buf 0 input)
   (define bstart 0)
   (define bend (bytes-length input))
@@ -594,19 +605,24 @@
       ;; the wait for input, a timeout or a stop (between requests, or inside one)
       (define (wait!)
         (cond
-          [(and slot (idle-slot-in slot) (not stopped?) (http1-conn-idle? e))
-           (if (and lc (>= streak (loop-conn-after lc)) (not ((ctx-stopped? c))))
-               (to-loop!)
-               (idle-read!))]
+          [(or stopped? (not (http1-conn-idle? e))) (sync-wait!)]
+          [(and lc (>= streak (loop-conn-after lc)) (not ((ctx-stopped? c)))
+                (or (idle-slot-in slot) (http-transport-records t)))
+           (to-loop!)]
+          [(and slot (idle-slot-in slot)) (idle-read!)]
           [else (sync-wait!)]))
 
       ;; Leaves for the loop, unless there is input now: the loop does not read the port, which may
       ;; have some in its buffer.
       (define (to-loop!)
         (unless (read-input!)
-          (set-loop-conn-served?! lc (or served? (> streak 0)))
-          (set-loop-conn-deadline! lc (http1-conn-next-deadline e (now)))
-          (abort 'loop)))
+          (define r (http-transport-records t))
+          (cond
+            [(or (not r) ((http-records-enter! r)))
+             (set-loop-conn-served?! lc (or served? (> streak 0)))
+             (set-loop-conn-deadline! lc (http1-conn-next-deadline e (now)))
+             (abort 'loop)]
+            [else (sync-wait!)])))
 
       ;; the blocking read between requests (see the top of this file)
       (define (idle-read!)
@@ -666,6 +682,12 @@
                    (count-error! cs 'write-timeout)
                    (abort 'write-timeout))
                  (loop (+ i k2))]))))))
+
+      ;; what a loop encrypted and could not send, which the transport holds
+      (define (write-held!)
+        (call-with-exception-handler
+         (lambda (x) (if (exn:fail? x) (abort 'write-failed) x))
+         (lambda () (flush-output out))))
 
       (define (flush!)
         (when (or (http1-conn-output-pending? e) (eq? (http1-conn-state e) 'closing))
@@ -822,6 +844,7 @@
           (flush!)))
 
       (write-all! output 0 (bytes-length output))
+      (when (and lc (http-transport-records t)) (write-held!))
       (when end? (abort 'done))
       (let loop ()
         (define ev (next-request!))

@@ -96,4 +96,5 @@
     (abandon))
   (http-transport
    in out close abandon peer-host peer-port
-   (for/hasheq ([k (in-list '(alpn cipher group resumed?))]) (values k (hash-ref info k #f)))))
+   (for/hasheq ([k (in-list '(alpn cipher group resumed?))]) (values k (hash-ref info k #f)))
+   #f))

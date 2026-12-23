@@ -114,8 +114,8 @@
 ;; config: a whole http-server-config, in place of limits, timeouts, body-limit, server-header, log.
 ;; fast: a fast-router, tried first for plain HTTP/1.1 keep-alive requests; what it declines goes to
 ;; the websocket paths, routes and handler (README "H13").
-;; event-loop: #t to have one thread answer the requests of all plaintext connections that `fast`
-;; answers, which costs less than a thread per connection (README "H19"); a natural number is the same
+;; event-loop: #t to have one thread answer the requests of all connections that `fast` answers, also
+;; with tls (README "H21"), which costs less than a thread per connection ("H19"); a natural number is the same
 ;; with the number of requests in a row that `fast` must have answered for a connection before it moves
 ;; to that thread, 16 for #t. Only for a fast-router whose handlers never block: one that waits (for
 ;; a semaphore, a port, a database) stops every connection in the loop, not only its own. Linux and

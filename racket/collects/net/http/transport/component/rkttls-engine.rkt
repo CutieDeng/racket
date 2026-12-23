@@ -10,6 +10,8 @@
 ;; WebSocket pump). A read that finds neither plaintext nor ciphertext answers with an evt on the TCP
 ;; port. A write encrypts at most 16 KiB and sends its records before it returns, waiting up to
 ;; write-timeout seconds for the TCP send buffer; the output port's write evt is ready when TCP is.
+;;
+;; An event loop (README, "H21") does not use the ports: it borrows the engine (http-records).
 
 (require racket/tcp
          openssl/rkttls
@@ -80,11 +82,12 @@
                        (with-handlers ([exn:fail:network? void]) (close-output-port tcp-out))
                        (raise x))])
       (handshake! e tcp-in tcp-out handshake-timeout)))
-  (define-values (in out finish abandon)
+  (define-values (in out finish abandon records)
     (rkttls-engine-ports e tcp-in tcp-out leftover #:write-timeout write-timeout))
   (define info (rkttls-engine-info e))
   (http-transport in out finish abandon peer-host peer-port
-                  (for/hasheq ([k (in-list '(alpn cipher group resumed?))]) (values k (hash-ref info k #f)))))
+                  (for/hasheq ([k (in-list '(alpn cipher group resumed?))]) (values k (hash-ref info k #f)))
+                  records))
 
 ;; the handshake within timeout seconds; the ciphertext read from TCP that the engine has not
 ;; taken yet (records after the client's Finished)
@@ -132,9 +135,10 @@
             [else (on-timeout)])))
       (loop))))
 
-;; (values in out finish abandon) over an engine whose handshake is done. pending: ciphertext
+;; (values in out finish abandon records) over an engine whose handshake is done. pending: ciphertext
 ;; already read from TCP. finish sends close_notify, closes TCP (after reading what the peer still
-;; sends, see linger) and frees the engine; abandon closes TCP and frees the engine.
+;; sends, see linger) and frees the engine; abandon closes TCP and frees the engine. records: an
+;; http-records, with which an event loop uses the engine without the ports (README, "H21").
 (define (rkttls-engine-ports e tcp-in tcp-out [pending #""] #:write-timeout [write-timeout 30])
   (define ibuf (make-bytes chunk))
   (define obuf (make-bytes (+ chunk 1024)))
@@ -147,7 +151,19 @@
   (define (write-timed-out)
     (raise (exn:fail:network (format "TLS write: TCP took nothing for ~a s" write-timeout)
                              (current-continuation-marks))))
-  (define (send!) (send-output! e obuf tcp-out write-left write-timed-out))
+  ;; ciphertext that a loop took from the engine and could not send
+  (define unsent #"")
+  (define (send!)
+    (unless (eqv? 0 (bytes-length unsent)) (send-unsent!))
+    (send-output! e obuf tcp-out write-left write-timed-out))
+  ;; keeps count, because a write may raise, or be broken, and another one follow
+  (define (send-unsent!)
+    (define n (or (write-bytes-avail* unsent tcp-out) 0))
+    (cond
+      [(> n 0) (set! unsent (subbytes unsent n))]
+      [(sync/timeout write-timeout tcp-out) (void)]
+      [else (write-timed-out)])
+    (unless (eqv? 0 (bytes-length unsent)) (send-unsent!)))
 
   (define (read-in dest)
     (let loop ()
@@ -183,7 +199,8 @@
 
   (define (write-out bs s end non-block? breakable?)
     (cond
-      [(= s end) 0]
+      ;; a flush
+      [(= s end) (send!) 0]
       [else
        (let loop ()
          (define r (rkttls-engine-write! e bs s (min end (+ s chunk))))
@@ -194,6 +211,27 @@
   (define out (make-output-port 'rkttls-engine tcp-out write-out void
                                 #f
                                 (lambda (bs s end) (wrap-evt tcp-out (lambda (_) (write-out bs s end #f #f))))))
+  ;; ---- for an event loop
+  (define lent #f)  ; the rkttls-records while a loop has the engine
+  (define (enter!)
+    (cond
+      [(or lent (< pin-s pin-e) tcp-ended?) #f]
+      [else
+       ;; not when the engine is gone: then the ports say why
+       (set! lent (with-handlers ([exn:fail:rkttls? (lambda (x) #f)]) (rkttls-engine-lend! e)))
+       (and lent #t)]))
+  (define (leave! ciphertext)
+    (when lent
+      (define r lent)
+      (set! unsent ciphertext)
+      (set! lent #f)
+      (rkttls-engine-return! e r)))
+  (define records
+    (http-records tcp-in tcp-out enter!
+                  (lambda (bs n dest) (rkttls-records-open! lent bs n dest))
+                  (lambda (bs n out) (rkttls-records-seal! lent bs n out))
+                  leave!
+                  rkttls-records-input-limit rkttls-records-open-room))
   (define (finish)
     (with-handlers ([exn:fail? void])
       (rkttls-engine-shutdown! e)
@@ -206,4 +244,4 @@
     (close-input-port tcp-in)
     (with-handlers ([exn:fail:network? void]) (close-output-port tcp-out))
     (rkttls-engine-free! e))
-  (values in out finish abandon))
+  (values in out finish abandon records))

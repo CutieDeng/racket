@@ -11,6 +11,9 @@
 ;; A router that raises: the responses before that request go out, then a 500 with Connection: close,
 ;; and the connection ends; the others go on. A router that blocks stops every connection here.
 ;;
+;; The bytes of a TLS connection (README, "H21") go through its http-records on their way in and out.
+;; What it needs beyond that (its orderly end, an answer to the peer's TLS) is left to a thread.
+;;
 ;; With #:loops there are several, each in a parallel thread with a poll set and connections of its
 ;; own (README, "H20"). Whatever the server does for them outside the fast lane (threads, locks, the
 ;; log) goes through an outbox to an ordinary thread, because each such step in a parallel thread
@@ -137,17 +140,37 @@
   (define read! (http-poll-set-read! set))
 
   ;; shared by the connections, whose requests are answered one read at a time
-  (define buf (make-bytes (http-server-config-read-buffer cfg)))
+  (define read-size (http-server-config-read-buffer cfg))
+  (define buf (make-bytes read-size))
   (define view (make-rview))
   (define out (make-wbuf))
   (let ([server (http-server-config-server-header cfg)])
     (when server (set-wbuf-extra! out (bytes-append #"Server: " server #"\r\n"))))
 
+  ;; the ciphertext read and to be written, and the plaintext of what was read: made for the first TLS
+  ;; connection
+  (define sealed-in #f)
+  (define opened #f)
+  (define sealed-out (box #""))
+  (define (make-tls-buffers! r)
+    (set! sealed-in (make-bytes (min read-size (http-records-input-limit r))))
+    (set! opened (make-bytes (http-records-open-room r))))
+
+  ;; the ports of c's socket
+  (define (socket-in c)
+    (define t (loop-conn-transport c))
+    (define r (http-transport-records t))
+    (if r (http-records-socket-in r) (http-transport-in t)))
+  (define (socket-out c)
+    (define t (loop-conn-transport c))
+    (define r (http-transport-records t))
+    (if r (http-records-socket-out r) (http-transport-out t)))
+
   ;; ---- connections coming in: a list of (key or #f . loop-conn), newest first, or #f when the loop
   ;; takes no more
   (define mail (box '()))
   (define (enter! c)
-    (define new (cons (and (unbox mail) ((http-poll-set-key set) (http-transport-in (loop-conn-transport c)))) c))
+    (define new (cons (and (unbox mail) ((http-poll-set-key set) (socket-in c))) c))
     (memory-order-release)
     (let retry ()
       (define l (unbox mail))
@@ -167,7 +190,7 @@
   ;; Whether c's socket was closed behind the loop's back: application code may shut down the custodian
   ;; of a connection at any time (it was current in its handlers). The descriptor may then be another
   ;; connection's, so this comes before every use of a key.
-  (define (closed? c) (port-closed? (http-transport-in (loop-conn-transport c))))
+  (define (closed? c) (port-closed? (socket-in c)))
 
   (define (add! key+c)
     (define key (car key+c))
@@ -196,9 +219,26 @@
     (vector-set! conns key #f)
     (unless (closed? c) ((http-poll-set-remove! set) key)))
 
-  ;; what the connection c has to read, as the poll set's read!
+  ;; What the connection c has to read, as the poll set's read!, into input, which this sets. more?
+  ;; becomes whether a thread must take the connection after that input.
+  (define input buf)
+  (define more? #f)
   (define (read-from! key c)
-    (if (closed? c) 'error (read! key buf)))
+    (define r (http-transport-records (loop-conn-transport c)))
+    (set! more? #f)
+    (cond
+      [(closed? c) 'error]
+      [(not r) (set! input buf) (read! key buf)]
+      [else
+       (unless sealed-in (make-tls-buffers! r))
+       (define n (read! key sealed-in))
+       (cond
+         [(and (fixnum? n) (fx> n 0))
+          (define-values (k thread?) ((http-records-open! r) sealed-in n opened))
+          (set! input opened)
+          (set! more? thread?)
+          k]
+         [else n])]))
 
   (define (drop! key c)
     (forget! key)
@@ -216,14 +256,14 @@
     (when c
       (define n (read-from! k c))
       (cond
-        [(eq? n 0) (void)]
+        [(eq? n 0) (when more? (leave! k c #"" #"" #f))]
         [(fixnum? n)
          (set! key k)
          (set! answered 0)
          (set! phase 'route)
          (define used
            (let answer ([i 0])
-             (define next (and (fx< i n) (fast-answer! router view out buf i n limits)))
+             (define next (and (fx< i n) (fast-answer! router view out input i n limits)))
              (cond
                [next (set! answered (fx+ answered 1)) (answer next)]
                [else i])))
@@ -232,23 +272,31 @@
         ;; its end, or it is broken
         [else (drop! k c)])))
 
+  (define (leave! key c input output end?)
+    (forget! key)
+    (hand-off! c input output end?))
+
   ;; sends what is in out; the connection stays when that and its input are done
   (define (respond! k c used n end?)
     (when (fx> answered 0)
       ((http-loop-host-count-requests! host) answered)
       (set-loop-conn-served?! c #t)
       (set-loop-conn-deadline! c round-deadline))
-    (define len (wbuf-n out))
+    (define r (http-transport-records (loop-conn-transport c)))
     (set! phase 'write)
+    (define len
+      (cond
+        [(or (not r) (fx= (wbuf-n out) 0)) (wbuf-n out)]
+        [else (or ((http-records-seal! r) (wbuf-bs out) (wbuf-n out) sealed-out)
+                  (error "TLS: the response could not be encrypted"))]))
+    (define bs (if r (unbox sealed-out) (wbuf-bs out)))
     (define sent
       (if (fx= len 0)
           0
-          (or (write-bytes-avail* (wbuf-bs out) (http-transport-out (loop-conn-transport c)) 0 len) 0)))
+          (or (write-bytes-avail* bs (socket-out c) 0 len) 0)))
     (set! phase #f)
-    (unless (and (fx= sent len) (fx= used n) (not end?))
-      (define output (subbytes (wbuf-bs out) sent len))
-      (forget! k)
-      (hand-off! c (if end? #"" (subbytes buf used n)) output end?))
+    (unless (and (fx= sent len) (fx= used n) (not end?) (not more?))
+      (leave! k c (if end? #"" (subbytes input used n)) (subbytes bs sent len) end?))
     (wbuf-reset! out))
 
   (define (router-failed! x)
@@ -273,16 +321,18 @@
           [else (expire! k c 'idle-timeout) next])))
     (set! next-sweep (+ next sweep-slack)))
 
-  ;; a request that raced with the timeout or the stop is still answered, by a thread
+  ;; a request that raced with the timeout or the stop is still answered, by a thread; which also ends
+  ;; a TLS connection, because the peer is to get a close_notify
   (define (expire! k c error)
     (define n (read-from! k c))
     (cond
-      [(and (fixnum? n) (fx> n 0))
-       (forget! k)
-       (hand-off! c (subbytes buf 0 n) #"" #f)]
+      [(or more? (and (fixnum? n) (fx> n 0)))
+       (leave! k c (subbytes input 0 n) #"" #f)]
       [else
        (when (and error (eqv? n 0)) (count-error! error))
-       (drop! k c)]))
+       (if (and (eqv? n 0) (http-transport-records (loop-conn-transport c)))
+           (leave! k c #"" #"" #t)
+           (drop! k c))]))
 
   ;; ---- the rounds
 

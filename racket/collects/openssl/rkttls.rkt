@@ -37,6 +37,7 @@
          ffi/unsafe
          ffi/unsafe/atomic
          ffi/unsafe/custodian
+         (only-in '#%flfxnum fx+ fx- fx* fx= fx< fx> fx<= fx>= fxmin fxmax fxquotient)
          "private/rkttls-ffi.rkt")
 
 (provide rkttls-available?
@@ -69,7 +70,13 @@
          rkttls-engine-write!
          rkttls-engine-shutdown!
          rkttls-engine-free!
-         rkttls-engine-info)
+         rkttls-engine-info
+         rkttls-engine-lend!
+         rkttls-engine-return!
+         rkttls-records-open!
+         rkttls-records-seal!
+         rkttls-records-input-limit
+         rkttls-records-open-room)
 
 ;; code: an RKTTLS_E_* name ('cert-untrusted, 'peer-alert, 'io, ...) or 'timeout
 ;; (in rkttls-port-info also 'shutdown: the connection's custodian was shut down);
@@ -244,6 +251,7 @@
               [abandoned? #:mutable]
               [unregister #:mutable]      ; drops the custodian registration, or #f
               [app-ends #:mutable]        ; (cons plain-out plain-in): the far ends of the application's ports, or #f
+              [lent #:mutable]            ; the rkttls-records that has the engine now, or #f
               info))                      ; hash from the handshake
 
 (define port->conn (make-weak-hasheq))
@@ -364,7 +372,7 @@
   (rkttls-wrap-client in out #:context ctx #:server-name server-name #:timeout timeout))
 
 (define (new-conn who ctx new-engine)
-  (define c (conn ctx #f (make-semaphore 1) 'open #f #f #f #f #f #f #f (make-hasheq)))
+  (define c (conn ctx #f (make-semaphore 1) 'open #f #f #f #f #f #f #f #f (make-hasheq)))
   ;; the engine is freed when the current custodian shuts down, or when `c` becomes
   ;; unreachable, or when the connection ends; `c` holds `ctx` (see "contexts" above)
   (call-as-atomic
@@ -647,7 +655,9 @@
 
 (define (engine-conn who e)
   (unless (rkttls-engine? e) (raise-argument-error who "rkttls-engine?" e))
-  (rkttls-engine-conn e))
+  (define c (rkttls-engine-conn e))
+  (when (conn-lent c) (raise-arguments-error who "the engine is lent (rkttls-engine-lend!)" "engine" e))
+  c)
 
 (define (check-range who bs start end)
   (unless (bytes? bs) (raise-argument-error who "bytes?" bs))
@@ -738,8 +748,10 @@
   (with-engine c t (void) (rkttls_shutdown t))
   (void))
 
+;; of a lent engine: it is freed when it is returned
 (define (rkttls-engine-free! e)
-  (define c (engine-conn 'rkttls-engine-free! e))
+  (unless (rkttls-engine? e) (raise-argument-error 'rkttls-engine-free! "rkttls-engine?" e))
+  (define c (rkttls-engine-conn e))
   (unless (conn-error c)
     (set-conn-error! c "the engine was freed")
     (set-conn-code! c 'freed))
@@ -749,6 +761,117 @@
 ;; as for rkttls-port-info
 (define (rkttls-engine-info e)
   (conn->info (engine-conn 'rkttls-engine-info e)))
+
+;; ---- lending an engine
+;;
+;; For a thread that moves the records of many connections, also a parallel thread. The calls above
+;; run in atomic mode, because a custodian shutdown may free the engine at any time, and a parallel
+;; thread enters atomic mode only by waiting for the Racket scheduler. A lent engine is freed by
+;; nobody but its borrower's side: `rkttls-engine-lend!` moves it into an rkttls-records, whose
+;; procedures use no atomic mode, no locks and no exceptions, and `rkttls-engine-return!` moves it
+;; back. When the custodian shuts down meanwhile, or `rkttls-engine-free!` is called, the return
+;; frees it; when the rkttls-records becomes unreachable, a finalizer does.
+;; One thread at a time may use an rkttls-records. Lending and returning are for ordinary threads,
+;; and the return comes after the borrower's last use.
+
+(struct rkttls-records ([ptr #:mutable]) #:authentic)   ; cpointer, #f once returned
+
+;; an engine whose handshake is done, and whose output has all been taken
+(define (rkttls-engine-lend! e)
+  (define who 'rkttls-engine-lend!)
+  (define c (engine-conn who e))
+  (define r
+    (call-as-atomic
+     (lambda ()
+       (define t (conn-engine c))
+       (and t
+            (let ([r (rkttls-records t)])
+              (set-conn-engine! c #f)
+              (set-conn-lent! c r)
+              r)))))
+  (unless r (raise (engine-exn who c)))
+  (register-finalizer r free-records!)
+  r)
+
+(define (free-records! r)
+  (call-as-atomic
+   (lambda ()
+     (define t (rkttls-records-ptr r))
+     (when t
+       (set-rkttls-records-ptr! r #f)
+       (set! live-connections (sub1 live-connections))
+       (rkttls_free t)))))
+
+(define (rkttls-engine-return! e r)
+  (define who 'rkttls-engine-return!)
+  (unless (rkttls-engine? e) (raise-argument-error who "rkttls-engine?" e))
+  (define c (rkttls-engine-conn e))
+  (unless (and r (eq? r (conn-lent c))) (raise-arguments-error who "not what the engine was lent to" "engine" e "records" r))
+  (call-as-atomic
+   (lambda ()
+     (set-conn-lent! c #f)
+     (cond
+       ;; freed, or its custodian was shut down
+       [(conn-error c) (free-records! r)]
+       [else
+        (set-conn-engine! c (rkttls-records-ptr r))
+        (set-rkttls-records-ptr! r #f)]))))
+
+;; Ciphertext given to rkttls-records-open! at a time; and the room that the plaintext then needs at
+;; most: that of a record held back until its end came, and of this input.
+(define rkttls-records-input-limit 16384)
+(define rkttls-records-open-room 33290)
+
+;; Gives [0, n) of in to the engine and puts all the plaintext there is now at the start of dest.
+;; -> (values k more?): k bytes of plaintext. more? when the connection needs something other than
+;; more input: it ended, it failed, or the engine has output (an alert, a KeyUpdate reply).
+;; rkttls-engine-read! tells which after the return.
+(define (rkttls-records-open! r in n dest)
+  (define t (rkttls-records-ptr r))
+  (unless (and t (bytes? in) (fixnum? n) (fx<= 0 n (fxmin (bytes-length in) rkttls-records-input-limit))
+               (bytes? dest) (fx>= (bytes-length dest) rkttls-records-open-room))
+    (raise-arguments-error 'rkttls-records-open! "returned records, or input or room out of range" "records" r "n" n))
+  (define room (bytes-length dest))
+  (cond
+    ;; it failed before, or does not have the room that a caller within the limits leaves
+    [(not (eqv? n (rkttls_input t in n))) (values 0 #t)]
+    [else
+     (let loop ([at 0])
+       (define k (rkttls_read t (if (eqv? at 0) dest (ptr-add dest at)) (fx- room at)))
+       (cond
+         [(fx> k 0) (loop (fx+ at k))]
+         [else (values at (not (eqv? k RKTTLS_WANT_READ)))]))]))
+
+;; Encrypts [0, n) of bs and puts the records at the start of the bytes in the box out, which it
+;; replaces by longer ones when they do not fit. -> their length, or #f when the connection failed
+(define (rkttls-records-seal! r bs n out)
+  (define t (rkttls-records-ptr r))
+  (unless (and t (bytes? bs) (fixnum? n) (fx<= 0 n (bytes-length bs)) (box? out) (bytes? (unbox out)))
+    (raise-arguments-error 'rkttls-records-seal! "returned records, or input out of range" "records" r "n" n))
+  ;; 22 bytes for each record of 16 KiB; a peer may ask for smaller ones, then take! makes room
+  (define need (fx+ n (fx* 32 (fx+ 2 (fxquotient n chunk)))))
+  (when (fx< (bytes-length (unbox out)) need) (set-box! out (make-bytes need)))
+  ;; the engine's output into out from at on -> the end of it
+  (define (take! at)
+    (define bs (unbox out))
+    (define room (fx- (bytes-length bs) at))
+    (define k (rkttls_output t (if (eqv? at 0) bs (ptr-add bs at)) room))
+    (cond
+      [(fx< k room) (fx+ at (fxmax k 0))]
+      [else
+       (define more (make-bytes (fx* 2 (bytes-length bs))))
+       (bytes-copy! more 0 bs)
+       (set-box! out more)
+       (take! (fx+ at k))]))
+  (let loop ([s 0] [at 0])
+    (cond
+      [(fx= s n) (take! at)]
+      [else
+       (define k (rkttls_write t (if (eqv? s 0) bs (ptr-add bs s)) (fxmin chunk (fx- n s))))
+       (cond
+         [(fx> k 0) (loop (fx+ s k) at)]
+         [(eqv? k RKTTLS_WANT_WRITE) (loop s (take! at))]
+         [else #f])])))
 
 (define (port-conn who p)
   (or (hash-ref port->conn p #f)
