@@ -4463,6 +4463,14 @@ static int check_sleep(int need_activity, int sleep_now)
           slp = scheme_sleep;
 
         slp(mst, fds);
+
+#ifdef LIMIT_POLL_FREQUENCY_BY_MONOTONIC_TIME
+        /* The sleep may have ended because an fd is ready, so the next
+           check_fd_semaphores() must poll. Otherwise, the scheduler would
+           not see the fd and return here, where the sleep ends at once,
+           over and over until the time limit for polling has passed. */
+        last_sema_poll_msecs = 0;
+#endif
       }
     } else if (scheme_wakeup_on_input)
       scheme_wakeup_on_input(fds);

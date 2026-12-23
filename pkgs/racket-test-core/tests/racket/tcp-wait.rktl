@@ -49,11 +49,17 @@
                   (write-bytes buf so 0 n)
                   (flush-output so)
                   (loop))))))
+  (define start-msecs (current-process-milliseconds))
   (test 2000 (in-thread
               (lambda ()
                 (for/sum ([i (in-range 2000)])
                   (send co #"x")
                   (if (equal? #"x" (read-bytes 1 ci)) 1 0)))))
+  ;; A wait must not be a busy loop until the next check for events. On
+  ;; Mac OS, BC used to spin for 1 msec per wait, which is 4000 msecs of
+  ;; CPU time here instead of less than 100.
+  (when (eq? 'macosx (system-type))
+    (test #t < (- (current-process-milliseconds) start-msecs) 2000))
   (close-output-port co)
   (test #t thread? (sync/timeout wait-limit echo))
   (for-each close-input-port (list ci si))
