@@ -554,9 +554,17 @@ static void pause_briefly(rktio_t *rktio)
   rktio_sleep(rktio, 0.05, NULL, NULL);
 }
 
+static intptr_t read_or_wait(rktio_t *rktio, rktio_fd_t *fd, char *buffer, intptr_t len)
+{
+  rktio_result_t *r = rktio_read_in_or_wait_r(rktio, fd, buffer, 0, len);
+  check_valid(rktio_result_is_success(r));
+  return rktio_result_integer(r);
+}
+
 /* A read that gets less than it asks for takes all there is, so the
-   next read skips the system call until an event reports more input,
-   except after an event that reported urgent data or EOF (README of
+   next `rktio_read_in_or_wait_r` skips the system call until an event
+   reports more input, while any other read looks. The former doesn't
+   skip after an event that reported urgent data or EOF (README of
    net/http, "H15"). Makes and closes two connections. */
 static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_listener_t *lnr)
 {
@@ -569,7 +577,8 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
 
 #define CREATE(m) rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_CREATE_ ## m)
 #define PUT(s) do { check_valid(rktio_write(rktio, fd2, s, strlen(s)) == (intptr_t)strlen(s)); pause_briefly(rktio); } while (0)
-#define READ(n) check_valid(rktio_read(rktio, fd, buffer, sizeof(buffer)) == n)
+#define READ(n) check_valid(read_or_wait(rktio, fd, buffer, sizeof(buffer)) == n)
+#define LOOK(n) check_valid(rktio_read(rktio, fd, buffer, sizeof(buffer)) == n)
 
   lt = rktio_ltps_open(rktio);
   fd = connect_loop(rktio, addr, NULL);
@@ -594,11 +603,30 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
   check_ltps_signals(rktio, lt, h);
   READ(5);
 
+  /* A read by a caller that doesn't wait finds that input at once,
+     and input after that is still reported: */
+  PUT("hello");
+  READ(0);
+  LOOK(5);
+  LOOK(0);
+  PUT("hello");
+  READ(0);
+  check_valid(rktio_read_in(rktio, fd, buffer, 0, sizeof(buffer)) == 5);
+  PUT("hello");
+  READ(0);
+  check_valid(rktio_result_integer(rktio_read_in_r(rktio, fd, buffer, 0, sizeof(buffer))) == 5);
+  READ(0);
+  h = CREATE(READ_KEPT);
+  check_ltps_signals(rktio, lt, NULL);
+  PUT("hello");
+  check_ltps_signals(rktio, lt, h);
+  READ(5);
+
   /* A read that fills its buffer leaves the next one to look: */
   h = CREATE(READ_KEPT);
   PUT("hello");
   check_ltps_signals(rktio, lt, h);
-  check_valid(rktio_read(rktio, fd, buffer, 5) == 5);
+  check_valid(read_or_wait(rktio, fd, buffer, 5) == 5);
   PUT("hello");
   READ(5);
 
@@ -639,7 +667,7 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
   check_ltps_signals(rktio, lt, h);
   got = 0;
   for (i = 0; (i < 4) && (got < 4); i++) {
-    n = rktio_read(rktio, fd, buffer + got, sizeof(buffer) - got);
+    n = read_or_wait(rktio, fd, buffer + got, sizeof(buffer) - got);
     check_valid(n > 0);
     if (n <= 0)
       break;
@@ -668,12 +696,34 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
 
   check_expected_racket_error(!rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_REMOVE),
                               RKTIO_ERROR_LTPS_REMOVED);
+  check_valid(rktio_close(rktio, fd));
+  check_valid(rktio_close(rktio, fd2));
+
+  /* An EOF whose event is not yet taken is found by a caller that
+     doesn't wait, and ends the wait of one that does */
+  fd = connect_loop(rktio, addr, NULL);
+  fd2 = accept_loop(rktio, lnr);
+  h = CREATE(READ_KEPT);
+  PUT("hello");
+  check_ltps_signals(rktio, lt, h);
+  READ(5);
+  check_valid(rktio_socket_shutdown(rktio, fd2, RKTIO_SHUTDOWN_WRITE));
+  pause_briefly(rktio);
+  READ(0);
+  h = CREATE(READ_KEPT);
+  LOOK(RKTIO_READ_EOF);
+  check_ltps_signals(rktio, lt, h);
+  READ(RKTIO_READ_EOF);
+
+  check_expected_racket_error(!rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_REMOVE),
+                              RKTIO_ERROR_LTPS_REMOVED);
   rktio_ltps_close(rktio, lt);
   check_valid(rktio_close(rktio, fd));
   check_valid(rktio_close(rktio, fd2));
 
 #undef CREATE
 #undef PUT
+#undef LOOK
 #undef READ
 }
 #endif

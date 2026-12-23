@@ -1117,7 +1117,7 @@ rktio_fd_t *rktio_socket_dup(rktio_t *rktio, rktio_fd_t *rfd)
 # define SOCKET_SEND(s, buffer, len) send(s, buffer, len, 0)
 #endif
 
-intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, rktio_err_t *err)
+intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, int will_wait, rktio_err_t *err)
 {
   rktio_socket_t s = rktio_fd_socket(rktio, rfd);
   int rn;
@@ -1126,8 +1126,11 @@ intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr
 
 #if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
   /* The last read took all there was, and no event has reported more
-     since: the read would find nothing (an EAGAIN per request saved) */
-  if (rktio_fd_can_skip_socket_read(rfd))
+     since: the read would find nothing (an EAGAIN per request saved),
+     except for input whose event `rktio_ltps_poll` has yet to take from
+     the OS. That event ends the wait of a caller that waits, but any
+     other caller would miss the input. */
+  if (will_wait && rktio_fd_can_skip_socket_read(rfd))
     return 0;
   rktio_fd_start_socket_read(rfd);
 #endif

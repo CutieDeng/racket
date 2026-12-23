@@ -21,7 +21,7 @@
   #:public
   ;; with lock held; must override
   [read-in/inner
-   (lambda (dest-bstr start end copy? to-buffer?)
+   (lambda (dest-bstr start end copy? to-buffer? will-wait?)
      0)]
 
   ;; with lock held
@@ -72,9 +72,9 @@
   #:private
   ;; with lock held
   [pull-some-bytes
-   (lambda ([amt (if (eq? 'block buffer-mode) (bytes-length bstr) 1)] [offset 0] [init-pos 0])
+   (lambda (will-wait? [amt (if (eq? 'block buffer-mode) (bytes-length bstr) 1)] [offset 0] [init-pos 0])
      (define get-end (min (+ amt offset) (bytes-length bstr)))
-     (define v (send peek-via-read-input-port this read-in/inner bstr offset get-end #f #t))
+     (define v (send peek-via-read-input-port this read-in/inner bstr offset get-end #f #t will-wait?))
      (cond
        [(eof-object? v)
         (set! peeked-eof? #t)
@@ -88,26 +88,26 @@
 
   ;; with lock held
   [pull-more-bytes
-   (lambda (amt)
+   (lambda (will-wait? amt)
      (cond
        [(end-pos . fx< . (bytes-length bstr))
         ;; add to end of buffer
         (define pull-amt (if (eq? 'block buffer-mode)
                              (fx- (bytes-length bstr) end-pos)
                              amt))
-        (pull-some-bytes pull-amt end-pos pos)]
+        (pull-some-bytes will-wait? pull-amt end-pos pos)]
        [(fx= pos 0)
         ;; extend buffer
         (define new-bstr (make-bytes (fx* 2 (bytes-length bstr))))
         (bytes-copy! new-bstr 0 bstr 0 end-pos)
         (set! bstr new-bstr)
-        (pull-some-bytes amt end-pos)]
+        (pull-some-bytes will-wait? amt end-pos)]
        [else
         ;; shift to start of buffer and retry
         (bytes-copy! bstr 0 bstr pos end-pos)
         (set! end-pos (fx- end-pos pos))
         (set! pos 0)
-        (pull-more-bytes amt)]))]
+        (pull-more-bytes will-wait? amt)]))]
 
   ;; with lock held
   [retry-pull?
@@ -147,7 +147,7 @@
   
   ;; with lock held
   [read-in
-   (lambda (dest-bstr start end copy?)
+   (lambda (dest-bstr start end copy? will-wait?)
      (slow-mode!)
      (let try-again ()
        (cond
@@ -166,19 +166,19 @@
           (cond
             [(and (eq? 'block buffer-mode)
                   (fx< (fx- end start) (fxrshift (bytes-length bstr) 1)))
-             (define v (pull-some-bytes))
+             (define v (pull-some-bytes will-wait?))
              (cond
                [(or (eqv? v 0) (evt? v)) v]
                [else (try-again)])]
             [else
-             (define v (send peek-via-read-input-port this read-in/inner dest-bstr start end copy? #f))
+             (define v (send peek-via-read-input-port this read-in/inner dest-bstr start end copy? #f will-wait?))
              (unless (eqv? v 0)
                (progress!))
              v])])))]
 
   ;; with lock held, and in atomic mode if `progress-evt`
   [peek-in
-   (lambda (dest-bstr start end skip progress-evt copy?)
+   (lambda (dest-bstr start end skip progress-evt copy? will-wait?)
      (let try-again ()
        (cond
          [(and progress-evt
@@ -200,7 +200,7 @@
              eof]
             [else
              (slow-mode!)
-             (define v (pull-more-bytes (+ (- skip peeked-amt) (fx- end start))))
+             (define v (pull-more-bytes will-wait? (+ (- skip peeked-amt) (fx- end start))))
              (if (retry-pull? v)
                  (try-again)
                  v)])])))]
@@ -219,7 +219,7 @@
                                    status))]
          [else
           (slow-mode!)
-          (define v (pull-some-bytes))
+          (define v (pull-some-bytes #f))
           (work-done!)
           (cond
             [(retry-pull? v)

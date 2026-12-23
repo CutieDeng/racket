@@ -75,7 +75,7 @@
 
   ;; with lock held
   [read-in
-   (lambda (dest-bstr start end copy?)
+   (lambda (dest-bstr start end copy? will-wait?)
      (define b buffer)
      (define len (direct-end b))
      (define i (in-buffer-pos))
@@ -95,7 +95,7 @@
   ;; with lock held
   ;; and in atomic mode if progress-evt
   [peek-in
-   (lambda (dest-bstr start end skip progress-evt copy?)
+   (lambda (dest-bstr start end skip progress-evt copy? will-wait?)
      (define b buffer)
      (define len (direct-end b))
      (define i (in-buffer-pos))

@@ -8,6 +8,7 @@
 ;; wakeup is a test failure instead of a hang.
 
 (require racket/tcp
+         racket/port
          ffi/unsafe/port)
 
 (define wait-limit 20)
@@ -112,6 +113,85 @@
   (test eof (in-thread (lambda () (read-byte si))))
   (for-each close-input-port (list ci si))
   (close-output-port so))
+
+;; ----------------------------------------
+;; An operation that doesn't wait finds input or an EOF that arrived
+;; after a wait whose read took everything, even though no thread has
+;; waited since then
+
+(let ()
+  (define buf (make-bytes 10))
+  ;; the port to use, given the socket's port
+  (define wraps
+    (list values
+          ;; a port that reads the socket's port without waiting
+          (lambda (in)
+            (define (get bstr)
+              (define n (read-bytes-avail!* bstr in))
+              (if (eqv? n 0) (wrap-evt in (lambda (v) 0)) n))
+            (make-input-port 'wrap get #f void))
+          (lambda (in)
+            (make-input-port 'redirect in in void
+                             (lambda () (port-progress-evt in))
+                             (lambda (k progress done) (port-commit-peeked k progress done in))))))
+  ;; each returns 'data, eof, or something else
+  (define (n->result n) (if (eqv? n 3) 'data n))
+  (define ops
+    (list (lambda (in) (n->result (read-bytes-avail!* buf in)))
+          (lambda (in) (n->result (peek-bytes-avail!* buf 0 #f in)))
+          (lambda (in) (n->result (peek-bytes-avail!* buf 0 (port-progress-evt in) in)))
+          (lambda (in) (n->result (sync/timeout 0 (read-bytes-avail!-evt buf in))))
+          (lambda (in) (n->result (sync/timeout 0 (peek-bytes-avail!-evt buf 0 #f in))))
+          (lambda (in)
+            (and (char-ready? in)
+                 (n->result (read-bytes-avail! buf in))))
+          (lambda (in)
+            (and (sync/timeout 0 in)
+                 (n->result (read-bytes-avail! buf in))))
+          (lambda (in)
+            (define v (sync/timeout 0 (read-bytes-evt 3 in)))
+            (if (equal? v #"xyz") 'data v))))
+  (define (check how-first op wrap end?)
+    (define-values (ci co si so) (tcp-pair))
+    (define in (wrap si))
+    (define first (in-thread (lambda () (how-first in))))
+    (let-block)
+    (send co #"abc")
+    (test 3 first)
+    (if end? (close-output-port co) (send co #"xyz"))
+    ;; no thread waits for the socket meanwhile
+    (sleep 0.05)
+    (test (if end? eof 'data) op in)
+    (for-each close-input-port (list ci si))
+    (for-each close-output-port (list co so)))
+  (for* ([how-first (in-list (list (lambda (in) (read-bytes-avail! buf in))
+                                   (lambda (in) (read-bytes-avail! (make-bytes 8192) in))))]
+         [wrap (in-list wraps)]
+         [op (in-list ops)]
+         [end? (in-list '(#f #t))])
+    (check how-first op wrap end?))
+
+  ;; a wait after such an operation still sees later input
+  (let-values ([(ci co si so) (tcp-pair)])
+    (for ([i 20])
+      (define get (in-thread (lambda () (read-bytes-avail! buf si))))
+      (let-block)
+      (send co #"abc")
+      (test 3 get)
+      (send co #"xy")
+      (sleep 0.02)
+      (test 2 read-bytes-avail!* buf si)
+      (test 0 read-bytes-avail!* buf si))
+    ;; input that is already there when the wait starts
+    (for ([i 20])
+      (send co #"abc")
+      (sleep 0.02)
+      (test 3 (in-thread (lambda () (read-bytes-avail! buf si)))))
+    (close-output-port co)
+    (sleep 0.05)
+    (test eof (in-thread (lambda () (read-bytes-avail! buf si))))
+    (for-each close-input-port (list ci si))
+    (close-output-port so)))
 
 ;; ----------------------------------------
 ;; Closing a port wakes up a thread that waits for its input

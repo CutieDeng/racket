@@ -448,6 +448,16 @@
  rktio_result_integer
  ()
  (ref rktio_result_t)
+ rktio_read_in_or_wait_r
+ (((ref rktio_t) rktio)
+  ((ref rktio_fd_t) rfd)
+  ((*ref char) buffer)
+  (intptr_t start)
+  (intptr_t end)))
+(define-function/result_t
+ rktio_result_integer
+ ()
+ (ref rktio_result_t)
  rktio_write_in_r
  (((ref rktio_t) rktio)
   ((ref rktio_fd_t) rfd)

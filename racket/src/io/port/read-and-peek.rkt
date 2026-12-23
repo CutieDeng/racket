@@ -81,7 +81,7 @@
           (define read-in (method core-input-port in read-in))
           (cond
             [(procedure? read-in)
-             (define v (read-in in bstr start end copy-bstr?))
+             (define v (read-in in bstr start end copy-bstr? (not zero-ok?)))
              (let result-loop ([v v])
                (cond
                  [(and (integer? v) (not (eq? v 0)))
@@ -187,7 +187,7 @@
           (define peek-in (method core-input-port in peek-in))
           (cond
             [(procedure? peek-in)
-             (define v (peek-in in bstr start end skip progress-evt copy-bstr?))
+             (define v (peek-in in bstr start end skip progress-evt copy-bstr? (not zero-ok?)))
              (port-unlock in)
              (let result-loop ([v v])
                (cond

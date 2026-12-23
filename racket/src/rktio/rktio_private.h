@@ -250,8 +250,9 @@ int rktio_ltps_has_waiting(rktio_ltps_t *lt);
    for the descriptor, and a read records the count from before the read
    and whether the read found nothing or less than it asked for. Nothing
    is available to read if that is so and the count is still the same,
-   except for data whose event the OS has yet to report; a read can then
-   skip the system call (README of net/http, "H15"). An event that
+   except for data whose event the OS has yet to report. A read by a
+   caller that will wait for the event can then skip the system call
+   (README of net/http, "H15"); any other read must look. An event that
    reports EOF, an error, or urgent data is counted as final: a short
    read can leave data or an EOF behind those. An event also gives the
    bytes it found where the OS reports them (kqueue), and a short read
@@ -288,7 +289,7 @@ int rktio_socket_poll_write_ready(rktio_t *rktio, rktio_fd_t *rfd, rktio_err_t *
 int rktio_socket_poll_read_ready(rktio_t *rktio, rktio_fd_t *rfd, rktio_err_t *err);
 
 intptr_t rktio_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t len, rktio_err_t *err);
-intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, rktio_err_t *err);
+intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, int will_wait, rktio_err_t *err);
   
 void rktio_free_ghbn(rktio_t *rktio);
 

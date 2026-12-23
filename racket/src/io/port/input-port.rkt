@@ -68,25 +68,30 @@
   ;; `prepare-change`.
   [prepare-change #f]
 
-  ;; port or (bytes start-k end-k copy? -*> (or/c integer? ...))
+  ;; port or (bytes start-k end-k copy? will-wait? -*> (or/c integer? ...))
   ;; Called with lock held.
   ;; A port value redirects to the port. Otherwise, the function
   ;; never blocks, and can assume `(- end-k start-k)` is non-zero.
   ;; The `copy?` flag indicates that the given byte string should not
   ;; be exposed to untrusted code, and instead of should be copied if
-  ;; necessary. The return values are the same as documented for
+  ;; necessary. A true `will-wait?` means that the caller waits and
+  ;; tries again when the result is an event, so the result can be an
+  ;; event even if input is already there, as long as that input makes
+  ;; the event ready; when `will-wait?` is #f, the caller reports to its
+  ;; own caller that nothing is available, so the port must look for
+  ;; input. The return values are the same as documented for
   ;; `make-input-port`, except that a pipe result is not allowed (or,
   ;; more precisely, it's treated as an event), and a semaphore is
   ;; treated like an event that produces 0.
-  [read-in (lambda (bstr start end copy?) eof)]
+  [read-in (lambda (bstr start end copy? will-wait?) eof)]
 
-  ;; port or (bytes start-k end-k skip-k progress-evt copy? -*> (or/c integer? ...))
+  ;; port or (bytes start-k end-k skip-k progress-evt copy? will-wait? -*> (or/c integer? ...))
   ;; Called with lock held.
   ;; A port value redirects to the port. Otherwise, the function
   ;; never blocks, and it can assume that `(- end-k start-k)` is
-  ;; non-zero. The `copy?` flag is the same as for `read-in`. The
-  ;; return values are the same as documented for `make-input-port`.
-  [peek-in (lambda (bstr start end progress-evt copy?) eof)]
+  ;; non-zero. The `copy?` and `will-wait?` flags are the same as for
+  ;; `read-in`. The return values are the same as documented for `make-input-port`.
+  [peek-in (lambda (bstr start end skip progress-evt copy? will-wait?) eof)]
 
   ;; port or ((->) -*> (or/c boolean? evt))
   ;; Called with lock held.
