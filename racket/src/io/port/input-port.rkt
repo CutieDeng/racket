@@ -100,6 +100,13 @@
   ;; this port or some other port.
   [byte-ready (lambda (work-done!) #t)]
 
+  ;; boolean, not a method
+  ;; Whether `byte-ready` as a function can call a procedure that was
+  ;; supplied by a user of the io layer. Such a procedure can raise an
+  ;; exception, escape, or block, so a `sync` on the port must call
+  ;; `byte-ready` outside of the atomic mode that it uses for polling.
+  [byte-ready-calls-user? #f]
+
   ;; #f or (-*> evt?)
   ;; *Not* called with lock held
   ;; Optional support for progress events, and may be called on a
@@ -129,6 +136,8 @@
                               (cond
                                 [(input-port? byte-ready)
                                  byte-ready]
+                                [(method core-input-port i byte-ready-calls-user?)
+                                 (user-byte-ready-evt i byte-ready)]
                                 [else
                                  (poller-evt
                                   (poller
@@ -145,6 +154,37 @@
                                         (values (list #t) #f)]
                                        [else
                                         (values #f self)]))))])])))])
+
+;; Like the poller for `prop:input-port-evt`, but leaves atomic mode to
+;; call `byte-ready`. The result is for a single `sync`, since it keeps
+;; the state of that synchronization's polling.
+(define (user-byte-ready-evt i byte-ready)
+  ;; set when `byte-ready` has just reported that the port is not ready,
+  ;; so the next poll completes this round without calling it again
+  (define not-ready? #f)
+  (poller-evt
+   (poller
+    (lambda (self poll-ctx)
+      ;; atomic mode
+      (cond
+        [not-ready?
+         (set! not-ready? #f)
+         (values #f self)]
+        [else
+         (values #f
+                 (delayed-poll
+                  (lambda ()
+                    ;; not atomic mode
+                    (define v (with-lock i
+                                (byte-ready i
+                                            (lambda ()
+                                              (schedule-info-did-work! (poll-ctx-sched-info poll-ctx))))))
+                    (cond
+                      [(evt? v) v]
+                      [(eq? v #t) always-evt]
+                      [else
+                       (set! not-ready? #t)
+                       self]))))])))))
 
 ;; ----------------------------------------
 

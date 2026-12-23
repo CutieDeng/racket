@@ -292,6 +292,7 @@
            [byte-ready (if (input-port? user-peek-in)
                            user-peek-in
                            byte-ready)]
+           [byte-ready-calls-user? #t]
            [close close]
            [get-progress-evt (and user-get-progress-evt get-progress-evt)]
            [commit (and user-commit commit)]
@@ -306,6 +307,7 @@
            [offset init-offset]
            #:override
            [read-in/inner read-in/inner]
+           [byte-ready-calls-user? #t]
            [close (values
                    (lambda (self)
                      (close self)
