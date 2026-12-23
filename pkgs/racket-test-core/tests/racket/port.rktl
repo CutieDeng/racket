@@ -2147,5 +2147,79 @@
       (err/rt-test (file-position p) exn:fail?))))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When a procedure of a custom port returns the wrong number of
+;; values, the exception must be raised without holding the port's
+;; lock, so that the port can still be used. If the lock is held, then
+;; the process blocks or exits instead of reporting a failure.
+
+(let ()
+  (local-require (only-in ffi/unsafe/atomic in-atomic-mode?))
+  ;; `bad` is the name of the procedure that returns `count` values
+  (define (check-result-count bad count expected make op)
+    (for* ([in-thread (list (lambda (thunk) (thunk))
+                            (lambda (thunk) (sync (thread thunk))))]
+           ;; a progress or closed event can make the lock require atomic mode
+           [closed-evt? '(#f #t)])
+      (define bad? #t)
+      (define (result who v)
+        (if (and bad? (eq? who bad))
+            (apply values (for/list ([i count]) v))
+            v))
+      (define p (make result))
+      (when closed-evt? (sync/timeout 0 (port-closed-evt p)))
+      (define raised #f)
+      (in-thread (lambda ()
+                   (with-handlers ([void (lambda (exn) (set! raised exn))])
+                     (op p))))
+      (test #t `(,bad ,count arity-exn?)
+            (exn:fail:contract:arity? raised))
+      (test #f in-atomic-mode?)
+      (set! bad? #f)
+      ;; same thread, then another one
+      (test expected op p)
+      (define again #f)
+      (sync (thread (lambda () (set! again (op p)))))
+      (test expected values again)))
+
+  (define (make-out result)
+    (make-output-port 'out always-evt
+                      (lambda (bstr s e nb? eb?) (result 'write (- e s)))
+                      void
+                      (lambda (v nb? eb?) (result 'special #t))
+                      (lambda (bstr s e) (result 'write-evt (wrap-evt always-evt (lambda (v) (- e s)))))
+                      (lambda (v) (result 'special-evt (wrap-evt always-evt (lambda (v) #t))))))
+  (define (make-in result)
+    (make-input-port 'in
+                     (lambda (bstr) (bytes-set! bstr 0 65) (result 'read 1))
+                     (lambda (bstr skip evt) (bytes-set! bstr 0 65) (result 'peek 1))
+                     void
+                     (lambda () (result 'progress never-evt))
+                     (lambda (amt progress-evt evt) (result 'commit #t))))
+  (define (make-in/no-peek result)
+    (make-input-port 'in
+                     (lambda (bstr) (bytes-set! bstr 0 65) (result 'read 1))
+                     #f
+                     void))
+
+  (for ([count '(0 2 3)])
+    (define (check bad expected make op) (check-result-count bad count expected make op))
+    (check 'write 3 make-out (lambda (p) (write-bytes #"abc" p)))
+    (check 'write 3 make-out (lambda (p) (write-bytes-avail* #"abc" p)))
+    (check 'write (void) make-out (lambda (p) (flush-output p)))
+    (check 'write-evt 3 make-out (lambda (p) (sync (write-bytes-avail-evt #"abc" p))))
+    (check 'special #t make-out (lambda (p) (write-special 'x p)))
+    (check 'special #t make-out (lambda (p) (write-special-avail* 'x p)))
+    (check 'special-evt #t make-out (lambda (p) (sync (write-special-evt 'x p))))
+    (check 'read 65 make-in read-byte)
+    (check 'peek 65 make-in peek-byte)
+    (check 'peek #t make-in byte-ready?)
+    (check 'progress #t make-in (lambda (p) (evt? (port-progress-evt p))))
+    (check 'commit #t make-in (lambda (p)
+                                (port-commit-peeked 1 (port-progress-evt p) always-evt p)))
+    (check 'read 65 make-in/no-peek read-byte)
+    (check 'read 65 make-in/no-peek peek-byte)
+    (check 'read #t make-in/no-peek byte-ready?)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)

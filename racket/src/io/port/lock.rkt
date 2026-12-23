@@ -89,12 +89,16 @@
       (let () e ...)
       (port-unlock p))))
 
+;; Releases the lock during `e ...`, which can call arbitrary code.
+;; The result must be a single value, and that's checked before the
+;; lock is taken again; otherwise, the exception for a wrong number of
+;; results would be raised by the context with the lock held.
 (define-syntax-rule (with-no-lock p-expr e ...)
   (let ([p p-expr])
     (port-unlock p)
-    (begin0
-      (let () e ...)
-      (port-lock p))))
+    (let ([v (let () e ...)])
+      (port-lock p)
+      v)))
 
 ;; Releases the lock during `e ...`, but keeps atomic mode
 ;; (i.e., the lock is expected to be held in atomic mode, not
