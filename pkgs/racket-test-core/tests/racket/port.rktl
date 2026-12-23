@@ -1584,5 +1584,90 @@
   (close-input-port stderr-in))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; `sync` on a custom input port calls the port's reading or peeking
+;; procedure, which can raise, escape or block: it must not run in the
+;; atomic mode that `sync` uses for polling
+
+(let ()
+  (local-require (only-in ffi/unsafe/atomic in-atomic-mode? end-atomic))
+  ;; the result or exception message of `thunk`, and how many levels of
+  ;; atomic mode it left behind
+  (define (outcome thunk)
+    (define r (with-handlers ([exn:fail? exn-message]) (thunk)))
+    (let loop ([levels 0])
+      (cond
+        [(in-atomic-mode?) (end-atomic) (loop (add1 levels))]
+        [else (list r levels)])))
+  (define (make-ports proc) ; without and with a peeking procedure
+    (list (make-input-port 'read-only (lambda (bstr) (proc bstr)) #f void)
+          (make-input-port 'peek (lambda (bstr) (proc bstr)) (lambda (bstr skip evt) (proc bstr)) void)))
+  (define (one! bstr) (bytes-set! bstr 0 65) 1)
+  (define (syncs p)
+    (list (lambda () (sync p))
+          (lambda () (sync/timeout 0 p))
+          (lambda () (sync/timeout 10 p))
+          (lambda () (sync/timeout (lambda () 'no) p))
+          (lambda () (sync/enable-break p))
+          (lambda () (sync p (make-semaphore)))
+          (lambda () (sync (replace-evt always-evt (lambda (v) p))))))
+
+  ;; an exception or escape
+  (for* ([p (in-list (make-ports (lambda (bstr) (error "oops"))))]
+         [go (in-list (syncs p))])
+    (test '("oops" 0) outcome go))
+  (for ([i 2])
+    (define k #f)
+    (define p (list-ref (make-ports (lambda (bstr) (k 'escaped))) i))
+    (test '(escaped 0) outcome (lambda () (let/ec esc (set! k esc) (sync p)))))
+  ;; a thread that ends after the exception; leftover atomic mode exits Racket
+  (for ([p (in-list (make-ports (lambda (bstr) (error "oops"))))])
+    (define t (thread (lambda () (with-handlers ([exn:fail? void]) (sync p)))))
+    (test t sync t))
+  ;; an exception from the check of the procedure's result
+  (for* ([p (in-list (make-ports (lambda (bstr) 'bad)))]
+         [go (in-list (syncs p))])
+    (test 0 cadr (outcome go)))
+
+  ;; not in atomic mode, and allowed to block
+  (define atomic? #f)
+  (for* ([p (in-list (make-ports (lambda (bstr)
+                                   (when (in-atomic-mode?) (set! atomic? #t))
+                                   (sleep)
+                                   (define s (make-semaphore))
+                                   (thread (lambda () (semaphore-post s)))
+                                   (semaphore-wait s)
+                                   (one! bstr))))]
+         [go (in-list (syncs p))])
+    (test (list p 0) outcome go))
+  (test #f values atomic?)
+
+  ;; not ready
+  (for ([p (in-list (make-ports (lambda (bstr) 0)))])
+    (test '(#f 0) outcome (lambda () (sync/timeout 0 p)))
+    (test '(#f 0) outcome (lambda () (sync/timeout 0.01 p)))
+    (test '(no 0) outcome (lambda () (sync/timeout (lambda () 'no) p))))
+  (for ([p (in-list (make-ports (lambda (bstr) never-evt)))])
+    (test '(#f 0) outcome (lambda () (sync/timeout 0 p)))
+    (test '(#f 0) outcome (lambda () (sync/timeout 0.01 p))))
+  ;; ready later, by polling again or through an event
+  (for ([i 2])
+    (define n 0)
+    (define p (list-ref (make-ports (lambda (bstr)
+                                      (set! n (add1 n))
+                                      (if (n . < . 30) 0 (one! bstr))))
+                        i))
+    (test (list p 0) outcome (lambda () (sync p)))
+    (test 30 values n))
+  (for ([i 2])
+    (define s (make-semaphore))
+    (define p (list-ref (make-ports (lambda (bstr)
+                                      (if (sync/timeout 0 s)
+                                          (one! bstr)
+                                          (wrap-evt (semaphore-peek-evt s) (lambda (v) 0)))))
+                        i))
+    (thread (lambda () (sync (system-idle-evt)) (semaphore-post s)))
+    (test (list p 0) outcome (lambda () (sync p)))))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (report-errs)
