@@ -287,7 +287,7 @@
     (define len
       (cond
         [(or (not r) (fx= (wbuf-n out) 0)) (wbuf-n out)]
-        [else (or ((http-records-seal! r) (wbuf-bs out) (wbuf-n out) sealed-out)
+        [else (or ((http-records-seal! r) (wbuf-bs out) 0 (wbuf-n out) sealed-out)
                   (error "TLS: the response could not be encrypted"))]))
     (define bs (if r (unbox sealed-out) (wbuf-bs out)))
     (define sent

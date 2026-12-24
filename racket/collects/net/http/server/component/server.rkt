@@ -36,6 +36,11 @@
 ;; Closing only the input lets a request that raced with it be answered: its response still goes out,
 ;; and the connection ends at its next wait.
 ;;
+;; TLS (README, "H22"): after its first request a connection's thread borrows the TLS engine from the
+;; transport's ports (http-records). It then reads and writes the socket itself, encrypts and decrypts in
+;; between, and waits between requests like a plaintext connection. It gives the engine back for what
+;; only the ports do: the end of the connection, an answer to the peer's TLS, an upgrade.
+;;
 ;; Event loop (README, "H19"): with #:loop, a TCP connection, with TLS or without, whose last requests were all
 ;; answered by the fast lane leaves its thread at the wait for the next request and goes to the loop,
 ;; one thread for all of them (server/component/loop.rkt). What the loop cannot answer comes back to
@@ -92,8 +97,22 @@
 ;; what every connection of a server shares
 ;; stopped?: a cheap check of stop-evt, without a sync (README, "H10")
 ;; fast: a fast-router (fast/util/fast.rkt), or #f (README, "H13")
-(struct ctx (config handler clock counters stop-evt stopped? fast)
+;; opened, sealed: spares, buffers for one step of a borrowed TLS connection (README, "H22"): bytes for
+;; plaintext, a box with bytes for ciphertext
+(struct ctx (config handler clock counters stop-evt stopped? fast opened sealed)
   #:authentic #:sealed)
+
+;; A spare is a box with a buffer that no thread is using, or #f. A thread takes it, or makes another
+;; when it is gone, and puts its buffer back after the step.
+(define (take-spare! b make)
+  (define v (unbox b))
+  (cond
+    [(not v) (make)]
+    [(box-cas! b v #f) v]
+    [else (take-spare! b make)]))
+
+;; how much plaintext is encrypted for one write: more would only make the spare larger
+(define seal-size 131072)
 
 (define (log! c level message e)
   (define f (http-server-config-log (ctx-config c)))
@@ -124,8 +143,8 @@
 ;; One per thread of a connection. thread: that thread, #f until it is made; moved?: whether the
 ;; connection went on to the loop, which then has it although the thread is dead.
 ;; deadline: the clock time when the connection, blocked in an idle read, times out, or #f when it is
-;; not in one; reason: #f, or why its input was closed ('timeout, 'stop); in: its input port while the
-;; idle read may be used (plaintext TCP), else #f.
+;; not in one; reason: #f, or why its input was closed ('timeout, 'stop); in: the socket's input port
+;; while the idle read may be used (plaintext TCP, or a borrowed TLS engine), else #f.
 (struct idle-slot ([thread #:mutable] [moved? #:mutable] [deadline #:mutable] [reason #:mutable] [in #:mutable])
   #:authentic #:sealed)
 
@@ -236,7 +255,8 @@
   (when (http-server-accept-thread srv) (raise-arguments-error 'http-server-start! "already started"))
   (define flag (http-server-stop-flag srv))
   (define c (ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv) (http-server-counters srv)
-                 (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag)) (http-server-fast srv)))
+                 (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag)) (http-server-fast srv)
+                 (box #f) (box #f)))
   (define maker (http-server-loop-maker srv))
   (when maker
     (define loop (parameterize ([current-custodian (http-server-cust srv)]) ((http-loop-maker-start maker) (loop-host srv c))))
@@ -443,9 +463,73 @@
     (with-handlers ([exn:fail? void]) (close-output-port out)))
   (drive (ctx config handler clock (make-counters) stop-evt
               (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t)))
-              fast)
+              fast (box #f) (box #f))
          (http-transport in out close-both close-both #f #f #f #f)
          #f #f #"" #"" #f))
+
+;; ---- the TLS engine on loan (README, "H22")
+
+;; For one thread of a TLS connection. records: its http-records; in: the transport's port; slot: the
+;; thread's idle-slot; opened, sealed: the spares of ctx; on?: whether the thread has the engine.
+;; Outside of drive: what its closures refer to is copied for every request
+(struct loan (records in slot opened sealed [on? #:mutable])
+  #:authentic #:sealed)
+
+(define (borrowed? ln) (and ln (loan-on? ln)))
+(define (loan-socket ln) (http-records-socket-in (loan-records ln)))
+
+;; -> whether the thread has the engine now. Only when a read of in has just found nothing: the engine
+;; may hold plaintext, or the end of the connection, that only in gives out
+(define (borrow! ln)
+  (and ((http-records-enter! (loan-records ln)))
+       (begin
+         (set-loan-on?! ln #t)
+         (set-idle-slot-in! (loan-slot ln) (loan-socket ln))
+         #t)))
+
+;; the transport's ports work again
+(define (give-back! ln)
+  (when (loan-on? ln)
+    (set-loan-on?! ln #f)
+    (set-idle-slot-in! (loan-slot ln) #f)
+    ((http-records-leave! (loan-records ln)) #"")))
+
+;; More input into buf at bend, for which wait? says whether to block. -> (values n larger): n bytes, 0
+;; for none yet (also when blocking: a TLS record without application data, or a part of one), or eof;
+;; larger: #f, or what takes the place of buf, which was too short
+(define (read-records! ln buf bend wait?)
+  (define r (loan-records ln))
+  (define ciphertext (http-records-input r))
+  (define socket (http-records-socket-in r))
+  (define n (if wait? (read-bytes-avail! ciphertext socket) (read-bytes-avail!* ciphertext socket)))
+  (cond
+    [(and (fixnum? n) (> n 0))
+     (define plaintext (take-spare! (loan-opened ln) (lambda () (make-bytes (http-records-open-room r)))))
+     (define-values (k more?) ((http-records-open! r) ciphertext n plaintext))
+     (define larger (and (> (+ bend k) (bytes-length buf)) (make-bytes (+ bend k))))
+     (when larger (bytes-copy! larger 0 buf 0 bend))
+     (bytes-copy! (or larger buf) bend plaintext 0 k)
+     (set-box! (loan-opened ln) plaintext)
+     (when more? (give-back! ln))
+     (values (if (and more? (eqv? k 0)) (read-bytes-avail!* buf (loan-in ln) bend) k)
+             larger)]
+    [else (values n #f)]))
+
+;; (write-to! port bytes start end) for the ciphertext of [start, end) of bs, in pieces. -> #f when the
+;; connection failed
+(define (write-records! ln bs start end write-to!)
+  (define r (loan-records ln))
+  (define ciphertext (take-spare! (loan-sealed ln) (lambda () (box #""))))
+  (let loop ([i start])
+    (cond
+      [(< i end)
+       (define j (min end (+ i seal-size)))
+       (define n ((http-records-seal! r) bs i j ciphertext))
+       (and n
+            (begin
+              (write-to! (http-records-socket-out r) (unbox ciphertext) 0 n)
+              (loop j)))]
+      [else (set-box! (loan-sealed ln) ciphertext) #t])))
 
 ;; ---- the connection driver
 
@@ -506,6 +590,7 @@
   ;; the evts a wait for the next request uses, made once (README, "H7" section)
   (define stop-wait (wrap-evt (ctx-stop-evt c) (lambda (_) 'stop)))
   (define input-or-stop (choice-evt in stop-wait))
+  (define ln (let ([r (http-transport-records t)]) (and r slot (loan r in slot (ctx-opened c) (ctx-sealed c) #f))))
 
   (define outcome
     (let/ec abort
@@ -563,12 +648,19 @@
         (when failed (abort 'done))
         (when (= bstart bend) (set! bstart 0) (set! bend 0)))
 
+      ;; more input into buf at bend with the engine borrowed; see read-records!
+      (define (read-loan! wait?)
+        (define-values (n larger) (read-records! ln buf bend wait?))
+        (when larger (set! buf larger))
+        n)
+
       (define (read-input!)
         (when (> bstart 0)
           (bytes-copy! buf 0 buf bstart bend)
           (set! bend (- bend bstart))
           (set! bstart 0))
-        (define n (catch exn:fail? (lambda (x) eof) (read-bytes-avail!* buf in bend)))
+        (define n (catch exn:fail? (lambda (x) eof)
+                    (if (borrowed? ln) (read-loan! #f) (read-bytes-avail!* buf in bend))))
         ;; #t when it got input or its end
         (cond
           [(eof-object? n) (dispatch! (http1-conn-eof! e (now))) #t]
@@ -597,7 +689,7 @@
       (define (input-or-deadline-evt)
         (define d (http1-conn-next-deadline e (now)))
         (choice-evt
-         (if (http1-conn-reading? e) in never-evt)
+         (if (http1-conn-reading? e) (if (borrowed? ln) (loan-socket ln) in) never-evt)
          (if d (alarm-evt (+ (current-inexact-milliseconds) (max 0 (- d (now))))) never-evt)))
 
       (define (can-progress?) (or (http1-conn-reading? e) (http1-conn-next-deadline e (now))))
@@ -607,18 +699,21 @@
         (cond
           [(or stopped? (not (http1-conn-idle? e))) (sync-wait!)]
           [(and lc (>= streak (loop-conn-after lc)) (not ((ctx-stopped? c)))
-                (or (idle-slot-in slot) (http-transport-records t)))
+                (or ln (idle-slot-in slot)))
            (to-loop!)]
           [(and slot (idle-slot-in slot)) (idle-read!)]
+          ;; not before the first request: a connection with only one does not pay for the borrowing
+          [(and ln (or served? (> streak 0)))
+           (unless (read-input!)
+             (if (borrow! ln) (idle-read!) (sync-wait!)))]
           [else (sync-wait!)]))
 
       ;; Leaves for the loop, unless there is input now: the loop does not read the port, which may
       ;; have some in its buffer.
       (define (to-loop!)
         (unless (read-input!)
-          (define r (http-transport-records t))
           (cond
-            [(or (not r) ((http-records-enter! r)))
+            [(or (not ln) (borrowed? ln) (borrow! ln))
              (set-loop-conn-served?! lc (or served? (> streak 0)))
              (set-loop-conn-deadline! lc (http1-conn-next-deadline e (now)))
              (abort 'loop)]
@@ -632,7 +727,8 @@
            (set-idle-slot-deadline! slot #f)
            (expired!)]
           [else
-           (define n (catch exn:fail? values (read-bytes-avail! buf in bend)))
+           (define n (catch exn:fail? values
+                      (if (borrowed? ln) (read-loan! #t) (read-bytes-avail! buf in bend))))
            (set-idle-slot-deadline! slot #f)
            (cond
              [(exact-integer? n) (set! bend (+ bend n)) (feed-buffered!)]
@@ -656,7 +752,12 @@
         (define d (http1-conn-next-deadline e (now)))
         (define v (sync/timeout (and d (/ (max 0 (- d (now))) 1000.0))
                                 (cond
-                                  [(http1-conn-reading? e) (if stopped? in input-or-stop)]
+                                  [(http1-conn-reading? e)
+                                   (define input (if (borrowed? ln) (loan-socket ln) in))
+                                   (cond
+                                     [stopped? input]
+                                     [(eq? input in) input-or-stop]
+                                     [else (choice-evt input stop-wait)])]
                                   [stopped? never-evt]
                                   [else stop-wait])))
         (cond
@@ -664,9 +765,14 @@
           [(eq? v 'stop) (stop!)]
           [else (read-input!)]))
 
+      (define (write-all! bs start end)
+        (if (borrowed? ln)
+            (unless (write-records! ln bs start end write-to!) (abort 'write-failed))
+            (write-to! out bs start end)))
+
       ;; a non-blocking write first; the sync under the write timeout only when the peer's window
       ;; or the socket buffer is full (README, "H10")
-      (define (write-all! bs start end)
+      (define (write-to! out bs start end)
         ;; abort is already an escape: the handler jumps to it from the raise
         (call-with-exception-handler
          (lambda (x) (if (exn:fail? x) (abort 'write-failed) x))
@@ -811,6 +917,7 @@
           (add! (counters-responses cs) 1)
           (flush!)
           (define leftover (subbytes buf bstart bend))
+          (when ln (give-back! ln))
           (with-handlers ([not-break? (lambda (x) (log-raised! c "upgraded connection failed" x))])
             (define proc (http-upgrade-proc u))
             (if (procedure-arity-includes? proc 3)
@@ -844,7 +951,7 @@
           (flush!)))
 
       (write-all! output 0 (bytes-length output))
-      (when (and lc (http-transport-records t)) (write-held!))
+      (when (and lc ln) (write-held!))
       (when end? (abort 'done))
       (let loop ()
         (define ev (next-request!))
@@ -855,6 +962,9 @@
       'done))
 
   (case outcome
-    [(loop) 'loop]
-    [(done upgraded) ((http-transport-close t))]
-    [else ((http-transport-abandon t))]))
+    [(loop) 'loop] ; which has the engine now
+    [else
+     (when ln (give-back! ln))
+     (if (memq outcome '(done upgraded))
+         ((http-transport-close t))
+         ((http-transport-abandon t)))]))
