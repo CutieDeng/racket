@@ -23,9 +23,16 @@
                                ltps
                                ;; in atomic mode
                                (lambda (ltps)
+                                 ;; a parallel thread can be using `shared-ltps`
+                                 ;; in rktio-sleep-relevant mode, such as to close
+                                 ;; a port
+                                 (start-rktio)
+                                 (start-rktio-sleep-relevant)
+                                 (shared-ltps-reset!)
                                  (rktio_ltps_remove_all rktio ltps)
                                  (rktio_ltps_close rktio ltps)
-                                 (shared-ltps-reset!))
+                                 (end-rktio-sleep-relevant)
+                                 (end-rktio))
                                #f
                                #f))
   (if (rktio-error? ltps)

@@ -71,7 +71,12 @@ in a way that does not allow finalization to be triggered when
 Cancels a custodian-shutdown registration, where @racket[registration]
 is a previous result from @racket[register-custodian-shutdown] applied
 to @racket[v]. If @racket[registration] is @racket[#f], then no action
-is taken.}
+is taken.
+
+If the custodian is being shut down at the same time, which is possible
+when @racket[unregister-custodian-shutdown] is called in a
+@tech[#:doc reference.scrbl]{parallel thread} and not in @tech{atomic
+mode}, then the registered callback may still be called.}
 
 @defproc[(register-finalizer-and-custodian-shutdown
                  [v any/c]

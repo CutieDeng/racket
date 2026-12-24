@@ -88,7 +88,12 @@
            #f]
           [else
            (define converter (bytes-converter c #f))
-           (define cref (unsafe-custodian-register (or cust (current-custodian)) converter close-converter #f #f))
+           (define cref (unsafe-custodian-register (or cust (current-custodian))
+                                                   converter
+                                                   ;; in atomic mode
+                                                   (lambda (converter) (rktioly (close-converter converter)))
+                                                   #f
+                                                   #f))
            (set-bytes-converter-custodian-reference! converter cref)
            (unsafe-uninterruptible-custodian-lock-release)
            (end-rktio)
