@@ -924,7 +924,7 @@
     ;; which stay in their generations; #f when the collector declines
     ;; (when the remembered sets are not valid)
     (set! $collect-region
-      (let ([set-collect-region (foreign-procedure "(cs)set_collect_region" (unsigned-32) boolean)])
+      (let ([set-collect-region (foreign-procedure "(cs)set_collect_region" (uptr) boolean)])
         (lambda (r)
           (unless (and (fixnum? r) (fx> r 0))
             ($oops '$collect-region "invalid region ~s" r))
