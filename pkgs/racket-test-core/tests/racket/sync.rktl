@@ -739,6 +739,96 @@
                               void)))))))
 
 ;; ----------------------------------------
+;; Suspend and resume or break (while breaks are disabled) a thread
+;; while a guard runs inside `replace-evt`: the thread must wait at
+;; most once on each event, so that no post is lost, and it must not
+;; wait at all while it is suspended or after it is killed
+
+(let ()
+  (define (replaced evt) (replace-evt evt (lambda (v) (wrap-evt always-evt (lambda (_) v)))))
+  (define (gated ready go evt)
+    (guard-evt (lambda ()
+                 (semaphore-post ready)
+                 (semaphore-wait go)
+                 evt)))
+  (define (suspend+resume t)
+    (thread-suspend t)
+    (thread-resume t))
+  (define (sync-thread evt)
+    (parameterize-break #f
+      (thread (lambda () (sync evt)))))
+
+  (for* ([wrap (in-list (list values replaced (lambda (evt) (replaced (replaced evt)))))]
+         [interrupt (in-list (list suspend+resume break-thread))])
+    ;; interrupted in the guard; the second post is not for the thread
+    (let* ([s (make-semaphore)]
+           [ready (make-semaphore)]
+           [go (make-semaphore)]
+           [t (sync-thread (wrap (gated ready go s)))])
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post go)
+      (sync (system-idle-evt))
+      (semaphore-post s)
+      (test t sync/timeout 10 t)
+      (semaphore-post s)
+      (test #t semaphore-try-wait? s))
+
+    ;; the same with a channel; a second message has no receiver
+    (let* ([ch (make-channel)]
+           [ready (make-semaphore)]
+           [go (make-semaphore)]
+           [t (sync-thread (wrap (gated ready go ch)))])
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post go)
+      (sync (system-idle-evt))
+      (channel-put ch 'message)
+      (test t sync/timeout 10 t)
+      (test #f sync/timeout 0 (channel-put-evt ch 'message)))
+
+    ;; interrupted in the guard, and an event outside of `wrap` is
+    ;; ready before the thread continues: a post is left for others
+    (let* ([s (make-semaphore)]
+           [outer-s (make-semaphore)]
+           [ready (make-semaphore)]
+           [go (make-semaphore)]
+           [t (sync-thread (choice-evt outer-s (wrap (gated ready go s))))])
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post outer-s)
+      (semaphore-post go)
+      (test t sync/timeout 10 t)
+      (test #f semaphore-try-wait? outer-s)
+      (semaphore-post s)
+      (test #t semaphore-try-wait? s))
+
+    ;; interrupted in the first guard, then suspended or killed in the
+    ;; second guard, when the thread already waits on `s`; both guards
+    ;; are the same, since their order may be random
+    (for ([stop (in-list (list thread-suspend kill-thread))])
+      (define s (make-semaphore))
+      (define ready (make-semaphore))
+      (define go (make-semaphore))
+      (define t (sync-thread (wrap (choice-evt (gated ready go s)
+                                               (gated ready go s)))))
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post go)
+      (semaphore-wait ready)
+      (stop t)
+      (semaphore-post s)
+      (test #t semaphore-try-wait? s)
+      (when (eq? stop thread-suspend)
+        (thread-resume t)
+        (semaphore-post go)
+        (sync (system-idle-evt))
+        (semaphore-post s)
+        (test t sync/timeout 10 t)
+        (semaphore-post s)
+        (test #t semaphore-try-wait? s)))))
+
+;; ----------------------------------------
 ;; Structures as waitables
 
 ;; Bad property value:

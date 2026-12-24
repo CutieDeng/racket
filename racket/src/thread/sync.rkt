@@ -380,7 +380,13 @@
 ;; because a poll may be relying on an external signal to tigger
 ;; a re-poll, and we need to stay in a coroutine thread to make sure
 ;; that will happen; on success, a plain `end-atomic` is used, instead.
+;; For the nested syncing of a `replace-evt`, `root-s` is the outermost
+;; syncing, which is the one where a retry is queued. The retry must
+;; happen before any event is polled at any level; otherwise, an event
+;; could get into a queue of waiters while its syncer is still marked
+;; as interrupted, and the late retry would add it to the queue again.
 (define (sync-poll s
+                   #:root [root-s s]
                    #:fail-k none-k
                    #:success-k [success-k #f] ; non-#f => result thunk passed to `success-k`
                    #:just-poll? [just-poll? #f]
@@ -393,8 +399,8 @@
              [polled-all-so-far? #t]
              [no-wrappers? #t])
     (start-atomic)
-    (when (syncing-need-retry? s)
-      (syncing-retry! s))
+    (when (syncing-need-retry? root-s)
+      (syncing-retry! root-s))
     (cond
       [(syncing-selected s)
        => (lambda (sr)
@@ -414,7 +420,7 @@
       [(nested-sync-evt? (syncer-evt sr))
        ;; Have to go out of atomic mode to continue:
        (end-atomic/no-barrier-exit)
-       (define-values (same? new-evt) (poll-nested-sync (syncer-evt sr) just-poll? fast-only? sched-info))
+       (define-values (same? new-evt) (poll-nested-sync (syncer-evt sr) root-s just-poll? fast-only? sched-info))
        (cond
          [same?
           (loop (syncer-next sr) 0 polled-all-so-far? no-wrappers?)]
@@ -723,6 +729,9 @@
       (define nss (nested-syncings s s)) ; sets `syncing-wakeup` propagation
       (cond
        [(or (syncing-selected s)
+            ;; a suspend and resume or a break since the caller's check
+            ;; took all events out of their queues, so poll again
+            (syncing-need-retry? s)
             (for/or ([ns (in-list nss)])
               (syncing-selected ns)))
         ;; don't suspend after all
@@ -800,8 +809,9 @@
              (lambda () (syncing-retry! s) (values #f #f)))))))
   orig-evt)
 
-(define (poll-nested-sync ns just-poll? fast-only? sched-info)
+(define (poll-nested-sync ns root-s just-poll? fast-only? sched-info)
   (sync-poll (nested-sync-evt-s ns)
+             #:root root-s
              #:fail-k (lambda (sched-info polled-all? no-wrappers?)
                         (values polled-all? ns))
              #:success-k (lambda (thunk)

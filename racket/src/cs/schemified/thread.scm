@@ -11859,20 +11859,20 @@
        (let ((local-break-cell_0
               (if enable-break?7_0 (make-thread-cell #t) #f)))
          (let ((s_0
-                (let ((temp41_0
+                (let ((temp43_0
                        (random-rotate (evts->syncers who9_0 args11_0))))
-                  (let ((temp42_0
+                  (let ((temp44_0
                          (if local-break-cell_0
                            (let ((t_0 (1/current-thread)))
                              (|#%name|
-                              temp42
+                              temp44
                               (lambda ()
                                 (thread-ignore-break-cell!
                                  t_0
                                  local-break-cell_0))))
                            #f)))
-                    (let ((temp41_1 temp41_0))
-                      (make-syncing.1 temp42_0 temp41_1))))))
+                    (let ((temp43_1 temp43_0))
+                      (make-syncing.1 temp44_0 temp43_1))))))
            (begin
              (if (let ((or-part_0
                         (if (real? timeout10_0) (zero? timeout10_0) #f)))
@@ -11885,7 +11885,7 @@
              (let ((go_0
                     (|#%name|
                      go
-                     (lambda (thunk-result?38_0)
+                     (lambda (thunk-result?40_0)
                        (dynamic-wind
                         (lambda ()
                           (begin
@@ -11911,35 +11911,36 @@
                                  (|#%name|
                                   poll-loop
                                   (lambda ()
-                                    (let ((temp44_0
-                                           (if thunk-result?38_0
+                                    (let ((temp46_0
+                                           (if thunk-result?40_0
                                              (|#%name|
-                                              temp44
+                                              temp46
                                               (lambda (thunk_0) thunk_0))
                                              #f)))
-                                      (let ((temp45_0
+                                      (let ((temp47_0
                                              (lambda (sched-info_0
                                                       polled-all?_0
                                                       no-wrappers?_0)
                                                (if (not polled-all?_0)
                                                  (poll-loop_0)
                                                  (if (procedure? timeout10_0)
-                                                   (if thunk-result?38_0
+                                                   (if thunk-result?40_0
                                                      timeout10_0
                                                      (begin
                                                        (future-barrier-exit)
                                                        (|#%app| timeout10_0)))
-                                                   (if thunk-result?38_0
+                                                   (if thunk-result?40_0
                                                      (lambda () #f)
                                                      #f))))))
                                         (sync-poll.1
                                          #f
                                          #t
-                                         temp45_0
+                                         temp47_0
                                          #f
                                          #t
                                          unsafe-undefined
-                                         temp44_0
+                                         unsafe-undefined
+                                         temp46_0
                                          s_0)))))))
                                (poll-loop_0))
                               (let ((timeout-at_0
@@ -11968,7 +11969,7 @@
                                             (begin
                                               (syncing-done! s_0 none-syncer)
                                               (end-atomic)
-                                              (if thunk-result?38_0
+                                              (if thunk-result?40_0
                                                 (lambda () #f)
                                                 #f))))
                                         (if (if (all-asynchronous? s_0)
@@ -11982,13 +11983,13 @@
                                              timeout-at_0)
                                             (set-syncing-wakeup! s_0 void)
                                             (loop_0 #f #t))
-                                          (let ((temp48_0
-                                                 (if thunk-result?38_0
+                                          (let ((temp50_0
+                                                 (if thunk-result?40_0
                                                    (|#%name|
-                                                    temp48
+                                                    temp50
                                                     (lambda (thunk_0) thunk_0))
                                                    #f)))
-                                            (let ((temp50_0
+                                            (let ((temp52_0
                                                    (lambda (sched-info_0
                                                             now-polled-all?_0
                                                             no-wrappers?_0)
@@ -12008,11 +12009,12 @@
                                               (sync-poll.1
                                                did-work?_0
                                                #t
-                                               temp50_0
+                                               temp52_0
                                                #f
                                                #f
                                                unsafe-undefined
-                                               temp48_0
+                                               unsafe-undefined
+                                               temp50_0
                                                s_0)))))))))
                                  (loop_0 #t #f))))))
                         (lambda ()
@@ -12035,7 +12037,7 @@
                       local-break-cell_0)
                      (1/check-for-break)
                      (|#%app| thunk_0)))
-                 (let ((temp52_0
+                 (let ((temp54_0
                         (lambda (sched-info_0 polled-all?_0 no-wrappers?_0)
                           (begin
                             (future-barrier-exit)
@@ -12053,9 +12055,10 @@
                    (sync-poll.1
                     #f
                     #t
-                    temp52_0
+                    temp54_0
                     #t
                     #t
+                    unsafe-undefined
                     unsafe-undefined
                     #f
                     s_0)))))))))))
@@ -12065,15 +12068,15 @@
    (case-lambda
     ((evt_0)
      (if (|#%app| evt-impersonator? evt_0)
-       (let ((temp58_0 (list evt_0))) (do-sync.1 #f 'sync #f temp58_0))
+       (let ((temp60_0 (list evt_0))) (do-sync.1 #f 'sync #f temp60_0))
        (if (1/semaphore? evt_0)
          (begin (1/semaphore-wait evt_0) evt_0)
          (if (1/channel? evt_0)
            (channel-get evt_0)
            (if (channel-put-evt*? evt_0)
              (begin (channel-put-do evt_0) evt_0)
-             (let ((temp61_0 (list evt_0)))
-               (do-sync.1 #f 'sync #f temp61_0)))))))
+             (let ((temp63_0 (list evt_0)))
+               (do-sync.1 #f 'sync #f temp63_0)))))))
     (args_0
      (let ((simpler-args_0 (simplify-evts args_0)))
        (if (if (pair? simpler-args_0) (null? (cdr simpler-args_0)) #f)
@@ -12085,8 +12088,8 @@
    (case-lambda
     ((timeout_0 evt_0)
      (if (|#%app| evt-impersonator? evt_0)
-       (let ((temp67_0 (list evt_0)))
-         (do-sync.1 #f 'sync/timeout timeout_0 temp67_0))
+       (let ((temp69_0 (list evt_0)))
+         (do-sync.1 #f 'sync/timeout timeout_0 temp69_0))
        (if (if (eqv? timeout_0 0)
              (let ((or-part_0 (1/semaphore? evt_0)))
                (if or-part_0 or-part_0 (1/semaphore-peek-evt? evt_0)))
@@ -12103,10 +12106,10 @@
                (channel-get evt_0)
                (if (channel-put-evt*? evt_0)
                  (begin (channel-put-do evt_0) evt_0)
-                 (let ((temp70_0 (list evt_0)))
-                   (do-sync.1 #f 'sync/timeout #f temp70_0)))))
-           (let ((temp73_0 (list evt_0)))
-             (do-sync.1 #f 'sync/timeout timeout_0 temp73_0))))))
+                 (let ((temp72_0 (list evt_0)))
+                   (do-sync.1 #f 'sync/timeout #f temp72_0)))))
+           (let ((temp75_0 (list evt_0)))
+             (do-sync.1 #f 'sync/timeout timeout_0 temp75_0))))))
     ((timeout_0 . args_0)
      (let ((simpler-args_0 (simplify-evts args_0)))
        (if (if (pair? simpler-args_0) (null? (cdr simpler-args_0)) #f)
@@ -12288,384 +12291,399 @@
 (define sync-poll.1
   (|#%name|
    sync-poll
-   (lambda (did-work?23_0
-            done-after-poll?22_0
-            fail-k18_0
-            fast-only?21_0
-            just-poll?20_0
-            schedule-info24_0
-            success-k19_0
-            s32_0)
-     (let ((sched-info_0
-            (if (eq? schedule-info24_0 unsafe-undefined)
-              (make-schedule-info.1 did-work?23_0)
-              schedule-info24_0)))
-       (letrec*
-        ((loop_0
-          (|#%name|
-           loop
-           (lambda (sr_0 retries_0 polled-all-so-far?_0 no-wrappers?_0)
-             (begin
-               (start-atomic)
-               (if (syncing-need-retry? s32_0) (syncing-retry! s32_0) (void))
-               (let ((cond-val_0 (syncing-selected s32_0)))
-                 (if cond-val_0
-                   (make-result
-                    cond-val_0
-                    (list (syncer-evt cond-val_0))
-                    success-k19_0)
-                   (if (not sr_0)
-                     (begin
-                       (if (if just-poll?20_0
-                             (if done-after-poll?22_0
-                               (if polled-all-so-far?_0
-                                 (not fast-only?21_0)
+   (lambda (did-work?24_0
+            done-after-poll?23_0
+            fail-k19_0
+            fast-only?22_0
+            just-poll?21_0
+            root18_0
+            schedule-info25_0
+            success-k20_0
+            s34_0)
+     (let ((root-s_0 (if (eq? root18_0 unsafe-undefined) s34_0 root18_0)))
+       (let ((sched-info_0
+              (if (eq? schedule-info25_0 unsafe-undefined)
+                (make-schedule-info.1 did-work?24_0)
+                schedule-info25_0)))
+         (letrec*
+          ((loop_0
+            (|#%name|
+             loop
+             (lambda (sr_0 retries_0 polled-all-so-far?_0 no-wrappers?_0)
+               (begin
+                 (start-atomic)
+                 (if (syncing-need-retry? root-s_0)
+                   (syncing-retry! root-s_0)
+                   (void))
+                 (let ((cond-val_0 (syncing-selected s34_0)))
+                   (if cond-val_0
+                     (make-result
+                      cond-val_0
+                      (list (syncer-evt cond-val_0))
+                      success-k20_0)
+                     (if (not sr_0)
+                       (begin
+                         (if (if just-poll?21_0
+                               (if done-after-poll?23_0
+                                 (if polled-all-so-far?_0
+                                   (not fast-only?22_0)
+                                   #f)
                                  #f)
                                #f)
-                             #f)
-                         (syncing-done! s32_0 none-syncer)
-                         (void))
-                       (end-atomic/no-barrier-exit)
-                       (|#%app|
-                        fail-k18_0
-                        sched-info_0
-                        polled-all-so-far?_0
-                        no-wrappers?_0))
-                     (if (= retries_0 10)
-                       (begin
-                         (set-schedule-info-did-work?! sched-info_0 #t)
+                           (syncing-done! s34_0 none-syncer)
+                           (void))
                          (end-atomic/no-barrier-exit)
-                         (loop_0 (syncer-next sr_0) 0 #f #f))
-                       (if (nested-sync-evt? (syncer-evt sr_0))
+                         (|#%app|
+                          fail-k19_0
+                          sched-info_0
+                          polled-all-so-far?_0
+                          no-wrappers?_0))
+                       (if (= retries_0 10)
                          (begin
+                           (set-schedule-info-did-work?! sched-info_0 #t)
                            (end-atomic/no-barrier-exit)
-                           (call-with-values
-                            (lambda ()
-                              (poll-nested-sync
-                               (syncer-evt sr_0)
-                               just-poll?20_0
-                               fast-only?21_0
-                               sched-info_0))
-                            (lambda (same?_0 new-evt_0)
-                              (if same?_0
-                                (loop_0
-                                 (syncer-next sr_0)
-                                 0
-                                 polled-all-so-far?_0
-                                 no-wrappers?_0)
-                                (begin
-                                  (start-atomic)
-                                  (begin0
-                                    (begin
-                                      (if (syncing-selected s32_0)
-                                        (void)
-                                        (set-syncer-evt! sr_0 new-evt_0))
-                                      (void))
-                                    (end-atomic/no-barrier-exit))
-                                  (if fast-only?21_0
-                                    (|#%app| fail-k18_0 sched-info_0 #f #f)
-                                    (loop_0
-                                     sr_0
-                                     (add1 retries_0)
-                                     polled-all-so-far?_0
-                                     no-wrappers?_0)))))))
-                         (let ((ctx_0
-                                (poll-ctx3.1
-                                 just-poll?20_0
-                                 (lambda () (syncing-done! s32_0 sr_0))
-                                 sched-info_0
-                                 #f)))
-                           (call-with-values
-                            (lambda () (evt-poll (syncer-evt sr_0) ctx_0))
-                            (lambda (results_0 new-evt_0)
-                              (if results_0
-                                (begin
-                                  (syncing-done! s32_0 sr_0)
-                                  (make-result sr_0 results_0 success-k19_0))
-                                (if (delayed-poll? new-evt_0)
+                           (loop_0 (syncer-next sr_0) 0 #f #f))
+                         (if (nested-sync-evt? (syncer-evt sr_0))
+                           (begin
+                             (end-atomic/no-barrier-exit)
+                             (call-with-values
+                              (lambda ()
+                                (poll-nested-sync
+                                 (syncer-evt sr_0)
+                                 root-s_0
+                                 just-poll?21_0
+                                 fast-only?22_0
+                                 sched-info_0))
+                              (lambda (same?_0 new-evt_0)
+                                (if same?_0
+                                  (loop_0
+                                   (syncer-next sr_0)
+                                   0
+                                   polled-all-so-far?_0
+                                   no-wrappers?_0)
                                   (begin
-                                    (end-atomic/no-barrier-exit)
-                                    (if fast-only?21_0
-                                      (|#%app| fail-k18_0 sched-info_0 #f #f)
-                                      (let ((new-evt_1
-                                             (|#%app|
-                                              (delayed-poll-resume
-                                               new-evt_0))))
-                                        (begin
-                                          (start-atomic)
-                                          (begin0
-                                            (begin
-                                              (if (syncing-selected s32_0)
-                                                (void)
-                                                (set-syncer-evt!
-                                                 sr_0
-                                                 new-evt_1))
-                                              (void))
-                                            (end-atomic/no-barrier-exit))
-                                          (loop_0
-                                           sr_0
-                                           (add1 retries_0)
-                                           polled-all-so-far?_0
-                                           #f)))))
-                                  (if (choice-evt? new-evt_0)
-                                    (begin
-                                      (if (let ((or-part_0
-                                                 (syncer-interrupt sr_0)))
-                                            (if or-part_0
-                                              or-part_0
-                                              (syncer-retry sr_0)))
-                                        (begin
-                                          (end-atomic)
-                                          (|#%app|
-                                           host:internal-error
-                                           "choice event discovered after interrupt/retry callback"))
+                                    (start-atomic)
+                                    (begin0
+                                      (begin
+                                        (if (syncing-selected s34_0)
+                                          (void)
+                                          (set-syncer-evt! sr_0 new-evt_0))
                                         (void))
-                                      (let ((new-syncers_0
-                                             (random-rotate
-                                              (let ((app_0
-                                                     (choice-evt-evts
-                                                      new-evt_0)))
-                                                (let ((app_1
-                                                       (syncer-wraps sr_0)))
-                                                  (let ((app_2
-                                                         (syncer-commits
-                                                          sr_0)))
-                                                    (evts->syncers
-                                                     #f
-                                                     app_0
-                                                     app_1
-                                                     app_2
-                                                     (syncer-abandons
-                                                      sr_0))))))))
-                                        (if (not new-syncers_0)
+                                      (end-atomic/no-barrier-exit))
+                                    (if fast-only?22_0
+                                      (|#%app| fail-k19_0 sched-info_0 #f #f)
+                                      (loop_0
+                                       sr_0
+                                       (add1 retries_0)
+                                       polled-all-so-far?_0
+                                       no-wrappers?_0)))))))
+                           (let ((ctx_0
+                                  (poll-ctx3.1
+                                   just-poll?21_0
+                                   (lambda () (syncing-done! s34_0 sr_0))
+                                   sched-info_0
+                                   #f)))
+                             (call-with-values
+                              (lambda () (evt-poll (syncer-evt sr_0) ctx_0))
+                              (lambda (results_0 new-evt_0)
+                                (if results_0
+                                  (begin
+                                    (syncing-done! s34_0 sr_0)
+                                    (make-result sr_0 results_0 success-k20_0))
+                                  (if (delayed-poll? new-evt_0)
+                                    (begin
+                                      (end-atomic/no-barrier-exit)
+                                      (if fast-only?22_0
+                                        (|#%app| fail-k19_0 sched-info_0 #f #f)
+                                        (let ((new-evt_1
+                                               (|#%app|
+                                                (delayed-poll-resume
+                                                 new-evt_0))))
                                           (begin
-                                            (syncer-remove! sr_0 s32_0)
-                                            (end-atomic/no-barrier-exit)
+                                            (start-atomic)
+                                            (begin0
+                                              (begin
+                                                (if (syncing-selected s34_0)
+                                                  (void)
+                                                  (set-syncer-evt!
+                                                   sr_0
+                                                   new-evt_1))
+                                                (void))
+                                              (end-atomic/no-barrier-exit))
                                             (loop_0
-                                             (syncer-next sr_0)
-                                             0
-                                             polled-all-so-far?_0
-                                             no-wrappers?_0))
-                                          (begin
-                                            (syncer-replace!
                                              sr_0
-                                             new-syncers_0
-                                             s32_0)
-                                            (end-atomic/no-barrier-exit)
-                                            (loop_0
-                                             new-syncers_0
                                              (add1 retries_0)
                                              polled-all-so-far?_0
-                                             no-wrappers?_0)))))
-                                    (if (wrap-evt? new-evt_0)
+                                             #f)))))
+                                    (if (choice-evt? new-evt_0)
                                       (begin
-                                        (set-syncer-wraps!
-                                         sr_0
-                                         (let ((app_0
-                                                (wrap-evt-wrap new-evt_0)))
-                                           (cons
-                                            app_0
-                                            (let ((l_0 (syncer-wraps sr_0)))
-                                              (if (if (null? l_0)
-                                                    (not
-                                                     (handle-evt?$1 new-evt_0))
-                                                    #f)
-                                                (list values)
-                                                l_0)))))
-                                        (let ((inner-new-evt_0
-                                               (wrap-evt-evt new-evt_0)))
+                                        (if (let ((or-part_0
+                                                   (syncer-interrupt sr_0)))
+                                              (if or-part_0
+                                                or-part_0
+                                                (syncer-retry sr_0)))
                                           (begin
-                                            (set-syncer-evt!
-                                             sr_0
-                                             inner-new-evt_0)
-                                            (if (eq?
-                                                 inner-new-evt_0
-                                                 the-always-evt)
-                                              (begin
-                                                (syncing-done! s32_0 sr_0)
-                                                (make-result
-                                                 sr_0
-                                                 (list the-always-evt)
-                                                 success-k19_0))
-                                              (begin
-                                                (end-atomic/no-barrier-exit)
-                                                (loop_0
-                                                 sr_0
-                                                 (add1 retries_0)
-                                                 polled-all-so-far?_0
-                                                 #f))))))
-                                      (if (control-state-evt? new-evt_0)
-                                        (let ((wrap-proc_0
-                                               (control-state-evt-wrap-proc
-                                                new-evt_0)))
-                                          (let ((interrupt-proc_0
-                                                 (control-state-evt-interrupt-proc
-                                                  new-evt_0)))
-                                            (let ((abandon-proc_0
-                                                   (control-state-evt-abandon-proc
-                                                    new-evt_0)))
-                                              (let ((retry-proc_0
-                                                     (control-state-evt-retry-proc
-                                                      new-evt_0)))
-                                                (begin
-                                                  (if (eq? wrap-proc_0 values)
-                                                    (void)
-                                                    (set-syncer-wraps!
-                                                     sr_0
-                                                     (cons
-                                                      wrap-proc_0
-                                                      (syncer-wraps sr_0))))
-                                                  (if (eq?
-                                                       interrupt-proc_0
-                                                       void)
-                                                    (void)
-                                                    (if (eq?
-                                                         interrupt-proc_0
-                                                         'reset)
-                                                      (set-syncer-interrupt!
-                                                       sr_0
-                                                       #f)
-                                                      (begin
-                                                        (if (syncer-interrupt
-                                                             sr_0)
-                                                          (|#%app|
-                                                           host:internal-error
-                                                           "syncer already has an interrupt callback")
-                                                          (void))
-                                                        (set-syncer-interrupt!
-                                                         sr_0
-                                                         interrupt-proc_0))))
-                                                  (if (eq? abandon-proc_0 void)
-                                                    (void)
-                                                    (set-syncer-abandons!
-                                                     sr_0
-                                                     (cons
-                                                      abandon-proc_0
-                                                      (syncer-abandons sr_0))))
-                                                  (if (eq? retry-proc_0 void)
-                                                    (void)
-                                                    (if (eq?
-                                                         retry-proc_0
-                                                         'reset)
-                                                      (set-syncer-retry!
-                                                       sr_0
-                                                       #f)
-                                                      (begin
-                                                        (if (syncer-retry sr_0)
-                                                          (|#%app|
-                                                           host:internal-error
-                                                           "syncer already has an retry callback")
-                                                          (void))
-                                                        (set-syncer-retry!
-                                                         sr_0
-                                                         retry-proc_0))))
-                                                  (set-syncer-evt!
-                                                   sr_0
-                                                   (control-state-evt-evt
-                                                    new-evt_0))
-                                                  (end-atomic/no-barrier-exit)
-                                                  (if (if fast-only?21_0
-                                                        (not
-                                                         (if (eq?
-                                                              interrupt-proc_0
-                                                              void)
-                                                           (if (eq?
-                                                                abandon-proc_0
-                                                                void)
-                                                             (eq?
-                                                              retry-proc_0
-                                                              void)
-                                                             #f)
-                                                           #f))
-                                                        #f)
-                                                    (|#%app|
-                                                     fail-k18_0
-                                                     sched-info_0
-                                                     #f
-                                                     #f)
-                                                    (loop_0
-                                                     sr_0
-                                                     (add1 retries_0)
-                                                     polled-all-so-far?_0
-                                                     no-wrappers?_0)))))))
-                                        (if (poll-guard-evt? new-evt_0)
-                                          (begin
-                                            (end-atomic/no-barrier-exit)
-                                            (if fast-only?21_0
-                                              (|#%app|
-                                               fail-k18_0
-                                               sched-info_0
-                                               #f
-                                               #f)
-                                              (let ((generated_0
-                                                     (call-with-continuation-barrier
-                                                      (lambda ()
-                                                        (|#%app|
-                                                         (poll-guard-evt-proc
-                                                          new-evt_0)
-                                                         just-poll?20_0)))))
-                                                (begin
-                                                  (set-syncer-evt!
-                                                   sr_0
-                                                   (if (1/evt? generated_0)
-                                                     generated_0
-                                                     (wrap-evt7.1
-                                                      the-always-evt
-                                                      (lambda (a_0)
-                                                        generated_0))))
-                                                  (loop_0
-                                                   sr_0
-                                                   (add1 retries_0)
-                                                   polled-all-so-far?_0
-                                                   #f)))))
-                                          (if (if (never-evt? new-evt_0)
-                                                (if (not
-                                                     (|#%app|
-                                                      evt-impersonator?
-                                                      new-evt_0))
-                                                  (if (not
-                                                       (syncer-interrupt sr_0))
-                                                    (if (null?
-                                                         (syncer-commits sr_0))
-                                                      (null?
-                                                       (syncer-abandons sr_0))
-                                                      #f)
-                                                    #f)
-                                                  #f)
-                                                #f)
+                                            (end-atomic)
+                                            (|#%app|
+                                             host:internal-error
+                                             "choice event discovered after interrupt/retry callback"))
+                                          (void))
+                                        (let ((new-syncers_0
+                                               (random-rotate
+                                                (let ((app_0
+                                                       (choice-evt-evts
+                                                        new-evt_0)))
+                                                  (let ((app_1
+                                                         (syncer-wraps sr_0)))
+                                                    (let ((app_2
+                                                           (syncer-commits
+                                                            sr_0)))
+                                                      (evts->syncers
+                                                       #f
+                                                       app_0
+                                                       app_1
+                                                       app_2
+                                                       (syncer-abandons
+                                                        sr_0))))))))
+                                          (if (not new-syncers_0)
                                             (begin
-                                              (syncer-remove! sr_0 s32_0)
+                                              (syncer-remove! sr_0 s34_0)
                                               (end-atomic/no-barrier-exit)
                                               (loop_0
                                                (syncer-next sr_0)
                                                0
                                                polled-all-so-far?_0
                                                no-wrappers?_0))
-                                            (if (if (eq?
-                                                     new-evt_0
-                                                     (syncer-evt sr_0))
-                                                  (not
-                                                   (poll-ctx-incomplete?
-                                                    ctx_0))
+                                            (begin
+                                              (syncer-replace!
+                                               sr_0
+                                               new-syncers_0
+                                               s34_0)
+                                              (end-atomic/no-barrier-exit)
+                                              (loop_0
+                                               new-syncers_0
+                                               (add1 retries_0)
+                                               polled-all-so-far?_0
+                                               no-wrappers?_0)))))
+                                      (if (wrap-evt? new-evt_0)
+                                        (begin
+                                          (set-syncer-wraps!
+                                           sr_0
+                                           (let ((app_0
+                                                  (wrap-evt-wrap new-evt_0)))
+                                             (cons
+                                              app_0
+                                              (let ((l_0 (syncer-wraps sr_0)))
+                                                (if (if (null? l_0)
+                                                      (not
+                                                       (handle-evt?$1
+                                                        new-evt_0))
+                                                      #f)
+                                                  (list values)
+                                                  l_0)))))
+                                          (let ((inner-new-evt_0
+                                                 (wrap-evt-evt new-evt_0)))
+                                            (begin
+                                              (set-syncer-evt!
+                                               sr_0
+                                               inner-new-evt_0)
+                                              (if (eq?
+                                                   inner-new-evt_0
+                                                   the-always-evt)
+                                                (begin
+                                                  (syncing-done! s34_0 sr_0)
+                                                  (make-result
+                                                   sr_0
+                                                   (list the-always-evt)
+                                                   success-k20_0))
+                                                (begin
+                                                  (end-atomic/no-barrier-exit)
+                                                  (loop_0
+                                                   sr_0
+                                                   (add1 retries_0)
+                                                   polled-all-so-far?_0
+                                                   #f))))))
+                                        (if (control-state-evt? new-evt_0)
+                                          (let ((wrap-proc_0
+                                                 (control-state-evt-wrap-proc
+                                                  new-evt_0)))
+                                            (let ((interrupt-proc_0
+                                                   (control-state-evt-interrupt-proc
+                                                    new-evt_0)))
+                                              (let ((abandon-proc_0
+                                                     (control-state-evt-abandon-proc
+                                                      new-evt_0)))
+                                                (let ((retry-proc_0
+                                                       (control-state-evt-retry-proc
+                                                        new-evt_0)))
+                                                  (begin
+                                                    (if (eq?
+                                                         wrap-proc_0
+                                                         values)
+                                                      (void)
+                                                      (set-syncer-wraps!
+                                                       sr_0
+                                                       (cons
+                                                        wrap-proc_0
+                                                        (syncer-wraps sr_0))))
+                                                    (if (eq?
+                                                         interrupt-proc_0
+                                                         void)
+                                                      (void)
+                                                      (if (eq?
+                                                           interrupt-proc_0
+                                                           'reset)
+                                                        (set-syncer-interrupt!
+                                                         sr_0
+                                                         #f)
+                                                        (begin
+                                                          (if (syncer-interrupt
+                                                               sr_0)
+                                                            (|#%app|
+                                                             host:internal-error
+                                                             "syncer already has an interrupt callback")
+                                                            (void))
+                                                          (set-syncer-interrupt!
+                                                           sr_0
+                                                           interrupt-proc_0))))
+                                                    (if (eq?
+                                                         abandon-proc_0
+                                                         void)
+                                                      (void)
+                                                      (set-syncer-abandons!
+                                                       sr_0
+                                                       (cons
+                                                        abandon-proc_0
+                                                        (syncer-abandons
+                                                         sr_0))))
+                                                    (if (eq? retry-proc_0 void)
+                                                      (void)
+                                                      (if (eq?
+                                                           retry-proc_0
+                                                           'reset)
+                                                        (set-syncer-retry!
+                                                         sr_0
+                                                         #f)
+                                                        (begin
+                                                          (if (syncer-retry
+                                                               sr_0)
+                                                            (|#%app|
+                                                             host:internal-error
+                                                             "syncer already has an retry callback")
+                                                            (void))
+                                                          (set-syncer-retry!
+                                                           sr_0
+                                                           retry-proc_0))))
+                                                    (set-syncer-evt!
+                                                     sr_0
+                                                     (control-state-evt-evt
+                                                      new-evt_0))
+                                                    (end-atomic/no-barrier-exit)
+                                                    (if (if fast-only?22_0
+                                                          (not
+                                                           (if (eq?
+                                                                interrupt-proc_0
+                                                                void)
+                                                             (if (eq?
+                                                                  abandon-proc_0
+                                                                  void)
+                                                               (eq?
+                                                                retry-proc_0
+                                                                void)
+                                                               #f)
+                                                             #f))
+                                                          #f)
+                                                      (|#%app|
+                                                       fail-k19_0
+                                                       sched-info_0
+                                                       #f
+                                                       #f)
+                                                      (loop_0
+                                                       sr_0
+                                                       (add1 retries_0)
+                                                       polled-all-so-far?_0
+                                                       no-wrappers?_0)))))))
+                                          (if (poll-guard-evt? new-evt_0)
+                                            (begin
+                                              (end-atomic/no-barrier-exit)
+                                              (if fast-only?22_0
+                                                (|#%app|
+                                                 fail-k19_0
+                                                 sched-info_0
+                                                 #f
+                                                 #f)
+                                                (let ((generated_0
+                                                       (call-with-continuation-barrier
+                                                        (lambda ()
+                                                          (|#%app|
+                                                           (poll-guard-evt-proc
+                                                            new-evt_0)
+                                                           just-poll?21_0)))))
+                                                  (begin
+                                                    (set-syncer-evt!
+                                                     sr_0
+                                                     (if (1/evt? generated_0)
+                                                       generated_0
+                                                       (wrap-evt7.1
+                                                        the-always-evt
+                                                        (lambda (a_0)
+                                                          generated_0))))
+                                                    (loop_0
+                                                     sr_0
+                                                     (add1 retries_0)
+                                                     polled-all-so-far?_0
+                                                     #f)))))
+                                            (if (if (never-evt? new-evt_0)
+                                                  (if (not
+                                                       (|#%app|
+                                                        evt-impersonator?
+                                                        new-evt_0))
+                                                    (if (not
+                                                         (syncer-interrupt
+                                                          sr_0))
+                                                      (if (null?
+                                                           (syncer-commits
+                                                            sr_0))
+                                                        (null?
+                                                         (syncer-abandons
+                                                          sr_0))
+                                                        #f)
+                                                      #f)
+                                                    #f)
                                                   #f)
                                               (begin
+                                                (syncer-remove! sr_0 s34_0)
                                                 (end-atomic/no-barrier-exit)
                                                 (loop_0
                                                  (syncer-next sr_0)
                                                  0
                                                  polled-all-so-far?_0
                                                  no-wrappers?_0))
-                                              (begin
-                                                (set-syncer-evt!
-                                                 sr_0
-                                                 new-evt_0)
-                                                (end-atomic/no-barrier-exit)
-                                                (loop_0
-                                                 sr_0
-                                                 (add1 retries_0)
-                                                 polled-all-so-far?_0
-                                                 no-wrappers?_0)))))))))))))))))))))))
-        (loop_0 (syncing-syncers s32_0) 0 #t #t))))))
+                                              (if (if (eq?
+                                                       new-evt_0
+                                                       (syncer-evt sr_0))
+                                                    (not
+                                                     (poll-ctx-incomplete?
+                                                      ctx_0))
+                                                    #f)
+                                                (begin
+                                                  (end-atomic/no-barrier-exit)
+                                                  (loop_0
+                                                   (syncer-next sr_0)
+                                                   0
+                                                   polled-all-so-far?_0
+                                                   no-wrappers?_0))
+                                                (begin
+                                                  (set-syncer-evt!
+                                                   sr_0
+                                                   new-evt_0)
+                                                  (end-atomic/no-barrier-exit)
+                                                  (loop_0
+                                                   sr_0
+                                                   (add1 retries_0)
+                                                   polled-all-so-far?_0
+                                                   no-wrappers?_0)))))))))))))))))))))))
+          (loop_0 (syncing-syncers s34_0) 0 #t #t)))))))
 (define make-result
   (lambda (sr_0 results_0 success-k_0)
     (let ((wraps_0 (syncer-wraps sr_0)))
@@ -12869,27 +12887,31 @@
                  (if (let ((or-part_0 (syncing-selected s_0)))
                        (if or-part_0
                          or-part_0
-                         (letrec*
-                          ((for-loop_0
-                            (|#%name|
-                             for-loop
-                             (lambda (result_0 lst_0)
-                               (if (pair? lst_0)
-                                 (let ((ns_0 (unsafe-car lst_0)))
-                                   (let ((rest_0 (unsafe-cdr lst_0)))
-                                     (let ((result_1
-                                            (let ((result_1
-                                                   (syncing-selected ns_0)))
-                                              (values result_1))))
-                                       (if (if (not
-                                                (let ((x_0 (list ns_0)))
-                                                  result_1))
-                                             #t
-                                             #f)
-                                         (for-loop_0 result_1 rest_0)
-                                         result_1))))
-                                 result_0)))))
-                          (for-loop_0 #f nss_0))))
+                         (let ((or-part_1 (syncing-need-retry? s_0)))
+                           (if or-part_1
+                             or-part_1
+                             (letrec*
+                              ((for-loop_0
+                                (|#%name|
+                                 for-loop
+                                 (lambda (result_0 lst_0)
+                                   (if (pair? lst_0)
+                                     (let ((ns_0 (unsafe-car lst_0)))
+                                       (let ((rest_0 (unsafe-cdr lst_0)))
+                                         (let ((result_1
+                                                (let ((result_1
+                                                       (syncing-selected
+                                                        ns_0)))
+                                                  (values result_1))))
+                                           (if (if (not
+                                                    (let ((x_0 (list ns_0)))
+                                                      result_1))
+                                                 #t
+                                                 #f)
+                                             (for-loop_0 result_1 rest_0)
+                                             result_1))))
+                                     result_0)))))
+                              (for-loop_0 #f nss_0))))))
                    future-barrier-exit
                    (let ((t_0 (current-thread/in-racket)))
                      (begin
@@ -12903,7 +12925,7 @@
                                   #f)
                               (thread-reschedule! t_0)
                               (void)))))
-                       (let ((temp88_0
+                       (let ((temp90_0
                               (lambda ()
                                 (begin
                                   (set-syncing-wakeup! s_0 void)
@@ -12925,7 +12947,7 @@
                           void
                           t_0
                           timeout-at_0
-                          temp88_0))))))))))
+                          temp90_0))))))))))
           (retry_0))
          (end-atomic/no-barrier-exit))))))
 (define finish_2891
@@ -12953,7 +12975,7 @@
    #f
    '(1 . 0)))
 (define effect_2704 (finish_2891 struct:replacing-evt))
-(define replacing-evt34.1
+(define replacing-evt36.1
   (|#%name|
    replacing-evt
    (record-constructor
@@ -13009,7 +13031,7 @@
    #f
    '(3 . 0)))
 (define effect_2461 (finish_2391 struct:nested-sync-evt))
-(define nested-sync-evt35.1
+(define nested-sync-evt37.1
   (|#%name|
    nested-sync-evt
    (record-constructor
@@ -13086,16 +13108,16 @@
          (let ((orig-evt_0 #f))
            (begin
              (set! orig-evt_0
-               (replacing-evt34.1
+               (replacing-evt36.1
                 (lambda ()
                   (let ((s_0
-                         (let ((temp92_0
+                         (let ((temp94_0
                                 (evts->syncers 'replace-evt (list evt_0))))
-                           (make-syncing.1 #f temp92_0))))
+                           (make-syncing.1 #f temp94_0))))
                     (values
                      #f
                      (control-state-evt9.1
-                      (nested-sync-evt35.1 s_0 next_0 orig-evt_0)
+                      (nested-sync-evt37.1 s_0 next_0 orig-evt_0)
                       values
                       (lambda () (syncing-interrupt! s_0))
                       (lambda () (syncing-abandon! s_0))
@@ -13103,12 +13125,12 @@
                         (begin (syncing-retry! s_0) (values #f #f)))))))))
              orig-evt_0)))))))
 (define poll-nested-sync
-  (lambda (ns_0 just-poll?_0 fast-only?_0 sched-info_0)
-    (let ((temp93_0 (nested-sync-evt-s ns_0)))
-      (let ((temp94_0
+  (lambda (ns_0 root-s_0 just-poll?_0 fast-only?_0 sched-info_0)
+    (let ((temp95_0 (nested-sync-evt-s ns_0)))
+      (let ((temp97_0
              (lambda (sched-info_1 polled-all?_0 no-wrappers?_0)
                (values polled-all?_0 ns_0))))
-        (let ((temp95_0
+        (let ((temp98_0
                (lambda (thunk_0)
                  (let ((next_0 (nested-sync-evt-next ns_0)))
                    (let ((orig-evt_0 (nested-sync-evt-orig-evt ns_0)))
@@ -13127,16 +13149,17 @@
                        'reset
                        void
                        'reset)))))))
-          (let ((temp94_1 temp94_0) (temp93_1 temp93_0))
+          (let ((temp97_1 temp97_0) (temp95_1 temp95_0))
             (sync-poll.1
              #f
              #f
-             temp94_1
+             temp97_1
              fast-only?_0
              just-poll?_0
+             root-s_0
              sched-info_0
-             temp95_0
-             temp93_1)))))))
+             temp98_0
+             temp95_1)))))))
 (define 1/current-evt-pseudo-random-generator
   (make-parameter
    (make-pseudo-random-generator)
