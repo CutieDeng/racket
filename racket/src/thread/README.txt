@@ -114,6 +114,21 @@ future's lock implies `start-uninterruptible`, and releasing the lock
 implies `end-uninterruptible` (and crucially to many contexts, not
 `end-atomic`).
 
+A shutdown of a custodian or place waits until the Chez Scheme threads
+that run affected futures have noticed the shutdown, but it doesn't
+wait for a foreign call. The Rumble layer brackets a foreign call in a
+future with `future-start-foreign` and `future-end-foreign`. In
+between, the Chez Scheme thread must not run Racket code or use
+resources of the place, and `future-end-foreign` checks for a shutdown
+before the future continues (or, for a call in uninterruptible mode,
+at the end of that mode). The I/O layer does the same for primitives
+that run for long in C and use only their arguments, such as digests,
+and a future that waits for an uninterruptible lock is treated the same
+way, because the thread that performs the shutdown may hold the lock.
+A parallel thread is not covered: it is killed or suspended through
+`future-external-stop`, which waits for a foreign call to return.
+When the process exits, futures are asked to stop, but nothing waits.
+
 Parallel Threads
 ----------------
 

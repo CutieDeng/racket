@@ -23,6 +23,9 @@
          (only-in '#%paramz
                   parameterization-key)
          (only-in '#%unsafe
+                  unsafe-vector*-ref
+                  unsafe-vector*-set!
+                  unsafe-vector*-cas!
                   unsafe-call-with-composable-continuation/no-wind
                   unsafe-abort-current-continuation/no-wind))
 
@@ -40,6 +43,9 @@
          parallel-thread-pool-close
          parallel-thread-pool?
          future-block
+         future-start-foreign
+         future-end-foreign
+         mutex-acquire/shutdown-continues
          current-future-prompt
          currently-running-future
          reset-future-logs-for-tracing!
@@ -101,7 +107,8 @@
            #f          ; state
            #hasheq()   ; dependents
            #f          ; suspend-pthread-id
-           #f))        ; suspend-timestamp
+           #f          ; suspend-timestamp
+           #f))        ; worker
 
 (define (future? v)
   (future*? v))
@@ -260,7 +267,9 @@
      (define me-f (current-future))
      (when (and me-f (future*-parallel me-f)) (future-block)) ; note: don't block plain futures
      (define cust (future-custodian me-f))
-     (when (and cust (or (not me-f) (future*-parallel me-f)))
+     ;; not needed in a future pthread, where a plain future is running
+     ;; already with the same custodian, but needed in a would-be future
+     (when (and cust (or (not me-f) (in-racket-thread?)))
        (maybe-start-scheduler)
        (set-custodian-sync-futures?! cust #t))
      (when (and me-f (future*-parallel me-f)) (future-unblock))
@@ -455,6 +464,8 @@
                 (set! fsemaphore-wait-poll pool)
                 pool))))
        (set-future*-parallel! me-f (parallel* pool #f #f #f #t))
+       ;; the current thread waits for the future to be done
+       (set-future*-dependents! me-f (hash-set (future*-dependents me-f) 'place #t))
        me-f]
       [else (would-be-future thunk)]))
   (dynamic-wind
@@ -582,7 +593,10 @@
         ;; Lots to wait on, so give up on the current future for now
         (dependent-on-future f)]
        [else
-        ;; Wait until fsemaphore post succeeds for the future, then try again.
+        ;; Wait until fsemaphore post succeeds for the future, then try again;
+        ;; a future pthread may start running the future again before this
+        ;; thread notices the post, so completion must wake up the place, too
+        (set-future*-dependents! f (hash-set (future*-dependents f) 'place #t))
         (lock-release (future*-lock f))
         (log-future 'touch-pause (future*-id f))
         (sync (future-evt f #f))
@@ -781,7 +795,7 @@
             (drain-async-callbacks)
             ;; relying on the fact that an asychornous callback post
             ;; will also wake up the place
-            (sleep-this-place)
+            (sleep-this-place #f)
             (lock-acquire (future*-lock f))
             (loop)))])]
     [else
@@ -844,10 +858,49 @@
 
 (struct worker (id
                 [pthread #:mutable]
-                current-future-box ; reports current future (for access external to pthread)
+                current-future-box ; reports current or claimed future (for access external to pthread)
                 [state #:mutable]
-                [ping #:mutable]) ; box set to #t when the thread should check in with scheduler
+                status-vec ; see `worker-ping` and `worker-foreign`
+                [exit #:mutable]) ; escape procedure to exit the pthread
   #:authentic)
+
+;; A worker's status is
+;;  * whether the thread should check in with the scheduler, which is
+;;    changed only with the scheduler lock held; and
+;;  * whether the thread is in a foreign call:
+;;     - #f           : no
+;;     - FOREIGN      : yes
+;;     - FOREIGN+PING : yes, and it must check in right after, because a
+;;                      shutdown did not wait
+;;     - ABANDONED    : yes, and it must exit right after, because its
+;;                      place is done
+;;    Only the worker changes #f to FOREIGN or changes a state to #f. Another
+;;    pthread makes the other changes with the scheduler lock held.
+;; Every foreign call in a future changes the status, so the status has a
+;; cache line (up to 128 bytes) of its own, and it uses immediate values
+;; and macros to avoid the garbage collector's write barrier.
+(define FOREIGN 1)
+(define FOREIGN+PING 2)
+(define ABANDONED 3)
+(define STATUS-VEC-LEN 34)
+(define PING-POS 16)
+(define FOREIGN-POS 17)
+(define-syntax-rule (worker-ping w)
+  (unsafe-vector*-ref (worker-status-vec w) PING-POS))
+(define-syntax-rule (set-worker-ping! w v)
+  (unsafe-vector*-set! (worker-status-vec w) PING-POS v))
+(define-syntax-rule (worker-foreign w)
+  (unsafe-vector*-ref (worker-status-vec w) FOREIGN-POS))
+(define-syntax-rule (set-worker-foreign! w v)
+  (unsafe-vector*-set! (worker-status-vec w) FOREIGN-POS v))
+(define-syntax-rule (worker-foreign-cas! w old-v new-v)
+  (unsafe-vector*-cas! (worker-status-vec w) FOREIGN-POS old-v new-v))
+
+;; A thread that waits for workers is woken up when a worker checks in,
+;; but not when a worker starts a foreign call, since that would make
+;; every foreign call slower; so, it looks again after this many
+;; milliseconds
+(define FOREIGN-POLL-INTERVAL 1.0)
 
 (define current-scheduler
   (case-lambda
@@ -865,14 +918,18 @@
           #f         ; pthread
           (box #f)   ; current-future-box
           #f         ; state
-          (box #f)))
+          (make-vector STATUS-VEC-LEN #f)
+          #f))       ; exit
 
-;; called in a Racket thread; a parallel thread stays in its Racket
-;; thread on return, so that its caller can finish there
+;; called in a Racket thread, where uninterruptible mode is enough to
+;; be atomic; unlike `atomically`, it does not block a would-be future
+;; and it leaves a parallel thread in its Racket thread, so that its
+;; caller can finish there
 (define (maybe-start-scheduler)
-  (atomically/no-barrier-exit
-   (unless (current-scheduler)
-     (current-scheduler (start-scheduler pthread-count #f)))))
+  (start-uninterruptible)
+  (unless (current-scheduler)
+    (current-scheduler (start-scheduler pthread-count #f)))
+  (end-uninterruptible))
 
 ;; called in atomic mode in a Racket thread
 (define (start-scheduler pthread-count round-robin?)
@@ -1032,9 +1089,12 @@
         (set-future*-state! f #f)
         (unless (future*-kind f)
           (schedule-future! f #:front? #t))
+        ;; a Racket thread that is waiting in `touch` can run the future
+        ;; now, which matters if all future pthreads are busy
+        (define touched? (hash-ref (future*-dependents f) 'place #f))
         (lock-release (future*-lock f))
         (on-transition-to-unfinished)
-        (when (future*-kind f)
+        (when (or touched? (future*-kind f))
           (wakeup-this-place))
         #t])]
     [else
@@ -1062,20 +1122,27 @@
 
 (define (start-worker w s)
   (define th
-    (fork-pthread
-     (lambda ()
+    (host:fork-pthread/exit
+     (lambda (exit)
        (current-thread/in-racket #f)
        (current-future 'worker)
+       (set-worker-exit! w exit)
        (host:mutex-acquire (scheduler-mutex s))
        (let loop ()
          (cond
            [(eq? (worker-state w) 'exit-request)
             (set-worker-state! w 'exited)
-            (host:mutex-release (scheduler-mutex s))
-            (wakeup-this-place)]
+            ;; Wake up before releasing the lock, because the place can be
+            ;; gone as soon as the `'exited` state is visible
+            (wakeup-this-place)
+            (host:mutex-release (scheduler-mutex s))]
            [(scheduler-futures-head s)
             => (lambda (f)
                  (worker-check-in w)
+                 ;; set with the scheduler lock held, so that a shutdown of
+                 ;; the custodian of `f` either waits for this worker or is
+                 ;; noticed by `maybe-run-future-in-worker`
+                 (set-box! (worker-current-future-box w) f)
                  ;; give up scheduler lock in the hope of claiming f
                  (host:mutex-release (scheduler-mutex s))
                  (lock-acquire (future*-lock f))
@@ -1084,6 +1151,7 @@
                     (set-scheduler-capacity! s (- (scheduler-capacity s) 1))
                     ;; run the future
                     (maybe-run-future-in-worker f w s)
+                    (set-box! (worker-current-future-box w) #f)
                     ;; look for more work
                     (host:mutex-acquire (scheduler-mutex s))
                     (set-scheduler-capacity! s (+ (scheduler-capacity s) 1))
@@ -1092,6 +1160,7 @@
                     ;; future was claimed by someone else before
                     ;; we could deschedule it
                     (lock-release (future*-lock f))
+                    (set-box! (worker-current-future-box w) #f)
                     (host:mutex-acquire (scheduler-mutex s))
                     (loop)]))]
            [else
@@ -1121,7 +1190,7 @@
 
 (define (run-future-in-worker f w s)
   (current-future f)
-  (set-box! (worker-current-future-box w) f)
+  (set-future*-worker! f w)
   ;; The future allocates in the memory region of its custodian or
   ;; parallel thread (see `make-memory-region-custodian`), and the
   ;; worker in no region
@@ -1177,7 +1246,6 @@
     (host:set-allocation-region! 0))
   (log-future 'end-work (future*-id f))
   (current-future 'worker)
-  (set-box! (worker-current-future-box w) #f)
   (when (scheduler-round-robin s)
     (set-scheduler-round-robin! s 'round)))
 
@@ -1203,7 +1271,7 @@
   ;; Check in for termination request
   (define-values (exit? shut-down?)
     (cond
-      [(worker-pinged? w)
+      [(worker-ping w)
        (host:mutex-acquire (scheduler-mutex s))
        (define exit? (eq? (worker-state w) 'exit-request))
        (define shut-down? (custodian-shut-down?/other-pthread* (future*-custodian f)))
@@ -1238,51 +1306,141 @@
       (void))))
 
 ;; in atomic mode
-(define (scheduler-sync-for-shutdown s request)
-  ;; Make sure any futures that are running in a future pthread
+(define (scheduler-sync-for-shutdown s request #:wait? [wait? #t])
+  ;; Make sure all futures that are running in a future pthread
   ;; have had a chance to notice a custodian shutdown or a
-  ;; future-scheduler shutdown.
+  ;; future-scheduler shutdown. For a future-scheduler shutdown,
+  ;; wait until every worker has exited, because the place's
+  ;; resources (such as its wakeup handle) may be released next.
+  ;; Don't wait for a foreign call (including a call of a digest or
+  ;; cryptography primitive), because the call may take arbitrarily
+  ;; long, and it may even need something from the current thread, such
+  ;; as the result of an asynchronous callback. A worker in a foreign
+  ;; call isn't running Racket code or using the place's resources, and
+  ;; it checks in or exits before it does so again, except that a call
+  ;; in uninterruptible mode is followed by the rest of that mode. The
+  ;; same applies to a worker that waits for an uninterruptible lock,
+  ;; since the current thread may hold the lock.
   (host:mutex-acquire (scheduler-mutex s))
   (for ([w (in-list (scheduler-workers s))])
     (unless (eq? (worker-state w) 'exited)
-      (set-worker-state! w request)
-      (let retry ()
-        (unless (or (box-cas! (worker-ping w) #f #t)
-                    (box-cas! (worker-ping w) #t #t))
-          (retry)))))
+      ;; a callback in the loop below can shut down a custodian while
+      ;; the workers are asked to exit; don't lose the exit request
+      (unless (eq? (worker-state w) 'exit-request)
+        (set-worker-state! w request))
+      (set-worker-ping! w #t)))
   ;; Wake up idle threads so they check in:
   (host:condition-broadcast (scheduler-cond s))
   (host:mutex-release (scheduler-mutex s))
-  ;; When a worker sets `state`, they must broadcast
-  ;; a wakeup for the following loop's benefit
+  (when wait?
+    (wait-for-workers s request)))
+
+;; in atomic mode
+;; When a worker sets `state`, it must broadcast
+;; a wakeup for this loop's benefit
+(define (wait-for-workers s request)
   (let loop ()
     (host:mutex-acquire (scheduler-mutex s))
-    (define done? (for/or ([w (in-list (scheduler-workers s))])
-                    (memq (worker-state w) (if (eq? request 'cust-request)
-                                               '(exited cust)
-                                               '(exited)))))
+    (define done? (for/and ([w (in-list (scheduler-workers s))])
+                    (cond
+                      [(eq? (worker-state w) 'exited) #t]
+                      [(eq? request 'cust-request)
+                       (or (eq? (worker-state w) 'cust)
+                           (not (worker-in-shut-down-custodian? w))
+                           (tell-worker-in-foreign! w FOREIGN+PING))]
+                      [else (tell-worker-in-foreign! w ABANDONED)])))
+    ;; anything that a worker did with the place's resources is complete
+    (memory-order-acquire)
     (host:mutex-release (scheduler-mutex s))
     (unless done?
       (drain-async-callbacks)
       ;; relying on the fact that an asychornous callback post
       ;; will also wake up the place
-      (sleep-this-place)
+      (sleep-this-place (+ (current-inexact-monotonic-milliseconds)
+                           FOREIGN-POLL-INTERVAL))
       (loop))))
 
+;; scheduler lock is held; when a worker leaves a future, it checks in
+;; before it looks for more work, so a change is not missed
+(define (worker-in-shut-down-custodian? w)
+  (define f (unbox (worker-current-future-box w)))
+  (and f
+       (custodian-shut-down?/other-pthread* (future*-custodian f))))
+
 ;; in atomic mode
-(define (futures-sync-for-shutdown)
+;; Nothing needs to wait when the process is about to exit; the futures
+;; are only asked to stop, so that they cannot delay the exit
+(define (futures-sync-for-shutdown process-exit?)
   (when (current-scheduler)
-    (scheduler-sync-for-shutdown (current-scheduler) 'cust-request)))
+    (scheduler-sync-for-shutdown (current-scheduler) 'cust-request
+                                 #:wait? (not process-exit?))))
 
-;; lock-free synchronization to check whether the box content is #f
-(define (worker-pinged? w)
+;; scheduler lock is held; returns #f if the worker is not in a foreign
+;; call, and otherwise makes `future-end-foreign` notice `new-state`
+(define (tell-worker-in-foreign! w new-state)
+  (define state (worker-foreign w))
   (cond
-    [(box-cas! (worker-ping w) #t #t) #t]
-    [(box-cas! (worker-ping w) #f #f) #f]
-    [else (worker-pinged? w)]))
+    [(not state) #f]
+    [(or (eqv? state new-state) (eqv? state ABANDONED)) #t]
+    [(worker-foreign-cas! w state new-state) #t]
+    [else (tell-worker-in-foreign! w new-state)])) ; changed or spurious failure
 
-;; scheduler lock is held
+;; Called around a foreign call or a similar wait, during which the
+;; current pthread runs no Racket code; `future-start-foreign` returns
+;; #f or a value to pass to `future-end-foreign`; nothing in between can
+;; suspend the future or raise an exception. The call may be in
+;; uninterruptible mode already. A shutdown doesn't wait for the call in
+;; that case, either, and the future checks in at the end of the mode.
+;; There is no status for a parallel thread, because no shutdown would
+;; use it: shutting down the thread's custodian kills the thread, and
+;; `future-external-stop` waits until its future has stopped, so the
+;; workers of its pool are idle by the time that they are asked to exit.
+(define (future-start-foreign)
+  (define f (current-future))
+  (cond
+    [(and (future*? f) (not (future*-parallel f)) (in-future-thread?))
+     (define w (future*-worker f))
+     (start-uninterruptible)
+     ;; anything that the worker did with the place's resources must be
+     ;; complete when another pthread sees the new state
+     (memory-order-release)
+     (set-worker-foreign! w FOREIGN)
+     w]
+    [else #f]))
+
+(define (future-end-foreign w)
+  (unless (worker-foreign-cas! w FOREIGN #f)
+    (future-end-foreign/slow w void))
+  (end-uninterruptible))
+
+;; `before-exit` is called if the worker must exit
+(define (future-end-foreign/slow w before-exit)
+  (cond
+    [(worker-foreign-cas! w FOREIGN #f) (void)]
+    [(worker-foreign-cas! w FOREIGN+PING #f)
+     ;; check in before continuing
+     (add-end-atomic-callback! expire-future-engine)]
+    [(eqv? ABANDONED (worker-foreign w))
+     (before-exit)
+     (host:set-allocation-region! 0)
+     ((worker-exit w))]
+    [else (future-end-foreign/slow w before-exit)])) ; spurious failure
+
+;; in uninterruptible mode; acquires a mutex that the program can hold
+;; while it shuts down a custodian, so the shutdown must not wait for a
+;; future that waits for the mutex
+(define (mutex-acquire/shutdown-continues m)
+  (unless (host:mutex-acquire m #f)
+    (define w (future-start-foreign))
+    (host:mutex-acquire m)
+    (when w
+      (unless (worker-foreign-cas! w FOREIGN #f)
+        (future-end-foreign/slow w (lambda () (host:mutex-release m))))
+      (end-uninterruptible))))
+
+;; called by the worker, and scheduler lock is held
 (define (worker-check-in w)
+  (set-worker-ping! w #f)
   (when (eq? (worker-state w) 'cust-request)
     (set-worker-state! w 'cust)
     (wakeup-this-place)))
@@ -1348,7 +1506,7 @@
     (wakeup-this-place)))
 
 (define wakeup-this-place (lambda () (void)))
-(define sleep-this-place (lambda () (void)))
+(define sleep-this-place (lambda (timeout-at) (void)))
 (define ensure-place-wakeup-handle (lambda () (void)))
 
 (define (set-place-future-procs! wakeup sleep* ensure)

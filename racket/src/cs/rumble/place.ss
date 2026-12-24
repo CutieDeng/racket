@@ -95,6 +95,7 @@
                                     (thunk)
                                     0))])
                      (finish-proc result)
+                     (async-callback-place-done!)
                      (collect-trip-for-allocating-places! -1)
                      (do-destroy-place)))))
   ;; Must be called within an engine, used for memory accounting:
