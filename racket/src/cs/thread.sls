@@ -181,9 +181,7 @@
          (when (case (and (pair? status) (car status))
                  [(rktio) (memq v '(rktio port))] ; rktio is non-reentrant
                  [(rktio-sleep-relevant) (memq v '(rktio-sleep-relevant rktio port))] ; also non-reentrant
-                 [(custodian) (and (memq v '(logger rktio-sleep-relevant rktio port))
-                                   ;; ok to retake lock, even after others:
-                                   (not (memq 'custodian status)))]
+                 [(custodian) (memq v '(logger rktio-sleep-relevant rktio port))] ; ok to retake itself
                  [(logger) (memq v '(custodian rktio-sleep-relevant rktio port))]
                  [else #f])
            (#%display (#%format "<< ~s >>\n" (cons v status)))
