@@ -34,6 +34,7 @@
          (let loop ()
            (port-lock o)
            (define r (write-out-special o v (not retry?) #f))
+           ;; with lock held
            (let result-loop ([r r])
              (cond
                [(not r)
@@ -44,7 +45,9 @@
                [(evt? r)
                 (port-unlock o)
                 (and retry?
-                     (result-loop (sync r)))]
+                     (let ([new-r (sync r)])
+                       (port-lock o)
+                       (result-loop new-r)))]
                [else
                 (port-count-all! o extra-count-os 1 #"x" 0)
                 (port-unlock o)

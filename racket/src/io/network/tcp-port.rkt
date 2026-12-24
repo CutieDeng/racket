@@ -116,7 +116,7 @@
   (cond
     [(tcp-input-port? cp)
      (set-tcp-input-port-abandon?! cp #t)
-     (close-port p)]
+     (close-port cp)]
     [(tcp-output-port? cp)
      (set-tcp-output-port-abandon?! cp #t)
-     (close-port p)]))
+     (close-port cp)]))

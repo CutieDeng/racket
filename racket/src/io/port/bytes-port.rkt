@@ -93,7 +93,6 @@
        [else eof]))]
 
   ;; with lock held
-  ;; and in atomic mode if progress-evt
   [peek-in
    (lambda (dest-bstr start end skip progress-evt copy? will-wait?)
      (define b buffer)
@@ -101,7 +100,7 @@
      (define i (in-buffer-pos))
      (define at-pos (+ i skip))
      (cond
-       [(and progress-evt (sync/timeout 0 progress-evt))
+       [(and progress-evt (progress-made? progress-evt))
         #f]
        [(at-pos . < . len)
         (define amt (min (- end start) (fx- len at-pos)))
