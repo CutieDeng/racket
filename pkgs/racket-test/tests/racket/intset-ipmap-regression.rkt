@@ -159,7 +159,10 @@
     ;; Cyclic immutable list & cyclic mutable box back to ipmap
     (define cyc1 (call-with-input-string "#0=(1 . #0#)" read))
     (define cyc2 (call-with-input-string "#0=(1 . #0#)" read))
-    (check-true (eq? (ipmap 5 cyc1) (ipmap 5 cyc2)))
+    (check-true (eq? (ipmap 5 cyc1) (ipmap 5 cyc1)))
+    (check-true (equal? (ipmap 5 cyc1) (ipmap 5 cyc2)))
+    (check-true (equal-always? (ipmap 5 cyc1) (ipmap 5 cyc2)))
+    (check-equal? (equal-always-hash-code (ipmap 5 cyc1)) (equal-always-hash-code (ipmap 5 cyc2)))
     (define cb1 (box #f))
     (define cb2 (box #f))
     (define cm1 (ipmap 5 cb1))
@@ -175,6 +178,88 @@
                                                    (vector-immutable 2 3))))))
     (check-true (eq? (ipmap 1 (make-list 64 'k))
                      (ipmap 1 (make-list 64 'k)))))
+
+  ;; ------------------------------------------------------------
+  ;; 2b. A map returns the value that was stored in it, not one that is
+  ;;     `equal-always?` to it and was stored elsewhere. Only plain
+  ;;     immutable data may be shared by content.
+  ;; ------------------------------------------------------------
+  (struct point (x y) #:transparent)
+  (struct tagged (id note)
+    #:property prop:equal+hash
+    (list (lambda (a b rec) (rec (tagged-id a) (tagged-id b)))
+          (lambda (a rec) (rec (tagged-id a)))
+          (lambda (a rec) (rec (tagged-id a)))))
+
+  (test-case "ipmap returns the stored value for equal-always? values"
+    (define mv (vector 1 2 3))
+    (define iv (vector-immutable 1 2 3))
+    (define (watch v log!)
+      (chaperone-vector v (lambda (vec i x) (log!) x) (lambda (vec i x) x)))
+    (define touched 0)
+    (define (log!) (set! touched (add1 touched)))
+    (define pairs
+      (list (list (watch mv log!) mv)
+            (list mv (watch mv log!))
+            (list (watch mv log!) (watch mv log!))
+            (list (watch iv log!) iv)
+            (list iv (watch iv log!))
+            (list (list 'in (watch iv log!)) (list 'in iv))
+            (list (list 'in iv) (list 'in (watch iv log!)))
+            (list (list 'in mv) (list 'in mv))
+            (list (chaperone-box (box-immutable 1) (lambda (b v) v) (lambda (b v) v)) (box-immutable 1))
+            (list (point 1 2) (point 1 2))
+            (list (list (point 1 2)) (list (point 1 2)))
+            (list (chaperone-struct (point 1 2) point-x (lambda (s v) (log!) v)) (point 1 2))
+            (list (tagged 1 'first) (tagged 1 'second))))
+    ;; plain immutable data can be replaced by a copy, which has no chaperone in it
+    (define (copy-of? got v)
+      (and (or (equal? v iv) (equal? v '(in #(1 2 3))) (equal? v #&1))
+           (not (impersonator? got))
+           (equal? got v)
+           (or (not (pair? got)) (not (impersonator? (cadr got))))))
+    (define (plain? v) (copy-of? v v))
+    (define (same? got v)
+      (if (plain? v) (copy-of? got v) (eq? got v)))
+    (for ([p (in-list pairs)])
+      (define a (car p))
+      (define b (cadr p))
+      (check-true (equal-always? a b))
+      ;; `ma` stays reachable, so its nodes stay in the intern table
+      (define ma (ipmap 5 a))
+      (define mb (ipmap 5 b))
+      (set! touched 0)
+      (define got (ipmap-ref mb 5))
+      (check-true (same? got b))
+      (when (vector? b) (vector-ref got 0))
+      (when (eq? b mv) (check-equal? touched 0))
+      (check-true (same? (ipmap-ref ma 5) a))
+      ;; replacing a value by one that is equal to it
+      (check-true (same? (ipmap-ref (ipmap-set ma 5 b) 5) b))
+      (check-true (same? (ipmap-ref (ipmap-update ma 5 (lambda (_) b)) 5) b))
+      (check-true (same? (ipmap-ref (ipmap-map-values (lambda (_k _v) b) ma) 5) b))
+      (check-true (same? (ipmap-ref (ipmap-union-with (lambda (_a _b) b) ma mb) 5) b))
+      (check-true (same? (ipmap-ref (ipmap-intersect-with (lambda (_a _b) b) ma mb) 5) b))
+      (check-true (same? (ipmap-ref (ipmap-union ma mb) 5) a))
+      (check-true (same? (ipmap-ref (ipmap-intersect ma mb) 5) a))
+      (check-true (same? (ipmap-ref (list->ipmap (list (cons 5 b))) 5) b))
+      ;; storing the same value again gives the same map
+      (check-true (eq? mb (ipmap-set mb 5 b)))
+      (check-true (eq? mb (ipmap 5 b)))
+      ;; the maps are still equal, with equal hash codes, also as a part of
+      ;; larger maps
+      (for ([ma (in-list (list ma (ipmap-set ma 9 'x)))]
+            [mb (in-list (list mb (ipmap-set mb 9 'x)))])
+        (check-true (equal? ma mb))
+        (check-true (equal-always? ma mb))
+        (check-equal? (equal-hash-code ma) (equal-hash-code mb))
+        (check-equal? (equal-secondary-hash-code ma) (equal-secondary-hash-code mb))
+        (check-equal? (equal-always-hash-code ma) (equal-always-hash-code mb))
+        (check-equal? (equal-always-secondary-hash-code ma) (equal-always-secondary-hash-code mb))
+        (check-equal? (hash-ref (hash ma 'found) mb #f) 'found)
+        (check-equal? (hash-ref (hashalw ma 'found) mb #f) 'found)
+        (check-false (equal? ma (ipmap-set mb 5 'other)))
+        (check-false (equal-always? ma (ipmap-set mb 5 'other))))))
 
   ;; ------------------------------------------------------------
   ;; 3. Thread-safety, re-entrancy & break-safety (H1)
@@ -194,16 +279,18 @@
 
   (test-case "intset and ipmap concurrent interning, re-entrancy, and break safety"
     (for ([r (in-range 40)])
+      (define vals (for/vector ([tid (in-range 8)]) (reentrant-val r)))
       (define out (make-vector 8 #f))
       (define ts
         (for/list ([tid (in-range 8)])
           (thread
            (lambda ()
-             (vector-set! out tid (ipmap (+ 1000 r) (reentrant-val r)))))))
+             (vector-set! out tid (ipmap (+ 1000 r) (vector-ref vals tid)))))))
       (for-each thread-wait ts)
-      (for ([tid (in-range 1 8)])
-        (check-true (eq? (vector-ref out 0) (vector-ref out tid)))
-        (check-true (equal? (vector-ref out 0) (vector-ref out tid)))))
+      (for ([tid (in-range 8)])
+        (check-true (eq? (vector-ref vals tid) (ipmap-ref (vector-ref out tid) (+ 1000 r))))
+        (check-true (equal? (vector-ref out 0) (vector-ref out tid)))
+        (check-true (equal-always? (vector-ref out 0) (vector-ref out tid)))))
 
     ;; 8 green threads x 400 rounds tight loop (engine fuel preemption inside intern)
     (define rounds 400)
@@ -421,6 +508,367 @@
     (check-equal? (ipmap-count big-m) 6000)
     (check-true (< elapsed 1500.0)
                 (format "high-bit insertion took ~a ms (quadratic collision regression)" elapsed)))
+
+  ;; Nodes whose public hash codes are equal, or equal values at one key,
+  ;; can be constructed. They must not end up in one bucket: the time for
+  ;; `n` of them has to stay near the time for `n` ordinary ones (it was 80
+  ;; times as much for the first family).
+  (define (colliding i) ; all have the same 30-bit fold
+    (define b (arithmetic-shift i 15))
+    (+ (bitwise-xor 12345 b) (arithmetic-shift b 30)))
+
+  ;; not shared by content: too big
+  (define (big-vector i)
+    (vector->immutable-vector (build-vector 401 (lambda (j) (if (= j 200) i j)))))
+  (define (big-integer i)
+    ;; the hash code skips some of the digits of such an integer
+    (+ (expt 2 20000) (* i (expt 2 8000))))
+
+  ;; the time to call `make` on the first `n` indices and to keep the results,
+  ;; without garbage collection
+  (define (time-of n make)
+    (define (now) (- (current-process-milliseconds) (current-gc-milliseconds)))
+    (collect-garbage)
+    (define t0 (now))
+    (define kept (for/vector #:length n ([i (in-range n)]) (make i)))
+    (define t (- (now) t0))
+    (check-equal? (vector-length kept) n)
+    t)
+
+  (test-case "constructed collisions do not make interning quadratic"
+    (define n 32768)
+    (check-equal? 1 (let ([codes (for/hasheqv ([i (in-range 100)])
+                                   (values (equal-hash-code (intset (colliding i))) #t))])
+                      (hash-count codes)))
+    ;; values for which the public hash codes of the maps are the same
+    (define (same-code name make-value)
+      (check-equal? 1 (hash-count (for/hasheqv ([i (in-range 100)])
+                                    (values (equal-always-hash-code (ipmap 0 (make-value i))) #t)))
+                    name)
+      ;; the time to make the values does not count
+      (define vals (build-vector n make-value))
+      (cons name (lambda (i) (ipmap 0 (vector-ref vals i) 1 'v))))
+    ;; Sets {a, b, c, d} of the shape ((a b) (c d)) where the sum of `b` and
+    ;; `c`, or of the order of creation of their nodes, is constant. A hash
+    ;; code that combines two subtrees with the same two factors at each
+    ;; level is the same for all of them, whatever the factors are.
+    (define A (expt 2 20))
+    (define B (expt 2 21))
+    (define (mirrored-halves)
+      (define a (ipmap 1 'v))
+      (define d (ipmap (+ A B) 'v))
+      (define bs (for/vector #:length n ([i (in-range n)]) (ipmap (+ A i) 'v)))
+      (define cs (for/vector #:length n ([i (in-range n)]) (ipmap (+ B i) 'v)))
+      (define lefts (for/vector #:length n ([b (in-vector bs)]) (ipmap-union a b)))
+      (define rights (for/vector #:length n ([c (in-vector cs)]) (ipmap-union c d)))
+      (lambda (i) (ipmap-union (vector-ref lefts i) (vector-ref rights (- n i 1)))))
+    ;; each family is a function from an index to a value to keep
+    (define families
+      (list (cons "intset keys" (lambda (i) (intset (colliding i))))
+            (cons "intset pairs" (lambda (i) (intset (colliding (quotient i 128))
+                                                     (colliding (+ 8192 (remainder i 128))))))
+            (cons "intset constant sum" (lambda (i) (intset 1 (+ A i) (+ B (- n i)) (+ A B))))
+            (cons "intset constant sum, deeper"
+                  (lambda (i) (intset 1 (+ A i) (+ B (- n i)) (+ A B)
+                                      (* 4 B) (+ (* 4 B) A i) (+ (* 4 B) B (- n i)) (+ (* 4 B) A B))))
+            (cons "ipmap mirrored union" (mirrored-halves))
+            (cons "ipmap keys" (lambda (i) (ipmap (colliding i) 'v)))
+            (cons "ipmap values" (lambda (i) (ipmap 0 (colliding i) 1 'v)))
+            (cons "symbols of one name" (lambda (i) (ipmap 0 (string->uninterned-symbol "s") 1 'v)))
+            (cons "equal structs" (lambda (i) (ipmap 0 (point 1 2) 1 'v)))
+            (cons "nested maps" (lambda (i) (ipmap 0 (ipmap 0 (point 1 2)))))
+            (cons "nested sets" (lambda (i) (ipmap 0 (intset i))))
+            (same-code "boxes" (lambda (i) (box-immutable (colliding i))))
+            (same-code "vectors" (lambda (i) (vector-immutable (colliding i))))
+            (same-code "big vectors" big-vector)
+            (same-code "big integers" big-integer)))
+    (define (reference i) (ipmap (* i 7919) i (+ 1 (* i 7919)) i))
+    (for ([family (in-list families)])
+      ;; all digits of a big integer are used when many have the same code
+      (define factor (if (equal? (car family) "big integers") 60 8))
+      ;; the clock counts milliseconds, and other processes disturb it
+      (check-true (for/or ([try (in-range 3)])
+                    (< (time-of n (cdr family)) (* factor (max 20 (time-of n reference)))))
+                  (format "~a: more than ~a times the time of ordinary keys" (car family) factor))))
+
+  (test-case "similar values do not make interning quadratic"
+    (define n 32768)
+    (for ([make-value (in-list (list (lambda (i) i)
+                                     (lambda (i) (integer->char (+ 256 i)))
+                                     (lambda (i) (exact->inexact i))
+                                     (lambda (i) (vector-immutable 'x i))
+                                     (lambda (i) (bytes->immutable-bytes
+                                                  (integer->integer-bytes i 4 #f)))
+                                     (lambda (i) (string->immutable-string
+                                                  (string (integer->char (+ 256 i)))))))])
+      (check-true
+       (for/or ([try (in-range 3)])
+         ;; a new instance of the module, because values that have similar hash
+         ;; codes share a bucket most likely while the table is small
+         (define ipmap
+           (parameterize ([current-namespace (make-base-empty-namespace)])
+             (dynamic-require 'racket/ipmap 'ipmap)))
+         (define t (time-of n (lambda (i) (ipmap 0 (make-value i)))))
+         (< t (* 8 (max 20 (time-of n (lambda (i) (ipmap (* i 7919) i (+ 1 (* i 7919)) i)))))))
+       (format "values like ~s" (make-value 1)))))
+
+  ;; more equal values at one key than are shared by content: maps with the
+  ;; same value are still the same map
+  (test-case "ipmap is canonical for each of many equal values at one key"
+    ;; The buckets depend on random seeds, and a value whose two buckets
+    ;; are the same one is most likely while the table is small, so use a
+    ;; new instance of the module, with a small table, in each round.
+    (for ([round (in-range 12)])
+      (define-values (ipmap ipmap-ref)
+        (parameterize ([current-namespace (make-base-empty-namespace)])
+          (values (dynamic-require 'racket/ipmap 'ipmap)
+                  (dynamic-require 'racket/ipmap 'ipmap-ref))))
+      (define vals
+        (append (for/list ([i 700]) (if (even? i) (tagged 1 i) (list (tagged 1 i))))
+                (for/list ([i 100]) (string->uninterned-symbol "s"))
+                ;; numbers with the same `equal-always-hash-code`
+                (for/list ([i 100]) (colliding i))))
+      (define maps (for/list ([v (in-list vals)]) (ipmap 0 v 7 'x)))
+      (check-true (for/and ([v (in-list vals)] [m (in-list maps)])
+                    (and (eq? m (ipmap 0 v 7 'x)) (eq? v (ipmap-ref m 0))))
+                  (format "round ~a" round)))
+    ;; every kind of number is found again after more than 16 of the same hash
+    (define crowd (for/list ([i 40]) (ipmap 3 (tagged 1 i))))
+    (for ([make (in-list (list (lambda () (expt 3 100)) (lambda () (expt 3 10000)) (lambda () (/ (expt 3 10000) 7)) (lambda () (- (expt 3 100)))
+                               (lambda () (/ (expt 3 100) 7)) (lambda () (/ (expt 3 100) -7))
+                               (lambda () (sqrt 2.0)) (lambda () (- (sqrt 2.0))) (lambda () (- 0.0))
+                               (lambda () (/ 0.0 0.0)) (lambda () (/ 1.0 0.0))
+                               (lambda () (make-rectangular (expt 3 100) 1/2))
+                               (lambda () (make-rectangular 0.0 (sqrt 2.0)))
+                               (lambda () (integer->char 955))))])
+      (define v (make))
+      (define m (ipmap 3 v))
+      (check-true (eq? m (ipmap 3 (make))) (format "~s" v))
+      (check-true (eqv? v (ipmap-ref m 3))))
+    (check-false (eq? (ipmap 3 0.0) (ipmap 3 -0.0)))
+    (check-false (eq? (ipmap 3 1.0) (ipmap 3 1)))
+    (check-equal? (length crowd) 40)
+
+    (define vals (for/list ([i 3000]) (if (even? i) (tagged 1 i) (list (tagged 1 i)))))
+    (define maps (for/list ([v (in-list vals)]) (ipmap 0 v 7 'x)))
+    (check-true (for/and ([v (in-list vals)] [m (in-list maps)])
+                  (and (eq? m (ipmap 0 v 7 'x)) (eq? v (ipmap-ref m 0)))))
+    (collect-garbage)
+    (ipmap-intern-count)
+    (check-true (for/and ([v (in-list vals)] [m (in-list maps)]) (eq? m (ipmap 7 'x 0 v))))
+    (check-true (equal? (car maps) (list-ref maps 2998)))
+    (check-true (equal-always? (cadr maps) (list-ref maps 2999)))
+    ;; when most are gone, a value that is still in use keeps its node
+    (define kept (list-ref maps 2998))
+    (define kept-val (list-ref vals 2998))
+    (set! maps #f)
+    (set! vals #f)
+    (collect-garbage)
+    (ipmap-intern-count)
+    (check-true (eq? kept (ipmap 0 kept-val 7 'x))))
+
+  (test-case "ipmap shares a node for numbers exactly when they are eqv?"
+    (define (nan . bs) (floating-point-bytes->real (apply bytes bs) #f))
+    (define nans ; different bits, but all `eqv?`
+      (list +nan.0
+            (- (vector-ref (vector +nan.0) 0))
+            (nan 1 0 0 0 0 0 248 127)
+            (nan 0 0 0 0 0 0 248 255)
+            (nan 255 255 255 255 255 255 255 127)))
+    (check-true (for*/and ([a (in-list nans)] [b (in-list nans)]) (eqv? a b)))
+    (check-true (> (length (remove-duplicates
+                            (for/list ([a (in-list nans)]) (real->floating-point-bytes a 8))))
+                   1))
+    (define reals
+      (append nans
+              (list 0 1 -1 (expt 2 70) (- (expt 2 70)) (+ (expt 2 70) 1) 1/2 -1/2 1/3
+                    0.0 -0.0 1.0 -1.0 0.5 1.2e19 +inf.0 -inf.0 4.9e-324)
+              (if (single-flonum-available?)
+                  (map real->single-flonum (append nans (list 0.0 -0.0 1.0 0.5 +inf.0)))
+                  '())))
+    (define (numbers) ; a new copy of each one that is not a fixnum
+      (append (for/list ([x (in-list reals)]) (if (exact? x) (/ (* x 3) 3) x))
+              (for*/list ([x (in-list (append nans (list 0 1 1/2 0.0 -0.0 1.0)))]
+                          [y (in-list (append nans (list 1 1/2 0.0 -0.0 1.0)))])
+                (make-rectangular x y))))
+    (define as (numbers))
+    (define bs (numbers))
+    (for ([wrap (in-list (list values list vector-immutable box-immutable
+                               (lambda (v) (cons 'a (vector-immutable (box-immutable v))))))])
+      (define maps-a (for/list ([a (in-list as)]) (ipmap 3 (wrap a) 8 'x)))
+      (define maps-b (for/list ([b (in-list bs)]) (ipmap 3 (wrap b) 8 'x)))
+      (check-equal? (for*/list ([(a ma) (in-parallel as maps-a)]
+                                [(b mb) (in-parallel bs maps-b)]
+                                #:unless (eq? (eqv? a b) (eq? ma mb)))
+                      (wrap (cons a b)))
+                    '())))
+
+  ;; Which maps are the same map depends on the keys and values only, not on
+  ;; the other maps that are or were in use.
+  (test-case "sharing of ipmap nodes does not depend on other nodes"
+    (define makers
+      ;; name, function from an index to a value, whether an equal value gives
+      ;; the same map
+      (list (list 'box (lambda (i) (box-immutable (colliding i))) #t)
+            (list 'vector (lambda (i) (vector-immutable (colliding i))) #t)
+            (list 'big-vector big-vector #f)
+            (list 'big-integer big-integer #t)
+            (list 'struct (lambda (i) (tagged 1 i)) #f)))
+    (for* ([maker (in-list makers)]
+           [round (in-range 5)])
+      (define make (cadr maker))
+      (define shared? (caddr maker))
+      (define key (+ 100 round))
+      (define vals (for/vector ([i 60]) (make i)))
+      (define maps (for/vector ([v (in-vector vals)]) (ipmap key v)))
+      (define (check when)
+        (for ([v (in-vector vals)] [m (in-vector maps)] #:when m)
+          (check-true (eq? m (ipmap key v)) (format "~a ~a: same value" (car maker) when))
+          (check-true (eqv? v (ipmap-ref m key)) (format "~a ~a: value" (car maker) when))))
+      (define (check-copy i when)
+        (define copy (make i))
+        (define m (ipmap key copy))
+        (check-equal? (eq? m (vector-ref maps i)) shared? (format "~a ~a: copy" (car maker) when))
+        (unless shared?
+          (check-true (eq? copy (ipmap-ref m key)) (format "~a ~a: copy value" (car maker) when)))
+        m)
+      (check "all in use")
+      (define copies (list (check-copy 0 "all in use") (check-copy 50 "all in use")))
+      (for ([i (in-range (* 12 round))])
+        (vector-set! maps i #f)
+        (vector-set! vals i #f))
+      (collect-garbage)
+      (define copy (check-copy 55 "some dropped"))
+      (check "some dropped")
+      (ipmap-intern-count)
+      (check "after a sweep")
+      (check-equal? (length (cons copy copies)) 3)))
+
+  (test-case "many equal values at one key do not affect other ipmaps"
+    (define n 100000)
+    ;; in a new instance of the module: bytes per map with `crowd` equal
+    ;; values at one key
+    (define (bytes-per-map crowd)
+      (define-values (ipmap ipmap-ref intern-count)
+        (parameterize ([current-namespace (make-base-empty-namespace)])
+          (values (dynamic-require 'racket/ipmap 'ipmap)
+                  (dynamic-require 'racket/ipmap 'ipmap-ref)
+                  (dynamic-require 'racket/ipmap 'ipmap-intern-count))))
+      (define others (for/list ([i (in-range crowd)]) (ipmap 0 (point 1 2))))
+      (define vals (for/vector #:length n ([i (in-range n)]) (point 1 i)))
+      (define maps (make-vector n #f))
+      (define (memory-use)
+        (intern-count)
+        (collect-garbage)
+        (collect-garbage)
+        (current-memory-use))
+      (define before (memory-use))
+      (for ([i (in-range n)] [v (in-vector vals)])
+        (vector-set! maps i (ipmap (add1 i) v)))
+      (define after (memory-use))
+      (check-equal? (length others) crowd)
+      (check-true (for/and ([v (in-vector vals)] [m (in-vector maps)] [i (in-naturals 1)])
+                    (and (eq? v (ipmap-ref m i))
+                         ;; also keeps the module instance in use
+                         (eq? m (ipmap i v)))))
+      (/ (- after before) n 1.0))
+    (define without (bytes-per-map 1))
+    (define with (bytes-per-map 100))
+    (check-true (< with (* 1.25 without))
+                (format "~a bytes per map, ~a without the equal values" with without)))
+
+  (test-case "storing a big value in an ipmap does not visit all of it"
+    (define size 100000)
+    (define (make i)
+      (vector->immutable-vector
+       (build-vector size (lambda (j) (list j (if (= j 250) i 'x))))))
+    (define vals (for/list ([i (in-range 40)]) (make i)))
+    (define other (make -1))
+    (check-equal? 1 (hash-count (for/hasheqv ([v (in-list vals)])
+                                  (values (equal-always-hash-code v) #t))))
+    (define-syntax-rule (cpu-time e)
+      (let ()
+        (collect-garbage)
+        (define t0 (current-process-milliseconds))
+        (define result e)
+        (define t (- (current-process-milliseconds) t0))
+        (check-true (pair? result))
+        t))
+    ;; visits each element of each value once
+    (define (visit-all)
+      (for/list ([v (in-list vals)])
+        (for/sum ([e (in-vector v)] [o (in-vector other)])
+          (if (and (eq? (car e) (car o)) (eq? (cadr e) (cadr o))) 0 1))))
+    (check-true (for/or ([try (in-range 3)])
+                  (<= (cpu-time (for/list ([v (in-list vals)]) (ipmap 0 v)))
+                      (* 2 (max 20 (cpu-time (visit-all))))))
+                "more than twice the time to visit all of the values"))
+
+  (test-case "randomized differential check of all ipmap operations, with value identity"
+    (define rng (vector->pseudo-random-generator #(11 22 33 44 55 66)))
+    (parameterize ([current-pseudo-random-generator rng])
+      (define (random-key)
+        (case (random 4)
+          [(0 1) (random 24)]
+          [(2) (arithmetic-shift (random 16) 30)]
+          [else (+ (expt 2 (* 29 (add1 (random 4)))) (random 4))]))
+      (define mv (vector 0))
+      (define (random-value)
+        (case (random 6)
+          [(0) (random 3)]
+          [(1) (point 1 (random 2))]
+          [(2) (tagged 1 (random 100))]
+          [(3) (chaperone-vector mv (lambda (vec i x) x) (lambda (vec i x) x))]
+          [(4) mv]
+          [else (box-immutable (point 0 0))]))
+      ;; a map and an immutable hash with the same entries
+      (define (random-map)
+        (for/fold ([m ipmap-empty] [h (hash)]) ([i (random 20)])
+          (define k (random-key))
+          (define v (random-value))
+          (values (ipmap-set m k v) (hash-set h k v))))
+      (define (same? m h)
+        (and (= (ipmap-count m) (hash-count h))
+             (equal? (ipmap-keys m) (sort (hash-keys h) <))
+             (for/and ([(k v) (in-hash h)]) (eq? v (ipmap-ref m k)))))
+      (for ([round (in-range 1500)])
+        (define-values (a ha) (random-map))
+        (define-values (b hb)
+          (if (zero? (random 4))
+              (values (ipmap-remove a 1) (hash-remove ha 1))
+              (random-map)))
+        (define (second-of x y) y)
+        (define (union h1 h2 pick)
+          (for/fold ([h h1]) ([(k v) (in-hash h2)])
+            (hash-set h k (if (hash-has-key? h1 k) (pick (hash-ref h1 k) v) v))))
+        (define (keep? k v) (even? k))
+        (define-values (name m h)
+          (case (modulo round 9)
+            [(0) (values 'set a ha)]
+            [(1) (values 'union (ipmap-union a b) (union ha hb (lambda (x y) x)))]
+            [(2) (values 'union-with (ipmap-union-with second-of a b) (union ha hb second-of))]
+            [(3) (values 'intersect (ipmap-intersect a b)
+                         (for/hash ([(k v) (in-hash ha)] #:when (hash-has-key? hb k)) (values k v)))]
+            [(4) (values 'intersect-with (ipmap-intersect-with second-of a b)
+                         (for/hash ([(k v) (in-hash hb)] #:when (hash-has-key? ha k)) (values k v)))]
+            [(5) (values 'difference (ipmap-difference a b)
+                         (for/hash ([(k v) (in-hash ha)] #:unless (hash-has-key? hb k)) (values k v)))]
+            [(6) (values 'filter (ipmap-filter keep? a)
+                         (for/hash ([(k v) (in-hash ha)] #:when (keep? k v)) (values k v)))]
+            [(7) (define v (random-value))
+                 (values 'map-values (ipmap-map-values (lambda (k old) (if (odd? k) v old)) a)
+                         (for/hash ([(k old) (in-hash ha)]) (values k (if (odd? k) v old))))]
+            [else (define k (random-key))
+                  (define v (random-value))
+                  (values 'set/absent (ipmap-set/absent a k v)
+                          (if (hash-has-key? ha k) ha (hash-set ha k v)))]))
+        (check-true (same? m h) (format "round ~a ~a" round name))
+        (check-true (same? a ha) (format "round ~a ~a: argument changed" round name))
+        (check-true (eq? m (list->ipmap (hash->list h))) (format "round ~a ~a: not canonical" round name))
+        (check-equal? (equal? a b) (equal? ha hb))
+        (check-equal? (equal-always? a b) (equal-always? ha hb))
+        (when (equal? a b)
+          (check-equal? (equal-hash-code a) (equal-hash-code b))))))
 
   (test-case "randomized differential check against hash/list model"
     (define rng (vector->pseudo-random-generator #(101 202 303 404 505 606)))
