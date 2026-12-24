@@ -222,20 +222,27 @@
      (cond
        [(not (current-future-can-take-lock?))
         (internal-error "waited on a semaphore from a future in uninterruptible mode")]
-       [(unsafe-struct*-cas! s count-field-pos c c)
+       [(and (not (positive? c))
+             (unsafe-struct*-cas! s count-field-pos c c))
         #f]
        [else
+        ;; the CAS on a positive count can also fail because another
+        ;; pthread uses the semaphore, and it may still be ready
         (unsafe-semaphore-try-wait? s decrement?)])]
     [else
      (atomically
       (call-pre-poll-external-callbacks)
-      (define c (semaphore-count s))
-      (cond
-        [(positive? c)
-         (when decrement?
-           (set-semaphore-count! s (sub1 c)))
-         #t]
-        [else #f]))]))
+      (let loop ()
+        (define c (semaphore-count s))
+        (cond
+          [(positive? c)
+           ;; atomic mode does not exclude other pthreads that use CAS
+           (cond
+             [(unsafe-struct*-cas! s count-field-pos c (if decrement? (sub1 c) c))
+              (memory-order-acquire)
+              #t]
+             [else (loop)])]
+          [else #f])))]))
 
 (define/who (unsafe-semaphore-try-peek? evt)
   (unsafe-semaphore-try-wait? (semaphore-peek-evt-sema evt) #f))
