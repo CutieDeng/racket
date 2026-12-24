@@ -93,6 +93,9 @@
   ;; never blocks, and it can assume that `(- end-k start-k)` is
   ;; non-zero. The `copy?` and `will-wait?` flags are the same as for
   ;; `read-in`. The return values are the same as documented for `make-input-port`.
+  ;; A progress evt that is not a result of the port's own `get-progress-evt`
+  ;; can call arbitrary functions, so it must be passed only to a port that
+  ;; hands it on to a user's procedure without the lock held.
   [peek-in (lambda (bstr start end skip progress-evt copy? will-wait?) eof)]
 
   ;; port or ((->) -*> (or/c boolean? evt))
@@ -120,13 +123,14 @@
   ;; closed port.
   [get-progress-evt #f]
 
-  ;; (amt-k progress-evt? evt? (bytes? -> any) -*> boolean)
+  ;; (amt-k progress-evt? evt? ((or/c bytes? exact-nonnegative-integer?) -> any) -*> boolean)
   ;; Called with lock held.
   ;; Goes with `get-progress-evt`. The final `evt?` argument is
   ;; constrained to a few kinds of events; see docs for
   ;; `port-commit-peeked` for more information. On success, a
   ;; completion function is called in atomic mode, but possibly in a
-  ;; different thread, with the committed bytes. The intent is that
+  ;; different thread, with the committed bytes or with a number of
+  ;; bytes that count as non-newline characters. The intent is that
   ;; commit would only be called with a valid progress evt when the
   ;; port's lock mode is set to require atomic mode.
   [commit (lambda (amt progress-evt ext-evt finish) #f)]
