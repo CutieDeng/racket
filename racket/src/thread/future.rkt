@@ -222,7 +222,11 @@
                             (current-future f)
                             (begin0
                               (thunk)
-                              (current-future #f)))
+                              ;; If the future was blocked, then this part of its
+                              ;; continuation may be running in a parallel thread,
+                              ;; which must keep its own future
+                              (when (eq? (current-future) f)
+                                (current-future #f))))
                           future-start-prompt-tag
                           (lambda args
                             ;; Blocked as a would-be future; `(current-future)` has been
@@ -256,7 +260,7 @@
      (define me-f (current-future))
      (when (and me-f (future*-parallel me-f)) (future-block)) ; note: don't block plain futures
      (define cust (future-custodian me-f))
-     (when (and cust (not me-f))
+     (when (and cust (or (not me-f) (future*-parallel me-f)))
        (maybe-start-scheduler)
        (set-custodian-sync-futures?! cust #t))
      (when (and me-f (future*-parallel me-f)) (future-unblock))
@@ -270,15 +274,16 @@
   (define me-f (current-future))
   (when (and me-f (future*-parallel me-f)) (future-block)) ; note: don't block plain futures
   (ensure-place-wakeup-handle)
-  (define cust (future-custodian (current-future)))
+  (define cust (future-custodian me-f))
   (when (and me-f (future*-parallel me-f)) (future-unblock))
   (define f (create-future thunk cust #t))
   f)
 
-;; not allowed in a future pthread for a parallel thread
+;; not allowed in a future pthread for a parallel thread; a parallel
+;; thread's future has no custodian of its own, so use the thread's
 (define (future-custodian me-f)
-  (assert (or (not (current-future)) (not (future*-parallel (current-future)))))
-  (if me-f
+  (assert (or (not me-f) (not (future*-parallel me-f)) (in-racket-thread?)))
+  (if (and me-f (not (future*-parallel me-f)))
       (future*-custodian me-f)
       (thread-representative-custodian (current-thread/in-racket))))
 
@@ -509,12 +514,15 @@
                        'touch
                        "future previously aborted")
                       (current-continuation-marks)))]
-    [(let ([cf (current-future)])
+    [(let ([cf (current-future-in-future-thread)])
        (and cf (future*-parallel cf)))
      ;; We're in a `thread/parallel` future pthread, but since `f` is
      ;; some other future, it must be one that can be referenced directly,
      ;; and it's managed by the scheduler for `future`-created futures;
-     ;; block so that the future is handled in a Racket thread
+     ;; block so that the future is handled in a Racket thread, where
+     ;; `(current-future)` is still the parallel thread's future, but the
+     ;; cases below apply; `future-block` takes the current future's lock
+     (lock-release-both f)
      (future-block)
      (begin0
        (touch f)
@@ -859,9 +867,10 @@
           #f         ; state
           (box #f)))
 
-;; called in a Racket thread
+;; called in a Racket thread; a parallel thread stays in its Racket
+;; thread on return, so that its caller can finish there
 (define (maybe-start-scheduler)
-  (atomically
+  (atomically/no-barrier-exit
    (unless (current-scheduler)
      (current-scheduler (start-scheduler pthread-count #f)))))
 
