@@ -58,10 +58,13 @@
       [(input-port? user-init-position) user-init-position]
       [(output-port? user-init-position) user-init-position]
       [(procedure? user-init-position)
+       ;; with lock held
        (lambda (self)
+         (port-unlock self)
          (define pos (user-init-position))
          (unless (or (not pos) (exact-positive-integer? pos))
            (raise-result-error '|user port init-position| "(or/c exact-positive-integer? #f)" pos))
+         (port-lock self)
          (and pos (sub1 pos)))]
       [else #f]))
 

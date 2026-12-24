@@ -89,24 +89,31 @@
       (let () e ...)
       (port-unlock p))))
 
+;; Releases the lock during `e ...`, which can call arbitrary code.
+;; The result must be a single value, and that's checked before the
+;; lock is taken again; otherwise, the exception for a wrong number of
+;; results would be raised by the context with the lock held.
 (define-syntax-rule (with-no-lock p-expr e ...)
   (let ([p p-expr])
     (port-unlock p)
-    (begin0
-      (let () e ...)
-      (port-lock p))))
+    (let ([v (let () e ...)])
+      (port-lock p)
+      v)))
 
-;; Releases the lock during `e ...`, but keeps atomic mode
-;; (i.e., the lock is expected to be held in atomic mode, not
-;; merely uninterruptible mode)
+;; Releases the lock, runs `e ...` in atomic mode, and takes the lock
+;; again without leaving atomic mode after `e ...`. The lock can be held
+;; in merely uninterruptible mode, and a parallel thread can't go from
+;; there to atomic mode directly, so other threads may use the port
+;; after the lock is released and before `e ...` starts. The `e ...`
+;; can leave atomic mode temporarily with `non-atomically`.
 (define-syntax-rule (merely-atomically p-expr e ...)
   (let ([p p-expr])
-    (port-unlock-slow p)
-    (assert-pop-lock-level! 'port)
+    (port-unlock p)
+    (start-atomic)
     (begin0
       (let () e ...)
-      (assert-push-lock-level! 'port)
-      (port-lock-slow p))))
+      (port-lock p)
+      (end-atomic))))
 
 ;; Releases the lock at the beginning, but retains it after starting `e ...`
 (define-syntax-rule (also-atomically p-expr e ...)
@@ -141,9 +148,10 @@
     [(or (eq? lock #t)
          (eq? lock 'in-atomic)
          (eq? lock 'to-atomic))
-     ;; lock is taken, try switching to general mode
-     (define new-lock (make-lock (eq? lock 'in-atomic)))
-     (core-port-lock-cas! p #t new-lock) ; ok for CAS to fail
+     ;; lock is taken, try switching to general mode; a successful
+     ;; CAS from #t means that atomic mode is not required, even if
+     ;; `lock` is different
+     (core-port-lock-cas! p #t (make-lock)) ; ok for CAS to fail
      (port-lock-slow p)]
     [(lock-atomic? lock)
      (assert-pop-lock-level! 'port)
@@ -195,15 +203,15 @@
     [else
      (internal-error "tried to release port lock not held")]))
 
-;; change lock requirement for future takers
+;; with lock held; changes the lock requirement for future takers
 (define (port-lock-require-atomic! p atomic?)
   (define lock (core-port-lock p))
   (cond
     [(eq? lock #t)
      (when atomic?
-       (let loop ()
-         (or (core-port-lock-cas! p #t 'to-atomic)
-             (loop))))]
+       (unless (core-port-lock-cas! p #t 'to-atomic)
+         ;; the lock may have become contended, so check again
+         (port-lock-require-atomic! p atomic?)))]
     [(eq? lock 'to-atomic)
      (unless atomic?
        (let loop ()
@@ -219,15 +227,23 @@
     [else
      (internal-error "tried to set port lock atomicity without holding it")]))
 
+;; with lock held; a true result means that atomic mode is now required,
+;; but the lock was not taken in atomic mode, so release the lock and
+;; take it again before relying on atomic mode
 (define (port-lock-just-became-atomic? p)
-  (eq? (core-port-lock p) 'to-atomic))
+  (define lock (core-port-lock p))
+  (or (eq? lock 'to-atomic)
+      (and (lock? lock)
+           (lock-atomic? lock)
+           (not (lock-was-atomic? lock)))))
 
 (define (port-lock-init-atomic-mode p)
   (set-core-port-lock! p 'atomic)
   p)
 
-(define (make-lock init-atomic?)
-  (lock init-atomic? init-atomic? #t (make-mutex) (make-condition)))
+;; a lock that is held and that does not require atomic mode
+(define (make-lock)
+  (lock #f #f #t (make-mutex) (make-condition)))
 
 (define (lock-acquire lock)
   (mutex-acquire (lock-mutex lock))

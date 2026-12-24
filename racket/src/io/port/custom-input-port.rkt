@@ -273,6 +273,14 @@
       [else (finish (make-bytes amt (char->integer #\x))) #t]))
 
   ;; with lock held
+  ;; Used only if `user-peek-in` is #f:
+  (define (no-more-atomic-for-progress self)
+    ;; an `input-pipe` is used without taking its lock, and that
+    ;; requires atomic mode
+    (unless (or input-pipe (core-port-closed-sema self))
+      (port-lock-require-atomic! self #f)))
+
+  ;; with lock held
   (define get-location
     (and user-get-location
          (make-get-location user-get-location)))
@@ -323,6 +331,7 @@
            #:override
            [read-in/inner read-in/inner]
            [byte-ready-calls-user? #t]
+           [no-more-atomic-for-progress no-more-atomic-for-progress]
            [close (values
                    (lambda (self)
                      (close self)
