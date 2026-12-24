@@ -53,6 +53,14 @@
   (error? (box-cas! bx1)) ; arity
   (error? (box-cas! bx1 1)) ; arity
   (error? (box-cas! 1 bx1 2)) ; not a box
+  ;; optional number of retries
+  (let ([b (box 0)])
+    (and (not (box-cas! b 1 2 0))
+         (not (box-cas! b 1 2 255))
+         (retry-for-spurious (box-cas! b 0 1 0))
+         (retry-for-spurious (box-cas! b 1 2 1))
+         (retry-for-spurious (box-cas! b 2 (list 3) (string->number "255")))
+         (equal? (unbox b) '(3))))
   (error? (box-cas! (box-immutable 1) 1 2)) ; not a mutable box
 
   ;; make sure `box-cas!` works with GC generations:
@@ -63,4 +71,8 @@
            (begin
              (collect 0)
              (eq? g1 (unbox bx2))))))
+  (error? (box-cas! bx1 1 2 -1)) ; not a valid retry count
+  (error? (box-cas! bx1 1 2 256)) ; not a valid retry count
+  (error? (box-cas! bx1 1 2 'a)) ; not a valid retry count
+  (error? (box-cas! 1 bx1 2 0)) ; not a box
   )

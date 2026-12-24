@@ -721,12 +721,48 @@
                                `(if ,(%type-check mask-fixnum type-fixnum ,e)
                                     ,(%constant svoid)
                                     ,(%inline remember ,a)))))))))])]))
+    (define cas-can-fail-spuriously?
+      (constant-case architecture
+        [(arm32 arm64 ppc32 riscv64 loongarch64) #t]
+        ;; depends on `COMPARE_AND_SWAP_PTR` for the host
+        [(pb) #t]
+        [else #f]))
     (define make-build-cas
-      (lambda (old-v)
+      ;; `old-v` and `retries` must be bound by the caller; `retries` is
+      ;; an octet, and it matters only where a CAS can fail spuriously
+      (lambda (old-v retries)
         (lambda (base index offset v)
-          `(seq
-            ,(%inline cas ,base ,index (immediate ,offset) ,old-v ,v)
-            (inline ,(make-info-condition-code 'eq? #f #t) ,%condition-code)))))
+          (define (build-once base index v)
+            `(seq
+              ,(%inline cas ,base ,index (immediate ,offset) ,old-v ,v)
+              (inline ,(make-info-condition-code 'eq? #f #t) ,%condition-code)))
+          (if (or (not cas-can-fail-spuriously?)
+                  (and (constant? retries)
+                       (eqv? (constant-value retries) 0)))
+              (build-once base index v)
+              (bind #t (base index v)
+                (let ([Lretry (make-local-label 'Lretry)]
+                      [n (make-assigned-tmp 'n 'uptr)])
+                  ;; When the first attempt succeeds, the only addition is a
+                  ;; branch over the retry code, and only if the result is
+                  ;; ignored. After a failure, a location that no longer
+                  ;; holds `old-v` is a definite answer.
+                  `(if ,(build-once base index v)
+                       ,(%constant strue)
+                       (let ([,n ,retries])
+                         (label ,Lretry
+                           (if ,(%inline eq? ,(%mref ,base ,index ,offset) ,old-v)
+                               (if ,(%inline eq? ,n (immediate ,(fix 0)))
+                                   ,(%constant sfalse)
+                                   (if ,(build-once base index v)
+                                       ,(%constant strue)
+                                       ,(%seq
+                                         (set! ,n ,(%inline - ,n (immediate ,(fix 1))))
+                                         (goto ,Lretry))))
+                               ,(%constant sfalse)))))))))))
+    (define cas-retries-default `(quote ,(constant default-cas-retries)))
+    (define cas-retries-constant?
+      (lambda (e) (constant? (lambda (d) (and (fixnum? d) (fx<= 0 d 255))) e)))
     (define build-cas-seq
       (lambda (cas remember)
         `(if ,cas
@@ -3267,20 +3303,29 @@
       [(e1 e2) (build-dirty-store e1 (constant pair-car-disp) e2)])
     (define-inline 3 set-cdr!
       [(e1 e2) (build-dirty-store e1 (constant pair-cdr-disp) e2)])
-    (define-inline 3 car-cas!
-      [(e1 e2 e3)
-       (bind #t (e2)
-         (build-dirty-store e1 %zero (constant pair-car-disp) e3 (make-build-cas e2) build-cas-seq))])
-    (define-inline 3 cdr-cas!
-      [(e1 e2 e3)
-       (bind #t (e2)
-         (build-dirty-store e1 %zero (constant pair-cdr-disp) e3 (make-build-cas e2) build-cas-seq))])
+    (let ()
+      (define (go e1 e2 e3 e-retries)
+        (bind #t (e2 e-retries)
+          (build-dirty-store e1 %zero (constant pair-car-disp) e3 (make-build-cas e2 e-retries) build-cas-seq)))
+      (define-inline 3 car-cas!
+        [(e1 e2 e3) (go e1 e2 e3 cas-retries-default)]
+        [(e1 e2 e3 e-retries) (go e1 e2 e3 e-retries)]))
+    (let ()
+      (define (go e1 e2 e3 e-retries)
+        (bind #t (e2 e-retries)
+          (build-dirty-store e1 %zero (constant pair-cdr-disp) e3 (make-build-cas e2 e-retries) build-cas-seq)))
+      (define-inline 3 cdr-cas!
+        [(e1 e2 e3) (go e1 e2 e3 cas-retries-default)]
+        [(e1 e2 e3 e-retries) (go e1 e2 e3 e-retries)]))
     (define-inline 3 set-box!
       [(e1 e2) (build-dirty-store e1 (constant box-ref-disp) e2)])
-    (define-inline 3 box-cas!
-      [(e1 e2 e3)
-       (bind #t (e2)
-         (build-dirty-store e1 %zero (constant box-ref-disp) e3 (make-build-cas e2) build-cas-seq))])
+    (let ()
+      (define (go e1 e2 e3 e-retries)
+        (bind #t (e2 e-retries)
+          (build-dirty-store e1 %zero (constant box-ref-disp) e3 (make-build-cas e2 e-retries) build-cas-seq)))
+      (define-inline 3 box-cas!
+        [(e1 e2 e3) (go e1 e2 e3 cas-retries-default)]
+        [(e1 e2 e3 e-retries) (go e1 e2 e3 e-retries)]))
     (define-inline 3 $set-symbol-name!
       [(e1 e2) (build-dirty-store e1 (constant symbol-name-disp) e2)])
     (define-inline 3 $set-symbol-property-list!
@@ -3298,13 +3343,18 @@
            `(if ,(%typed-object-check mask-mutable-box type-mutable-box ,e-box)
                 ,(build-dirty-store e-box (constant box-ref-disp) e-new)
                 ,(build-libcall #t src sexpr set-box! e-box e-new))))])
-    (define-inline 2 box-cas!
-      [(e-box e-old e-new)
-       (bind #t (e-box e-old)
-         (dirty-store-bind #t (e-new)
-           `(if ,(%typed-object-check mask-mutable-box type-mutable-box ,e-box)
-                ,(build-dirty-store e-box %zero (constant box-ref-disp) e-new (make-build-cas e-old) build-cas-seq)
-                ,(build-libcall #t src sexpr box-cas! e-box e-old e-new))))])
+    (let ()
+      (define (go src sexpr e-box e-old e-new e-retries)
+        (bind #t (e-box e-old)
+          (dirty-store-bind #t (e-new)
+            `(if ,(%typed-object-check mask-mutable-box type-mutable-box ,e-box)
+                 ,(build-dirty-store e-box %zero (constant box-ref-disp) e-new (make-build-cas e-old e-retries) build-cas-seq)
+                 ,(build-libcall #t src sexpr box-cas! e-box e-old e-new)))))
+      (define-inline 2 box-cas!
+        [(e-box e-old e-new) (go src sexpr e-box e-old e-new cas-retries-default)]
+        [(e-box e-old e-new e-retries)
+         (and (cas-retries-constant? e-retries)
+              (go src sexpr e-box e-old e-new e-retries))]))
     (define-inline 2 set-car!
       [(e-pair e-new)
        (bind #t (e-pair)
@@ -3319,20 +3369,30 @@
            `(if ,(%type-check mask-pair type-pair ,e-pair)
                 ,(build-dirty-store e-pair (constant pair-cdr-disp) e-new)
                 ,(build-libcall #t src sexpr set-cdr! e-pair e-new))))])
-    (define-inline 2 car-cas!
-      [(e-pair e-old e-new)
-       (bind #t (e-pair e-old)
-         (dirty-store-bind #t (e-new)
-           `(if ,(%type-check mask-pair type-pair ,e-pair)
-                ,(build-dirty-store e-pair %zero (constant pair-car-disp) e-new (make-build-cas e-old) build-cas-seq)
-                ,(build-libcall #t src sexpr car-cas! e-pair e-old e-new))))])
-    (define-inline 2 cdr-cas!
-      [(e-pair e-old e-new)
-       (bind #t (e-pair e-old)
-         (dirty-store-bind #t (e-new)
-           `(if ,(%type-check mask-pair type-pair ,e-pair)
-                ,(build-dirty-store e-pair %zero (constant pair-cdr-disp) e-new (make-build-cas e-old) build-cas-seq)
-                ,(build-libcall #t src sexpr cdr-cas! e-pair e-old e-new))))])
+    (let ()
+      (define (go src sexpr e-pair e-old e-new e-retries)
+        (bind #t (e-pair e-old)
+          (dirty-store-bind #t (e-new)
+            `(if ,(%type-check mask-pair type-pair ,e-pair)
+                 ,(build-dirty-store e-pair %zero (constant pair-car-disp) e-new (make-build-cas e-old e-retries) build-cas-seq)
+                 ,(build-libcall #t src sexpr car-cas! e-pair e-old e-new)))))
+      (define-inline 2 car-cas!
+        [(e-pair e-old e-new) (go src sexpr e-pair e-old e-new cas-retries-default)]
+        [(e-pair e-old e-new e-retries)
+         (and (cas-retries-constant? e-retries)
+              (go src sexpr e-pair e-old e-new e-retries))]))
+    (let ()
+      (define (go src sexpr e-pair e-old e-new e-retries)
+        (bind #t (e-pair e-old)
+          (dirty-store-bind #t (e-new)
+            `(if ,(%type-check mask-pair type-pair ,e-pair)
+                 ,(build-dirty-store e-pair %zero (constant pair-cdr-disp) e-new (make-build-cas e-old e-retries) build-cas-seq)
+                 ,(build-libcall #t src sexpr cdr-cas! e-pair e-old e-new)))))
+      (define-inline 2 cdr-cas!
+        [(e-pair e-old e-new) (go src sexpr e-pair e-old e-new cas-retries-default)]
+        [(e-pair e-old e-new e-retries)
+         (and (cas-retries-constant? e-retries)
+              (go src sexpr e-pair e-old e-new e-retries))]))
     (define-inline 3 $set-symbol-hash!
       ; no need for dirty store---e2 should be a fixnum
       [(e1 e2) `(set! ,(%mref ,e1 ,(constant symbol-hash-disp)) ,e2)])
@@ -6737,21 +6797,26 @@
         (define-inline 3 $vector-set-immutable!
           [(e-fv) ((build-set-immutable! vector-type-disp vector-immutable-flag) e-fv)]))
       (let ()
-        (define (go e-v e-i e-old e-new)
+        (define (go e-v e-i e-old e-new e-retries)
           (nanopass-case (L7 Expr) e-i
             [(quote ,d)
              (guard (target-fixnum? d))
-             (build-dirty-store e-v %zero (+ (fix d) (constant vector-data-disp)) e-new (make-build-cas e-old) build-cas-seq)]
-            [else (build-dirty-store e-v e-i (constant vector-data-disp) e-new (make-build-cas e-old) build-cas-seq)]))
+             (build-dirty-store e-v %zero (+ (fix d) (constant vector-data-disp)) e-new (make-build-cas e-old e-retries) build-cas-seq)]
+            [else (build-dirty-store e-v e-i (constant vector-data-disp) e-new (make-build-cas e-old e-retries) build-cas-seq)]))
+        (define (go-checked src sexpr e-v e-i e-old e-new e-retries)
+          (bind #t (e-v e-i e-old)
+            (dirty-store-bind #t (e-new)
+              `(if ,(build-vector-set!-check e-v e-i #f)
+                   ,(go e-v e-i e-old e-new e-retries)
+                   ,(build-libcall #t src sexpr vector-cas! e-v e-i e-old e-new)))))
         (define-inline 3 vector-cas!
-          [(e-v e-i e-old e-new) (go e-v e-i e-old e-new)])
+          [(e-v e-i e-old e-new) (bind #t (e-old) (go e-v e-i e-old e-new cas-retries-default))]
+          [(e-v e-i e-old e-new e-retries) (bind #t (e-old e-retries) (go e-v e-i e-old e-new e-retries))])
         (define-inline 2 vector-cas!
-          [(e-v e-i e-old e-new)
-           (bind #t (e-v e-i e-old)
-             (dirty-store-bind #t (e-new)
-               `(if ,(build-vector-set!-check e-v e-i #f)
-                    ,(go e-v e-i e-old e-new)
-                    ,(build-libcall #t src sexpr vector-cas! e-v e-i e-old e-new))))]))
+          [(e-v e-i e-old e-new) (go-checked src sexpr e-v e-i e-old e-new cas-retries-default)]
+          [(e-v e-i e-old e-new e-retries)
+           (and (cas-retries-constant? e-retries)
+                (go-checked src sexpr e-v e-i e-old e-new e-retries))]))
       (let ()
         (define (go e-v e-i e-new)
           `(set!
@@ -6850,14 +6915,15 @@
         (define-inline 3 $record-set!
           [(e-v e-i e-new) (go e-v e-i e-new)]))
       (let ()
-        (define (go e-v e-i e-old e-new)
+        (define (go e-v e-i e-old e-new e-retries)
           (nanopass-case (L7 Expr) e-i
             [(quote ,d)
              (guard (target-fixnum? d))
-             (build-dirty-store e-v %zero (+ (fix d) (constant record-data-disp)) e-new (make-build-cas e-old) build-cas-seq)]
-            [else (build-dirty-store e-v e-i (constant record-data-disp) e-new (make-build-cas e-old) build-cas-seq)]))
+             (build-dirty-store e-v %zero (+ (fix d) (constant record-data-disp)) e-new (make-build-cas e-old e-retries) build-cas-seq)]
+            [else (build-dirty-store e-v e-i (constant record-data-disp) e-new (make-build-cas e-old e-retries) build-cas-seq)]))
         (define-inline 3 $record-cas!
-          [(e-v e-i e-old e-new) (go e-v e-i e-old e-new)]))
+          [(e-v e-i e-old e-new) (bind #t (e-old) (go e-v e-i e-old e-new cas-retries-default))]
+          [(e-v e-i e-old e-new e-retries) (bind #t (e-old e-retries) (go e-v e-i e-old e-new e-retries))]))
       (let ()
         (define build-bytevector-ref-check
           (lambda (e-bits e-bv e-i check-mutable?)

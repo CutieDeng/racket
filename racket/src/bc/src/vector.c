@@ -197,7 +197,7 @@ scheme_init_vector (Scheme_Startup_Env *env)
   REGISTER_SO(scheme_vector_cas_proc);
   p = scheme_make_noncm_prim(scheme_checked_vector_cas,
                              "vector-cas!",
-                             4, 4);
+                             4, 5);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED);
   scheme_addto_prim_instance("vector-cas!", p, env);
   scheme_vector_cas_proc = p;
@@ -383,7 +383,7 @@ scheme_init_unsafe_vector (Scheme_Startup_Env *env)
   scheme_addto_prim_instance("unsafe-vector*-set!", p, env);
   scheme_unsafe_vector_star_set_proc = p;
 
-  p = scheme_make_immed_prim(unsafe_vector_star_cas, "unsafe-vector*-cas!", 4, 4);
+  p = scheme_make_immed_prim(unsafe_vector_star_cas, "unsafe-vector*-cas!", 4, 5);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED);
   scheme_addto_prim_instance("unsafe-vector*-cas!", p, env);
 
@@ -432,7 +432,7 @@ scheme_init_unsafe_vector (Scheme_Startup_Env *env)
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED);
   scheme_addto_prim_instance("unsafe-struct*-set!", p, env);
 
-  p = scheme_make_immed_prim(unsafe_struct_star_cas, "unsafe-struct*-cas!", 4, 4);
+  p = scheme_make_immed_prim(unsafe_struct_star_cas, "unsafe-struct*-cas!", 4, 5);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED);
   scheme_addto_prim_instance("unsafe-struct*-cas!", p, env);
 
@@ -975,6 +975,8 @@ scheme_checked_vector_cas(int argc, Scheme_Object *argv[])
 
   if (i >= len)
     return bad_index("vector-cas!", "", argv[1], argv[0], 0);
+
+  scheme_check_cas_retries("vector-cas!", 4, argc, argv);
 
   return unsafe_vector_star_cas(argc, argv);
 }

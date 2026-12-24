@@ -700,6 +700,10 @@ primvars.mo:Expected error in mat trace-output-port: "trace-output-port: #<input
 5_2.mo:Expected error in mat set-car!: "set-car!: a is not a pair".
 5_2.mo:Expected error in mat set-cdr!: "set-cdr!: a is not a pair".
 5_2.mo:Expected error in mat car-cas!: "car-cas!: a is not a pair".
+5_2.mo:Expected error in mat car-cas!: "car-cas!: invalid retry count 256".
+5_2.mo:Expected error in mat car-cas!: "car-cas!: a is not a pair".
+5_2.mo:Expected error in mat cdr-cas!: "cdr-cas!: a is not a pair".
+5_2.mo:Expected error in mat cdr-cas!: "cdr-cas!: invalid retry count 256".
 5_2.mo:Expected error in mat cdr-cas!: "cdr-cas!: a is not a pair".
 5_2.mo:Expected error in mat c....r-errors: "caar: incorrect list structure (a . b)".
 5_2.mo:Expected error in mat c....r-errors: "cadr: incorrect list structure (a . b)".
@@ -4559,6 +4563,9 @@ cp0.mo:Expected error in mat expand/optimize-output: "expand/optimize-output: #<
 5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 5 is not a valid index for #(4 5 3)".
 5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 67108864 is not a valid index for #(4 5 3)".
 5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 1099511627776 is not a valid index for #(4 5 3)".
+5_6.mo:Expected error in mat vector-cas!: "vector-cas!: invalid retry count -1".
+5_6.mo:Expected error in mat vector-cas!: "vector-cas!: invalid retry count 256".
+5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 5 is not a valid index for #(4 5 3)".
 5_6.mo:Expected error in mat stencil-vector: "stencil-vector: invalid mask x".
 5_6.mo:Expected error in mat stencil-vector: "stencil-vector: invalid mask -1".
 5_6.mo:Expected error in mat stencil-vector: "stencil-vector: mask 0 does not match given number of items 1".
@@ -4633,6 +4640,10 @@ cp0.mo:Expected error in mat expand/optimize-output: "expand/optimize-output: #<
 5_8.mo:Expected error in mat box-cas!: "incorrect argument count in call (box-cas! bx1 1)".
 5_8.mo:Expected error in mat box-cas!: "box-cas!: 1 is not a mutable box".
 5_8.mo:Expected error in mat box-cas!: "box-cas!: #&1 is not a mutable box".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count -1".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count 256".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count a".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: 1 is not a mutable box".
 6.mo:Expected error in mat port-operations: "open-input-file: failed for nonexistent file: no such file or directory".
 6.mo:Expected error in mat port-operations: "open-input-file: failed for nonexistent file: no such file or directory".
 6.mo:Expected error in mat port-operations: "open-output-file: failed for /nonexistent/directory/nonexistent/file: no such file or directory".

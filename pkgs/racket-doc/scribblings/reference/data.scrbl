@@ -112,7 +112,8 @@ boxes that are not @tech{impersonators}.
 
 @defproc[(box-cas! [box (and/c box? (not/c immutable?) (not/c impersonator?))]
                    [old any/c] 
-                   [new any/c]) 
+                   [new any/c]
+                   [retries byte? 3])
          boolean?]{
   Atomically updates the contents of @racket[box] to @racket[new], provided
   that @racket[box] currently contains a value that is @racket[eq?] to
@@ -126,15 +127,43 @@ boxes that are not @tech{impersonators}.
   (and (eq? old (unbox box)) (set-box! box new) #t)]
 
   except that @racket[box-cas!] can spuriously fail on some platforms.
-  That is, with low probability, the result can be @racket[#f] with the
-  value in @racket[box] left unchanged, even if @racket[box] contains
-  @racket[old].
+  That is, the result can be @racket[#f] with the value in @racket[box]
+  left unchanged, even if @racket[box] contains @racket[old]. A
+  @racket[#f] result therefore does not imply that @racket[box] held a
+  different value. A caller that needs to know must check the content of
+  @racket[box] and try again, normally in a loop.
+
+  A spurious failure is possible where the operation is implemented by a
+  load instruction that reserves a memory location and a store instruction
+  that takes effect only if the reservation still holds, which is the case
+  for the @tech{CS} implementation of Racket on AArch64, 32-bit Arm, 32-bit
+  PowerPC, RISC-V, and LoongArch. The @tech{BC} implementation never fails
+  spuriously. A reservation can be lost to an interrupt or to a
+  write by another processor to nearby memory, such as an adjacent slot of
+  a vector, and not only to a write to @racket[box] itself. The failure is
+  rare when no other thread writes nearby memory, but it can be the most
+  common result when another thread does so constantly.
+
+  When an attempt fails and @racket[box] still contains @racket[old],
+  @racket[box-cas!] tries again, up to @racket[retries] times. The number
+  of attempts is always limited, so @racket[retries] makes a spurious
+  failure less likely, but it does not rule one out. Use @racket[0] for a single
+  attempt, such as in a loop that has its own policy for retrying. A
+  @racket[retries] that is a literal number is not checked at run time, and
+  it matters only after a first attempt fails. The argument has no effect
+  on platforms where the operation cannot fail spuriously.
 
   When Racket is compiled with support for @tech{futures},
   @racket[box-cas!] is guaranteed to use a hardware @emph{compare and
   set} operation. Uses of @racket[box-cas!] can be performed safely in a
   @tech{future} (i.e., allowing the future thunk to continue in
-  parallel). See also @secref["memory-order"].}
+  parallel). In the @tech{BC} implementation, however, a call to
+  @racket[box-cas!] or @racket[vector-cas!] with a @racket[retries]
+  argument that is not a literal byte can block a future until it
+  is @racket[touch]ed. See also @secref["memory-order"].
+
+@history[#:changed "9.3.41" @elem{Added the @racket[retries] argument, and
+                                  changed the operation to try again by default.}]}
 
 @; ----------------------------------------------------------------------
 @include-section["hashes.scrbl"]

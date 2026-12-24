@@ -256,8 +256,9 @@
                                irritants)])]
       [else
        (format-contract-violation (if (eq? who 'flbit-field) "(integer-in 0 64)" "exact-nonnegative-integer?") irritants)])]
-   [(and (equal? str "invalid value ~s")
-         (eq? who 'bytevector-u8-set!))
+   [(or (and (equal? str "invalid value ~s")
+             (eq? who 'bytevector-u8-set!))
+        (equal? str "invalid retry count ~s"))
     (format-contract-violation "byte?" irritants)]
    [else
     (format-error-values str irritants)]))

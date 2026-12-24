@@ -1439,9 +1439,26 @@
    (lambda (v i x)
       (#2%vector-set! v i x)))
 
-(define vector-cas!
-   (lambda (v i old-x new-x)
-      (#2%vector-cas! v i old-x new-x)))
+;; For the `*-cas!` procedures; a syntax definition must not be
+;; part of the boot file at this point
+(eval-when (compile)
+  (define-syntax check-cas-retries
+    (syntax-rules ()
+      [(_ who retries)
+       (unless (and (fixnum? retries) (fx<= 0 retries 255))
+         ($oops who "invalid retry count ~s" retries))])))
+
+(define-who vector-cas!
+  (case-lambda
+    [(v i old-x new-x)
+     (#2%vector-cas! v i old-x new-x)]
+    [(v i old-x new-x retries)
+     (if (and (mutable-vector? v) (fixnum? i) ($fxu< i (vector-length v)))
+         (begin
+           (check-cas-retries who retries)
+           (#3%vector-cas! v i old-x new-x retries))
+         ;; reports the error
+         (#2%vector-cas! v i old-x new-x))]))
 
 (define vector-set-fixnum!
   (lambda (v i x)
@@ -1518,8 +1535,11 @@
 
 ; not safe
 (define $record-cas!
-   (lambda (v i old-x new-x)
-      (#3%$record-cas! v i old-x new-x)))
+  (case-lambda
+    [(v i old-x new-x)
+     (#3%$record-cas! v i old-x new-x)]
+    [(v i old-x new-x retries)
+     (#3%$record-cas! v i old-x new-x retries)]))
 
 (define cons (lambda (x y) (cons x y)))
 
@@ -1539,13 +1559,23 @@
    (lambda (p v)
       (#2%set-cdr! p v)))
 
-(define car-cas!
-  (lambda (p old-v new-v)
-    (#2%car-cas! p old-v new-v)))
+(define-who car-cas!
+  (case-lambda
+    [(p old-v new-v)
+     (#2%car-cas! p old-v new-v)]
+    [(p old-v new-v retries)
+     (unless (pair? p) ($oops who "~s is not a pair" p))
+     (check-cas-retries who retries)
+     (#3%car-cas! p old-v new-v retries)]))
 
-(define cdr-cas!
-  (lambda (p old-v new-v)
-    (#2%cdr-cas! p old-v new-v)))
+(define-who cdr-cas!
+  (case-lambda
+    [(p old-v new-v)
+     (#2%cdr-cas! p old-v new-v)]
+    [(p old-v new-v retries)
+     (unless (pair? p) ($oops who "~s is not a pair" p))
+     (check-cas-retries who retries)
+     (#3%cdr-cas! p old-v new-v retries)]))
 
 (define box (lambda (x) (box x)))
 
@@ -1566,10 +1596,18 @@
           ($oops 'set-box! "~s is not a mutable box" b))))
 
 (define-who box-cas!
-   (lambda (b old-v new-v)
-      (if (mutable-box? b)
-          (box-cas! b old-v new-v)
-          ($oops who "~s is not a mutable box" b))))
+  (let ([check-box
+         (lambda (b)
+           (unless (mutable-box? b)
+             ($oops who "~s is not a mutable box" b)))])
+    (case-lambda
+      [(b old-v new-v)
+       (check-box b)
+       (#3%box-cas! b old-v new-v)]
+      [(b old-v new-v retries)
+       (check-box b)
+       (check-cas-retries who retries)
+       (#3%box-cas! b old-v new-v retries)])))
 
 (define mutable-box?
   (lambda (b)

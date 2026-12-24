@@ -2105,6 +2105,14 @@
   (not (vector-cas! vec2 1 'banana 'grape))
   (eq? 'fig (vector-ref vec2 1))
 
+  ;; optional number of retries
+  (let ([v (vector 0 0)])
+    (and (not (vector-cas! v 1 1 2 0))
+         (retry-for-spurious (vector-cas! v 1 0 1 0))
+         (retry-for-spurious (vector-cas! v 1 1 2 1))
+         (retry-for-spurious (vector-cas! v 1 2 (list 3) (string->number "255")))
+         (equal? v '#(0 (3)))))
+
   (error? (vector-cas! vec1)) ; arity
   (error? (vector-cas! vec1 1)) ; arity
   (error? (vector-cas! vec1 1 2)) ; arity
@@ -2131,6 +2139,9 @@
            (begin
              (collect 0)
              (eq? g1 (vector-ref vec2 2))))))
+  (error? (vector-cas! vec1 0 1 5 -1)) ; not a valid retry count
+  (error? (vector-cas! vec1 0 1 5 256)) ; not a valid retry count
+  (error? (vector-cas! vec1 5 2 3 0)) ; out of range
 )
 
 (mat stencil-vector

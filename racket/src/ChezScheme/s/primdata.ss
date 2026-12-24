@@ -1178,7 +1178,7 @@
   (block-write [sig [(textual-output-port string) (textual-output-port string length) -> (void)]] [flags true])
   (box [sig [(ptr) -> (box)]] [flags unrestricted alloc])
   (box? [sig [(ptr) -> (boolean)]] [pred box] [flags pure unrestricted mifoldable discard])
-  (box-cas! [sig [(box ptr ptr) -> (boolean)]] [flags cptypes2])
+  (box-cas! [sig [(box ptr ptr) (box ptr ptr u8) -> (boolean)]] [flags cptypes2])
   (box-immobile [sig [(ptr) -> (box)]] [flags unrestricted alloc])
   (box-immutable [sig [(ptr) -> (immutable-box)]] [flags unrestricted alloc])
   (break [sig [(ptr ...) -> (ptr ...)]] [flags])
@@ -1216,8 +1216,8 @@
   (call-with-input-file [sig [(pathname procedure) (pathname procedure sub-ptr) -> (ptr ...)]] [flags ieee r5rs])      ; has options argument
   (call-with-output-file [sig [(pathname procedure) (pathname procedure sub-ptr) -> (ptr ...)]] [flags ieee r5rs])     ; has options argument
   (call-with-immediate-continuation-mark [sig [(ptr ptr procedure) -> (ptr ...)] [(ptr procedure) -> (ptr ...)]] [flags])  
-  (car-cas! [sig [((ptr . ptr) ptr ptr) -> (boolean)]] [flags cptypes2])
-  (cdr-cas! [sig [((ptr . ptr) ptr ptr) -> (boolean)]] [flags cptypes2])
+  (car-cas! [sig [((ptr . ptr) ptr ptr) ((ptr . ptr) ptr ptr u8) -> (boolean)]] [flags cptypes2])
+  (cdr-cas! [sig [((ptr . ptr) ptr ptr) ((ptr . ptr) ptr ptr u8) -> (boolean)]] [flags cptypes2])
   (cfl* [sig [(cflonum ...) -> (cflonum)]] [flags arith-op partial-folder safeongoodargs])
   (cfl+ [sig [(cflonum ...) -> (cflonum)]] [flags arith-op partial-folder safeongoodargs])
   (cfl- [sig [(cflonum cflonum ...) -> (cflonum)]] [flags arith-op partial-folder safeongoodargs])
@@ -1851,7 +1851,7 @@
   (utf-16le-codec [sig [() -> (codec)]] [flags pure unrestricted true])
   (utf-16be-codec [sig [() -> (codec)]] [flags pure unrestricted true])
   (vector-append [sig [(vector ...) -> (vector)]] [flags alloc safeongoodargs cp02])
-  (vector-cas! [sig [(nonempty-vector sub-index ptr ptr) -> (boolean)]] [flags cptypes2])
+  (vector-cas! [sig [(nonempty-vector sub-index ptr ptr) (nonempty-vector sub-index ptr ptr u8) -> (boolean)]] [flags cptypes2])
   (vector-copy [sig [(vector) -> (vector)] [(vector sub-length sub-length) -> (vector)]] [flags alloc cp02])
   (vector-copy! [sig [(vector sub-length vector sub-length sub-length) -> (void)]] [flags])
   (vector->immutable-vector [sig [(vector) -> (immutable-vector)]] [flags alloc cp02 safeongoodargs])
@@ -2403,7 +2403,7 @@
   ($recompile-importer-path [flags single-valued])
   ($record [flags single-valued cp02 cptypes2 unrestricted alloc]) ; first arg should be an rtd, but we don't check
   ($record? [sig [(ptr) -> (boolean)]] [pred $record] [flags pure unrestricted mifoldable])
-  ($record-cas! [sig [(record sub-index ptr ptr) -> (boolean)]] [flags single-valued cptypes2])
+  ($record-cas! [sig [(record sub-index ptr ptr) (record sub-index ptr ptr u8) -> (boolean)]] [flags single-valued cptypes2])
   ($record-equal-procedure [flags single-valued discard])
   ($record-hash-procedure [flags single-valued discard])
   ($record-oops [sig [(maybe-who sub-ptr rtd) -> (bottom)]] [flags abort-op])

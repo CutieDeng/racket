@@ -3882,6 +3882,7 @@ Scheme_Object *scheme_checked_vector_set(int argc, Scheme_Object **argv);
 Scheme_Object *scheme_checked_vector_star_ref(int argc, Scheme_Object **argv);
 Scheme_Object *scheme_checked_vector_star_set(int argc, Scheme_Object **argv);
 Scheme_Object *scheme_checked_vector_cas(int argc, Scheme_Object **argv);
+void scheme_check_cas_retries(const char *who, int which, int argc, Scheme_Object **argv);
 Scheme_Object *scheme_string_length(Scheme_Object *v);
 Scheme_Object *scheme_string_eq_2(Scheme_Object *str1, Scheme_Object *str2);
 Scheme_Object *scheme_checked_string_ref(int argc, Scheme_Object *argv[]);
