@@ -842,17 +842,22 @@
          [(fx> k 0) (loop (fx+ at k))]
          [else (values at (not (eqv? k RKTTLS_WANT_READ)))]))]))
 
-;; Encrypts [start, end) of bs and puts the records at the start of the bytes in the box out, which it
-;; replaces by longer ones when they do not fit. -> their length, or #f when the connection failed
-(define (rkttls-records-seal! r bs start end out)
+;; Encrypts [start, end) of bs and puts the records at `at` in the bytes in the box out, which it replaces
+;; by longer ones, with the same first `at` bytes, when they do not fit. -> where they end, or #f when the
+;; connection failed
+(define (rkttls-records-seal! r bs start end out at)
   (define t (rkttls-records-ptr r))
-  (unless (and t (bytes? bs) (fixnum? start) (fixnum? end) (fx<= 0 start end (bytes-length bs)) (box? out) (bytes? (unbox out)))
+  (unless (and t (bytes? bs) (fixnum? start) (fixnum? end) (fx<= 0 start end (bytes-length bs)) (box? out) (bytes? (unbox out))
+               (fixnum? at) (fx<= 0 at (bytes-length (unbox out))))
     (raise-arguments-error 'rkttls-records-seal! "returned records, or input out of range"
-                           "records" r "start" start "end" end))
+                           "records" r "start" start "end" end "at" at))
   (define n (fx- end start))
   ;; 22 bytes for each record of 16 KiB; a peer may ask for smaller ones, then take! makes room
-  (define need (fx+ n (fx* 32 (fx+ 2 (fxquotient n chunk)))))
-  (when (fx< (bytes-length (unbox out)) need) (set-box! out (make-bytes need)))
+  (define need (fx+ at (fx+ n (fx* 32 (fx+ 2 (fxquotient n chunk))))))
+  (when (fx< (bytes-length (unbox out)) need)
+    (define longer (make-bytes need))
+    (bytes-copy! longer 0 (unbox out) 0 at)
+    (set-box! out longer))
   ;; the engine's output into out from at on -> the end of it
   (define (take! at)
     (define bs (unbox out))
@@ -865,7 +870,7 @@
        (bytes-copy! more 0 bs)
        (set-box! out more)
        (take! (fx+ at k))]))
-  (let loop ([s start] [at 0])
+  (let loop ([s start] [at at])
     (cond
       [(fx= s end) (take! at)]
       [else

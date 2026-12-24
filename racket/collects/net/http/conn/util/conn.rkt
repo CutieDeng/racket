@@ -79,6 +79,8 @@
          http1-conn-take-output!
          http1-conn-write-output!
          http1-conn-output-pending?
+         http1-conn-output-parted-size
+         http1-conn-copy-output!
          http1-conn-state
          http1-conn-shutdown!
          http1-conn-answered-outside!)
@@ -514,6 +516,13 @@
 (define (http1-conn-write-output! c write)
   (byte-buffer-write! (out c) write)
   (output-sent! c))
+
+;; the size of the output when http1-conn-write-output! may call write more than once, else #f
+(define (http1-conn-output-parted-size c)
+  (and (byte-buffer-parted? (out c)) (byte-buffer-size (out c))))
+
+;; the output, which stays, copied to the start of bs, which has room for it
+(define (http1-conn-copy-output! c bs) (byte-buffer-copy! (out c) bs))
 
 (define (output-sent! c)
   (when (eq? (http1-server-conn-state c) 'closing) (set-http1-server-conn-state! c 'closed)))

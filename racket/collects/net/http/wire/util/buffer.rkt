@@ -23,6 +23,8 @@
          byte-buffer->bytes
          byte-buffer-take!
          byte-buffer-write!
+         byte-buffer-parted?
+         byte-buffer-copy!
          byte-buffer-clear!)
 
 ;; bytes: storage; only [0, length) holds data. When byte strings were added by reference:
@@ -141,11 +143,18 @@
   (if (null? (byte-buffer-segs b))
       (subbytes (byte-buffer-bytes b) 0 (byte-buffer-length b))
       (let ([out (make-bytes (byte-buffer-size b))])
-        (define at (for/fold ([at 0]) ([v (in-list (reverse (byte-buffer-segs b)))])
-                     (bytes-copy! out at (vector-ref v 0) (vector-ref v 1) (vector-ref v 2))
-                     (fx+ at (fx- (vector-ref v 2) (vector-ref v 1)))))
-        (bytes-copy! out at (byte-buffer-bytes b) (byte-buffer-mark b) (byte-buffer-length b))
+        (byte-buffer-copy! b out)
         out)))
+
+;; whether byte-buffer-write! may call write more than once
+(define (byte-buffer-parted? b) (pair? (byte-buffer-segs b)))
+
+;; the contents, copied to the start of out, which has room for byte-buffer-size bytes
+(define (byte-buffer-copy! b out)
+  (define at (for/fold ([at 0]) ([v (in-list (reverse (byte-buffer-segs b)))])
+               (bytes-copy! out at (vector-ref v 0) (vector-ref v 1) (vector-ref v 2))
+               (fx+ at (fx- (vector-ref v 2) (vector-ref v 1)))))
+  (bytes-copy! out at (byte-buffer-bytes b) (byte-buffer-mark b) (byte-buffer-length b)))
 
 ;; the contents, and the buffer emptied
 (define (byte-buffer-take! b)

@@ -32,8 +32,9 @@
 ;; open!: bytes n dest -> (values k more?): takes the first n bytes, just read from the socket, and
 ;;   puts the k bytes of plaintext that are complete now into dest. more?: the connection needs what
 ;;   only its ports do (its end, a failure, an answer to the peer), after these k bytes
-;; seal!: bytes start end box -> the length of the ciphertext of [start, end), now at the start of the
-;;   bytes in the box, which it replaces when they are too short; or #f when the connection failed
+;; seal!: bytes start end box at -> puts the ciphertext of [start, end) at `at` in the bytes in the box,
+;;   which it replaces when they are too short, keeping what is before `at`. -> where the ciphertext
+;;   ends, or #f when the connection failed
 ;;   open! and seal!: in the borrower's thread, which may be a parallel one; without blocking
 ;; leave!: ciphertext -> void: the borrower is done with the connection, and in and out work again; the
 ;;   ciphertext, which the borrower could not send, goes before anything else. In an ordinary thread;
