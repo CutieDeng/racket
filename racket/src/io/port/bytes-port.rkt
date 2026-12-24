@@ -132,25 +132,33 @@
   ;; with lock held, and in atomic mode since we get progress-evt
   [commit
    (lambda (amt progress-evt ext-evt finish)
-     (wait-commit
-      progress-evt ext-evt
-      ;; in atomic mode, maybe in a different thread;
-      ;; since we have progress-evt, then the lock must
-      ;; requrire atomic mode
-      (lambda ()
-        (with-lock this
-          (define b buffer)
-          (define len (direct-end b))
-          (define i (in-buffer-pos))
-          (let ([amt (min amt (- len i))])
-            (define dest-bstr (make-bytes amt))
-            (bytes-copy! dest-bstr 0 bstr i (+ i amt))
-            ;; Keep/resume fast mode
-            (set-direct-pos! b (fx+ i amt))
-            (set-direct-bstr! b bstr)
-            (set! offset 0)
-            (progress!)
-            (finish dest-bstr))))))])
+     (cond
+       [(commit-to-closed? amt) #f]
+       [else
+        (wait-commit
+         progress-evt ext-evt
+         ;; in atomic mode, maybe in a different thread;
+         ;; since we have progress-evt, then the lock must
+         ;; requrire atomic mode
+         (lambda ()
+           (with-lock this
+             (cond
+               [(not bstr)
+                ;; closed, so `amt` is 0; claim success for 0 bytes
+                (finish #"")]
+               [else
+                (define b buffer)
+                (define len (direct-end b))
+                (define i (in-buffer-pos))
+                (let ([amt (min amt (- len i))])
+                  (define dest-bstr (make-bytes amt))
+                  (bytes-copy! dest-bstr 0 bstr i (+ i amt))
+                  ;; Keep/resume fast mode
+                  (set-direct-pos! b (fx+ i amt))
+                  (set-direct-bstr! b bstr)
+                  (set! offset 0)
+                  (progress!)
+                  (finish dest-bstr))]))))]))])
 
 (define (make-input-bytes bstr name)
   (finish-port/count

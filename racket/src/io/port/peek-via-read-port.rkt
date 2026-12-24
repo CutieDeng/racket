@@ -312,23 +312,26 @@
   [commit
    (lambda (amt progress-evt ext-evt finish)
      (slow-mode!)
-     (wait-commit
-      progress-evt ext-evt
-      ;; in atomic mode, maybe in a different thread;
-      ;; since we have progress-evt, then the lock must
-      ;; requrire atomic mode
-      (lambda ()
-        (with-lock this
-          (let ([amt (fxmin amt (fx- end-pos pos))])
-            (cond
-              [(fx= 0 amt)
-               (finish #"")]
-              [else
-               (define dest-bstr (make-bytes amt))
-               (bytes-copy! dest-bstr 0 bstr pos (fx+ pos amt))
-               (set! pos (fx+ pos amt))
-               (progress!)
-               (finish dest-bstr)]))))))]
+     (cond
+       [(commit-to-closed? amt) #f]
+       [else
+        (wait-commit
+         progress-evt ext-evt
+         ;; in atomic mode, maybe in a different thread;
+         ;; since we have progress-evt, then the lock must
+         ;; requrire atomic mode
+         (lambda ()
+           (with-lock this
+             (let ([amt (fxmin amt (fx- end-pos pos))])
+               (cond
+                 [(fx= 0 amt)
+                  (finish #"")]
+                 [else
+                  (define dest-bstr (make-bytes amt))
+                  (bytes-copy! dest-bstr 0 bstr pos (fx+ pos amt))
+                  (set! pos (fx+ pos amt))
+                  (progress!)
+                  (finish dest-bstr)])))))]))]
 
   ;; with lock held
   [buffer-mode
