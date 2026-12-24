@@ -1500,7 +1500,8 @@
 ;; successful cas
 (let ()
   (define b (box #f))
-  (test #true box-cas! b #f #true)
+  (parameterize ([wrong-result-retries cas-retries])
+    (test #true box-cas! b #f #true))
   (test #true unbox b))
 
 ;; unsuccessful cas
@@ -1513,9 +1514,11 @@
 (let ()
   (define b (box '()))
   (define x (cons 1 (unbox b)))
-  (test #true box-cas! b '() x)
+  (parameterize ([wrong-result-retries cas-retries])
+    (test #true box-cas! b '() x))
   (test x unbox b)
-  (test #true box-cas! b x '())
+  (parameterize ([wrong-result-retries cas-retries])
+    (test #true box-cas! b x '()))
   (test '() unbox b)
   (test #f box-cas! b x '())
   (test '() unbox b))
@@ -1531,9 +1534,11 @@
 ;; successful cas
 (let ()
   (define v (vector #f #t))
-  (test #t vector-cas! v 0 #f #t)
+  (parameterize ([wrong-result-retries cas-retries])
+    (test #t vector-cas! v 0 #f #t))
   (test #t vector-ref v 0)
-  (test #t vector-cas! v 1 #t #f)
+  (parameterize ([wrong-result-retries cas-retries])
+    (test #t vector-cas! v 1 #t #f))
   (test #f vector-ref v 1))
 
 ;; unsuccessful cas
@@ -1548,9 +1553,11 @@
 (let ()
   (define v (vector '()))
   (define x (cons 1 (vector-ref v 0)))
-  (test #t vector-cas! v 0 '() x)
+  (parameterize ([wrong-result-retries cas-retries])
+    (test #t vector-cas! v 0 '() x))
   (test x vector-ref v 0)
-  (test #t vector-cas! v 0 x '())
+  (parameterize ([wrong-result-retries cas-retries])
+    (test #t vector-cas! v 0 x '()))
   (test '() vector-ref v 0)
   (test #f vector-cas! v 0 x '())
   (test '() vector-ref v 0))

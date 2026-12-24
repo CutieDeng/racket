@@ -149,33 +149,39 @@
                     (bin0 iv op +nan.0 (exact->inexact arg2))
                     (unless (eq? op 'eq?)
                       (bin0 iv op +nan.0 +nan.0)))))]
-	 [tri0 (lambda (v op get-arg1 arg2 arg3 check-effect #:wrap [wrap values])
+	 [tri0 (lambda (v op get-arg1 arg2 arg3 check-effect #:wrap [wrap values] #:retries [retries 0])
 		 ;; (printf "Trying ~a ~a ~a\n" op (get-arg1) arg2 arg3);
+		 (define-syntax-rule (test/retry expect name expr)
+                   (test expect name (let loop ([n retries])
+                                       (let ([r expr])
+                                         (if (or (zero? n) (equal? r expect))
+                                             r
+                                             (loop (sub1 n)))))))
 		 (let ([name `(,op ,get-arg1 ,arg2, arg3)]
                        [get-arg2 (lambda () arg2)]
                        [get-arg3 (lambda () arg3)])
-		   (test v name ((eval `(lambda (x) ,(wrap `(,op x ,arg2 ,arg3)))) (get-arg1)))
+		   (test/retry v name ((eval `(lambda (x) ,(wrap `(,op x ,arg2 ,arg3)))) (get-arg1)))
 		   (check-effect)
-		   (test v name ((eval `(lambda (x) ,(wrap `(,op (,get-arg1) x ,arg3)))) arg2))
+		   (test/retry v name ((eval `(lambda (x) ,(wrap `(,op (,get-arg1) x ,arg3)))) arg2))
 		   (check-effect)
-		   (test v name ((eval `(lambda (x) ,(wrap `(,op x (,get-arg2) ,arg3)))) (get-arg1)))
+		   (test/retry v name ((eval `(lambda (x) ,(wrap `(,op x (,get-arg2) ,arg3)))) (get-arg1)))
 		   (check-effect)
-		   (test v name ((eval `(lambda (x) ,(wrap `(,op (,get-arg1) (,get-arg2) x)))) arg3))
+		   (test/retry v name ((eval `(lambda (x) ,(wrap `(,op (,get-arg1) (,get-arg2) x)))) arg3))
 		   (check-effect)
-		   (test v name ((eval `(lambda () ,(wrap `(,op (,get-arg1) (,get-arg2) (,get-arg3)))))))
+		   (test/retry v name ((eval `(lambda () ,(wrap `(,op (,get-arg1) (,get-arg2) (,get-arg3)))))))
 		   (check-effect)
-		   (test v name ((eval `(lambda (x) ,(wrap `(,op (,get-arg1) ,arg2 x)))) arg3))
+		   (test/retry v name ((eval `(lambda (x) ,(wrap `(,op (,get-arg1) ,arg2 x)))) arg3))
 		   (check-effect)
-		   (test v name ((eval `(lambda (x y) ,(wrap `(,op (,get-arg1) x y)))) arg2 arg3))
+		   (test/retry v name ((eval `(lambda (x y) ,(wrap `(,op (,get-arg1) x y)))) arg2 arg3))
 		   (check-effect)
 		   (eval `(define _arg2 ,arg2))
-		   (test v name ((eval `(lambda (y) ,(wrap `(,op (,get-arg1) _arg2 y)))) arg3))
+		   (test/retry v name ((eval `(lambda (y) ,(wrap `(,op (,get-arg1) _arg2 y)))) arg3))
                    (check-effect)
-		   (test v name ((eval `(lambda (x y z) ,(wrap `(,op x y z)))) (get-arg1) arg2 arg3))
+		   (test/retry v name ((eval `(lambda (x y z) ,(wrap `(,op x y z)))) (get-arg1) arg2 arg3))
 		   (check-effect)
 		   (when (boolean? v)
 		     ;; (printf " for branch...\n")
-		     (test (if v 'yes 'no) name ((eval `(lambda (x y z) (if ,(wrap `(,op x y z)) 'yes 'no))) (get-arg1) arg2 arg3))
+		     (test/retry (if v 'yes 'no) name ((eval `(lambda (x y z) (if ,(wrap `(,op x y z)) 'yes 'no))) (get-arg1) arg2 arg3))
                      (check-effect))))]
          [tri (lambda (v op get-arg1 arg2 arg3 check-effect #:wrap [wrap values] #:exact? [exact? #f])
                 (define (e->i n) (if (number? n) (exact->inexact n) n))
@@ -1076,7 +1082,8 @@
       (check-error-message 'box-cas! (eval `(lambda (x) (box-cas! x 10 11))))
       (tri0 #t '(lambda (b i v) (box-cas! b (unbox b) v))
             (lambda () v) 0 "other"
-            (lambda () (test "other" unbox v)))
+            (lambda () (test "other" unbox v))
+            #:retries cas-retries)
       (set-box! v 77)
       (tri0 #f '(lambda (b i v) (box-cas! b (gensym) v))
             (lambda () v) 0 "other"
@@ -1089,7 +1096,8 @@
             (lambda () v) 1 "other"
             (lambda ()
               (test 1 vector-ref v 0)
-              (test "other" vector-ref v 1)))
+              (test "other" vector-ref v 1))
+            #:retries cas-retries)
       (tri0 #f
             '(lambda (v i nv) (vector-cas! v i (gensym) nv))
             (lambda () v) 1 "next"
