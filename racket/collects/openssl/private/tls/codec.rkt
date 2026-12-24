@@ -107,6 +107,7 @@
 (define EXT-EC-POINT-FORMATS 11)
 (define EXT-SIGNATURE-ALGORITHMS 13)
 (define EXT-ALPN 16)
+(define EXT-PADDING 21)
 (define EXT-ENCRYPT-THEN-MAC 22)
 (define EXT-EXTENDED-MASTER-SECRET 23)
 (define EXT-SESSION-TICKET 35)
@@ -118,6 +119,7 @@
 (define EXT-CERTIFICATE-AUTHORITIES 47)
 (define EXT-POST-HANDSHAKE-AUTH 49)
 (define EXT-KEY-SHARE 51)
+(define EXT-ENCRYPTED-CLIENT-HELLO #xfe0d)
 (define EXT-RENEGOTIATION-INFO #xff01)
 ;; TLS_EMPTY_RENEGOTIATION_INFO_SCSV (RFC 5746 §3.3), a cipher suite value
 (define SCSV-RENEGOTIATION #x00FF)
@@ -245,8 +247,11 @@
 ;; =====================================================================
 ;; Handshake framing
 ;; =====================================================================
-;; Largest handshake message accepted (the 24-bit length allows 16 MB;
-;; libssl caps certificate chains at 100 KB). Bounds the reassembly buffer.
+;; The longest handshake message accepted by default (tls-config's
+;; handshake-limit). The bytes of a message are held until it is complete,
+;; before the peer has authenticated, and the 24-bit length allows 16 MB.
+;; libssl accepts a ClientHello of about this length, and certificate chains
+;; of 100 KB.
 (define HANDSHAKE-MAX-LENGTH (* 128 1024))
 
 (define (encode-handshake type body)
@@ -257,14 +262,15 @@
 ;; One complete message from the handshake byte stream buffered in `buf`
 ;; from `start`: (values raw-message end) with the 4-byte header included
 ;; (the transcript needs it verbatim), or (values #f start) when the buffer
-;; holds less than a whole message.
-(define (next-handshake-message buf [start 0])
+;; holds less than a whole message. A message longer than `limit` bytes is
+;; refused as soon as its header is there, which bounds the reassembly buffer.
+(define (next-handshake-message buf [start 0] #:limit [limit HANDSHAKE-MAX-LENGTH])
   (define have (- (bytes-length buf) start))
   (cond
     [(< have 4) (values #f start)]
     [else
      (define len (be->int buf (+ start 1) (+ start 4)))
-     (when (> len HANDSHAKE-MAX-LENGTH) (decode-fail "handshake message too large"))
+     (when (> len limit) (decode-fail "handshake message too large"))
      (if (< have (+ 4 len))
          (values #f start)
          (values (subbytes buf start (+ start 4 len)) (+ start 4 len)))]))

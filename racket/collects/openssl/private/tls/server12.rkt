@@ -101,10 +101,13 @@
   ;; says SHOULD abort, and a full handshake is the safe continuation).
   (when (and t (ticket12-ems? t) (not ems?))
     (tls-fail ALERT-HANDSHAKE-FAILURE "session ticket of an extended-master-secret session offered without the extension"))
+  ;; a ticket resumes only under the server name it was issued for: the
+  ;; resumed handshake shows no certificate for another one (RFC 6066 §3).
   ;; a renegotiation we started asks for the client's certificate, which only
   ;; a full handshake can do: a ticket the client offers then is not resumed
   (define resume?
     (and t (not reneg) ems? (ticket12-ems? t)
+         (equal? (ticket12-server-name t) (sni-of ch))
          (= (ticket12-suite t) (suite12-id suite)) (eq? (ticket12-etm? t) etm?)
          (< (- (machine-now m) (ticket12-issued-ms t)) (* 1000 7200))))
   (define hs (hs12s suite client-random #f ems? etm? alpn (sni-of ch) resume? secure-reneg? reneg client-cert
@@ -169,7 +172,10 @@
   ;; ServerHelloDone
   (define m5 (send-handshake m4 (encode-server-hello-done)))
   (define hs (struct-copy hs12s hs0 [server-random srandom] [group group] [priv priv] [request-cert? request?]))
-  (transition (struct-copy machine m5 [hs hs]) 'wait-client-flight on-client-flight))
+  (define m6 (struct-copy machine m5 [hs hs]))
+  (if request?
+      (transition m6 'wait-client-certificate on-client-certificate)
+      (transition m6 'wait-client-key-exchange on-client-key-exchange)))
 
 (define (choose-ecdhe-group cfg exts)
   (define offered (let ([b (find-ext exts EXT-SUPPORTED-GROUPS)]) (and b (parse-supported-groups b))))
@@ -179,19 +185,21 @@
 ;; =====================================================================
 ;; full handshake: the client flight
 ;; =====================================================================
-(define (on-client-flight m raw)
-  (define type (handshake-type raw))
-  (define hs (machine-hs m))
+;; One state per message, so that none can come twice: a Certificate if we
+;; asked for one, then the ClientKeyExchange. A client that has no certificate
+;; must send an empty Certificate (RFC 5246 §7.4.6); one that leaves it out is
+;; taken to have none.
+(define (on-client-certificate m raw)
   (cond
-    [(= type HS-CERTIFICATE)
-     (unless (hs12s-request-cert? hs) (tls-fail ALERT-UNEXPECTED-MESSAGE "client Certificate that was not requested"))
+    [(= (handshake-type raw) HS-CERTIFICATE)
      (define ders (certificate12-ders (decode-certificate12 (handshake-body raw))))
-     (transition (add-transcript (struct-copy machine m [hs (struct-copy hs12s hs [client-ders ders])]) raw) 'wait-client-flight on-client-flight)]
-    [(= type HS-CLIENT-KEY-EXCHANGE)
-     (on-client-key-exchange m raw)]
-    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected Certificate or ClientKeyExchange, got ~a" type))]))
+     (transition (add-transcript (struct-copy machine m [hs (struct-copy hs12s (machine-hs m) [client-ders ders])]) raw)
+                 'wait-client-key-exchange on-client-key-exchange)]
+    [else (on-client-key-exchange m raw)]))
 
 (define (on-client-key-exchange m raw)
+  (unless (= (handshake-type raw) HS-CLIENT-KEY-EXCHANGE)
+    (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected ClientKeyExchange, got ~a" (handshake-type raw))))
   (define hs (machine-hs m))
   (define cfg (machine-cfg m))
   (define suite (hs12s-suite hs))

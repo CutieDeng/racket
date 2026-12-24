@@ -114,7 +114,7 @@ HMAC 内层哈希压缩块数 = 1 + ⌈(13 + frag-len + 1 + L)/B⌉(B = 64/128,L
 2. `bn_modexp`(C)的固定窗口幂在窗口值为 0 时跳过乘法(`if(d) bn_montmul`),对私钥指数非严格常数时间;命名群路径
    原本即用此函数,本轮未改。
 3. `ssl-try-verify!` 文档已改为与实现一致(出示但验证失败的证书被拒绝)。
-4. 关闭写方向时若对端已先关闭,不发送 close_notify(与上游实测一致,`basic.rkt` 依赖)。
+4. 关闭写方向时若对端已先关闭,只在 `#:close-original? #t` 时尝试发送一次 close_notify,不等待;`#f` 时不发送(与上游实测一致,`basic.rkt` 依赖)。
 5. S3/S4 未处理。
 
 ### 1.4 信任设置与 OS distrust(2026-10-31,上游 racket/racket#5643)

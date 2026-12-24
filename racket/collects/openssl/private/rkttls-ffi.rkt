@@ -74,6 +74,8 @@
 (define-tls rkttls_ctx_trust_count (_fun _pointer -> _long))
 (define-tls rkttls_ctx_trust_skipped (_fun _pointer -> _long))
 (define-tls rkttls_ctx_set_tickets (_fun _pointer _int -> _void))
+(define-tls rkttls_ctx_set_handshake_limit (_fun _pointer _size -> _int))
+(define-tls rkttls_ctx_set_early_data_replay (_fun _pointer _size _uint32 -> _int))
 (define-tls rkttls_ctx_error (_fun _pointer -> _bytes/nul-terminated))
 (define-tls rkttls_ctx_free (_fun _pointer -> _void))
 

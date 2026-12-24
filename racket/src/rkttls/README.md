@@ -58,9 +58,11 @@ long rkttls_output(t, buf, n);  size_t rkttls_output_pending(t);
   在 supported_groups 里同时声明 X25519MLKEM768；OpenSSL 3.6 默认服务端会据此发 HelloRetryRequest 要求混合组，客户端在 CH2 中补发（约 1.2 KB）。
   `rkttls_ctx_set_pq_eager(ctx, 1)` 可在首个 ClientHello 就带上混合份额，免去一次往返。服务端收到混合份额时优先选它。
 - **HelloRetryRequest**：服务端（客户端只给了我们不支持的 key_share 但 supported_groups 有交集时）与客户端（含 cookie 回显、transcript 的 message_hash 替换）。
+  服务端要求第二个 ClientHello 除 key_share、pre_shared_key、padding、encrypted_client_hello 之外与第一个相同，且不带 early_data（RFC 8446 §4.1.2），否则 illegal_parameter。
 - **会话恢复（PSK, psk_dhe_ke）**：服务端在握手完成后签发一张无状态票据（进程内随机密钥 AES-128-GCM 封装 PSK + 创建时间 + age_add，有效期 7200 s）；
   客户端按 SNI 缓存票据（64 条，互斥锁保护，可跨 worker 线程共享 ctx），下次连接自动 offer 并计算 binder；恢复握手跳过 Certificate/CertificateVerify。
-  不做 0-RTT。
+  TLS over TCP 不做 0-RTT；QUIC 模式支持（见 `include/rkttls.h`）。
+- **上限**：单条握手消息的长度（`rkttls_ctx_set_handshake_limit`）、QUIC 0-RTT 防重放表的条数与时间窗口（`rkttls_ctx_set_early_data_replay`），默认值见 `include/rkttls.h`。
 - 服务端证书：EC P-256/384/521（ECDSA）或 RSA（RSA-PSS SHA-256）；链可多级；私钥 SEC1 / PKCS#8 / PKCS#1；**SNI 选证书**（`rkttls_ctx_add_cert`，按 SAN 匹配，默认取第一张）。
 - 客户端校验：链到信任库（subject/issuer 字节匹配 + 签名验证，深度 ≤ 8）、有效期、SAN dNSName（含单级通配）/iPAddress。
 - **ALPN**：逗号分隔的协议列表，服务端按自己的偏好顺序选择（RFC 7301）；客户端校验服务端选择的协议确实在自己的列表里。
