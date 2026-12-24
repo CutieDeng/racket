@@ -31,40 +31,41 @@
        (port-lock-require-atomic! this #f)))]
 
   #:static
-  ;; with lock held [can leave locked mode temporarily]
-  ;; and in atomic mode if there's a progress-evt for
-  ;; the port --- and there's only a commit manager
-  ;; if there's a progress-evt.
+  ;; with lock held [can leave locked mode temporarily].
+  ;; There's a commit manager only if there has been a progress-evt
+  ;; for the port, but atomic mode may no longer be required.
   ;; After this function returns, complete any commit-changing work
   ;; before leaving atomic mode again.
   [pause-waiting-commit
    (lambda ()
-     (when commit-manager
+     ;; `commit-manager` can change when the lock is released
+     (define mgr commit-manager)
+     (when mgr
        (merely-atomically
         this
-        (commit-manager-pause commit-manager))))]
+        (commit-manager-pause mgr))))]
 
-  ;; with locked held [can leave locked mode temporarily]
-  ;; and in atomic mode, since there's a progress-evt
+  ;; with lock held [can leave locked mode temporarily].
+  ;; Atomic mode is required if `progress-evt` is not ready, but
+  ;; it may be ready already. Other threads may use the port before
+  ;; `merely-atomically` starts its body, so check the events there.
   [wait-commit
    (lambda (progress-evt ext-evt finish)
-     (cond
-       [(and (not commit-manager)
-             ;; Try shortcut:
-             (not (sync/timeout 0 progress-evt))
-             (sync/timeout 0 ext-evt))
-        (merely-atomically
-         this
-         (finish))
-        #t]
-       [else
-        ;; General case to support blocking and potentially multiple
-        ;; committing threads:
-        (unless commit-manager
-          (set! commit-manager (make-commit-manager)))
-        (merely-atomically
-         this
-         (commit-manager-wait commit-manager progress-evt ext-evt finish))]))]
+     (merely-atomically
+      this
+      (cond
+        [(and (not commit-manager)
+              ;; Try shortcut:
+              (not (sync/timeout 0 progress-evt))
+              (sync/timeout 0 ext-evt))
+         (finish)
+         #t]
+        [else
+         ;; General case to support blocking and potentially multiple
+         ;; committing threads:
+         (define mgr (or commit-manager (make-commit-manager)))
+         (set! commit-manager mgr)
+         (commit-manager-wait mgr progress-evt ext-evt finish)])))]
 
   ;; with lock held
   [make-progress-evt
