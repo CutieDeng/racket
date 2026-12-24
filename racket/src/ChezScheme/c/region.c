@@ -273,14 +273,16 @@ IBOOL S_region_created_before(U32 a, U32 b) {
 
 /* Makes the next collection of generation 0 into generations 1 through
    the maximum also collect region r's older objects (see "gc.c"), if
-   the remembered sets are valid; 0 for none. Returns whether it will. */
-IBOOL S_set_collect_region(U32 r) {
-  if ((r != 0) && (!S_region_is_live(r) || !S_remsets_valid() || S_G.region_collect_off
+   the remembered sets are valid; 0 for none. Returns whether it will.
+   The argument is a `uptr`, because Scheme calls this function and pb
+   supports only some combinations of argument and result types. */
+IBOOL S_set_collect_region(uptr r) {
+  if ((r != 0) && ((r != (U32)r) || !S_region_is_live((U32)r) || !S_remsets_valid() || S_G.region_collect_off
                    || !S_region_collect_supported())) {
     S_G.collect_region = 0;
     return 0;
   }
-  S_G.collect_region = r;
+  S_G.collect_region = (U32)r;
   return 1;
 }
 

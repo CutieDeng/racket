@@ -141,7 +141,7 @@ extern IBOOL S_regions_over(void);
 extern U32 S_first_region_over(void);
 extern IBOOL S_region_in_subtree(U32 r, U32 top);
 extern IBOOL S_region_created_before(U32 a, U32 b);
-extern IBOOL S_set_collect_region(U32 r);
+extern IBOOL S_set_collect_region(uptr r);
 extern U32 S_collect_region_request(void);
 extern void S_set_region_collect(IBOOL on);
 extern void S_set_region_transfer(IBOOL on);
