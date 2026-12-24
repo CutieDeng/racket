@@ -52,6 +52,7 @@
          conn-next-timeout
          conn-handle-timeout!
          conn-close!
+         conn-release!
          conn-take-events!
          conn-open-stream!
          conn-write!
@@ -86,8 +87,8 @@
                 ecn next-pn largest-acked probes discarded? dup-floor)
   #:mutable)
 
-(define (make-pspace name)
-  (pspace name #f #f (make-recv-buffer) (make-send-buffer)
+(define (make-pspace name config)
+  (pspace name #f #f (make-recv-buffer #:reassembly-factor (quic-config-reassembly-factor config)) (make-send-buffer)
           empty-ranges #f #f 0 #f #f #f (vector 0 0 0) 0 #f 0 #f 0))
 
 (struct conn (role config crypto tls
@@ -96,11 +97,14 @@
               local-cid peer-cid original-dcid first-peer-scid retry-scid token reset-key
               initial handshake app
               zero-rtt-write zero-rtt-read
+              zero-rtt-deadline         ; server: when the 0-RTT read keys go, or #f
               recovery streams
               peer-params
               idle-deadline eliciting-since-recv?
               bytes-received bytes-sent address-validated?
               close-frame close-deadline close-pending? error
+              close-received            ; datagrams received while closing
+              last-tls-info             ; the TLS session's tls-info, kept when the session is released
               events
               app-pending               ; frames for the next 1-RTT packets, newest first
               peer-address
@@ -152,14 +156,16 @@
   (conn role config crypto #f
         'handshake #f #f
         local-cid peer-cid odcid first-peer-scid #f #"" reset-key
-        (make-pspace 'initial) (make-pspace 'handshake) (make-pspace 'app)
-        #f #f
+        (make-pspace 'initial config) (make-pspace 'handshake config) (make-pspace 'app config)
+        #f #f #f
         (make-recovery #:server? (eq? role 'server) #:ecn? (quic-config-ecn? config))
-        (make-streams #:server? (eq? role 'server) #:local-params tp)
+        (make-streams #:server? (eq? role 'server) #:local-params tp
+                      #:reassembly-factor (quic-config-reassembly-factor config))
         #f
         #f #f
         0 0 (eq? role 'client)
         #f #f #f #f
+        0 #f
         '() '() addr
         initial-dcid
         (list (vector 0 local-cid (and (eq? role 'server) reset-key (stateless-reset-token crypto reset-key local-cid)))) 1
@@ -263,6 +269,22 @@
         (values #f #f #f))))
 
 ;; ---- TLS
+
+;; Frees the TLS session (its C memory holds handshake buffers and secrets; otherwise that waits for a
+;; garbage collection). Done here when the connection starts to close; a caller that gives a
+;; connection up without closing it calls this. Idempotent; conn-tls-info still answers.
+(define (conn-release! c)
+  (define tls (conn-tls c))
+  (when tls
+    (set-conn-tls! c #f)
+    (set-conn-last-tls-info!
+     c (with-handlers ([exn:fail:contract? (lambda (e) #f)])   ; freed already: its custodian was shut down
+         ((tls-session-info tls))))
+    ((tls-session-close tls))))
+
+(define (set-end-state! c state)
+  (set-conn-state! c state)
+  (conn-release! c))
 
 (define (process-tls-events! c now)
   (let loop ()
@@ -374,9 +396,13 @@
   (cond
     [(memq (conn-state c) '(closed draining)) (void)]
     [(eq? (conn-state c) 'closing)
+     ;; RFC 9000 §10.2.1: CONNECTION_CLOSE goes again for the 1st, 2nd, 4th, 8th ... datagram, and
+     ;; only for those from the address it goes to
      (when (equal? addr (conn-peer-address c))
-       (set-conn-bytes-received! c (+ (conn-bytes-received c) (bytes-length bs))))
-     (set-conn-close-pending?! c #t)]
+       (set-conn-bytes-received! c (+ (conn-bytes-received c) (bytes-length bs)))
+       (define n (add1 (conn-close-received c)))
+       (set-conn-close-received! c n)
+       (when (zero? (bitwise-and n (sub1 n))) (set-conn-close-pending?! c #t)))]
     ;; RFC 9000 §9: a client takes packets only from the server's address on its current path (or a
     ;; path it is validating)
     [(and (client? c) (not (equal? addr (conn-peer-address c)))
@@ -408,7 +434,7 @@
 
 ;; RFC 9000 §10.3.1: the peer lost the connection; drain without sending
 (define (drain-after-reset! c now)
-  (set-conn-state! c 'draining)
+  (set-end-state! c 'draining)
   (set-conn-close-deadline! c (closing-period c now))
   (set-conn-error! c (list 'stateless-reset))
   (push-event! c (list 'closed #f "stateless reset" 'stateless-reset)))
@@ -437,6 +463,7 @@
      (define dcid (if long? (long-header-dcid h) (short-header-dcid h)))
      (define type (if long? (long-header-type h) '1rtt))
      (define sp (case type [(initial) (conn-initial c)] [(handshake) (conn-handshake c)] [else (conn-app c)]))
+     (when (eq? type '0rtt) (expire-0rtt-keys! c now))
      (define keys (case type [(0rtt) (conn-zero-rtt-read c)] [else (pspace-read-keys sp)]))
      (define pn-offset (if long? (long-header-pn-offset h) (short-header-pn-offset h)))
      (cond
@@ -444,7 +471,8 @@
        [(not (dcid-ours? c dcid type)) #f]
        [(not keys)
         ;; RFC 9001 §4.1.4: keys a later packet of the handshake brings; kept a little while
-        (unless (or (eq? type 'initial) (pspace-discarded? sp))
+        ;; (0-RTT keys come before the handshake completes or not at all)
+        (unless (or (eq? type 'initial) (pspace-discarded? sp) (and (eq? type '0rtt) (conn-complete? c)))
           (set-conn-stash! c (take-at-most (append (conn-stash c) (list (vector (subbytes bs start end) ecn (conn-rx-address c))))
                                            STASH-LIMIT)))
         #f]
@@ -567,14 +595,25 @@
       (when (< (get new) (get old))
         (raise-quic-error PROTOCOL_VIOLATION #f "0-RTT accepted with a smaller limit than the client remembered")))))
 
-;; client: what went in 0-RTT packets goes again in 1-RTT, under the server's new limits
+;; server: RFC 9001 §4.9.3: the 0-RTT read keys go 3 PTO after the first 1-RTT packet
+(define (schedule-0rtt-expiry! c now)
+  (when (and (conn-zero-rtt-read c) (not (conn-zero-rtt-deadline c)))
+    (set-conn-zero-rtt-deadline! c (+ now (* 3 (pto-duration (conn-recovery c)))))))
+
+(define (expire-0rtt-keys! c now)
+  (when (and (conn-zero-rtt-deadline c) (>= now (conn-zero-rtt-deadline c)))
+    (set-conn-zero-rtt-read! c #f)
+    (set-conn-zero-rtt-deadline! c #f)))
+
+;; client: what went in 0-RTT packets goes again in 1-RTT, as new data under the server's new limits.
+;; The new transport parameters are not there yet when a HelloRetryRequest rejects 0-RTT.
 (define (early-data-rejected! c now)
   (set-conn-early-state! c 'rejected)
   (push-event! c (list 'early-data 'rejected))
   (when (client? c)
     (set-conn-zero-rtt-write! c #f)
     (for ([p (in-list (discard-0rtt! (conn-recovery c) now))]) (packet-lost! c p))
-    (when (conn-peer-params c) (streams-set-peer-params! (conn-streams c) (conn-peer-params c) #:reset? #t))))
+    (streams-early-rejected! (conn-streams c) (conn-peer-params c))))
 
 ;; ---- paths (RFC 9000 §8.2, §9)
 
@@ -646,7 +685,7 @@
     (set-conn-bytes-received! c (if e (vector-ref e 1) 0))
     (set-conn-bytes-sent! c (if e (vector-ref e 2) 0))
     (when e (set-conn-path-credit! c (remq e (conn-path-credit c)))))
-  (reset-path! (conn-recovery c) #:ecn? (quic-config-ecn? (conn-config c)))
+  (reset-path! (conn-recovery c) now #:ecn? (quic-config-ecn? (conn-config c)))
   ;; the new path's MTU is not known: from 1200 again
   (set-max-datagram-size! (conn-recovery c) 1200)
   (set-conn-pmtu-low! c 1200)
@@ -680,7 +719,7 @@
     (set-conn-bytes-received! c (vector-ref prev 2))
     (set-conn-bytes-sent! c (vector-ref prev 3))
     (set-conn-prev-path! c #f)
-    (reset-path! (conn-recovery c) #:ecn? (quic-config-ecn? (conn-config c)))
+    (reset-path! (conn-recovery c) now #:ecn? (quic-config-ecn? (conn-config c)))
     (push-event! c (list 'path-changed (vector-ref prev 0)))))
 
 ;; Client: moves the connection to the path `addr` (the endpoint's new socket, or the server's
@@ -808,13 +847,14 @@
     (push-event! c (list 'cid-retired (vector-ref e 1)))
     (issue-cids! c)))
 
-;; RFC 9000 §10.3.1: a datagram that is not a packet of ours and ends with a token the peer issued
+;; RFC 9000 §10.3.1: a datagram that is not a packet of ours and ends with the token of a
+;; connection ID we have used and not retired. That is the current one: a connection ID leaves
+;; peer-cids when another takes its place, and the others there have not been used yet.
 (define (stateless-reset? c bs)
   (and (>= (bytes-length bs) 21)
-       (let ([tail (subbytes bs (- (bytes-length bs) 16))])
-         (for/fold ([hit? #f]) ([e (in-list (conn-peer-cids c))])
-           (define tok (vector-ref e 2))
-           (or (and tok (bytes=?/constant-time tok tail)) hit?)))))
+       (let ([e (findf (lambda (e) (= (vector-ref e 0) (conn-peer-cid-seq c))) (conn-peer-cids c))])
+         (and e (vector-ref e 2)
+              (bytes=?/constant-time (vector-ref e 2) (subbytes bs (- (bytes-length bs) 16)))))))
 
 ;; ---- Retry (RFC 9000 §17.2.5.2): the client starts again with the server's connection ID and token
 (define (on-retry! c bs h now)
@@ -858,6 +898,7 @@
                (= pn (pspace-largest-recv sp))
                (ormap non-probing? frames))
       (switch-path! c (conn-rx-address c) now))
+    (when (eq? type '1rtt) (schedule-0rtt-expiry! c now))
     (set-conn-eliciting-since-recv?! c #f)
     (reset-idle! c now)
     (when (and (eq? type 'handshake) (not (client? c)))
@@ -902,12 +943,13 @@
 (define (trim-ranges rs n) (if (> (length rs) n) (list-tail rs (- (length rs) n)) rs))
 
 (define (on-version-negotiation! c h now)
-  ;; RFC 9000 §6.2: only before any packet from the server; a list with our version is ignored
-  (when (and (client? c) (not (conn-first-peer-scid c))
+  ;; RFC 9000 §6.2: only before any packet from the server, a Retry included; a list with our version
+  ;; is ignored
+  (when (and (client? c) (not (conn-first-peer-scid c)) (not (conn-retry-scid c))
              (equal? (version-negotiation-dcid h) (conn-local-cid c))
              (not (memv QUIC-V1 (version-negotiation-versions h))))
     (set-conn-error! c (list 'version-negotiation (version-negotiation-versions h)))
-    (set-conn-state! c 'closed)
+    (set-end-state! c 'closed)
     (push-event! c (list 'closed #f "no common QUIC version" 'peer))))
 
 ;; ---- frames
@@ -996,7 +1038,7 @@
 (define (closing-period c now) (+ now (* 3 (pto-duration (conn-recovery c)))))
 
 (define (enter-draining! c f now)
-  (set-conn-state! c 'draining)
+  (set-end-state! c 'draining)
   (set-conn-close-deadline! c (closing-period c now))
   (set-conn-error! c (list (if (connection-close-app? f) 'application 'transport)
                            (connection-close-code f) (connection-close-reason f)))
@@ -1004,7 +1046,7 @@
 
 (define (start-closing! c f now)
   (unless (memq (conn-state c) '(closing draining closed))
-    (set-conn-state! c 'closing)
+    (set-end-state! c 'closing)
     (set-conn-close-frame! c f)
     (set-conn-close-pending?! c #t)
     (set-conn-close-deadline! c (closing-period c now))))
@@ -1244,8 +1286,14 @@
   (define r (conn-recovery c))
   (define limit (send-limit c))
   (set-amplification-limited! r (amplification-limited? c) now)
+  ;; RFC 9002 §7.8: the congestion window does not grow while something else holds sending back.
+  ;; Each call decides anew; the last one before an ACK arrives finds nothing more to send, or the
+  ;; window (or pacing) in the way.
+  (define (app-limited! limited?) (set-app-limited! r limited?))
   (cond
-    [(< limit 1200) (values #f #f #f)]   ; the anti-amplification limit (RFC 9000 §8.1)
+    [(< limit 1200)   ; the anti-amplification limit (RFC 9000 §8.1)
+     (app-limited! #t)
+     (values #f #f #f)]
     [else
      (define window-ok? (and (can-send? r limit) (zero? (pacing-delay r now limit))))
      ;; packets: (list sp type pn pn-len frames)
@@ -1270,11 +1318,21 @@
                   (set-pspace-next-pn! sp (add1 pn))
                   (values (cons (list sp type pn pn-len frames keys) acc)
                           (+ used hl (for/sum ([f (in-list frames)]) (frame-size f)) TAG))])])])))
+     (app-limited! (and window-ok? (not (for/or ([p (in-list packets)]) (ormap ack-eliciting? (list-ref p 4))))))
      (cond
-       [(null? packets) (values #f #f #f)]
+       [(null? packets)
+        (let ([waiting (crypto-waiting c)])
+          (set-crypto-waiting! r (and (pair? waiting) (pspace-name (car waiting))) now))
+        (values #f #f #f)]
        [else
         (define ecn (datagram-ecn c))
         (values (seal-datagram! c (reverse packets) used now ecn) (conn-peer-address c) ecn)])]))
+
+;; which of the Initial and Handshake spaces have CRYPTO data to send
+(define (crypto-waiting c)
+  (for/list ([sp (in-list (list (conn-initial c) (conn-handshake c)))]
+             #:when (and (pspace-write-keys sp) (send-buffer-pending? (pspace-crypto-out sp) MAX-VARINT)))
+    sp))
 
 (define (datagram-ecn c) (and (quic-config-ecn? (conn-config c)) (ecn-mark (conn-recovery c))))
 
@@ -1382,13 +1440,14 @@
     [else
      (define r (conn-recovery c))
      (define pacing
-       (and (streams-pending? (conn-streams c))
+       (and (or (streams-pending? (conn-streams c)) (pair? (crypto-waiting c)))
             ;; at least 1 ms ahead: a flonum delay can be too small to move `now`
             (let ([d (pacing-delay r now (recovery-max-datagram-size r))]) (and (positive? d) (+ now (max d 1.0))))))
      (for/fold ([t #f]) ([x (in-list (list* (conn-idle-deadline c) (loss-detection-timer r) pacing
                                             ;; once due, an ACK waits for a chance to be sent, not for a time
                                             (and (not (pspace-ack-now? (conn-app c))) (pspace-ack-deadline (conn-app c)))
                                             (and (conn-pmtu-probe c) (vector-ref (conn-pmtu-probe c) 2))
+                                            (conn-zero-rtt-deadline c)
                                             (for/list ([e (in-list (conn-path-challenges c))])
                                               (min (vector-ref e 2) (vector-ref e 3)))))])
        (if (and x (or (not t) (< x t))) x t))]))
@@ -1402,7 +1461,7 @@
     [else
      (cond
        [(and (conn-idle-deadline c) (>= now (conn-idle-deadline c)))
-        (set-conn-state! c 'closed)
+        (set-end-state! c 'closed)
         (set-conn-error! c (list 'idle))
         (push-event! c (list 'closed #f "idle timeout" 'idle))]
        [else
@@ -1412,6 +1471,9 @@
           (define-values (lost probe) (on-loss-detection-timeout! r now))
           (for ([p (in-list lost)]) (packet-lost! c p))
           (when probe
+            ;; CRYPTO data that waits in another space goes along (§6.2.4), as the congestion window
+            ;; may hold it back for good
+            (for ([sp (in-list (crypto-waiting c))]) (set-pspace-probes! sp (max 1 (pspace-probes sp))))
             (define sp (space c (car probe)))
             (set-pspace-probes! sp (+ (pspace-probes sp) (cdr probe)))
             ;; the handshake goes faster when a probe carries the CRYPTO data again (RFC 9002 §6.2.4)
@@ -1420,6 +1482,7 @@
         (define app (conn-app c))
         (when (and (pspace-ack-deadline app) (>= now (pspace-ack-deadline app)))
           (set-pspace-ack-now?! app #t))
+        (expire-0rtt-keys! c now)
         ;; a probe nobody acknowledged
         (when (and (conn-pmtu-probe c) (>= now (vector-ref (conn-pmtu-probe c) 2)))
           (pmtu-probe-done! c #f))
@@ -1453,4 +1516,6 @@
 
 (define (conn-handshake-complete? c) (conn-complete? c))
 (define (conn-handshake-confirmed? c) (conn-confirmed? c))
-(define (conn-tls-info c) ((tls-session-info (conn-tls c))))
+;; the tls-info of the handshake; also after the connection closed
+(define (conn-tls-info c)
+  (if (conn-tls c) ((tls-session-info (conn-tls c))) (conn-last-tls-info c)))

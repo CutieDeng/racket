@@ -26,6 +26,7 @@
          stream-id-uni?
          make-stream-id
          streams-set-peer-params!
+         streams-early-rejected!
          streams-handle-frame!
          streams-next-frames!
          streams-pending?
@@ -66,7 +67,7 @@
                 [stop-code #:mutable]         ; our STOP_SENDING code, or #f
                 [peer-reset-code #:mutable])) ; the peer's RESET_STREAM code, or #f
 
-(struct streams (server? table local-tp
+(struct streams (server? table local-tp reassembly-factor
                  [peer-tp #:mutable]
                  ;; streams the peer opens: our limits, how many it opened, how many closed
                  [peer-bidi-limit #:mutable] [peer-uni-limit #:mutable]
@@ -83,9 +84,11 @@
                  [send-queue #:mutable]       ; streams with data to send, in turn
                  [events #:mutable]))         ; newest first
 
-;; local-params: this endpoint's transport parameters (what it grants the peer)
-(define (make-streams #:server? server? #:local-params tp)
-  (streams server? (make-hasheqv) tp #f
+;; local-params: this endpoint's transport parameters (what it grants the peer); reassembly-factor:
+;; see recv-buffer.rkt
+(define (make-streams #:server? server? #:local-params tp
+                      #:reassembly-factor [reassembly-factor DEFAULT-REASSEMBLY-FACTOR])
+  (streams server? (make-hasheqv) tp reassembly-factor #f
            (transport-params-initial-max-streams-bidi tp) (transport-params-initial-max-streams-uni tp)
            0 0 0 0
            0 0 0 0 #f #f
@@ -110,19 +113,61 @@
 ;; ---- peer transport parameters (limits on what we send)
 
 ;; Called with the peer's transport parameters (for 0-RTT first with the remembered ones, then with
-;; the new ones; limits only grow). reset?: 0-RTT was rejected, so the new values replace the
-;; remembered ones even where smaller (RFC 9000 §7.4.1).
-(define (streams-set-peer-params! m tp #:reset? [reset? #f])
-  (define (pick old new) (if reset? new (max old new)))
+;; the new ones; limits only grow, except across streams-early-rejected!).
+(define (streams-set-peer-params! m tp)
   (set-streams-peer-tp! m tp)
-  (set-streams-send-max-data! m (pick (streams-send-max-data m) (transport-params-initial-max-data tp)))
-  (set-streams-local-bidi-limit! m (pick (streams-local-bidi-limit m) (transport-params-initial-max-streams-bidi tp)))
-  (set-streams-local-uni-limit! m (pick (streams-local-uni-limit m) (transport-params-initial-max-streams-uni tp)))
+  (set-streams-send-max-data! m (max (streams-send-max-data m) (transport-params-initial-max-data tp)))
+  (set-streams-local-bidi-limit! m (max (streams-local-bidi-limit m) (transport-params-initial-max-streams-bidi tp)))
+  (set-streams-local-uni-limit! m (max (streams-local-uni-limit m) (transport-params-initial-max-streams-uni tp)))
   (for ([s (in-hash-values (streams-table m))] #:when (stream-send s))
-    (set-stream-send-limit! s (pick (stream-send-limit s) (peer-initial-send-limit m (stream-id s)))))
+    (set-stream-send-limit! s (max (stream-send-limit s) (peer-initial-send-limit m (stream-id s)))))
   (requeue-all! m)
+  ;; more streams open than allowed: only after streams-early-rejected!
+  (when (> (streams-local-bidi-opened m) (streams-local-bidi-limit m)) (note-streams-blocked! m #t))
+  (when (> (streams-local-uni-opened m) (streams-local-uni-limit m)) (note-streams-blocked! m #f))
   (push-event! m (list 'streams-available #t))
   (push-event! m (list 'streams-available #f)))
+
+;; Client: the server rejected 0-RTT, so it processed none of what was sent so far and the limits
+;; remembered from an earlier connection do not hold (RFC 9000 §7.4.1). The streams the application
+;; opened stay open, but for the transport nothing has been sent on them: their data goes again as
+;; new data, under the limits in tp (the server's new transport parameters; #f: not known yet, then
+;; nothing is allowed until streams-set-peer-params!). A stream with an ID beyond the new stream limit
+;; waits for MAX_STREAMS. The caller reports the 0-RTT packets lost first, so that the control
+;; frames they carried go again.
+(define (streams-early-rejected! m tp)
+  (set-streams-peer-tp! m #f)
+  (set-streams-send-max-data! m 0)
+  (set-streams-local-bidi-limit! m 0)
+  (set-streams-local-uni-limit! m 0)
+  (set-streams-bidi-blocked-at! m #f)
+  (set-streams-uni-blocked-at! m #f)
+  (set-streams-data-blocked-at! m #f)
+  (for ([s (in-hash-values (streams-table m))] #:when (stream-send s))
+    (define sb (stream-send s))
+    (send-buffer-rewind! sb)
+    (set-stream-send-limit! s 0)
+    (set-stream-blocked-at! s #f)
+    (case (stream-send-state s)
+      [(send data-sent) (set-stream-send-state! s 'ready)]
+      [(reset-sent) (set-stream-reset-final! s (send-buffer-next-offset sb))]
+      [else (void)]))
+  (set-streams-data-sent! m (for/sum ([s (in-hash-values (streams-table m))] #:when (stream-send s))
+                              (send-buffer-next-offset (stream-send s))))
+  (when tp (streams-set-peer-params! m tp)))
+
+;; Whether the peer's stream limit allows frames for stream id. Always so for a stream opened under
+;; the limit; not for one opened for 0-RTT that was rejected, when the new limit is lower.
+(define (within-stream-limit? m id)
+  (or (not (local-initiated? m id))
+      (< (stream-index id) (if (stream-id-uni? id) (streams-local-uni-limit m) (streams-local-bidi-limit m)))))
+
+;; STREAMS_BLOCKED, once per limit (§4.6)
+(define (note-streams-blocked! m bidi?)
+  (define limit (if bidi? (streams-local-bidi-limit m) (streams-local-uni-limit m)))
+  (unless (eqv? limit (if bidi? (streams-bidi-blocked-at m) (streams-uni-blocked-at m)))
+    (if bidi? (set-streams-bidi-blocked-at! m limit) (set-streams-uni-blocked-at! m limit))
+    (dirty! m (if bidi? 'streams-blocked-bidi 'streams-blocked-uni))))
 
 ;; what the peer allows us to send on a new stream (RFC 9000 §18.2)
 (define (peer-initial-send-limit m id)
@@ -150,7 +195,7 @@
   (define s (stream id
                     (and has-send? (make-send-buffer)) (and has-send? 'ready)
                     (peer-initial-send-limit m id) #f #f #f
-                    (and has-recv? (make-recv-buffer)) (and has-recv? 'recv)
+                    (and has-recv? (make-recv-buffer #:reassembly-factor (streams-reassembly-factor m))) (and has-recv? 'recv)
                     window window #f #f))
   (hash-set! (streams-table m) id s)
   s)
@@ -166,11 +211,7 @@
     [(< opened limit)
      (if bidi? (set-streams-local-bidi-opened! m (add1 opened)) (set-streams-local-uni-opened! m (add1 opened)))
      (stream-id (new-stream! m (make-stream-id opened (streams-server? m) (not bidi?))))]
-    [else
-     (unless (eqv? limit (if bidi? (streams-bidi-blocked-at m) (streams-uni-blocked-at m)))
-       (if bidi? (set-streams-bidi-blocked-at! m limit) (set-streams-uni-blocked-at! m limit))
-       (dirty! m (if bidi? 'streams-blocked-bidi 'streams-blocked-uni)))
-     #f]))
+    [else (note-streams-blocked! m bidi?) #f]))
 
 ;; ---- received frames
 
@@ -229,7 +270,12 @@
     [(max-streams? f)
      (define bidi? (max-streams-bidi? f))
      (when (> (max-streams-n f) (if bidi? (streams-local-bidi-limit m) (streams-local-uni-limit m)))
+       (define opened (if bidi? (streams-local-bidi-opened m) (streams-local-uni-opened m)))
+       (define waiting? (> opened (if bidi? (streams-local-bidi-limit m) (streams-local-uni-limit m))))
        (if bidi? (set-streams-local-bidi-limit! m (max-streams-n f)) (set-streams-local-uni-limit! m (max-streams-n f)))
+       (when waiting?   ; streams opened under a higher limit (streams-early-rejected!)
+         (requeue-all! m)
+         (when (> opened (max-streams-n f)) (note-streams-blocked! m bidi?)))
        (push-event! m (list 'streams-available bidi?)))]
     [(stream-data-blocked? f) (stream-for-frame m (stream-data-blocked-id f) 'recv) (void)]
     [else (void)]))   ; DATA_BLOCKED, STREAMS_BLOCKED: nothing to do, limits grow as data is read
@@ -402,15 +448,19 @@
     (enqueue! m (stream-id s))))
 
 (define (streams-pending? m)
-  (or (pair? (streams-dirty m))
+  (or (for/or ([item (in-list (streams-dirty m))]) (not (held-back? m item)))
       (for/or ([id (in-list (streams-send-queue m))])
         (define s (hash-ref (streams-table m) id #f))
-        (and s (send-active? s) (send-buffer-pending? (stream-send s) (new-data-limit m s))))))
+        (and s (send-active? s) (within-stream-limit? m id)
+             (send-buffer-pending? (stream-send s) (new-data-limit m s))))))
 
 ;; new data allowed on s: the stream limit and the connection's remaining credit
 (define (new-data-limit m s)
   (min (stream-send-limit s)
        (+ (send-buffer-next-offset (stream-send s)) (- (streams-send-max-data m) (streams-data-sent m)))))
+
+;; a control item for a stream the peer's stream limit does not allow yet
+(define (held-back? m item) (and (pair? item) (not (within-stream-limit? m (cdr item)))))
 
 ;; the frame for a control item, or #f when it no longer applies
 (define (control-frame m item)
@@ -422,9 +472,9 @@
     [(eq? item 'data-blocked)
      (and (= (streams-data-sent m) (streams-send-max-data m)) (data-blocked (streams-send-max-data m)))]
     [(eq? item 'streams-blocked-bidi)
-     (and (= (streams-local-bidi-opened m) (streams-local-bidi-limit m)) (streams-blocked #t (streams-local-bidi-limit m)))]
+     (and (>= (streams-local-bidi-opened m) (streams-local-bidi-limit m)) (streams-blocked #t (streams-local-bidi-limit m)))]
     [(eq? item 'streams-blocked-uni)
-     (and (= (streams-local-uni-opened m) (streams-local-uni-limit m)) (streams-blocked #f (streams-local-uni-limit m)))]
+     (and (>= (streams-local-uni-opened m) (streams-local-uni-limit m)) (streams-blocked #f (streams-local-uni-limit m)))]
     [else
      (define s (live (cdr item)))
      (and s
@@ -449,8 +499,10 @@
   (set-streams-dirty!
    m
    (for/fold ([keep '()] #:result (reverse keep)) ([item (in-list (streams-dirty m))])
-     (define f (control-frame m item))
+     (define held? (held-back? m item))
+     (define f (and (not held?) (control-frame m item)))
      (cond
+       [held? (cons item keep)]
        [(not f) keep]
        [(<= (frame-size f) left) (emit! f) keep]
        [else (cons item keep)])))
@@ -465,6 +517,7 @@
        (define limit (and sb (new-data-limit m s)))
        (cond
          [(not sb) (loop (cdr queue) later)]
+         [(not (within-stream-limit? m id)) (loop (cdr queue) later)]   ; queued again when the limit is raised
          [(not (send-buffer-pending? sb limit))
           (note-blocked! m s)
           (loop (cdr queue) later)]
@@ -550,7 +603,7 @@
 
 (define (streams-send-buffered m id)
   (define s (stream-of 'streams-send-buffered m id))
-  (if (stream-send s) (send-buffer-buffered (stream-send s)) 0))
+  (if (and (stream-send s) (send-active? s)) (send-buffer-buffered (stream-send s)) 0))
 
 (define (streams-readable m id)
   (define s (stream-of 'streams-readable m id))

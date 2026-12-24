@@ -24,11 +24,19 @@
     [(1rtt) RKTTLS_LEVEL_APPLICATION]
     [else (raise-argument-error who "(or/c 'initial '0rtt 'handshake '1rtt)" l)]))
 
-(define level-names #(initial 0rtt handshake 1rtt))
+(define level-names
+  (hasheqv RKTTLS_LEVEL_INITIAL 'initial RKTTLS_LEVEL_EARLY '0rtt
+           RKTTLS_LEVEL_HANDSHAKE 'handshake RKTTLS_LEVEL_APPLICATION '1rtt))
 
 (define event-kinds
-  #(#f read-secret write-secret write-data peer-transport-params handshake-done
-    early-data early-data-accepted early-data-rejected))
+  (hasheqv RKTTLS_QEV_SET_READ_SECRET 'read-secret
+           RKTTLS_QEV_SET_WRITE_SECRET 'write-secret
+           RKTTLS_QEV_WRITE_DATA 'write-data
+           RKTTLS_QEV_PEER_TRANSPORT_PARAMS 'peer-transport-params
+           RKTTLS_QEV_HANDSHAKE_DONE 'handshake-done
+           RKTTLS_QEV_EARLY_DATA 'early-data
+           RKTTLS_QEV_EARLY_DATA_ACCEPTED 'early-data-accepted
+           RKTTLS_QEV_EARLY_DATA_REJECTED 'early-data-rejected))
 
 (define suite-ids (hash #"TLS_AES_128_GCM_SHA256" #x1301 #"TLS_AES_256_GCM_SHA384" #x1302
                         #"TLS_CHACHA20_POLY1305_SHA256" #x1303))
@@ -94,7 +102,7 @@
            (lambda (t)
              (define ev (state-event st))
              (and (= 1 (rkttls_quic_next_event t ev))
-                  (let* ([kind (vector-ref event-kinds (rkttls_quic_event-kind ev))]
+                  (let* ([kind (hash-ref event-kinds (rkttls_quic_event-kind ev))]
                          [len (rkttls_quic_event-len ev)]
                          [data (and (rkttls_quic_event-data ev)
                                     (let ([bs (make-bytes len)])
@@ -102,7 +110,7 @@
                                       bs))]
                          [suite (rkttls_quic_event-suite ev)])
                     (tls-event kind
-                               (and (memq kind '(read-secret write-secret write-data)) (vector-ref level-names (rkttls_quic_event-level ev)))
+                               (and (memq kind '(read-secret write-secret write-data)) (hash-ref level-names (rkttls_quic_event-level ev)))
                                (and (memq kind '(read-secret write-secret early-data)) suite)
                                data))))))
    (lambda (data)

@@ -7,6 +7,8 @@
 
 (require rackunit
          racket/runtime-path
+         racket/string
+         racket/file
          openssl/rkttls
          net/quic/wire/util/error
          net/quic/wire/util/packet
@@ -158,3 +160,41 @@
   (check-exn exn:fail:contract? (lambda () ((tls-session-input s) 'app #"")))
   (check-exn exn:fail:contract? (lambda () ((tls-session-input s) 'initial "x")))
   ((tls-session-close s)))
+
+;; The numbers of rkttls.h as Racket knows them, against the header of this source tree (skipped in
+;; an installation without racket/src).
+(define-runtime-path header "../../../../../racket/src/rkttls/include/rkttls.h")
+
+;; name -> value for the QUIC enums (a value is given or one more than the last) and RKTTLS_UDP_AGAIN
+(define (header-constants)
+  (define text (regexp-replace* #rx"//[^\n]*" (file->string header) ""))
+  (define h (make-hash))
+  (for ([body (in-list (regexp-match* #rx"enum *{([^}]*)}" text #:match-select cadr))])
+    (for/fold ([next 0]) ([item (in-list (string-split body ","))])
+      (define m (regexp-match #px"^\\s*(\\w+)\\s*(?:=\\s*(-?[0-9]+))?\\s*$" item))
+      (cond
+        [m (define v (if (caddr m) (string->number (caddr m)) next))
+           (hash-set! h (string->symbol (cadr m)) v)
+           (add1 v)]
+        [else next])))
+  (hash-set! h 'RKTTLS_UDP_AGAIN (string->number (cadr (regexp-match #rx"#define +RKTTLS_UDP_AGAIN +[(](-?[0-9]+)[)]" text))))
+  h)
+
+(when (file-exists? header)
+  (test-case "the constants of the C interface are those of rkttls.h"
+    (define in-c (header-constants))
+    (define ffi 'openssl/private/rkttls-ffi)
+    (define names
+      (sort (for/list ([(n v) (in-hash in-c)] #:when (regexp-match? #rx"^RKTTLS_(LEVEL|QEV)_" (symbol->string n))) n) symbol<?))
+    (check-equal? (length names) 13)
+    (for ([n (in-list names)])
+      (check-equal? (dynamic-require ffi n (lambda () 'missing)) (hash-ref in-c n) (symbol->string n)))
+    (dynamic-require 'net/quic/udp/component/ffi #f)
+    (check-equal? (eval 'RKTTLS_UDP_AGAIN (module->namespace 'net/quic/udp/component/ffi)) (hash-ref in-c 'RKTTLS_UDP_AGAIN))
+    ;; the component's tables cover every event and level, by the same numbers
+    (define ns (module->namespace 'net/quic/tls/component/rkttls))
+    (define (keys-of table) (sort (hash-keys (eval table ns)) <))
+    (define (values-of rx)
+      (sort (for/list ([n (in-list names)] #:when (regexp-match? rx (symbol->string n)) #:unless (eq? n 'RKTTLS_QEV_NONE)) (hash-ref in-c n)) <))
+    (check-equal? (keys-of 'event-kinds) (values-of #rx"_QEV_"))
+    (check-equal? (keys-of 'level-names) (values-of #rx"_LEVEL_"))))
