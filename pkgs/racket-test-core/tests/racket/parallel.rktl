@@ -1672,5 +1672,60 @@
   (test (void) thread-wait posting-thread (lambda () #f)))
 
 ; --------------------
+;; Check `semaphore-try-wait?` and polling when parallel threads
+;; use the same semaphore at the same time
+
+(let ()
+  (local-require (only-in ffi/unsafe/atomic start-uninterruptible end-uninterruptible))
+  ;; a semaphore that is always ready is never reported as not ready,
+  ;; including in uninterruptible mode
+  (define (check-ready poll)
+    (define ts
+      (for/list ([i 4])
+        (thread #:pool 'own
+                #:keep 'results
+                (lambda ()
+                  (for/sum ([i (in-range 100000)])
+                    (if (poll) 0 1))))))
+    (test '(0 0 0 0) map thread-wait ts))
+  (define s (make-semaphore 1))
+  (define peek-evt (semaphore-peek-evt s))
+  (check-ready (lambda () (sync/timeout 0 peek-evt)))
+  (check-ready (lambda ()
+                 (start-uninterruptible)
+                 (begin0
+                   (sync/timeout 0 peek-evt)
+                   (end-uninterruptible))))
+  (test #t semaphore-try-wait? s)
+  (test #f semaphore-try-wait? s))
+
+(let ()
+  ;; only one thread at a time can take a semaphore whose count is 1
+  (define s (make-semaphore 1))
+  (define holders (box 0))
+  (define (add-holder! n)
+    (define v (unbox holders))
+    (if (box-cas! holders v (+ v n))
+        (+ v n)
+        (add-holder! n)))
+  (define (take-many)
+    (let loop ([n 50000] [bad 0])
+      (cond
+        [(zero? n) bad]
+        [(semaphore-try-wait? s)
+         (define count (add-holder! 1))
+         (add-holder! -1)
+         (semaphore-post s)
+         (loop (sub1 n) (if (= count 1) bad (add1 bad)))]
+        [else (loop n bad)])))
+  (define ts
+    (cons (thread #:keep 'results take-many)
+          (for/list ([i 4])
+            (thread #:pool 'own #:keep 'results take-many))))
+  (test '(0 0 0 0 0) map thread-wait ts)
+  (test #t semaphore-try-wait? s)
+  (test #f semaphore-try-wait? s))
+
+; --------------------
 
 (report-errs)

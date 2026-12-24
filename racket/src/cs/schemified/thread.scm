@@ -4500,7 +4500,9 @@
             (|#%app|
              host:internal-error
              "waited on a semaphore from a future in uninterruptible mode")
-            (if (unsafe-struct*-cas! s_0 2 c_0 c_0)
+            (if (if (not (positive? c_0))
+                  (unsafe-struct*-cas! s_0 2 c_0 c_0)
+                  #f)
               #f
               (unsafe-semaphore-try-wait? s_0 decrement?_0)))
           (begin
@@ -4508,14 +4510,22 @@
             (begin0
               (begin
                 (call-pre-poll-external-callbacks)
-                (let ((c_1 (semaphore-count s_0)))
-                  (if (positive? c_1)
-                    (begin
-                      (if decrement?_0
-                        (set-semaphore-count! s_0 (sub1 c_1))
-                        (void))
-                      #t)
-                    #f)))
+                (letrec*
+                 ((loop_0
+                   (|#%name|
+                    loop
+                    (lambda ()
+                      (let ((c_1 (semaphore-count s_0)))
+                        (if (positive? c_1)
+                          (if (unsafe-struct*-cas!
+                               s_0
+                               2
+                               c_1
+                               (if decrement?_0 (sub1 c_1) c_1))
+                            (begin (memory-order-acquire) #t)
+                            (loop_0))
+                          #f))))))
+                 (loop_0)))
               (end-atomic))))))))
 (define unsafe-semaphore-try-peek?
   (lambda (evt_0)
