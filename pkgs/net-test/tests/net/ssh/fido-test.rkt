@@ -95,6 +95,15 @@
   (define refused (make-hash))
   (for ([k keys]) (check-equal? (code-of (lambda () ((ssh-signer-sign (security-key-signer c k (lambda () (list d)) #:pin (lambda (n) "99999") #:refused-pins refused)) "sk-ssh-ed25519@openssh.com" data))) 'pin-invalid))
   (check-equal? (device-state-tries st) 7))
+(test-case "a device that cannot protect keys"
+  ;; it would leave out what it does not know, and sign without the PIN for whoever changes the flag in the key's file
+  (define st (make-device-state #:pin "12345" #:behavior '(no-protection)))
+  (define (make #:verify? [verify? #f] #:resident? [resident? #f]) (make-security-key c (software-device st) #:verify? verify? #:resident? resident? #:pin (lambda (n) "12345")))
+  (check-equal? (code-of (lambda () (make #:verify? #t))) 'unsupported)
+  (check-equal? (code-of (lambda () (make #:resident? #t))) 'unsupported)
+  (check-equal? (device-state-credentials st) '()) (check-equal? (device-state-touches st) 0)
+  (check-pred ssh-private? (make)))
+
 (test-case "the file is there already"
   (define st (make-device-state #:pin "12345")) (define dir (make-temporary-file "rktfido~a" 'directory)) (define f (build-path dir "id"))
   (call-with-output-file f (lambda (o) (write-string "mine" o)))

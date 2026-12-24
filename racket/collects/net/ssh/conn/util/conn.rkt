@@ -46,15 +46,15 @@
   (conn t (lambda (id) (make-auth-client user id credentials signature-names)) #f
         (make-the-mux (lambda (payload) (transport-send! t payload))) '() #f))
 (define (make-server-conn config crypto now identities policy [make-the-mux make-mux])
-  (define t (make-transport 'server config crypto now #:identities identities))
+  (define t (make-transport 'server config crypto now #:identities identities #:signature-names (auth-policy-signature-names policy)))
   (conn t (lambda (id) (make-auth-server policy crypto id)) #f
         (make-the-mux (lambda (payload) (transport-send! t payload))) '() #f))
 
 (define (client? c) (eq? 'client (transport-role (conn-transport c))))
 
 (define (conn-receive! c bs [start 0] [end (bytes-length bs)]) (transport-receive! (conn-transport c) bs start end))
-;; more input would only be stored: see transport-full?
-(define (conn-full? c) (transport-full? (conn-transport c)))
+;; more input would only be stored: see transport-full?. held?: the caller does not call conn-next! for now
+(define (conn-full? c #:held? [held? #f]) (transport-full? (conn-transport c) #:held? held?))
 
 (define (conn-next! c now)
   (let loop ()

@@ -98,7 +98,7 @@
 ;;   'host-key   client: the caller decides about the host key
 ;;   'newkeys    our NEWKEYS is out, the peer's is awaited
 (struct transport
-  (role cfg crypto identities
+  (role cfg crypto identities signature-names
    [in #:mutable] [in-start #:mutable] [in-end #:mutable] [banner #:mutable]
    [out #:mutable]                      ; list of byte strings, newest first
    [out-size #:mutable]
@@ -126,12 +126,13 @@
    [send-keyed-at #:mutable]            ; when the send direction took its: our NEWKEYS, which is a different moment
    [closed? #:mutable]))
 
-;; identities: a server's host-identity list
-(define (make-transport role config crypto now #:identities [identities '()])
+;; identities: a server's host-identity list; signature-names: the signature algorithms a server accepts from users,
+;; without the certificate forms, which it tells the client
+(define (make-transport role config crypto now #:identities [identities '()] #:signature-names [signature-names user-signature-names])
   (unless (memq role '(client server)) (raise-argument-error 'make-transport "(or/c 'client 'server)" role))
   (when (and (eq? role 'server) (null? identities)) (raise-arguments-error 'make-transport "a server needs a host key"))
   (define version (string->bytes/latin-1 (string-append "SSH-2.0-" (transport-config-software config))))
-  (define t (transport role config crypto identities
+  (define t (transport role config crypto identities signature-names
                        (make-bytes 4096) 0 0 0 '() 0 '() 0 version #f 'version
                        (plain-direction crypto) (plain-direction crypto) 0 0 0 #f
                        #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f #f (hash) #f #f #f now now #f))
@@ -237,9 +238,9 @@
   (bytes-copy! (transport-in t) (transport-in-end t) bs start end)
   (set-transport-in-end! t (+ (transport-in-end t) n)))
 
-;; Is there input that cannot be looked at before transport-accept-host-key!, and enough of it? Then the caller should
-;; not read more: nothing else limits it.
-(define (transport-full? t) (and (eq? 'host-key (transport-phase t)) (> (- (transport-in-end t) (transport-in-start t)) 65536)))
+;; Is there input that cannot be looked at before transport-accept-host-key!, or that the caller does not want to look at
+;; now (held?), and enough of it? Then the caller should not read more: nothing else limits it.
+(define (transport-full? t #:held? [held? #f]) (and (or held? (eq? 'host-key (transport-phase t))) (> (- (transport-in-end t) (transport-in-start t)) 65536)))
 
 (define (skip-input! t n) (set-transport-in-start! t (+ (transport-in-start t) n)))
 
@@ -636,6 +637,8 @@
   (define bits (public-rsa-bits pub))
   (when (and bits (< bits (transport-config-min-rsa-bits (transport-cfg t))))
     (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "the server's RSA key has only ~a bits" bits))
+  (define problem (key-problem (transport-crypto t) pub))
+  (when problem (ssh-fail DISCONNECT-KEY-EXCHANGE-FAILED "the server's host key cannot be checked: ~a" problem))
   (define k ((ssh-crypto-kex-shared (transport-crypto t)) (exchange-of t m) (transport-private t) value))
   (unless k (bad-value))
   (define secret (encode-secret m k))
@@ -686,10 +689,10 @@
   (set-transport-phase! t 'newkeys)
   ;; RFC 8308 §2.4: right after the server's first NEWKEYS
   (when (and first? (server? t) (member "ext-info-c" (msg:kexinit-kex (decode-msg:kexinit (transport-peer-kexinit t)))))
-    (send-packet! t (encode-message (msg:ext-info 1 (bytes-append (sstring "server-sig-algs") (name-list advertised-signature-names))))))
+    (send-packet! t (encode-message (msg:ext-info 1 (bytes-append (sstring "server-sig-algs") (name-list (with-certificates (transport-signature-names t))))))))
   (flush-queue! t))
 
-;; signature algorithms the server accepts from users
+;; signature algorithms a server accepts from users, unless its policy names fewer
 (define user-signature-names
   '("ssh-mldsa44-ed25519" "ssh-mldsa87-p384" "ssh-ed25519" "sk-ssh-ed25519@openssh.com" "ecdsa-sha2-nistp256" "ecdsa-sha2-nistp384" "ecdsa-sha2-nistp521"
     "sk-ecdsa-sha2-nistp256@openssh.com" "sk-ecdsa-sha2-nistp384@openssh.com"
@@ -699,8 +702,8 @@
 ;; RFC 8308 §3.1: the certificate form of each is accepted as well -- auth/util/server.rkt checks the plain
 ;; name and the certificate separately -- so server-sig-algs names it too, or a client that offers only what
 ;; the list names would never try a certificate.
-(define advertised-signature-names
-  (append user-signature-names (map algorithm-certificate user-signature-names)))
+(define (with-certificates names) (append names (map algorithm-certificate names)))
+(define advertised-signature-names (with-certificates user-signature-names))
 
 (define (install-recv! t now)
   (define first? (not (transport-open? t)))

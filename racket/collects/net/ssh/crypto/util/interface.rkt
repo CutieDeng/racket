@@ -40,6 +40,7 @@
    public-key       ; private-key -> public key
    sign             ; scheme private-key bytes -> signature
    verify           ; scheme public-key bytes signature -> boolean
+   key-problem      ; public-key -> #f, or a string that says why signatures by such a key cannot be made or checked
    bcrypt-pbkdf     ; password salt rounds length -> bytes
    ;; AES in CBC mode without padding, for security keys' PINs and Kerberos, never for SSH packets
    cbc-encrypt      ; key iv bytes -> bytes; whole blocks of 16

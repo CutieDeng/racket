@@ -2,7 +2,7 @@
 ;; net/ssh and the local machine: Unix sockets, an ssh-agent (the system's, when there is one), X11 cookies
 ;; against a made-up display, pseudo-terminals. macOS and Linux.
 
-(require rackunit racket/file racket/list racket/port racket/runtime-path racket/string racket/system
+(require rackunit racket/file racket/list racket/port racket/runtime-path racket/string racket/system ffi/unsafe
          net/ssh/agent/component/agent net/ssh/agent/util/message
          net/ssh/crypto/component/rktcrypto net/ssh/crypto/util/interface
          net/ssh/key/util/public net/ssh/key/util/signer net/ssh/key/component/file
@@ -190,6 +190,114 @@
     (define k (sh #"sleep 100")) ((program-signal! k) 15) (check-equal? ((program-wait k)) '(signal . 15))
     (check-exn #rx"cannot start" (lambda () (spawn-in-pty (make-pty-spec) "/no/such" (list #"x") env)))
     (define big (sh #"head -c 1000000 /dev/zero")) (check-equal? (bytes-length (first (all big))) 1000000))
+
+  (define (descriptors) (length (directory-list "/dev/fd")))
+  (define (collected? p) (and (sync/timeout 5 (thread (lambda () ((program-wait p))))) #t))
+  (test-case "a terminal that closes hangs up on its program, however early"
+    (for* ([delay '(0 0.005 0.1)] [arguments (list '("/bin/sleep" #"sleep" #"60") '("/bin/sh" #"sh" #"-c" #"exec sleep 60"))] [i 3])
+      (define cust (make-custodian))
+      (define p (parameterize ([current-custodian cust]) (spawn-in-pty (make-pty-spec) (car arguments) (cdr arguments) env)))
+      (sleep delay) (custodian-shutdown-all cust)
+      (check-true (collected? p) (format "~a after ~a s" (car arguments) delay))
+      ((program-signal! p) 9))
+    ;; and once only
+    (define log (build-path dir "hup"))
+    (define p (sh (string->bytes/utf-8 (format "trap 'echo hup >>~a' HUP; echo ready; while :; do sleep 0.02; done" log))))
+    (check-equal? (read-line (program-out p)) "ready")
+    (close-input-port (program-out p)) (close-output-port (program-in p)) (sleep 1)
+    (check-equal? (file->string log) "hup\n") ((program-signal! p) 9) (check-true (collected? p)))
+
+  (test-case "a thread that is killed while it starts a program"
+    (define before (descriptors))
+    (for ([i 400])
+      (define cust (make-custodian)) (define started #f)
+      (parameterize ([current-custodian cust])
+        (void (thread (lambda () (define end (+ (current-inexact-milliseconds) (* 3 (random)))) (let loop () (when (< (current-inexact-milliseconds) end) (loop)))
+                        (set! started #t) (spawn-in-pty (make-pty-spec) "/usr/bin/true" (list #"true") env)))))
+      (let loop () (sleep 0) (unless started (loop)))
+      (custodian-shutdown-all cust))
+    (check-true (let loop ([n 40]) (or (<= (descriptors) before) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))) (format "~a descriptors before, ~a after" before (descriptors))))
+
+  (test-case "a thread that is killed while it dials"
+    (define path (build-path dir "dial")) (define l (make-unix-listener path #:backlog 500))
+    (define taker (thread (lambda () (let loop () ((ssh-stream-abandon (sync (ssh-listener-accept-evt l)))) (loop)))))
+    (define before (descriptors))
+    (for ([i 500])
+      (define cust (make-custodian))
+      (parameterize ([current-custodian cust])
+        (void (thread (lambda () (let loop () (with-handlers ([exn:fail? void]) ((ssh-dialer-connect (make-unix-dialer)) path)) (loop))))))
+      (sleep (* 0.002 (random))) (custodian-shutdown-all cust))
+    (check-true (let loop ([n 40]) (or (<= (descriptors) before) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))) (format "~a descriptors before, ~a after" before (descriptors)))
+    (kill-thread taker) ((ssh-listener-close l)))
+
+  (test-case "a thread that is killed while it makes a listener"
+    (define before (descriptors)) (define sub (build-path dir "listeners")) (make-directory sub)
+    (for ([i 500])
+      (define cust (make-custodian)) (define started #f)
+      (parameterize ([current-custodian cust])
+        (void (thread (lambda () (define end (+ (current-inexact-milliseconds) (* 1.5 (random)))) (let loop () (when (< (current-inexact-milliseconds) end) (loop)))
+                        (set! started #t) (for ([k 20]) (make-unix-listener (build-path sub (format "~a-~a" i k))))))))
+      (let loop () (sleep 0) (unless started (loop)))
+      (custodian-shutdown-all cust))
+    (check-true (let loop ([n 40]) (or (<= (descriptors) before) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))) (format "~a descriptors before, ~a after" before (descriptors)))
+    (check-equal? (directory-list sub) '()))
+
+  ;; what: number of a round -> evaluated again and again with breaks on, until the break comes, which only that sees
+  (define (broken rounds what)
+    (for ([i rounds])
+      (define started (make-semaphore 0))
+      (define t (thread (lambda () (parameterize-break #f
+                                     (semaphore-post started)
+                                     (with-handlers ([exn:break? void]) (let loop ([k 0]) (what i k (lambda (proc) (parameterize-break #t (proc)))) (loop (add1 k))))))))
+      (semaphore-wait started) (sleep (* 0.004 (random))) (break-thread t) (check-not-false (sync/timeout 10 t))))
+  (define (as-before? before) (let loop ([n 40]) (or (<= (descriptors) before) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))))
+
+  (test-case "a break while a listener is made"
+    (define before (descriptors)) (define sub (build-path dir "broken")) (make-directory sub)
+    (broken 200 (lambda (i k go) ((ssh-listener-close (go (lambda () (make-unix-listener (build-path sub (format "~a-~a" i k)))))))))
+    (check-true (as-before? before) (format "~a descriptors before, ~a after" before (descriptors)))
+    (check-equal? (directory-list sub) '()))
+
+  (test-case "a break while a connection is made"
+    (define path (build-path dir "dial2")) (define l (make-unix-listener path #:backlog 500))
+    (define taker (thread (lambda () (let loop () ((ssh-stream-abandon (sync (ssh-listener-accept-evt l)))) (loop)))))
+    (define before (descriptors))
+    (broken 200 (lambda (i k go) (with-handlers ([exn:fail:network? void]) ((ssh-stream-abandon (go (lambda () (connect path))))))))
+    (check-true (as-before? before) (format "~a descriptors before, ~a after" before (descriptors)))
+    (kill-thread taker) ((ssh-listener-close l)))
+
+  (test-case "a security guard and the listener's file"
+    (define path (build-path dir "guarded"))
+    (define asked '())
+    ;; what the guard does may switch threads, so it may not run in atomic mode
+    (define (guarded refused) (make-security-guard (current-security-guard) (lambda (who p modes) (when p (sleep 0) (set! asked (append modes asked)) (when (memq refused modes) (error who "refused")))) void))
+    (for ([mode '(exists write delete)])
+      (check-exn #rx"refused" (lambda () (parameterize ([current-security-guard (guarded mode)]) (make-unix-listener path))))
+      (check-false (link-exists? path)) (check-false (member path (directory-list dir #:build? #t))))
+    (set! asked '())
+    (define l (parameterize ([current-security-guard (guarded #f)]) (begin0 (make-unix-listener path) (check-not-false (memq 'exists asked)))))
+    ;; the end asks nobody
+    (parameterize ([current-security-guard (guarded 'delete)]) ((ssh-listener-close l)))
+    (check-false (member path (directory-list dir #:build? #t))))
+
+  ;; elsewhere, a full listener refuses at once
+  (when (eq? 'linux (system-type 'os*))
+    (test-case "a dial that waits when its custodian is shut down"
+      (define socket (get-ffi-obj 'socket #f (_fun _int _int _int -> _int))) (define close (get-ffi-obj 'close #f (_fun _int -> _int)))
+      (define getpeername (get-ffi-obj 'getpeername #f (_fun _int _bytes (n : (_ptr io _uint32) = 110) -> _int)))
+      (define path (build-path dir "full")) (define l (make-unix-listener path #:backlog 0))
+      (define dial (ssh-dialer-connect (make-unix-dialer))) (define owner (make-custodian))
+      (define fillers (parameterize ([current-custodian owner]) (for/list ([i 6]) (thread (lambda () (dial path) (sync never-evt))))))
+      (sleep 0.3)
+      ;; this thread goes on, and the descriptor's number is taken by a socket of somebody else
+      (define cust (make-custodian)) (define result #f)
+      (define t (thread (lambda () (set! result (with-handlers ([exn:fail? values]) (parameterize ([current-custodian cust]) (dial path)))))))
+      (sleep 0.2) (custodian-shutdown-all cust)
+      (define mine (socket 1 1 0))
+      (for ([i 8]) (sync/timeout 0.2 (ssh-listener-accept-evt l)))
+      (check-not-false (sync/timeout 5 t)) (check-pred exn:fail? result)
+      (check-not-equal? (getpeername mine (make-bytes 110)) 0 "the other socket is connected")
+      (close mine) (custodian-shutdown-all owner) ((ssh-listener-close l))))
 
   (test-case "programs with pipes"
     (define p (spawn-with-pipes "/bin/sh" (list #"-c" #"cat; echo err >&2; pwd; echo $PATH; exit 4") env #:directory "/usr"))

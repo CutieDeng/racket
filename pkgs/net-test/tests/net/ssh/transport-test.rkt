@@ -32,8 +32,8 @@
 ;; a pair of engines with what each received: payloads and events, newest first
 (struct pair (client server [c-got #:mutable] [s-got #:mutable] [accept? #:mutable] [now #:mutable] [tap #:mutable] auth?))
 (define (make-pair #:client [cc (make-transport-config)] #:server [sc (make-transport-config)] #:ids [ids identities]
-                   #:accept? [accept? #t] #:auth? [auth? #t])   ; auth?: as if the user were authenticated at once
-  (pair (make-transport 'client cc crypto 0) (make-transport 'server sc crypto 0 #:identities ids) '() '() accept? 0 (lambda (dir bs) bs) auth?))
+                   #:accept? [accept? #t] #:auth? [auth? #t] #:client-crypto [client-crypto crypto])   ; auth?: as if the user were authenticated at once
+  (pair (make-transport 'client cc client-crypto 0) (make-transport 'server sc crypto 0 #:identities ids) '() '() accept? 0 (lambda (dir bs) bs) auth?))
 
 (define (feed! t bs)
   (let loop ([i 0])
@@ -73,6 +73,11 @@
 
 (define (code-of thunk)
   (with-handlers ([exn:fail:ssh? exn:fail:ssh-code]) (thunk) #f))
+
+(test-case "a host key that the library cannot use"
+  (define limited (struct-copy ssh-crypto crypto [key-problem (lambda (k) "RSA keys of 9000 bits are not supported")]))
+  (define p (make-pair #:client-crypto limited))
+  (check-exn #rx"host key cannot be checked: RSA keys of 9000 bits" (lambda () (run! p))))
 
 (test-case "every key exchange, host key, cipher and MAC"
   (define (try #:kex [kex kex-names] #:hk [hk '("ssh-ed25519")] #:cipher [ciphers cipher-names] #:mac [macs mac-names])

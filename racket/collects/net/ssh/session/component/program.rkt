@@ -14,8 +14,11 @@
 ;; subsystems: name -> #f or (ssh-session -> exit status)
 ;; command: ssh-session -> the command to run whatever the client asked for, or #f for the client's own
 ;; os: for the numbers of signals
+;; terminal-linger: seconds. A program that others in the background outlive leaves its terminal open; the session ends when
+;; nothing has come from it for so long
 (define (make-program-session #:spawn spawn #:shell shell #:environment environment #:os os
-                              #:subsystems [subsystems (lambda (name) #f)] #:command [forced (lambda (s) #f)])
+                              #:subsystems [subsystems (lambda (name) #f)] #:command [forced (lambda (s) #f)]
+                              #:terminal-linger [terminal-linger 0.2])
   (lambda (s)
     (define asked (ssh-session-command s))
     (define command (forced s))
@@ -33,27 +36,34 @@
                 (for/list ([e (ssh-session-env s)]) (cons (string->bytes/utf-8 (car e)) (cdr e)))
                 (if pty (list (cons #"TERM" (string->bytes/utf-8 (pty-spec-term pty)))) '())
                 (if original (list (cons #"SSH_ORIGINAL_COMMAND" original)) '())))
-       (run s (spawn pty shell (if line (list #"-c" line) '()) env) os)])))
+       (run s (spawn pty shell (if line (list #"-c" line) '()) env) os terminal-linger)])))
 
 ;; later entries win; names and values that no environment can hold are left out
 (define (merge . lists)
   (for/list ([(k v) (in-hash (for*/hash ([l lists] [e l] #:unless (or (equal? #"" (car e)) (regexp-match? #rx#"[=\0]" (car e)) (regexp-match? #rx#"\0" (cdr e)))) (values (car e) (cdr e))))])
     (cons k v)))
 
-(define (run s p os)
+(define (run s p os terminal-linger)
   ;; the client's size may have changed since it was read
   (set-ssh-session-on-resize! s (program-resize! p))
   (set-ssh-session-on-signal! s (lambda (name) (define n (assoc name (signal-numbers os))) (when n ((program-signal! p) (cdr n)))))
   (when (ssh-session-pty s) ((program-resize! p) (ssh-session-pty s)))
-  (define moved (box 0))
-  (define (copy in out)
+  (define ended (make-semaphore 0))     ; posted when the program has ended
+  ;; stop-evt: from when it is ready, this ends after terminal-linger seconds in which nothing came
+  (define (copy in out [stop-evt never-evt])
+    (define stop (wrap-evt stop-evt (lambda (_) #f)))
     (thread (lambda ()
               (define buf (make-bytes 65536))
               ;; when the client takes no more, closing our end tells the program
               (with-handlers ([exn:fail? void])
-                (let loop ()
-                  (define n (read-bytes-avail! buf in))
-                  (unless (eof-object? n) (write-bytes buf out 0 n) (flush-output out) (set-box! moved (add1 (unbox moved))) (loop))))
+                ;; waited?: whether the time is over. It may have passed while this process did not run, or the client did not
+                ;; read, so what is there is always taken first
+                (let loop ([waited? #f])
+                  (define n (read-bytes-avail!* buf in))
+                  (cond [(eof-object? n) (void)]
+                        [(positive? n) (write-bytes buf out 0 n) (flush-output out) (loop #f)]
+                        [waited? (void)]
+                        [else (loop (not (or (sync in stop) (sync/timeout terminal-linger in))))])))
               (close-input-port in))))
   (define input
     (thread (lambda ()
@@ -70,16 +80,14 @@
     (with-handlers ([exn:fail? void]) (close-output-port (program-in p))))
   ;; when the client has closed the session, that is what is meant
   (define watcher (thread (lambda () (unless (program-err p) (sync (ssh-session-closed-evt s)) (hang-up)))))
-  (define outputs (cons (copy (program-out p) (ssh-session-out s)) (if (program-err p) (list (copy (program-err p) (ssh-session-err s))) '())))
+  ;; with pipes: until all that hold them are done, like sshd
+  (define outputs
+    (if (program-err p)
+        (list (copy (program-out p) (ssh-session-out s)) (copy (program-err p) (ssh-session-err s)))
+        (list (copy (program-out p) (ssh-session-out s) (semaphore-peek-evt ended)))))
   (define status ((program-wait p)))
-  (cond
-    ;; with pipes: until all that hold them are done, like sshd
-    [(program-err p) (for-each sync outputs)]
-    ;; a program in the background can keep the terminal open; take what is still coming and go
-    [else (let loop ([seen (unbox moved)])
-            (unless (sync/timeout 0.2 (car outputs))
-              (define now (unbox moved))
-              (unless (= now seen) (loop now))))])
+  (semaphore-post ended)
+  (for-each sync outputs)
   (kill-thread watcher)
   (hang-up)
   (cond [(pair? status)

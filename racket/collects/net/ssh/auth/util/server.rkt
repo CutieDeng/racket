@@ -136,17 +136,23 @@
   (set-auth-server-handler! a #f)
   (define done (cons (cons method info) (auth-server-done a)))
   (set-auth-server-done! a done)
-  (define r ((auth-policy-further (auth-server-policy a)) (auth-server-user a) done))
-  (cond
-    [(eq? r #t)
-     (set-auth-server-state! a 'done)
-     (list (encode-message (msg:userauth-success))
-           (auth-success (auth-server-user a) method (if (null? (cdr done)) info done) (auth-server-signature a)))]
-    [else
-     (unless (and (list? r) (pair? r) (andmap (lambda (m) (member m (policy-methods (auth-server-policy a)))) r))
-       (raise-arguments-error 'auth-policy "#:further must return #t or a list of the policy's methods" "returned" r))
-     (set-auth-server-allowed! a r)
-     (list (encode-message (msg:userauth-failure r #t)))]))
+  (define further (auth-policy-further (auth-server-policy a)))
+  (define user (auth-server-user a))
+  (set-auth-server-answer!
+   a (lambda (r)
+       (cond
+         ;; neither a success nor a failed attempt: the policy is broken, which ends the connection
+         [(exn:fail? r) (raise r)]
+         [(eq? r #t)
+          (set-auth-server-state! a 'done)
+          (list (encode-message (msg:userauth-success))
+                (auth-success user method (if (null? (cdr done)) info done) (auth-server-signature a)))]
+         [else
+          (unless (and (list? r) (pair? r) (andmap (lambda (m) (member m (policy-methods (auth-server-policy a)))) r))
+            (raise-arguments-error 'auth-policy "#:further must return #t or a list of the policy's methods" "returned" r))
+          (set-auth-server-allowed! a r)
+          (list (encode-message (msg:userauth-failure r #t)))])))
+  (list (auth-ask (lambda () (further user done)))))
 ;; the end of an attempt
 (define (conclude! a method v) (if v (succeed! a method v) (fail! a)))
 
@@ -223,8 +229,10 @@
            (eq? (algorithm-certificate? algorithm) (and (ssh-public-cert pub) #t))
            (or (not bits) (>= bits (auth-policy-min-rsa-bits p)))
            pub)))
+  (define problem (and pub (key-problem (auth-server-crypto a) pub)))
   (cond
     [(or (not pub) (member (ssh-public-key pub) (auth-server-keys a))) (fail! a)]
+    [problem (cons (auth-note (format "a public key of ~s was refused: ~a" user problem)) (fail! a))]
     [else
      (ask! a (lambda ()
                (define v ((auth-policy-key p) user pub))

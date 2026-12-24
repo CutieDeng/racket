@@ -158,10 +158,9 @@
        (if (<= 1 port 65535) (direct (cons host port)) (refuse-channel OPEN-CONNECT-FAILED "bad port"))]
       [("direct-streamlocal@openssh.com") (define path (rd-text r)) (rd-string r) (rd-u32 r) (rd-end r) (direct path)]
       [else (refuse-channel OPEN-UNKNOWN-TYPE "unknown channel type")]))
-  (define MAX-LISTENERS 100)
   (define (listen! address)
     (define listen (ssh-services-listen services))
-    (define l (and listen (< (hash-count listening) MAX-LISTENERS) (not (hash-ref listening address #f))
+    (define l (and listen (< (hash-count listening) (session-config-max-listeners config)) (not (hash-ref listening address #f))
                    (listen (connection-user (connection)) (connection-info (connection)) address)))
     (cond
       [(not l) #f]
@@ -175,7 +174,7 @@
           (if (pair? key)
               (connection-open (connection) "forwarded-tcpip" (bytes-append (sstring (car key)) (u32 (cdr key)) (sstring (car peer)) (u32 (cdr peer))))
               (connection-open (connection) "forwarded-streamlocal@openssh.com" (bytes-append (sstring key) (sstring ""))))))
-       (thread (lambda () (relay-listener l open #:linger (session-config-linger config))))
+       (start-relay-listener l open #:linger (session-config-linger config) #:places (connection-forward-places (connection)))
        (if (and (pair? address) (eqv? 0 (cdr address))) (u32 (cdr key)) #"")]))
   (define (cancel! address)
     (define l (hash-ref listening address #f))
@@ -196,7 +195,7 @@
     (parameterize ([current-custodian cust])
       (start-connection stream
                         (lambda (now) (make-server-conn transport-config crypto now identities policy
-                                                        (lambda (out) (make-mux out #:window (session-config-window config) #:max-channels (session-config-max-channels config)))))
+                                                        (lambda (out) (make-connection-mux out config))))
                         config
                         #:on-channel on-channel #:on-global on-global #:on-note on-note)))
   (set-box! conn-box c)

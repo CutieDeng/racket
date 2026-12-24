@@ -304,12 +304,12 @@
 ;; connections to `local` here go to `remote` as seen from the server -> ssh-listener; its close ends it
 (define (ssh-forward-local client local remote #:log [log void] #:linger [linger 10])
   (define l (listen-at local))
-  (thread (lambda () (relay-listener l (lambda (s) (ssh-client-connect-to client remote)) log #:linger linger)))
+  (start-relay-listener l (lambda (s) (ssh-client-connect-to client remote)) log #:linger linger #:places (connection-forward-places (ssh-client-connection client)))
   l)
 ;; connections to `remote` on the server go to `local` as seen from here -> ssh-listener
 (define (ssh-forward-remote client remote local #:log [log void] #:linger [linger 10])
   (define l (ssh-client-listen client remote))
-  (thread (lambda () (relay-listener l (lambda (s) (connect-to local)) log #:linger linger)))
+  (start-relay-listener l (lambda (s) (connect-to local)) log #:linger linger)
   l)
 
 (define (ssh-open-sftp client)
@@ -372,6 +372,10 @@
 ;; sftp: user info -> sftp-fs or #f
 ;; connect: user info address -> ssh-stream or #f; listen: … -> ssh-listener or #f; #t for any address
 ;; agent?, x11?: whether clients may forward these to programs under `shell`
+;; max-sftp-handles: files and directories that one SFTP session may have open; max-connection-sftp-handles: all those of
+;;   one connection together
+;; terminal-linger: seconds without output after which a session with a terminal ends when its program has ended, but others
+;;   in the background keep the terminal
 (define (ssh-serve #:port [port 22] #:host [host "127.0.0.1"] #:listener [listener #f] #:host-keys host-keys
                    #:authorized-keys [authorized-keys #f] #:keytab [keytab #f] #:principal-allowed [principal-allowed #f]
                    #:password [password #f] #:interactive [interactive #f] #:policy [policy #f]
@@ -380,9 +384,14 @@
                    #:connect [connect #f] #:listen [listen #f] #:agent? [agent? #f] #:x11? [x11? #f]
                    #:transport-config [transport-config (make-transport-config)] #:config [config (make-session-config)]
                    #:max-connections [max-connections 1000] #:max-unauthenticated [max-unauthenticated 50]
+                   #:max-sftp-handles [max-sftp-handles 256] #:max-connection-sftp-handles [max-connection-sftp-handles 512]
+                   #:terminal-linger [terminal-linger 0.2]
                    #:on-note [on-note void] #:on-error [on-error void])
   (define who 'ssh-serve)
   (when (and session shell) (raise-arguments-error who "give #:session or #:shell, not both"))
+  (for ([v (list max-sftp-handles max-connection-sftp-handles)])
+    (unless (exact-positive-integer? v) (raise-argument-error who "exact-positive-integer?" v)))
+  (unless (and (real? terminal-linger) (>= terminal-linger 0)) (raise-argument-error who "nonnegative real" terminal-linger))
   (define c (crypto))
   (define identities
     (append* (for/list ([f host-keys])
@@ -419,22 +428,23 @@
                                      (if pty
                                          (spawn-in-pty pty path (cons (path->bytes (let-values ([(b n d) (split-path path)]) n)) arguments) env)
                                          (spawn-with-pipes path arguments env)))
-                           #:shell shell #:os (system-type 'os*)
+                           #:shell shell #:os (system-type 'os*) #:terminal-linger terminal-linger
                            #:environment (lambda (s) (append (for/list ([e (call-or-value environment s)]) (cons (->bytes (car e)) (->bytes (cdr e)))) (authorized-environment s) extra-env))
                            #:command (lambda (s) (forced-command (ssh-session-info s))))
      s))
-  (define (serve-session s)
+  (define ((serve-session sftp-places) s)
     (define info (ssh-session-info s))
     ;; a forced command also takes the place of sftp
     (define fs (and sftp (equal? (ssh-session-command s) '(subsystem "sftp")) (not (forced-command info))
                     (sftp (ssh-session-user s) info)))
-    (cond [fs (sftp-serve (ssh-session-in s) (ssh-session-out s) fs #:on-error on-error) 0]
+    (cond [fs (sftp-serve (ssh-session-in s) (ssh-session-out s) fs #:max-handles (min max-sftp-handles max-connection-sftp-handles) #:places sftp-places #:on-error on-error) 0]
           [session (session s)]
           [shell (with-session-listeners s run-program on-note)]
           [else (write-string "only sftp here\n" (ssh-session-err s)) 1]))
-  (define services
+  ;; for one connection
+  (define (make-services)
     (make-ssh-services
-     #:session (and (or session shell sftp) serve-session)
+     #:session (and (or session shell sftp) (serve-session (make-semaphore max-connection-sftp-handles)))
      #:accept-env accept-env
      #:pty? (and (or session (and shell terminals?)) (allows? authorization-pty?))
      #:agent? (and agent? (allows? authorization-agent?)) #:x11? (and x11? (allows? authorization-x11?))
@@ -445,7 +455,7 @@
   (ssh-server-start (or listener (make-tcp-listener port #:host host))
                     (lambda (stream)
                       (ssh-serve-stream stream #:crypto c #:transport-config transport-config #:identities identities #:policy (policy-for stream)
-                                        #:services services #:config config #:on-note on-note))
+                                        #:services (make-services) #:config config #:on-note on-note))
                     #:max-connections max-connections #:max-unauthenticated max-unauthenticated #:on-error on-error))
 
 ;; names with the separators of principals would match those of other principals
@@ -488,7 +498,7 @@
      ;; At the end only the listeners are closed. Connections through them end by themselves, or with the client's:
      ;; stopping their threads would leave the channels open, and the client waiting for them.
      (define listeners '())
-     (define (relay! l open) (set! listeners (cons l listeners)) (thread (lambda () (relay-listener l open on-note))))
+     (define (relay! l open) (set! listeners (cons l listeners)) (start-relay-listener l open on-note #:places (connection-forward-places (ssh-session-connection s))))
      (dynamic-wind
       void
       (lambda ()

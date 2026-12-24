@@ -66,7 +66,10 @@
   (cond
     [(and (openssh-private-key? bs) (openssh-key-encrypted? bs))
      (define loaded #f)
-     (ssh-signer (or cert (openssh-key-public bs))
+     (define public (openssh-key-public bs))
+     ;; now, rather than after the server has taken it and the passphrase was asked for
+     (check-key-usable 'key-file-signer crypto public name)
+     (ssh-signer (or cert public)
                  (lambda (algorithm data) (unless loaded (set! loaded (signer (load)))) ((ssh-signer-sign loaded) algorithm data))
                  name)]
     [else (signer (load))]))

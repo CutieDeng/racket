@@ -320,13 +320,35 @@
      (unless (eqv? 1 (ec-sign sig msg n data)) (error 'sign "ECDSA signing failed"))
      sig]
     [(rsa-sha256 rsa-sha512)
-     (define size (bytes-length (caddr (public-key key))))
+     (define modulus (caddr (public-key key)))
+     (define size (bytes-length modulus))
      (define sig (make-bytes (max 1024 size)))
      (define got (rktcrypto_rsa_sign_msg 0 (rsa-hash scheme) data (bytes-length data) msg n sig))
-     (unless (= got size) (error 'sign "RSA signing failed"))
+     (unless (= got size)
+       (error 'sign (if (rsa-size-ok? size) "RSA signing failed" (unsupported-rsa modulus))))
      (subbytes sig 0 got)]
     [(mldsa44-ed25519 mldsa87-p384) (composite-sign scheme data msg)]
     [else (raise-argument-error 'sign "a signature scheme" scheme)]))
+
+;; The library takes RSA keys up to some size, and only says no beyond it. So it is asked, for each size once, to check a
+;; signature that it must accept: with the exponent 1, a signature is the padded hash itself.
+(define rsa-sizes (make-hasheqv))        ; bytes of the modulus -> boolean
+(define (rsa-size-ok? n)
+  (define (try n)
+    (define prefix (bytes #x30 #x31 #x30 #x0d #x06 #x09 #x60 #x86 #x48 #x01 #x65 #x03 #x04 #x02 #x01 #x05 #x00 #x04 #x20))
+    (define tail (bytes-append #"\0" prefix (digest SHA256 #"")))
+    (define padded (bytes-append #"\0\1" (make-bytes (- n 2 (bytes-length tail)) 255) tail))
+    (verify 'rsa-sha256 (list 'rsa #"\1" (make-bytes n 255)) #"" padded))
+  (hash-ref! rsa-sizes n (lambda ()
+                           ;; if it does not accept a common size either, this says nothing about the size
+                           (or (and (>= n 64) (try n)) (not (try 256))))))
+(define (key-problem pub)
+  (define n (and (eq? 'rsa (car pub)) (caddr pub)))
+  (and n (not (rsa-size-ok? (bytes-length n)))
+       (unsupported-rsa n)))
+(define (unsupported-rsa n)
+  (format "RSA keys of ~a bits are not supported"
+          (if (equal? n #"") 0 (+ (* 8 (sub1 (bytes-length n))) (integer-length (bytes-ref n 0))))))
 
 (define (verify scheme pub msg sig)
   (define n (bytes-length msg))
@@ -372,5 +394,5 @@
               ct-equal?
               gcm-seal gcm-open ctr-xor chachapoly-seal chachapoly-length chachapoly-open
               kex-generate kex-shared kex-respond dh-group
-              public-key sign verify bcrypt-pbkdf
+              public-key sign verify key-problem bcrypt-pbkdf
               (cbc rktcrypto_aes_cbc_encrypt) (cbc rktcrypto_aes_cbc_decrypt)))

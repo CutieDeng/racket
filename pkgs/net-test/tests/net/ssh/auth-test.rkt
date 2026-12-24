@@ -4,7 +4,7 @@
 
 (require rackunit racket/list racket/runtime-path racket/string
          net/ssh/auth/util/client net/ssh/auth/util/server net/ssh/auth/util/event
-         net/ssh/crypto/component/rktcrypto
+         net/ssh/crypto/component/rktcrypto net/ssh/crypto/util/interface
          net/ssh/gss/util/interface
          net/ssh/key/util/public net/ssh/key/util/signer net/ssh/key/component/file
          net/ssh/wire/util/codec net/ssh/wire/util/error net/ssh/wire/util/message)
@@ -214,7 +214,8 @@
   (define b (auth-server-answer! s ((auth-ask-run (first a)))))
   (check-equal? (map (lambda (x) (if (bytes? x) (bytes-ref x 0) 'ask)) b) '(51 ask))
   (define d (auth-server-answer! s ((auth-ask-run (second b)))))
-  (define e (auth-server-answer! s ((auth-ask-run (second d)))))
+  ;; the last question is whether the policy wants more
+  (define e (auth-server-answer! s ((auth-ask-run (first (auth-server-answer! s ((auth-ask-run (second d)))))))))
   (check-equal? (bytes-ref (first e) 0) 52) (check-pred auth-success? (second e)) (check-equal? (length e) 2)
   (define full (make-auth-server pw-policy c SID))
   (auth-server-receive! full start) (auth-server-receive! full (pw-req "a" "1"))
@@ -232,3 +233,41 @@
   (check-equal? (last (client-with '() accept (bytes 52))) (auth-success "a" "none" #f #f))
   (check-equal? (client-with (list (key-credential ed)) accept fail (encode-message (msg:userauth-pk-ok "ssh-ed25519" #"other key"))) 2)
   (check-equal? (apply client-with '() accept (for/list ([i 3]) (encode-message (msg:userauth-banner (make-bytes 30000 65) #"")))) 2))
+
+(test-case "whether more is needed is asked like everything else that may block"
+  (define asked '())
+  (define (policy further) (make-auth-policy #:password (lambda (u p) 'in) #:further (lambda (u done) (set! asked (cons (cons u done) asked)) (further))))
+  (define (after-password further)
+    (define s (make-auth-server (policy further) c SID))
+    (auth-server-receive! s start)
+    (define a (auth-server-receive! s (pw-req "a" "1")))
+    (values s (auth-server-answer! s ((auth-ask-run (first a))))))
+  (define-values (s items) (after-password (lambda () #t)))
+  (check-equal? asked '() "the engine itself does not call it") (check-true (and (= 1 (length items)) (auth-ask? (first items))))
+  ;; a request that comes meanwhile waits, and is ignored after the success
+  (check-equal? (auth-server-receive! s (pw-req "a" "2")) '())
+  (when (auth-ask? (first items))
+    (define done (auth-server-answer! s ((auth-ask-run (first items)))))
+    (check-equal? asked '(("a" ("password" . in))))
+    (check-equal? (bytes-ref (first done) 0) 52) (check-equal? (second done) (auth-success "a" "password" 'in #f)) (check-equal? (length done) 2)
+    ;; what it raises, and what makes no sense, is neither a success nor a failed attempt
+    (define-values (s2 items2) (after-password void)) (check-exn #rx"must return" (lambda () (auth-server-answer! s2 'nonsense)))
+    (define-values (s3 items3) (after-password void)) (check-exn #rx"broken" (lambda () (auth-server-answer! s3 (exn:fail "broken" (current-continuation-marks)))))))
+
+(test-case "an RSA key that the library cannot use"
+  ;; with the exponent 1, a signature is the padded hash itself, so no private key is needed to see what the library takes
+  (define (modulus bits) (make-bytes (quotient bits 8) 255))
+  (define (usable? bits)
+    (define tail (bytes-append #"\0" (apply bytes (map (lambda (s) (string->number s 16)) (string-split "30 31 30 0d 06 09 60 86 48 01 65 03 04 02 01 05 00 04 20")))
+                               ((ssh-crypto-digest c) 'sha256 #"")))
+    ((ssh-crypto-verify c) 'rsa-sha256 (list 'rsa #"\1" (modulus bits)) #"" (bytes-append #"\0\1" (make-bytes (- (quotient bits 8) 2 (bytes-length tail)) 255) tail)))
+  (check-true (usable? 3072))
+  (for ([bits '(2048 4096 8192 16384)])
+    (define s (make-auth-server any-key c SID)) (auth-server-receive! s start)
+    (define blob (ssh-public-blob (crypto-key->public (list 'rsa #"\1\0\1" (modulus bits)))))
+    (define asked (auth-server-receive! s (req "a" "ssh-connection" "publickey" (bytes-append (bool #f) (sstring "rsa-sha2-512") (sstring blob)))))
+    (define items (if (auth-ask? (first asked)) (auth-server-answer! s ((auth-ask-run (first asked)))) asked))
+    (cond
+      [(usable? bits) (check-equal? (map (lambda (i) (bytes-ref i 0)) items) '(60))]
+      [else (check-equal? (bytes-ref (last items) 0) 51 "not PK_OK")
+            (check-regexp-match (format "~a bits" bits) (string-append* (for/list ([i items] #:when (auth-note? i)) (auth-note-text i))))])))

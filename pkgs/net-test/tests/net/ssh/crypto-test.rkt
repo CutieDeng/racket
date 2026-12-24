@@ -207,3 +207,9 @@
   (define k2 (sha (bytes-append #"KH" k1)))
   (check-equal? (derive-key c 'sha256 #"K" #"H" #"A" #"S" 64) (bytes-append k1 k2))
   (check-equal? (derive-key c 'sha256 #"K" #"H" #"A" #"S" 12) (subbytes k1 0 12)))
+
+(test-case "the exponent of a group exchange grows with the group"
+  ;; only the sizes matter here, so the modulus need not be a prime
+  (for ([bits '(2048 3072 4096 6144 7680 8192)] [exponent '(225 275 325 375 400 400)])
+    (define-values (priv pub) ((ssh-crypto-kex-generate c) (list 'gex (make-bytes (quotient bits 8) 255) (bytes 2))))
+    (check-equal? (bytes-length priv) (quotient (+ exponent 7) 8) (format "~a bits" bits))))
