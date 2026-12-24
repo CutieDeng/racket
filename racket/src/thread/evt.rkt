@@ -1,5 +1,6 @@
 #lang racket/base
-(require "atomic.rkt")
+(require "atomic.rkt"
+         "schedule-info.rkt")
 
 (provide prop:evt
          evt?
@@ -191,6 +192,9 @@
                    ;; out of atomic mode:
                    (lambda ()
                      (let ([v (call-with-continuation-barrier (lambda () (v evt)))])
+                       ;; The procedure may have done anything, including
+                       ;; work that makes another thread's event ready
+                       (schedule-info-did-work! (poll-ctx-sched-info poll-ctx))
                        (cond
                          [(evt? v) v]
                          [(poller? v) (poller-evt v)]
