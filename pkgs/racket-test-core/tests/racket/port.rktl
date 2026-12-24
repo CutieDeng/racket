@@ -1,6 +1,7 @@
 
 (load-relative "loadtest.rktl")
-(require compiler/find-exe)
+(require compiler/find-exe
+         racket/port)
 
 (Section 'port)
 
@@ -2424,6 +2425,116 @@
                                 void))
     (test #t run-shared (lambda () (for ([i N]) (write-bytes #"abc" p))))
     (test (* 3 N THREADS) + (unbox direct) (pipe-content-length pipe-in))))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A commit fails after a port is closed, whether the progress event
+;; was created before or after the port was closed
+
+(let ()
+  (define file (make-temporary-file "closed~a.txt"))
+  (call-with-output-file file #:exists 'truncate (lambda (o) (write-bytes #"hello" o)))
+  (define makes
+    (list (cons 'bytes (lambda () (open-input-bytes #"hello")))
+          (cons 'file (lambda () (open-input-file file)))
+          (cons 'pipe (lambda ()
+                        (define-values (i o) (make-pipe))
+                        (write-bytes #"hello" o)
+                        i))
+          (cons 'custom (lambda ()
+                          (make-input-port 'custom
+                                           (lambda (bstr) (bytes-set! bstr 0 65) 1)
+                                           #f
+                                           void)))))
+  (for* ([name+make (in-list makes)]
+         [before? '(#f #t)]
+         [count? '(#f #t)]
+         [shutdown? '(#f #t)]
+         [in-thread (in-list thread-procs)])
+    (define kind (car name+make))
+    (define c (make-custodian))
+    (define p (parameterize ([current-custodian c]) ((cdr name+make))))
+    (when count? (port-count-lines! p))
+    (when (port-provides-progress-evts? p)
+      (peek-byte p)
+      (define before (and before? (port-progress-evt p)))
+      (if shutdown?
+          (custodian-shutdown-all c)
+          (close-input-port p))
+      ;; a shutdown closes only a file port
+      (when (port-closed? p)
+        (define after (port-progress-evt p))
+        (define (commit evt ext-evt)
+          (define result #f)
+          (define t (in-thread
+                     (lambda ()
+                       (set! result (with-handlers ([void values])
+                                      (port-commit-peeked 1 evt ext-evt p))))))
+          (if (sync/timeout 10 t) result 'timeout))
+        (when before
+          (unless shutdown?
+            (test before `(,kind ready) (sync/timeout 0 before)))
+          (test #f `(,kind commit before) (commit before always-evt)))
+        (test #f `(,kind commit after) (commit after always-evt))
+        (define s (make-semaphore 1))
+        (test #f `(,kind commit after) (commit after s))
+        (test #t `(,kind semaphore) (semaphore-try-wait? s))
+        (test #f `(,kind commit never) (commit after never-evt))
+        (err/rt-test (read-byte p) exn:fail? #rx"input port is closed")))
+    (close-input-port p))
+  (delete-file file)
+
+  ;; an exhausted limited port is at its end, even if the port that it
+  ;; limits is closed
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (for ([evt-proc (list (lambda (p) (read-bytes-evt 5 p)) read-line-evt eof-evt)]
+          #:when #t
+          [sync-evt (list (lambda (evt) (sync/timeout 0 evt))
+                          (lambda (evt) (sync/timeout 10 evt)))])
+      (define p (open-input-bytes #"hello"))
+      (define limited (make-limited-input-port p 4 #f))
+      (test #"hell" read-bytes 4 limited)
+      (close-input-port p)
+      (test eof sync-evt (evt-proc limited))))
+
+  ;; close a port while other threads commit
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (for ([kind '(bytes custom)]
+          [make (list (lambda () (open-input-bytes (make-bytes 100000 65)))
+                      (lambda ()
+                        (make-input-port 'custom (lambda (bstr) (bytes-set! bstr 0 65) 1) #f void)))])
+      (define results
+        (for/fold ([results '()]) ([i 100])
+          (define p (make))
+          (define ts
+            (for/list ([j 4])
+              (thread #:pool 'own
+                      #:keep 'results
+                      (lambda ()
+                        (with-handlers ([exn:fail? exn-message])
+                          (let loop ()
+                            (define progress (port-progress-evt p))
+                            (define closed? (port-closed? p))
+                            ;; fill the buffer of a custom port
+                            (unless closed?
+                              (with-handlers ([(lambda (x)
+                                                 (and (exn:fail? x)
+                                                      (regexp-match? #rx"input port is closed"
+                                                                     (exn-message x))))
+                                               void])
+                                (peek-byte p)))
+                            (define committed? (port-commit-peeked 1 progress always-evt p))
+                            (cond
+                              [(not closed?) (loop)]
+                              [committed? 'committed-after-close]
+                              [else 'ok])))))))
+          (sync/timeout (* 0.0003 (modulo i 5)) never-evt)
+          (close-input-port p)
+          (for/fold ([results results]) ([t (in-list ts)])
+            (define r (if (sync/timeout 10 t) (thread-wait t) 'timeout))
+            (if (or (eq? r 'ok) (member r results))
+                results
+                (cons r results)))))
+      (test '() kind results))))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

@@ -45,6 +45,15 @@
         this
         (commit-manager-pause mgr))))]
 
+  ;; with lock held
+  ;; A progress event that was created after the port was closed is
+  ;; never ready, so it doesn't make a commit fail. Bytes that were
+  ;; peeked before the close must not be committed.
+  [commit-to-closed?
+   (lambda (amt)
+     (and (core-port-closed? this)
+          (not (eqv? 0 amt))))]
+
   ;; with lock held [can leave locked mode temporarily].
   ;; Atomic mode is required if `progress-evt` is not ready, but
   ;; it may be ready already. Other threads may use the port before
