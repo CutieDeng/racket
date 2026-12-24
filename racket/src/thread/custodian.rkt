@@ -435,7 +435,7 @@
   (unlock-custodians)
   (unless already?
     (when (custodian-sync-futures? c)
-      (futures-sync-for-custodian-shutdown))
+      (futures-sync-for-custodian-shutdown only-at-exit?))
     (for ([(child callback) (in-hash (custodian-children c) #f)])
       (when child
         (cond
@@ -1107,7 +1107,7 @@
 
 ;; ----------------------------------------
 
-(define futures-sync-for-custodian-shutdown (lambda () (void)))
+(define futures-sync-for-custodian-shutdown (lambda (process-exit?) (void)))
 (define future-scheduler-add-thread-custodian-mapping! (lambda (s ht) (void)))
 
 (define (set-custodian-future-callbacks! sync-shutdown add-custodian-mapping)

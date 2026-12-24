@@ -252,12 +252,17 @@
                                          (error "condition-broadcast: not ready"))
                   'threaded? (lambda () #f)
                   'make-mutex (lambda () (vector #f 0 (make-semaphore 1)))
-                  'mutex-acquire (lambda (s) (cond
-                                               [(eq? (vector-ref s 0) (current-thread))
-                                                (vector-set! s 1 (add1 (vector-ref s 1)))]
-                                               [else
-                                                (semaphore-wait (vector-ref s 2))
-                                                (vector-set! s 0 (current-thread))]))
+                  'mutex-acquire (lambda (s [block? #t])
+                                   (cond
+                                     [(eq? (vector-ref s 0) (current-thread))
+                                      (vector-set! s 1 (add1 (vector-ref s 1)))
+                                      #t]
+                                     [(if block?
+                                          (semaphore-wait (vector-ref s 2))
+                                          (semaphore-try-wait? (vector-ref s 2)))
+                                      (vector-set! s 0 (current-thread))
+                                      #t]
+                                     [else #f]))
                   'mutex-release (lambda (s) (cond
                                                [(eqv? (vector-ref s 1) 0)
                                                 (vector-set! s 0 #f)
@@ -310,6 +315,8 @@
                   'exit place-exit
                   'fork-pthread (lambda args
                                   (error "fork-pthread: not ready"))
+                  'fork-pthread/exit (lambda args
+                                       (error "fork-pthread/exit: not ready"))
                   'pthread? (lambda args
                               (error "thread?: not ready"))
                   'get-thread-id (lambda () 0)

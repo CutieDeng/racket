@@ -112,6 +112,7 @@
         [call-with-current-continuation-roots host:call-with-current-continuation-roots]
 
         fork-pthread
+        [fork-pthread/exit host:fork-pthread/exit]
         pthread?
 
         [call-as-asynchronous-callback host:call-as-asynchronous-callback]

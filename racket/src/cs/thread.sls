@@ -22,6 +22,7 @@
                   [place-get-inherit rumble:place-get-inherit]
                   [start-place rumble:start-place]
                   [fork-pthread rumble:fork-thread]
+                  [fork-pthread/exit rumble:fork-thread/exit]
                   [get-initial-pthread rumble:get-initial-pthread]
                   [current-place-roots rumble:current-place-roots]
                   [call-as-asynchronous-callback rumble:call-as-asynchronous-callback]
@@ -275,6 +276,7 @@
         'place-get-inherit rumble:place-get-inherit
         'start-place rumble:start-place
         'fork-pthread rumble:fork-thread
+        'fork-pthread/exit rumble:fork-thread/exit
         'get-initial-place rumble:get-initial-pthread
         'current-place-roots rumble:current-place-roots
         'call-with-current-continuation-roots rumble:call-with-current-continuation-roots 
@@ -325,4 +327,5 @@
                                       (lambda ()
                                         (current-atomic (fx- (current-atomic) 1))))
 
-  (set-future-callbacks! future-block future-unblock current-future-prompt))
+  (set-future-callbacks! future-block future-unblock current-future-prompt
+                         future-start-foreign future-end-foreign))
