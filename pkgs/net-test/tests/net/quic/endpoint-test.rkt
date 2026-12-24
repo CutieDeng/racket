@@ -297,6 +297,78 @@
      (with-timeout 10 (quic-endpoint-close cl))
      (quic-endpoint-close srv))
 
+   ;; an application gives up a read or a write with a break: nothing of the connection is lost
+   (test-case "breaks inside port operations leave the connection working"
+     (define srv (echo-server))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (define (interrupted thunk pause)
+       (define started (make-semaphore 0))
+       (define t (thread (lambda () (with-handlers ([exn:break? void]) (semaphore-post started) (thunk)))))
+       (semaphore-wait started)
+       (sleep pause)
+       (break-thread t)
+       (check-not-false (sync/timeout 10 t) "the break arrives"))
+     ;; one stream where every byte is accounted for: breaks are off except while waiting, so a break
+     ;; and a transfer exclude each other
+     (define-values (in out) (quic-connection-open-stream qc))
+     (define written 0)
+     (define received (open-output-bytes))
+     (define (write-some)
+       (parameterize-break #f (set! written (+ written (or (write-bytes-avail* (make-bytes 3000 65) out) 0))))
+       (sleep)
+       (write-some))
+     (define buf (make-bytes 500))
+     (define (read-some)
+       (parameterize-break #f
+         (define n (read-bytes-avail!/enable-break buf in))
+         (unless (eof-object? n) (write-bytes buf received 0 n)))
+       (read-some))
+     ;; and one where a break may hit anywhere in write-bytes and read-bytes, also while they wait for
+     ;; room and for data
+     (define-values (in2 out2) (quic-connection-open-stream qc))
+     (for ([i 60])
+       (define pause (* 0.001 (random 8)))
+       (interrupted write-some pause)
+       (interrupted read-some pause)
+       (interrupted (lambda () (let loop () (write-bytes (make-bytes 30000 66) out2) (loop))) pause)
+       (when (even? i) (interrupted (lambda () (let loop () (read-bytes 100 in2) (loop))) pause)))
+     (close-output-port out)
+     (with-timeout 60 (copy-port in received))
+     (check-equal? (bytes-length (get-output-bytes received)) written "every byte written came back once")
+     (check-true (positive? written))
+     (close-output-port out2)
+     (check-true (for/and ([b (in-bytes (with-timeout 60 (port->bytes in2)))]) (= b 66)))
+     (check-false (with-timeout 10 (quic-connection-error qc)))
+     (check-equal? (with-timeout 10 (echo qc #"still works")) #"still works")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   ;; threads killed at random inside reads and writes: at worst their connection is closed with
+   ;; INTERNAL_ERROR; the endpoint and a new connection go on
+   (test-case "threads killed inside port operations: the endpoint goes on"
+     (define srv (echo-server))
+     (define cl (client))
+     (define port (udp-address-port (quic-endpoint-local-address srv)))
+     (define (connect) (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (define other (connect))
+     (for/fold ([qc (connect)]) ([i 40])
+       (define qc* (if (with-timeout 10 (quic-connection-error qc)) (connect) qc))
+       (define-values (in out) (apply values (with-timeout 10 (call-with-values (lambda () (quic-connection-open-stream qc*)) list))))
+       (define w (thread (lambda () (with-handlers ([exn:fail? void]) (let loop () (write-bytes (make-bytes 100 65) out) (loop))))))
+       (define r (thread (lambda () (with-handlers ([exn:fail? void]) (let loop () (unless (eof-object? (read-bytes 50 in)) (loop)))))))
+       (sleep (* 0.0005 (random 20)))
+       (kill-thread w)
+       (kill-thread r)
+       (define e (with-timeout 10 (quic-connection-error qc*)))
+       (check-true (or (not e) (equal? e '(transport 1 "a thread was killed while it used the connection"))) (format "~s" e))
+       (unless e (with-timeout 10 (quic-connection-close qc*)))
+       qc*)
+     (check-equal? (with-timeout 10 (echo other #"another connection")) #"another connection")
+     (check-equal? (with-timeout 10 (echo (connect) #"a new one")) #"a new one")
+     (with-timeout 10 (quic-endpoint-close cl))
+     (quic-endpoint-close srv))
+
    (test-case "ECN and path MTU on loopback"
      (define srv (echo-server))
      (define cl (client))

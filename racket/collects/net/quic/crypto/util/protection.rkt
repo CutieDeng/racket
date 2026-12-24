@@ -31,7 +31,8 @@
          bytes=?/constant-time)
 
 (define (hex s)
-  (apply bytes (for/list ([i (in-range 0 (string-length s) 2)]) (string->number (substring s i (+ i 2)) 16))))
+  (bytes->immutable-bytes
+   (apply bytes (for/list ([i (in-range 0 (string-length s) 2)]) (string->number (substring s i (+ i 2)) 16)))))
 
 ;; ---- cipher suites (RFC 8446 B.4) with the AEAD limits of RFC 9001 §6.6: confidentiality = packets
 ;; one key may protect, integrity = packets that may fail authentication under one key.
