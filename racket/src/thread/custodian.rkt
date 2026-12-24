@@ -399,9 +399,7 @@
   (eq? (custodian-place c) current-place))
 
 ;; Values whose pause state changes as a shutdown removes a custodian
-;; from them are updated after the shutdown releases the custodian lock:
-;; stopping a parallel thread waits for it to reach a point where it can
-;; stop, and it may need the custodian lock to get there
+;; from them are updated after the shutdown is complete
 (define-place-local deferred-pause-updates null)
 (define-place-local shutdown-depth 0)
 
@@ -411,16 +409,31 @@
       (custodian-pause-callback v)
       (set! deferred-pause-updates (cons v deferred-pause-updates))))
 
-;; In atomic mode (as promised with `custodian-shut-down?`
+;; In atomic mode (as promised with `custodian-shut-down?`), and not
+;; with the custodian lock held.
+;; Callbacks take other locks, such as port locks and the rktio lock,
+;; and a parallel thread can hold one of those while it waits for the
+;; custodian lock. So, the lock is held only to mark the custodian as
+;; shut down and to finish the shutdown, not while calling callbacks.
+;; Once the custodian is marked, nothing is added to or removed from
+;; `custodian-children` until the shutdown finishes. A parallel thread
+;; can release a child explicitly before or while its callback is
+;; called, so a callback must check for that using the child's own lock.
 ;; The `reason` is reported by `custodian-shutdown-reason`: 'explicit,
 ;; 'memory (a memory limit), or 'parent (the custodian is shut down
 ;; because a managing custodian is shut down, including at exit)
 (define (do-custodian-shutdown-all c [only-at-exit? #f] [reason 'explicit])
   (set! shutdown-depth (add1 shutdown-depth))
+  ;; make sure that `in-atomic-mode?` is true for callbacks, even when
+  ;; the scheduler shuts down a custodian
+  (start-uninterruptible)
   (lock-custodians)
-  (unless (custodian-shut-down? c)
+  (define already? (custodian-shut-down? c))
+  (unless already?
     (set-custodian-reason! c reason)
-    (set-custodian-shut-down! c)
+    (set-custodian-shut-down! c))
+  (unlock-custodians)
+  (unless already?
     (when (custodian-sync-futures? c)
       (futures-sync-for-custodian-shutdown))
     (for ([(child callback) (in-hash (custodian-children c) #f)])
@@ -435,12 +448,16 @@
            (if (procedure-arity-includes? callback 2)
                (callback child c)
                (callback child))])))
+    (lock-custodians)
     (hash-clear! (custodian-children c))
     (when (custodian-gc-roots c)
       (hash-clear! (custodian-gc-roots c)))
-    (for ([proc (in-list (custodian-post-shutdown c))])
-      (proc))
+    (define post-shutdown (custodian-post-shutdown c))
     (set-custodian-post-shutdown! c null)
+    (unlock-custodians)
+    (for ([proc (in-list post-shutdown)])
+      (proc))
+    (lock-custodians)
     (let ([sema (custodian-shutdown-sema c)])
       (when sema
         (semaphore-post-all sema)))
@@ -462,8 +479,9 @@
     ;; and subcustodians are gone; its remaining objects then count
     ;; toward the region above it
     (set-custodian-memory-region! c 0)
-    (host:enable-interrupts))
-  (unlock-custodians)
+    (host:enable-interrupts)
+    (unlock-custodians))
+  (end-uninterruptible)
   (set! shutdown-depth (sub1 shutdown-depth))
   (when (and (zero? shutdown-depth)
              (pair? deferred-pause-updates))
@@ -471,10 +489,9 @@
     (set! deferred-pause-updates null)
     (update-pause! vs)))
 
-;; Before a primitive takes the custodian lock: a parallel thread that
-;; waits for the lock in a future pthread cannot be stopped, and a
-;; shutdown holds the lock while it stops the custodian's threads, so
-;; move to the parallel thread's Racket thread first
+;; Before a primitive takes the custodian lock: move to the parallel
+;; thread's Racket thread first, so that the primitive runs before or
+;; after a shutdown, which is atomic, and not in the middle of one
 (define (custodian-lock-barrier)
   (future-barrier))
 
@@ -543,9 +560,11 @@
                            "second custodian" super-c))
   (lock-custodians)
   (define lst
-    (for/list ([v (in-hash-keys (custodian-children c) #f)]
-               #:when (and v (not (custodian-box? v))))
-      v))
+    (if (custodian-shut-down? c)
+        null ; children are not removed until the end of a shutdown
+        (for/list ([v (in-hash-keys (custodian-children c) #f)]
+                   #:when (and v (not (custodian-box? v))))
+          v)))
   (unlock-custodians)
   lst)
 

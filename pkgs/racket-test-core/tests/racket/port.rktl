@@ -1,7 +1,10 @@
 
 (load-relative "loadtest.rktl")
 (require compiler/find-exe
-         racket/port)
+         racket/port
+         racket/place
+         (only-in ffi/unsafe/atomic in-atomic-mode?)
+         ffi/unsafe/custodian)
 
 (Section 'port)
 
@@ -2535,6 +2538,180 @@
                 results
                 (cons r results)))))
       (test '() kind results))))
+
+;; ----------------------------------------
+;; Shut down a custodian while parallel threads close or open its
+;; ports; a deadlock here blocks the whole process, so a failure
+;; can show up as a test that never finishes
+
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define file (make-temporary-file))
+  (define out-file (make-temporary-file))
+  (define content (make-bytes 9000 66))
+  (call-with-output-file file #:exists 'truncate (lambda (o) (write-bytes content o)))
+  (define l (tcp-listen 0 100 #t "127.0.0.1"))
+  (define-values (l-host l-port r-host r-port) (tcp-addresses l #t))
+
+  (define (closed-exn? x)
+    (and (exn:fail? x)
+         (regexp-match? #rx"listener is closed" (exn-message x))))
+
+  (define (go kind make-closers)
+    (define done? #f)
+    (define problems '())
+    (define (problem! v) (set! problems (cons v problems)))
+    ;; if a file descriptor is closed twice, then this thread may find that its
+    ;; own file was closed
+    (define reader
+      (thread #:pool 'own
+              (lambda ()
+                (let loop ()
+                  (with-handlers ([exn:fail? (lambda (x) (problem! (exn-message x)))])
+                    (define p (open-input-file file))
+                    (unless (equal? content (read-bytes 9000 p))
+                      (problem! 'content))
+                    (close-input-port p))
+                  (unless done? (loop))))))
+    (for ([i 300])
+      (define c (make-custodian))
+      (define closers (parameterize ([current-custodian c]) (make-closers)))
+      (define ts
+        (for/list ([closers (list closers (reverse closers))])
+          (thread #:pool 'own
+                  (lambda ()
+                    (for ([close (in-list closers)])
+                      (with-handlers ([exn:fail? (lambda (x) (problem! (exn-message x)))])
+                        (close)))))))
+      (sync/timeout (* 0.00005 (modulo i 7)) never-evt)
+      (custodian-shutdown-all c)
+      (unless (null? (custodian-managed-list c (current-custodian)))
+        (problem! 'managed))
+      (for ([t (in-list ts)])
+        (unless (sync/timeout 10 t) (problem! 'timeout))))
+    (set! done? #t)
+    (unless (sync/timeout 10 reader) (problem! 'reader-timeout))
+    (test '() kind problems))
+
+  (go 'close-input
+      (lambda ()
+        (for/list ([i 5])
+          (define p (open-input-file file))
+          (read-byte p)
+          (lambda () (close-input-port p)))))
+  (go 'close-output
+      (lambda ()
+        (for/list ([i 5])
+          (define p (open-output-file out-file #:exists 'truncate))
+          (write-byte 65 p)
+          (lambda () (close-output-port p)))))
+  (go 'close-tcp
+      (lambda ()
+        (define-values (i o) (tcp-connect "127.0.0.1" l-port))
+        (define-values (i2 o2) (tcp-accept l))
+        (list (lambda () (close-input-port i))
+              (lambda () (close-output-port o))
+              (lambda () (close-input-port i2))
+              (lambda () (close-output-port o2)))))
+  (go 'close-listener
+      (lambda ()
+        (for/list ([i 5])
+          (define l (tcp-listen 0 5 #t "127.0.0.1"))
+          (lambda ()
+            (with-handlers ([closed-exn? void])
+              (tcp-close l))))))
+  (go 'use-listener
+      (lambda ()
+        (for/list ([i 5])
+          (define l (tcp-listen 0 5 #t "127.0.0.1"))
+          (lambda ()
+            (with-handlers ([closed-exn? void])
+              (let loop ()
+                (tcp-addresses l #t)
+                (tcp-accept-ready? l)
+                (loop)))))))
+
+  ;; the parallel threads are managed by the custodian that is shut down
+  (for ([i 100])
+    (define c (make-custodian))
+    (define ts
+      (parameterize ([current-custodian c])
+        (for/list ([open (list (lambda () (close-input-port (open-input-file file)))
+                               (lambda () (tcp-close (tcp-listen 0 5 #t "127.0.0.1"))))])
+          (thread #:pool 'own
+                  (lambda ()
+                    (with-handlers ([closed-exn? void])
+                      (let loop () (open) (loop))))))))
+    (sync/timeout (* 0.0003 (modulo i 5)) never-evt)
+    (custodian-shutdown-all c)
+    (for ([t (in-list ts)])
+      (test t sync/timeout 10 t)))
+
+  ;; same, but for a place that exits
+  (when (place-enabled?)
+    (define mod-file (make-temporary-file "tmp~a.rkt"))
+    (call-with-output-file mod-file
+      #:exists 'truncate
+      (lambda (o)
+        (write `(module ,(string->symbol
+                          (path->string
+                           (path-replace-extension (file-name-from-path mod-file) #"")))
+                  racket/base
+                  (require racket/place)
+                  (provide go)
+                  (define (go ch)
+                    (define file (place-channel-get ch))
+                    (for ([i 3])
+                      (thread #:pool 'own
+                              (lambda ()
+                                (let loop ()
+                                  (close-input-port (open-input-file file))
+                                  (loop)))))
+                    (place-channel-put ch 'ready)
+                    (sync never-evt)))
+               o)))
+    (for ([i 20])
+      (define pl (dynamic-place mod-file 'go))
+      (place-channel-put pl file)
+      (test 'ready sync/timeout 30 pl)
+      (sync/timeout (* 0.001 (modulo i 5)) never-evt)
+      (place-kill pl))
+    (delete-file mod-file))
+
+  (tcp-close l)
+  (delete-file out-file)
+  (delete-file file))
+
+;; a shutdown that is triggered by a memory limit
+;; calls callbacks in atomic mode
+(when (custodian-memory-accounting-available?)
+  (define c (make-custodian))
+  (define v (box #f))
+  (define done (make-semaphore))
+  (register-custodian-shutdown v
+                               (lambda (v)
+                                 (set-box! v (in-atomic-mode?))
+                                 (semaphore-post done))
+                               c)
+  (custodian-limit-memory c (* 20 1024 1024))
+  (define t
+    (parameterize ([current-custodian c])
+      (thread (lambda ()
+                (let loop ([l null])
+                  (sleep)
+                  (loop (cons (make-bytes 100000 1) l)))))))
+  (test done sync/timeout 60 done)
+  (test #t unbox v)
+  (custodian-shutdown-all c))
+
+;; a failure due to a custodian that is shut down does not
+;; keep other threads from using ports
+(let ([c (make-custodian)])
+  (custodian-shutdown-all c)
+  (err/rt-test (parameterize ([current-custodian c]) (tcp-listen 0 5 #t "127.0.0.1"))
+               exn:fail? #rx"custodian has been shut down")
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (define t (thread #:pool 'own (lambda () (tcp-close (tcp-listen 0 5 #t "127.0.0.1")))))
+    (test t sync/timeout 10 t)))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

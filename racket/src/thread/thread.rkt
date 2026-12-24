@@ -486,7 +486,7 @@
       [else
        (do-kill-thread t)]))
   ;; The remaining custodians may all be suspended, or none remain; the
-  ;; update waits until the shutdown releases the custodian lock
+  ;; update waits until the shutdown is complete
   (defer-pause-update! t))
 
 ;; Called in atomic mode:

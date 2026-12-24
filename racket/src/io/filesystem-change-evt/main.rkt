@@ -85,7 +85,7 @@
      (define cust-ref (unsafe-custodian-register (current-custodian)
                                                  fc
                                                  ;; in atomic mode
-                                                 (lambda (fc) (close-fc fc))
+                                                 (lambda (fc) (rktioly (close-fc fc)))
                                                  #f
                                                  #t))
      (set-fs-change-evt-cust-ref! fc cust-ref)     

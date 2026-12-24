@@ -199,7 +199,9 @@
         ;; If we have pending callbacks, re-post them, so they don't get dropped:
         (host:post-as-asynchronous-callback (lambda ()
                                               (for ([callback (in-list callbacks)])
-                                                (callback))))
+                                                (if (box? callback)
+                                                    ((unbox callback))
+                                                    (callback)))))
         ;; Exit the place:
         (force-exit queued-result))
       (for ([s (in-list dequeue-semas)])

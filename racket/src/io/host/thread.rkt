@@ -134,6 +134,10 @@
 (define (check-current-custodian who #:unlock unlock)
   (when (custodian-shut-down? (current-custodian))
     (unlock)
+    ;; If a parallel thread is about to be terminated by the shutdown,
+    ;; let that happen instead of raising an exception
+    (start-atomic)
+    (end-atomic)
     (raise
      (exn:fail
       (string-append (symbol->string who) ": the current custodian has been shut down")

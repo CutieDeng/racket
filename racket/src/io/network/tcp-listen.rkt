@@ -14,7 +14,8 @@
          tcp-close
 
          tcp-listener-lnr
-         tcp-listener-closed?)
+         tcp-listener-closed?
+         poll-add-accept)
 
 ;; a listener is locked by rktio mode, closing is further
 ;; and closing is further guarded by rktio-sleep-relevant mode
@@ -55,6 +56,7 @@
             (unsafe-uninterruptible-custodian-lock-acquire)
             (check-current-custodian who #:unlock (lambda ()
                                                     (unsafe-uninterruptible-custodian-lock-release)
+                                                    (end-rktio)
                                                     (end-uninterruptible)))
             (define lnr (rktio_listen_opt rktio addr (min max-allow-wait 10000)
                                           (bitwise-ior (if reuse? RKTIO_LISTEN_REUSE 0)
@@ -74,7 +76,7 @@
                  (unsafe-custodian-register (current-custodian)
                                             lnr
                                             ;; in atomic mode
-                                            (lambda (fd) (do-tcp-close lnr closed))
+                                            (lambda (fd) (rktioly (do-tcp-close lnr closed)))
                                             #f
                                             #f))
                (unsafe-uninterruptible-custodian-lock-release)
@@ -83,7 +85,9 @@
     (end-uninterruptible)
     (get-result)))
 
-; in uninterruptible mode
+;; in rktio mode; `closed` changes only in both rktio mode and
+;; rktio-sleep-relevant mode, so either is enough to check it and then
+;; use the listener
 (define (do-tcp-close lnr closed)
   (start-rktio-sleep-relevant)
   (unless (unbox closed)
@@ -94,10 +98,10 @@
 (define/who (tcp-close listener)
   (check who tcp-listener? listener)
   (define closed (tcp-listener-closed listener))
-  (start-uninterruptible)
+  (start-rktio)
   (cond
     [(unbox closed)
-     (end-uninterruptible)
+     (end-rktio)
      (raise-arguments-error who
                             "listener is closed"
                             "listener" listener)]
@@ -105,26 +109,32 @@
      (define lnr (tcp-listener-lnr listener))
      (do-tcp-close lnr closed)
      (unsafe-custodian-unregister lnr (tcp-listener-custodian-reference listener))
-     (end-uninterruptible)]))
+     (end-rktio)]))
 
 ;; in rktio mode
 (define (tcp-listener-closed? listener)
   (unbox (tcp-listener-closed listener)))
+
+;; in atomic and in rktio-sleep-relevant (not rktio), must not start nested rktio
+(define (poll-add-accept listener ps)
+  (if (unbox (tcp-listener-closed listener))
+      (rktio_poll_set_add_nosleep rktio ps)
+      (rktio_poll_add_accept rktio (tcp-listener-lnr listener) ps)))
 
 ;; ----------------------------------------
 
 ;; in atomic mode
 (define (poll-listener l ctx)
   (cond
-    [(unbox (tcp-listener-closed l))
-     (values (list l) #f)]
-    [(eqv? (rktio_poll_accept_ready rktio (tcp-listener-lnr l))
-           RKTIO_POLL_READY)
+    [(rktioly
+      (or (tcp-listener-closed? l)
+          (eqv? (rktio_poll_accept_ready rktio (tcp-listener-lnr l))
+                RKTIO_POLL_READY)))
      (values (list l) #f)]
     [else
      (sandman-poll-ctx-add-poll-set-adder!
       ctx
       ;; in atomic and in rktio-sleep-relevant (not rktio), must not start nested rktio
       (lambda (ps)
-        (rktio_poll_add_accept rktio (tcp-listener-lnr l) ps)))
+        (poll-add-accept l ps)))
      (values #f l)]))

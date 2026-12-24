@@ -221,7 +221,12 @@
                          [(interrupt) interrupt-subprocess]
                          [else (let ([sig (signal-spec->signal cust-mode)])
                                  (lambda (sp) (signal-subprocess sp sig)))])])
-            (set-subprocess-cust-ref! sp (unsafe-custodian-register (current-custodian) sp close #t #f))))
+            (set-subprocess-cust-ref! sp (unsafe-custodian-register (current-custodian)
+                                                                    sp
+                                                                    ;; in atomic mode
+                                                                    (lambda (sp) (rktioly (close sp)))
+                                                                    #t
+                                                                    #f))))
 
         (rktio_free r)
 
