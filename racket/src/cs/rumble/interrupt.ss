@@ -1,3 +1,57 @@
+;; An invalid memory reference (or other failure where Chez Scheme
+;; resets the stack) raises an exception, but it loses the frames that
+;; would have enabled interrupts again. For interrupts that are disabled
+;; around a foreign call or memory access, use
+;; `disable-interrupts/reset` and `enable-interrupts/reset`, so that
+;; `enable-interrupts-after-reset` can compensate. Interrupts that are
+;; disabled in any other way stay disabled; in particular, a program can
+;; use `disable-interrupts` directly to disallow a garbage collection.
+;;
+;; Each use of `disable-interrupts/reset` adds `reset-unit` to Chez
+;; Scheme's disable count in addition to the 1 for
+;; `disable-interrupts`, so the count's high part is the number of times
+;; that interrupts must be enabled after a reset. A callback from a
+;; foreign call must hide the high part while Racket code runs, because
+;; a reset there does not affect the foreign call.
+
+(define-syntax-rule (reset-unit) (fxsll 1 20))
+
+(define-syntax interrupt-disable-count
+  (syntax-rules ()
+    [(_) (#%$tc-field 'disable-count (#%$tc))]
+    [(_ n) (#%$tc-field 'disable-count (#%$tc) n)]))
+
+(define-syntax-rule (disable-interrupts/reset)
+  (begin
+    (disable-interrupts)
+    (interrupt-disable-count (fx+ (interrupt-disable-count) (reset-unit)))))
+
+(define-syntax-rule (enable-interrupts/reset)
+  (begin
+    (interrupt-disable-count (fx- (interrupt-disable-count) (reset-unit)))
+    (enable-interrupts)))
+
+;; Returns a count to pass to `restore-interrupt-resets!`. Call only
+;; with interrupts disabled.
+(define (hide-interrupt-resets!)
+  (let* ([n (interrupt-disable-count)]
+         [resets (fxand n (fx- (reset-unit)))])
+    (interrupt-disable-count (fx- n resets))
+    resets))
+
+(define (restore-interrupt-resets! resets)
+  (interrupt-disable-count (fx+ (interrupt-disable-count) resets)))
+
+(define (restore-interrupt-disable-count! n)
+  (unless (fx= n (interrupt-disable-count))
+    (disable-interrupts)
+    (interrupt-disable-count (fx+ n 1))
+    (enable-interrupts)))
+
+(define (enable-interrupts-after-reset)
+  (let* ([n (interrupt-disable-count)]
+         [resets (fxquotient n (reset-unit))])
+    (restore-interrupt-disable-count! (fx- n (fx* resets (fx+ (reset-unit) 1))))))
 
 ;; Like `with-interrupts-disabled`, but with no winders
 ;; and always returning a single value. Avoiding winders
@@ -6,9 +60,9 @@
 ;; will not interact correctly with engines.
 (define-syntax-rule (with-interrupts-disabled* e0 e ...)
   (begin
-    (disable-interrupts)
+    (disable-interrupts/reset)
     (let ([v (begin e0 e ...)])
-      (enable-interrupts)
+      (enable-interrupts/reset)
       v)))
 
 ;; Enabling uninterrupted mode defers a timer callback

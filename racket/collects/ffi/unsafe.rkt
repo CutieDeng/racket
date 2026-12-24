@@ -1433,91 +1433,119 @@
                            "representation sizes of from and to types differ"
                            "size of from type" (ctype-sizeof from-type)
                            "size of to size" (ctype-sizeof to-type)))
-  (define (convert p from-type to-type [mode #f])
-    (let ([p2 (if mode (malloc from-type mode) (malloc from-type))])
-      (ptr-set! p2 from-type p)
-      (let ([v (ptr-ref p2 to-type)])
+  (cond
+    [(and (or (eq? from-type _pointer)
+              (eq? from-type _gcpointer))
+          (not (and (cpointer? p)
+                    (cpointer-gcable? p))))
+     ;; common case: a plain address without a conversion to apply
+     (cast-via-memory p from-type to-type)]
+    [else
+     (define to-ct (ctype-coretype to-type))
+     (define from-ct (ctype-coretype from-type))
+     (cond
+       [(and (coretype-plain-pointer? from-ct)
+             (coretype-pointer? to-ct))
+        ;; Convert to a cpointer first, so we can see whether the result
+        ;; is GCable and has an offset
+        (define q (scheme->primitive p from-type))
+        (define v (if (and (cpointer? q)
+                           (cpointer-gcable? q))
+                      (cast-gcable q to-type to-ct)
+                      (cast-via-memory q (if (eq? from-ct 'fpointer) _fpointer _pointer) to-type)))
         ;; in case there's a finalizer on `p` that could release
         ;; underlying storage, make sure `p` stays live until we're
         ;; done converting:
         (void/reference-sink p)
-        v)))
+        v]
+       [(and (eq? to-ct 'pointer)
+             (cpointer? p)
+             (cpointer-gcable? p)
+             ;; On CS, a GCable result is possible only when memory holds
+             ;; the address of an object's start, which is so when
+             ;; `from-type` is a string type or similar. In the case of a
+             ;; struct, for example, `p` refers to the struct, and its
+             ;; content can be any address or not an address at all.
+             (or (coretype-pointer? from-ct)
+                 (eq? 'racket (system-type 'vm))))
+        (cast-via-memory p from-type (_gcable to-type))]
+       [else
+        (cast-via-memory p from-type to-type)])]))
+
+(define (cast-via-memory p from-type to-type)
+  (let ([p2 (malloc from-type)])
+    (ptr-set! p2 from-type p)
+    (let ([v (ptr-ref p2 to-type)])
+      ;; see `void/reference-sink` in `cast`
+      (void/reference-sink p)
+      v)))
+
+;; Converts a GCable cpointer to a type whose representation is a
+;; pointer
+(define (cast-gcable p to-type to-ct)
+  (define o (ptr-offset p))
   (cond
-   [(and (cpointer? p)
-         (cpointer-gcable? p))
-    (define to-ct (ctype-coretype to-type))
-    (define (pointer->gcpointer t)
-      (define ct (ctype-coretype t))
-      (if (eq? ct 'pointer)
-          (_gcable t)
-          t))
-    (let loop ([p p])
-      (cond
-        [(coretype-pointer? to-ct)
-         (cond
-           [(not (zero? (ptr-offset p)))
-            (cond
-              [(coretype-plain-pointer? to-ct)
-               (define o (ptr-offset p))
-               (define from-t (cpointer-tag p))
-               (define z (ptr-add p (- o)))
-               (when from-t
-                 (set-cpointer-tag! z from-t))
-               (define q (loop z))
-               (define to-t (cpointer-tag q))
-               (define r (ptr-add q o))
-               (when to-t
-                 (set-cpointer-tag! r to-t))
-               r]
-              [(coretype-noncopying? to-ct)
-               ;; we assume that an interior pointer is ok/wanted
-               (convert p (pointer->gcpointer from-type) to-type)]
-              [else
-               ;; converting to a string or similar;
-               ;; we can't store an offset pointer into
-               ;; GCable memory, so copy to fresh GCable
-               ;; memory, first
-               (define nul-count (case to-ct
-                                   [(string/ucs-4) 4]
-                                   [(string/utf-16) 2]
-                                   [else 1]))
-               (define len (let loop ([i 0] [count nul-count])
-                             (if (zero? (ptr-ref p _byte i))
-                                 (if (= count 1)
-                                     (+ i nul-count)
-                                     (loop (add1 i) (sub1 count)))
-                                 (loop (add1 i) nul-count))))
-               (define p2 (malloc len 'atomic))
-               (memcpy p2 p len)
-               (loop p2)])]
-           [else
-            ;; `p` is GCable with no offset. With a plain pointer type
-            ;; as `from-type`, storing `p` applies no conversion, so CS
-            ;; can convert directly when `to-type` reads a stored GCable
-            ;; pointer as is; `gcable-cpointer-convert` returns
-            ;; `no-direct-cast` otherwise, and always on BC
-            (define gc-to-type (pointer->gcpointer to-type))
-            (define v (if (or (eq? from-type _pointer)
-                              (eq? from-type _gcpointer))
-                          (gcable-cpointer-convert p gc-to-type no-direct-cast)
-                          no-direct-cast))
-            (cond
-              [(eq? v no-direct-cast)
-               ;; The scratch cell must be GC-traced so that `p`'s
-               ;; address stays current if the object moves between
-               ;; the store and the read; that's the default for
-               ;; `_gcpointer` on BC, but not on CS, where
-               ;; `(malloc _gcpointer)` allocates atomic memory
-               (convert p (pointer->gcpointer from-type) gc-to-type
-                        (and (memq (ctype-coretype from-type) '(pointer gcpointer))
-                             'nonatomic))]
-              [else
-               (void/reference-sink p)
-               v])])]
-        [else
-         (convert p from-type to-type)]))]
-   [else
-    (convert p from-type to-type)]))
+    [(coretype-plain-pointer? to-ct)
+     ;; Convert a pointer without the offset, because an interior
+     ;; address cannot be stored in GCable memory, then restore the
+     ;; offset, and then apply the conversions of `to-type`
+     (define base (cast-gcable-directly (if (zero? o) p (ptr-add p (- o)))
+                                        (if (eq? to-ct 'fpointer) _fpointer _gcpointer)))
+     (primitive->scheme (if (zero? o) base (ptr-add base o))
+                        to-type)]
+    [(or (zero? o)
+         (coretype-noncopying? to-ct))
+     ;; we assume that an interior pointer is ok/wanted
+     (cast-gcable-directly p to-type)]
+    [(eq? 'chez-scheme (system-type 'vm))
+     (cast-gcable-directly p to-type)]
+    [else
+     ;; converting to a string or similar;
+     ;; we can't store an offset pointer into
+     ;; GCable memory, so copy to fresh GCable
+     ;; memory, first
+     (define char-size (case to-ct
+                         [(string/ucs-4) 4]
+                         [(string/utf-16) 2]
+                         [else 1]))
+     (define len (let loop ([i 0])
+                   (if (for/and ([j (in-range char-size)])
+                         (zero? (ptr-ref p _byte (+ i j))))
+                       (+ i char-size)
+                       (loop (+ i char-size)))))
+     (define p2 (malloc len 'atomic))
+     (memcpy p2 p len)
+     (cast-gcable-directly p2 to-type)]))
+
+;; On CS, `gcable-cpointer-convert` avoids memory, except for a
+;; conversion of an offset pointer to `_scheme`. On BC, it always
+;; returns the third argument. Memory allocated for `_gcpointer` is
+;; traced on BC, so it can hold the address of a movable object.
+(define (cast-gcable-directly p to-type)
+  (define v (gcable-cpointer-convert p to-type no-direct-cast))
+  (if (eq? v no-direct-cast)
+      (cast-via-memory p _gcpointer to-type)
+      v))
+
+;; Applies the Racket-to-C conversions of a type that is based on a
+;; primitive pointer type, but not the one of the primitive type
+(define (scheme->primitive v type)
+  (define b (ctype-basetype type))
+  (cond
+    [(ctype? b)
+     (define s->c (ctype-scheme->c type))
+     (scheme->primitive (if s->c (s->c v) v) b)]
+    [else v]))
+
+;; Applies the C-to-Racket conversions, analogously
+(define (primitive->scheme v type)
+  (define b (ctype-basetype type))
+  (cond
+    [(ctype? b)
+     (define c->s (ctype-c->scheme type))
+     (let ([v (primitive->scheme v b)])
+       (if c->s (c->s v) v))]
+    [else v]))
 
 (define (coretype-pointer? ct)
   (memq ct '(pointer
@@ -1579,7 +1607,8 @@
     (cond
      [(symbol? c) c]
      [(vector? c) 'array]
-     [(list? c) 'struct]
+     [(list? c) 'struct] ; or union on CS
+     [(box? c) 'union]
      [else
       (loop (ctype-basetype c))])))
 
