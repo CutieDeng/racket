@@ -46,6 +46,18 @@ void        rkttls_ctx_set_tickets(rkttls_ctx *ctx, int enable);     // server: 
 void        rkttls_ctx_set_pq_eager(rkttls_ctx *ctx, int enable);    // client: send the X25519MLKEM768 key share in the first ClientHello (default: only after HRR)
 void        rkttls_ctx_set_alpn_lenient(rkttls_ctx *ctx, int enable); // server: continue without ALPN when the client's list has no protocol in common
                                                                      //   with ours (default off: fail with no_application_protocol, RFC 7301 §3.2)
+// limits, set before the first connection of the context; 1 ok | -1 refused (out of range, a connection exists, wrong side)
+//  - handshake_limit: the longest handshake message accepted, in bytes (1 to 1048576). A connection fails with
+//    decode_error as soon as the header of a longer one arrives, so a peer that has not authenticated makes it buffer
+//    no more than this. Default 65536 for a server context, 131072 for a client context (certificate chains).
+//  - early_data_replay (server, QUIC 0-RTT): window_ms is how far the ticket age the client reports may be from the
+//    server's count (0 to 7200000, default 10000); entries is how many accepted tickets are remembered at a time (0 to
+//    16777216, default 65536, 24 bytes each plus 4 to 8 for the index, allocated as they are needed). An entry lives for
+//    twice the window, after which the age check refuses a replay. While the table is full 0-RTT is refused and the
+//    handshake goes on without it, so at most entries / (2 * window_ms) per millisecond are accepted; 0 entries: no 0-RTT.
+//    A larger window accepts clients with a longer round trip or a worse clock, and needs more entries.
+int         rkttls_ctx_set_handshake_limit(rkttls_ctx *ctx, size_t bytes);
+int         rkttls_ctx_set_early_data_replay(rkttls_ctx *ctx, size_t entries, uint32_t window_ms);
 void        rkttls_ctx_free(rkttls_ctx *ctx);
 const char *rkttls_ctx_error(const rkttls_ctx *ctx);   // non-NULL after a failed ctx_new (static string)
 
@@ -110,8 +122,9 @@ long    rkttls_output(rkttls *t, void *buf, size_t n);        // bytes copied ou
 //    issues allow 0-RTT (max_early_data_size 0xffffffff); it accepts 0-RTT for a ticket that allows it,
 //    issued under the same early-data context (rkttls_quic_set_early_data_context: what 0-RTT depends
 //    on, such as the transport parameters and application settings) and cipher suite, whose age the
-//    client reports within 10 s of the server's count, and whose 0-RTT was not accepted before (each
-//    ticket's 0-RTT is accepted once). Client: with a ticket that allows it, the first ClientHello offers
+//    client reports within a window of the server's count, and whose 0-RTT was not accepted within twice
+//    that window before (rkttls_ctx_set_early_data_replay): a replayed ClientHello never gets 0-RTT; a new
+//    ClientHello with the same ticket gets it again after that time. Client: with a ticket that allows it, the first ClientHello offers
 //    0-RTT; EARLY_DATA hands back the session data stored with that ticket (rkttls_quic_set_session_data
 //    on the connection that received it: the server's transport parameters, which 0-RTT must respect,
 //    RFC 9000 7.4.1), then SET_WRITE_SECRET at level 1. The outcome arrives as EARLY_DATA_ACCEPTED or

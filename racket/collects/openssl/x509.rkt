@@ -20,6 +20,7 @@
          "private/rktcrypto-x509-build.rkt"
          (only-in "private/rktcrypto-verify.rkt"
                   [validate-certificate-path v:validate-certificate-path]
+                  [default-path-signature-checks v:default-path-signature-checks]
                   path-result? path-result-entries path-result-anchor path-result-problems
                   path-result-unparsable path-result-time path-result-valid?
                   path-entry? path-entry-der path-entry-role path-entry-signature
@@ -108,8 +109,10 @@
 ;; anchors: the trust anchors. See private/rktcrypto-verify.rkt for the
 ;; result's fields.
 (define (->der c) (if (bytes? c) c (i:certificate-der c)))
-(define (validate-certificate-path chain anchors #:purpose [purpose #f] #:time [time (current-seconds)])
-  (v:validate-certificate-path (map ->der chain) (map ->der anchors) #:purpose purpose #:time time))
+(define (validate-certificate-path chain anchors #:purpose [purpose #f] #:time [time (current-seconds)]
+                                   #:path-signature-checks [checks v:default-path-signature-checks])
+  (v:validate-certificate-path (map ->der chain) (map ->der anchors) #:purpose purpose #:time time
+                               #:path-signature-checks checks))
 
 ;; ---- EC private keys ----
 ;; PEM ("EC PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY") or DER
@@ -136,7 +139,8 @@
  (contract-out
   [validate-certificate-path
    (->* ((non-empty-listof (or/c bytes? certificate?)) (listof (or/c bytes? certificate?)))
-        (#:purpose (or/c 'server 'client #f) #:time exact-integer?)
+        (#:purpose (or/c 'server 'client #f) #:time exact-integer?
+         #:path-signature-checks (or/c exact-nonnegative-integer? +inf.0))
         path-result?)]
   [read-ec-private-key
    (->* ((or/c bytes? path-string?)) (#:password (or/c string? bytes? #f)) ec-private-key-info?)]

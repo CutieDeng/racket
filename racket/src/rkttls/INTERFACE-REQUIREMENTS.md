@@ -384,7 +384,8 @@ int rkttls_alert_received(const rkttls *t);   /* 收到的告警描述码，无�
   - 服务端：没有交集时发 `no_application_protocol`（#13）。
   - 客户端：服务端不选 ALPN 时允许继续，`rkttls_alpn_selected` 返回 `""`，HTTP 层回退到 http/1.1。这一行为要保持，并写进头文件说明。
 - **票据缓存**：容量可配置（现在固定 64 条，`src/rkttls.c:467`），缓存键绑定 (SNI, ALPN)（#16），可以按主机清除。
-- **其余配置项**：套件和组的启用及顺序、单条握手消息长度上限（R1）、对端证书张数上限（R6）、链深度上限。
+- **其余配置项**：套件和组的启用及顺序、对端证书张数上限（R6）、链深度上限。
+- **单条握手消息长度上限**（R1，已完成）：`rkttls_ctx_set_handshake_limit`，默认服务端 65536、客户端 131072 字节；收到 4 字节消息头时就检查，超过即 decode_error。认证前每种消息只接受一次（第二个 CertificateRequest 为 unexpected_message），所以这个上限也限制了 transcript。Racket：两个上下文构造函数的 `#:handshake-limit`。
 
 ### R10 QUIC-TLS 接口（P2，新增）
 
@@ -455,7 +456,9 @@ int     rkttls_quic_next_event(rkttls *t, rkttls_quic_event *ev);           /* d
 - 接口：`rkttls_quic_set_early_data`（握手前开启；服务端签发的票据随之允许 0-RTT）、`rkttls_quic_set_session_data`（客户端：随本连接收到的票据保存的数据，即服务端的 transport parameters，RFC 9000 §7.4.1 要求 0-RTT 遵守它们）、`rkttls_quic_set_early_data_context`（服务端：0-RTT 所依赖的设置，取 SHA-256 存进票据，对不上就拒绝）；级别 1（`RKTTLS_LEVEL_EARLY`）；事件 `EARLY_DATA`（客户端发起 0-RTT，交回随票据保存的数据）、`EARLY_DATA_ACCEPTED`、`EARLY_DATA_REJECTED`。
 - 票据：NewSessionTicket 带 early_data，值为 0xffffffff（RFC 9001 §4.6.1；客户端收到其他值时 illegal_parameter）；票据明文加入套件、是否允许 0-RTT、0-RTT 上下文摘要。客户端缓存保存套件、是否允许与会话数据。
 - 客户端：只在第一个 ClientHello、用允许 0-RTT 的票据时发 early_data；client_early_traffic_secret 按 RFC 8446 §7.1 从票据 PSK 的 early secret 与 ClientHello 求出，以 SET_WRITE_SECRET（级别 1）交出；EncryptedExtensions 带 early_data 即被接受（同时检查确实用了该 PSK 与套件），否则拒绝；遇到 HelloRetryRequest 一律拒绝。
-- 服务端接受的条件：开启 0-RTT、票据允许、同一 0-RTT 上下文与套件、不在 HelloRetryRequest 之后、客户端报告的票据年龄与服务端的相差不超过 10 秒（RFC 8446 §8.3）、该票据的 0-RTT 没被接受过（上下文里 256 格的表，按票据随机 nonce 记录，有效期内表满时拒绝而不是覆盖，RFC 8446 §8.1 的单次使用）。
+- 服务端接受的条件：开启 0-RTT、票据允许、同一 0-RTT 上下文与套件、不在 HelloRetryRequest 之后、客户端报告的票据年龄与服务端的相差不超过窗口（默认 10 秒，RFC 8446 §8.3；两端的时刻都取自不回拨的时钟，签发时刻以毫秒存进票据）、该票据的 0-RTT 在此前两倍窗口的时间内没被接受过（RFC 8446 §8.1）。
+  - 接受过的票据按随机 nonce 记在上下文的表里（先进先出的环加散列链，按需加倍，默认上限 65536 条）。重放的 ClientHello 与原件逐字节相同，票据年龄受 binder 保护，所以年龄检查只在首次接受之后至多两倍窗口的时间内会放过它；一条记录保存两倍窗口即可保证重放不被接受。表满时拒绝 0-RTT（握手照常以 1-RTT 完成），最多两倍窗口之后恢复。
+  - 条数和窗口用 `rkttls_ctx_set_early_data_replay` 设置（Racket：`rkttls-server-context` 的 `#:early-data-entries`、`#:early-data-window-ms`）。
 - 验收：`make quictest` 加 6 项（接受；服务端关闭、上下文不同时拒绝；同上下文接受；同一个 ClientHello 重放，第二次拒绝；max_early_data_size 不是 0xffffffff 的 QUIC 票据报错），共 19 项；`make quicinterop` 加 4 项，两个方向的 0-RTT 都被 OpenSSL 3.6.3 接受、双方级别 1 的 secret 相同（OpenSSL 一侧 `SSL_set_quic_tls_early_data_enabled` 须在 `SSL_set_quic_tls_cbs`、客户端还须在 `SSL_set_session` 之后调用，否则返回 0），共 13 项；`make faulttest` 的 QUIC 场景开启 0-RTT，第二次握手实际走 0-RTT：170 次分配失败、42 次随机数失败全部如实报告。
 - Racket 绑定：`collects/openssl/private/rkttls-ffi.rkt` 加 QUIC 的 8 个函数、级别与事件常量、`_rkttls_quic_event` 结构。`make racketquic`（test/racket-quic.rkt）在 Racket 里驱动两个连接的握手与 0-RTT，比较各级别的 secret 与 transport parameters：10 项全过。
 

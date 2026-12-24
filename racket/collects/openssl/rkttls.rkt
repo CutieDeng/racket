@@ -163,13 +163,37 @@
      (set! system-trust-cache (cons now pem))
      pem]))
 
+;; Limits a context is created with (rkttls_ctx_set_handshake_limit,
+;; rkttls_ctx_set_early_data_replay in rkttls.h); #f leaves the library default.
+;;   handshake-limit: the longest handshake message accepted, in bytes; default
+;;     65536 for a server, 131072 for a client. A longer one fails the handshake
+;;     as soon as its header arrives.
+;;   early-data-entries: server, QUIC 0-RTT: how many accepted tickets are
+;;     remembered at a time against replay; default 65536, 0 turns 0-RTT off.
+;;     While they are all in use 0-RTT is rejected, the handshake goes on.
+;;   early-data-window-ms: how far the ticket age the client reports may be from
+;;     the server's; default 10000. An entry is kept for twice the window.
+(define (check-limit who v lo hi)
+  (unless (or (not v) (and (exact-integer? v) (<= lo v hi)))
+    (raise-argument-error who (format "(or/c #f (integer-in ~a ~a))" lo hi) v)))
+(define max-handshake-limit 1048576)
+(define max-early-data-entries 16777216)
+(define max-early-data-window-ms 7200000)    ; the lifetime of a ticket
+(define default-early-data-entries 65536)    ; as in rkttls.c, for when only one of the two is given
+(define default-early-data-window-ms 10000)
+(define (set-handshake-limit! who ptr limit)
+  (when (and limit (< (rkttls_ctx_set_handshake_limit ptr limit) 0))
+    (raise-tls who 'internal "cannot set the handshake limit")))
+
 ;; trust: a list of sources, each 'system, a path of a PEM file, (list 'pem bytes)
 ;; or (list 'der bytes). Racket reads the files; rkttls is handed bytes.
 (define (rkttls-client-context #:trust [trust '(system)]
                                #:verify? [verify? #t]
                                #:alpn [alpn '()]
-                               #:tickets? [tickets? #t])
+                               #:tickets? [tickets? #t]
+                               #:handshake-limit [handshake-limit #f])
   (define who 'rkttls-client-context)
+  (check-limit who handshake-limit 1 max-handshake-limit)
   (check-available who)
   (define ctx (make-context who (rkttls_ctx_new_client #f (if verify? 1 0) (alpn->string who alpn)) 'client))
   (define ptr (rkttls-context-ptr ctx))
@@ -188,6 +212,7 @@
            (raise-tls who 'internal "cannot add a trust anchor: ~a" (or (c-string (rkttls_ctx_error ptr)) "refused")))]
         [else (raise-argument-error who "(listof (or/c 'system path-string? (list/c 'pem bytes?) (list/c 'der bytes?)))" trust)])))
   (unless tickets? (rkttls_ctx_set_tickets ptr 0))
+  (set-handshake-limit! who ptr handshake-limit)
   ctx)
 
 ;; Racket reads every file, so a path is resolved against `current-directory`
@@ -202,15 +227,30 @@
         (unless (eof-object? b) (write-bytes b o) (loop)))
       (get-output-bytes o))))
 
-(define (rkttls-server-context cert-chain-pem-path key-pem-path #:alpn [alpn '()])
+(define (rkttls-server-context cert-chain-pem-path key-pem-path
+                               #:alpn [alpn '()]
+                               #:handshake-limit [handshake-limit #f]
+                               #:early-data-entries [early-data-entries #f]
+                               #:early-data-window-ms [early-data-window-ms #f])
   (define who 'rkttls-server-context)
+  (check-limit who handshake-limit 1 max-handshake-limit)
+  (check-limit who early-data-entries 0 max-early-data-entries)
+  (check-limit who early-data-window-ms 0 max-early-data-window-ms)
   (check-available who)
   (define alpn-str (alpn->string who alpn))
   (define chain (read-pem-file who cert-chain-pem-path))
   (define key (read-pem-file who key-pem-path))
   (define ptr (rkttls_ctx_new_server_pem chain (bytes-length chain) key (bytes-length key) alpn-str))
   (bytes-fill! key 0)   ; rkttls parsed its own copy of the private key and cleared it
-  (make-context who ptr 'server))
+  (define ctx (make-context who ptr 'server))
+  (set-handshake-limit! who ptr handshake-limit)
+  (when (or early-data-entries early-data-window-ms)
+    (when (< (rkttls_ctx_set_early_data_replay ptr
+                                               (or early-data-entries default-early-data-entries)
+                                               (or early-data-window-ms default-early-data-window-ms))
+             0)
+      (raise-tls who 'internal "cannot set the 0-RTT limits")))
+  ctx)
 
 (define (rkttls-context-trust-count ctx) (rkttls_ctx_trust_count (context-ptr 'rkttls-context-trust-count ctx)))
 (define (rkttls-context-trust-skipped ctx) (rkttls_ctx_trust_skipped (context-ptr 'rkttls-context-trust-skipped ctx)))

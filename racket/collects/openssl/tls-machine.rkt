@@ -31,6 +31,8 @@
                          #:ocsp-staple (or/c bytes? #f)
                          #:client-cert (or/c #f 'request 'require)
                          #:client-ca-names (listof bytes?)
+                         #:client-auth-limit (or/c exact-nonnegative-integer? +inf.0)
+                         #:handshake-limit (or/c exact-positive-integer? +inf.0)
                          #:keylog? any/c
                          #:random-bytes (-> exact-nonnegative-integer? bytes?)
                          #:now (-> real?)

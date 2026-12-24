@@ -110,7 +110,8 @@
 ;; -> (values machine* progressed?)
 (define (pump-once m)
   (with-handlers ([tls-failure? (lambda (e) (values (fail-with m (tls-failure-alert e) (tls-failure-message e)) #f))])
-    (define-values (raw end) (next-handshake-message (machine-hs-buf m)))
+    (define-values (raw end)
+      (next-handshake-message (machine-hs-buf m) #:limit (tls-config-handshake-limit (machine-config m))))
     (cond
       [raw
        (values ((machine-on-message m) (struct-copy machine m [hs-buf (subbytes (machine-hs-buf m) end)]) raw) #t)]
@@ -129,7 +130,7 @@
      ;; buffer is bounded by the largest message plus one record
      (when (zero? (bytes-length payload)) (tls-fail ALERT-DECODE-ERROR "empty handshake record"))
      (define buf (bytes-append (machine-hs-buf m) payload))
-     (when (> (bytes-length buf) (+ HANDSHAKE-MAX-LENGTH 4 MAX-PLAINTEXT))
+     (when (> (bytes-length buf) (+ (tls-config-handshake-limit (machine-config m)) 4 MAX-PLAINTEXT))
        (tls-fail ALERT-DECODE-ERROR "handshake message too large"))
      (struct-copy machine m [hs-buf buf])]
     [(= type CT-APPLICATION-DATA)

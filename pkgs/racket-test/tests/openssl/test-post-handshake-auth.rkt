@@ -46,8 +46,10 @@
           (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
             (verify! in #t)
             'ok))
-        (write-bytes #"after\n" out)
-        (flush-output out)
+        ;; a failed authentication ended the connection
+        (when (eq? verify-result 'ok)
+          (write-bytes #"after\n" out)
+          (flush-output out))
         (begin0 (list first-line verify-result (ssl-peer-verified? in) (ssl-peer-subject-name in))
           (close-output-port out)
           (close-input-port in))))))

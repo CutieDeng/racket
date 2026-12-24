@@ -129,7 +129,7 @@
   (check-equal? (map ext-type (client-hello-extensions ch2))
                 (list EXT-SUPPORTED-VERSIONS EXT-SUPPORTED-GROUPS EXT-EC-POINT-FORMATS EXT-SIGNATURE-ALGORITHMS
                       EXT-KEY-SHARE EXT-EXTENDED-MASTER-SECRET EXT-RENEGOTIATION-INFO EXT-ENCRYPT-THEN-MAC
-                      EXT-POST-HANDSHAKE-AUTH EXT-COOKIE EXT-SERVER-NAME))
+                      EXT-POST-HANDSHAKE-AUTH EXT-COOKIE EXT-SERVER-NAME EXT-SESSION-TICKET))
   (let-values ([(m3 out3 evs3) (tls-step m2 (tls-input-bytes hrr))])
     (check-equal? (alert-of out3) ALERT-UNEXPECTED-MESSAGE))
   ;; a group already supplied, or not offered

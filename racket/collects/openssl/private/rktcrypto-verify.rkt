@@ -20,6 +20,8 @@
          path-findings
          system-trust-evaluate
          (struct-out finding)
+         default-path-signature-checks
+         default-path-steps
          check-hostname
          (struct-out exn:tls:verify)
          ;; result layer
@@ -32,9 +34,14 @@
          (struct-out path-finding)
          (struct-out path-problem))
 
-(struct exn:tls:verify exn:fail () #:transparent)
+;; code: for a certificate that verify-chain does not accept, the code of the
+;; finding (see `finding` below; also 'empty-chain, 'unparsable and
+;; 'revoked); #f for every other failure
+(struct exn:tls:verify exn:fail (code) #:transparent)
+(define (verify-error/code code fmt . args)
+  (raise (exn:tls:verify (apply format fmt args) (current-continuation-marks) code)))
 (define (verify-error fmt . args)
-  (raise (exn:tls:verify (apply format fmt args) (current-continuation-marks))))
+  (apply verify-error/code #f fmt args))
 
 (define (be->int bs [s 0] [e (bytes-length bs)])
   (let loop ([i s] [a 0]) (if (= i e) a (loop (add1 i) (+ (* a 256) (bytes-ref bs i))))))
@@ -252,7 +259,7 @@
   (define handle (current-finding-handler))
   (if handle
       (handle (finding code (current-path-index) msg))
-      (verify-error "~a" msg)))
+      (verify-error/code code "~a" msg)))
 
 ;; ---- certificate policy checks (RFC 5280 section 6; the checks libssl's
 ;; X509 verifier applies for the sslserver / sslclient purposes) ----
@@ -405,7 +412,9 @@
 ;; its root or a cross-signed version of one ends at the configured anchor.
 ;; Any certificate listed in `anchors` ends the path where it is reached,
 ;; the leaf included; the result reports what kind of certificate that
-;; anchor is.
+;; anchor is. At most `path-signature-checks` signatures are verified while
+;; looking for issuers; a chain that needs more ends there, with a problem
+;; for the path as a whole.
 
 ;; The result. `entries` is the path, leaf first; when `anchor` is not #f
 ;; the last entry is the anchor. `problems` lists every failed check in the
@@ -420,7 +429,7 @@
 ;;   signature: the signature on this certificate, checked with the public
 ;;     key of the next entry: 'valid; 'not-checked when there is no next
 ;;     entry to check it with (the anchor, or the last certificate before
-;;     the path-length limit); and for the last entry of a path that
+;;     the path-length limit or the limit on signature checks); and for the last entry of a path that
 ;;     reaches no anchor, 'no-issuer (no certificate names this one's
 ;;     issuer), 'invalid or 'unsupported (some do, and their keys do not
 ;;     verify the signature / use an algorithm not implemented here)
@@ -465,10 +474,22 @@
     [(with-handlers ([exn:fail? (lambda (_) #f)]) (verify-cert-signature c pub)) 'valid]
     [else 'invalid]))
 
+;; Bounds on the work of building a path. The peer chooses how many
+;; certificates it presents and which names and keys they have, so without
+;; them it chooses how long the search takes. The first bounds the signature
+;; verifications; the second the search steps, a step being one certificate
+;; looked at as a possible issuer or one certificate the search goes on from
+;; (k certificates that all issued each other give k! orders to try, with
+;; only k*k signatures). An ordinary chain, cross-signed ones included, takes
+;; fewer than 20 steps. +inf.0 stands for no bound.
+(define default-path-signature-checks 64)
+(define default-path-steps 5000)
+(define too-complex-message "certificate chain too complex")
+
 ;; Any certificate listed among the anchors ends the path where it is
 ;; reached, the leaf included. (verify-chain, below, follows libssl without
 ;; X509_V_FLAG_PARTIAL_CHAIN instead: see build-paths.)
-(define (build-path-result peer-ders anchors purpose secs)
+(define (build-path-result peer-ders anchors purpose secs path-signature-checks)
   (when (null? peer-ders) (verify-error "empty certificate chain"))
   (define leaf (with-handlers ([exn:fail? (lambda (_) (verify-error "unparsable peer certificate"))])
                  (parse-certificate (car peer-ders))))
@@ -483,12 +504,18 @@
   (define leaf-is-anchor? (and (member (car peer-ders) anchors) #t))
   ;; the first candidate in `pool` whose key verifies c's signature, and the
   ;; candidates tried before it -> (values issuer-or-#f rejected)
+  (define checks 0)
+  (define truncated? #f)
   (define (find-issuer c pool exclude)
     (let loop ([cs (issuers-of c pool)] [rejected '()])
       (cond
         [(null? cs) (values #f (reverse rejected))]
         [(memq (car cs) exclude) (loop (cdr cs) rejected)]
+        [(>= checks path-signature-checks)
+         (set! truncated? #t)
+         (values #f (reverse rejected))]
         [else
+         (set! checks (add1 checks))
          (define st (cert-signature-status c (car cs)))
          (if (eq? st 'valid)
              (values (car cs) (reverse rejected))
@@ -512,13 +539,16 @@
                 (cond
                   [next (loop next (cons (list c 'valid rejected) acc) (add1 depth))]
                   [else
-                   (define sig (cond [(null? rejected) 'no-issuer]
+                   (define sig (cond [truncated? 'not-checked]
+                                     [(null? rejected) 'no-issuer]
                                      [(ormap (lambda (r) (eq? (cdr r) 'unsupported)) rejected) 'unsupported]
                                      [else 'invalid]))
                    (values (reverse (cons (list c sig rejected) acc)) #f
-                           (if (null? (issuers-of c anchor-certs))
-                               (format "no trusted anchor for issuer ~a" (name->string (certificate-issuer c)))
-                               "top certificate not signed by trusted anchor"))])])]))))
+                           (cond
+                             [truncated? too-complex-message]
+                             [(null? (issuers-of c anchor-certs))
+                              (format "no trusted anchor for issuer ~a" (name->string (certificate-issuer c)))]
+                             [else "top certificate not signed by trusted anchor"]))])])]))))
   (define path (map car links))
   (define n (length path))
   (define anchor
@@ -575,8 +605,9 @@
        (path-problem i (path-finding-check f) (path-finding-message f)))))
   (path-result entries anchor problems (append bad-extras bad-anchors) secs))
 
-(define (validate-certificate-path peer-ders anchors #:purpose [purpose #f] #:time [secs (current-seconds)])
-  (build-path-result peer-ders anchors purpose secs))
+(define (validate-certificate-path peer-ders anchors #:purpose [purpose #f] #:time [secs (current-seconds)]
+                                   #:path-signature-checks [path-signature-checks default-path-signature-checks])
+  (build-path-result peer-ders anchors purpose secs path-signature-checks))
 
 ;; The validate-certificate-path result for the chain a TLS peer presented,
 ;; against a context's trust anchors (as for make-trust-view) at `secs`: the
@@ -590,14 +621,15 @@
 ;; presented intermediate) is a problem of the result, check 'trust-settings.
 ;; #f when the peer presented no certificate or its leaf does not parse.
 ;; This reports; verify-chain decides.
-(define (peer-path-result peer-ders anchors purpose [secs (current-seconds)])
+(define (peer-path-result peer-ders anchors purpose [secs (current-seconds)]
+                          #:path-signature-checks [path-signature-checks default-path-signature-checks])
   (and (pair? peer-ders)
        (let* ([tv (make-trust-view anchors purpose)]
               [distrusted? (trust-view-distrusted? tv)]
               [ders (filter (lambda (d) (let ([c (parse-or-false d)]) (not (and c (distrusted? c)))))
                             (trust-view-anchor-ders tv))]
               [r0 (with-handlers ([exn:fail? (lambda (_) #f)])
-                    (build-path-result peer-ders ders purpose secs))]
+                    (build-path-result peer-ders ders purpose secs path-signature-checks))]
               [r (or (and r0 (not (path-result-anchor r0)) (memq 'system anchors) macos-trust-available?
                           (with-handlers ([exn:fail? (lambda (_) #f)])
                             (define-values (ok? chain)
@@ -606,7 +638,7 @@
                                  (build-path-result
                                   (append peer-ders (filter (lambda (d) (not (member d peer-ders))) chain))
                                   (append ders (list (last chain)))
-                                  purpose secs))))
+                                  purpose secs path-signature-checks))))
                      r0)]
               [rejected (if r
                             (for*/list ([(e i) (in-indexed (path-result-entries r))]
@@ -697,50 +729,83 @@
 ;; `usable?` holds. The search is depth-first with backtracking, so the
 ;; first path is the one a greedy issuer lookup finds whenever that lookup
 ;; succeeds. A leaf that is itself an anchor ending a path (a pinned
-;; self-signed certificate) is a path by itself. The search stops after `limit` paths, or after
-;; `budget` signature verifications (memoized), which bounds the work a
-;; peer can cause by presenting many certificates with the same subject.
+;; self-signed certificate) is a path by itself. The search stops after
+;; `limit` paths, after `path-signature-checks` signature verifications
+;; (memoized), or after `path-steps` steps (see default-path-steps), which
+;; bounds the work a peer can cause by the certificates it presents.
 ;; Returns (values paths failure truncated?): failure is a finding for the
-;; first dead end met, or #f; truncated? tells whether the budget stopped
-;; the search before it was complete.
-(define (build-paths leaf leaf-der extras tv usable? #:limit limit #:budget [budget 64])
+;; first dead end met, or #f; truncated? tells whether one of the two bounds
+;; stopped the search before it was complete.
+(define (build-paths leaf leaf-der extras tv usable? #:limit limit
+                     #:path-signature-checks path-signature-checks
+                     #:path-steps path-steps)
   (define paths '())
   (define found 0)
   (define checks 0)
+  (define steps 0)
   (define truncated? #f)
   (define failure #f)
   (define (fail! code fmt . args)
     (unless failure (set! failure (finding code 0 (apply format fmt args)))))
+  (define (too-complex!)
+    (set! truncated? #t)
+    (fail! 'too-complex too-complex-message)
+    #f)
+  ;; what a step reads of a certificate is computed once: its names, whether
+  ;; it is self-signed, and a representative of the certificates with the
+  ;; same encoding
+  (define ((memo f))
+    (define t (make-hasheq))
+    (lambda (c) (hash-ref! t c (lambda () (f c)))))
+  (define self-signed? ((memo certificate-self-signed?)))
+  (define ends-path? ((memo (trust-view-ends-path? tv))))
+  (define issuer-dn ((memo (lambda (c) (name->string (certificate-issuer c))))))
+  (define by-der (make-hash))
+  (define same-as ((memo (lambda (c) (hash-ref! by-der (certificate-der c) c)))))
+  ;; the certificates of a pool by subject, in the pool's order
+  (define (index-by-dn pool)
+    (define t (make-hash))
+    (for ([c (in-list pool)])
+      (hash-update! t (dn c) (lambda (l) (cons c l)) '()))
+    (for ([k (in-list (hash-keys t))]) (hash-update! t k reverse))
+    t)
+  (define loaded (index-by-dn (trust-view-anchor-certs tv)))
+  (define presented (index-by-dn extras))
+  (define rejected (index-by-dn (trust-view-rejected-certs tv)))
+  (define (issuers c index)
+    (define l (hash-ref index (issuer-dn c) '()))
+    (set! steps (+ steps (length l)))
+    l)
   (define signed (make-hasheq))                 ; memo: c -> (hasheq issuer -> boolean)
   (define (signed-by?* c i)
     (hash-ref! (hash-ref! signed c make-hasheq) i
                (lambda ()
                  (cond
-                   [(< checks budget) (set! checks (add1 checks)) (signed-by? c i)]
-                   [else (set! truncated? #t) (fail! 'too-complex "certificate chain too complex") #f]))))
+                   [(< checks path-signature-checks) (set! checks (add1 checks)) (signed-by? c i)]
+                   [else (too-complex!)]))))
   (define (add! path) (set! paths (cons path paths)) (set! found (add1 found)))
   (define (more?)
     (cond
       [(>= found limit) #f]
-      [(>= checks budget) (set! truncated? #t) (fail! 'too-complex "certificate chain too complex") #f]
+      [(or (>= checks path-signature-checks) (>= steps path-steps)) (too-complex!)]
       [else #t]))
-  (define ends-path? (trust-view-ends-path? tv))
   (define (on-path? i acc)
-    (for/or ([a (in-list acc)]) (or (eq? a i) (equal? (certificate-der a) (certificate-der i)))))
+    (define s (same-as i))
+    (for/or ([a (in-list acc)]) (eq? (same-as a) s)))
   ;; the leaf by itself: only a loaded self-signed one. Trust settings do
   ;; not make a CA-issued leaf a complete path (libssl looks at the trust of
   ;; the certificates it appends from the store, not of the leaf, unless
   ;; partial chains are allowed).
   (define leaf-alone?
-    (and (member leaf-der (trust-view-anchor-ders tv)) (certificate-self-signed? leaf)))
+    (and (member leaf-der (trust-view-anchor-ders tv)) (self-signed? leaf)))
   (when leaf-alone? (add! (list leaf)))
   (let walk ([c leaf] [acc (list leaf)] [depth 0])
     (cond
       [(not (more?)) (void)]
       [(> depth 8) (fail! 'chain-too-long "certificate chain too long")]
       [else
-       (define-values (ending through)
-         (partition ends-path? (issuers-of c (trust-view-anchor-certs tv))))
+       (set! steps (add1 steps))
+       (define-values (ending through) (partition ends-path? (issuers c loaded)))
        ;; an anchor that is the certificate itself is the leaf-alone path
        (define anchors (for/list ([a (in-list ending)]
                                   #:when (and (not (on-path? a acc)) (signed-by?* c a)))
@@ -752,9 +817,10 @@
        ;; a self-signed anchor (above it there is only itself again); a
        ;; presented copy of an anchor that ends the path by its trust
        ;; settings is still walked, for the longer path
+       (define ending-roots (filter self-signed? ending))
        (define named (filter (lambda (i) (not (or (on-path? i acc) (on-path? i through)
-                                                  (on-path? i (filter certificate-self-signed? ending)))))
-                             (issuers-of c extras)))
+                                                  (on-path? i ending-roots))))
+                             (issuers c presented)))
        (define extended? #f)
        (for ([i (in-list through)] #:when (and (more?) (not (on-path? i acc)) (signed-by?* c i)))
          (set! extended? #t)
@@ -765,13 +831,13 @@
        (when (and (null? anchors) (not extended?) (more?))
          (define rejected-issuer
            (or (for/first ([i (in-list named)] #:when (and (not (usable? i)) (signed-by?* c i))) i)
-               (for/first ([r (in-list (issuers-of c (trust-view-rejected-certs tv)))]
+               (for/first ([r (in-list (issuers c rejected))]
                            #:when (signed-by?* c r))
                  r)))
          (cond
            [rejected-issuer
             (fail! 'rejected "certificate rejected by trust settings: ~a" (dn rejected-issuer))]
-           [(null? (filter (lambda (i) (not (on-path? i acc))) (issuers-of c (trust-view-anchor-certs tv))))
+           [(null? (filter (lambda (i) (not (on-path? i acc))) (append ending through)))
             (fail! 'unknown-issuer "no trusted anchor for issuer ~a" (name->string (certificate-issuer c)))]
            [else (fail! 'bad-signature "top certificate not signed by trusted anchor")]))]))
   (values (reverse paths) failure truncated?))
@@ -808,36 +874,48 @@
 ;; checks). The path is the first of build-paths, so a chain that includes
 ;; its root or a cross-signed version of one is still validated against the
 ;; configured anchor; a distrusted certificate is never part of it. Raises
-;; exn:tls:verify for the first problem.
+;; exn:tls:verify for the first problem; its code names the problem.
+;; path-signature-checks and path-steps bound the search for the path (see
+;; default-path-steps).
 ;;
 ;; With 'system among the anchors, a chain that the loaded roots do not
 ;; validate is given to the system's trust evaluation (macOS), and accepted
 ;; if the system trusts it -- unless the chain the system built contains a
 ;; certificate distrusted here: explicit distrust applies to every source.
-(define (verify-chain peer-ders anchors #:purpose [purpose #f])
+(define (verify-chain peer-ders anchors #:purpose [purpose #f]
+                      #:path-signature-checks [path-signature-checks default-path-signature-checks]
+                      #:path-steps [path-steps default-path-steps])
+  (define (verify/anchors anchors)
+    (verify-chain/anchors peer-ders anchors purpose path-signature-checks path-steps))
   (cond
     [(memq 'system anchors)
      (define own (filter (lambda (a) (not (eq? a 'system))) anchors))
      (with-handlers ([exn:tls:verify? (lambda (e) (verify-chain/system peer-ders own purpose e))])
-       (verify-chain/anchors peer-ders own purpose))]
-    [else (verify-chain/anchors peer-ders anchors purpose)]))
+       (verify/anchors own))]
+    [else (verify/anchors anchors)]))
 
 (define (verify-chain/system peer-ders own purpose own-failure)
   (unless macos-trust-available?
-    (verify-error "system trust evaluation is not available on this platform"))
-  (when (null? peer-ders) (verify-error "empty certificate chain"))
-  (define-values (ok? result)
-    (macos-trust-evaluate peer-ders #:purpose (if (eq? purpose 'client) 'client 'server)))
+    (verify-error/code (exn:tls:verify-code own-failure)
+                       "system trust evaluation is not available on this platform"))
+  (when (null? peer-ders) (verify-error/code 'empty-chain "empty certificate chain"))
+  (define-values (ok? result system-code)
+    (macos-trust-evaluate/code peer-ders #:purpose (if (eq? purpose 'client) 'client 'server)))
   (cond
     [ok?
      (define distrusted? (trust-view-distrusted? (make-trust-view own purpose)))
      (for ([d (in-list result)])
        (define c (parse-or-false d))
        (when (and c (distrusted? c))
-         (verify-error "certificate rejected by trust settings: ~a" (dn c))))
+         (verify-error/code 'rejected "certificate rejected by trust settings: ~a" (dn c))))
      #t]
-    [(null? own) (verify-error "system trust: ~a" result)]
-    [else (verify-error "~a; system trust: ~a" (exn-message own-failure) result)]))
+    [else
+     ;; the system's reason when it is one of ours, else the reason why the
+     ;; loaded roots do not validate the chain
+     (define code (or system-code (exn:tls:verify-code own-failure)))
+     (if (null? own)
+         (verify-error/code code "system trust: ~a" result)
+         (verify-error/code code "~a; system trust: ~a" (exn-message own-failure) result))]))
 
 ;; Evaluates the chain with the system's trust settings alone: (values #t
 ;; built-chain-ders) or (values #f message).
@@ -847,19 +925,22 @@
     [(null? peer-ders) (values #f "empty certificate chain")]
     [else (macos-trust-evaluate peer-ders #:purpose (if (eq? purpose 'client) 'client 'server) #:ocsp ocsp)]))
 
-(define (verify-chain/anchors peer-ders anchors purpose)
-  (when (null? peer-ders) (verify-error "empty certificate chain"))
-  (define leaf (or (parse-or-false (car peer-ders)) (verify-error "unparsable peer certificate")))
+(define (verify-chain/anchors peer-ders anchors purpose path-signature-checks path-steps)
+  (when (null? peer-ders) (verify-error/code 'empty-chain "empty certificate chain"))
+  (define leaf (or (parse-or-false (car peer-ders)) (verify-error/code 'unparsable "unparsable peer certificate")))
   (define extras (filter values (map parse-or-false (cdr peer-ders))))
   (define tv (make-trust-view anchors purpose))
   (define distrusted? (trust-view-distrusted? tv))
   (when (distrusted? leaf)
-    (verify-error "certificate rejected by trust settings: ~a" (dn leaf)))
+    (verify-error/code 'rejected "certificate rejected by trust settings: ~a" (dn leaf)))
   (define-values (paths failure truncated?)
-    (build-paths leaf (car peer-ders) extras tv (lambda (c) (not (distrusted? c))) #:limit 1))
+    (build-paths leaf (car peer-ders) extras tv (lambda (c) (not (distrusted? c))) #:limit 1
+                 #:path-signature-checks path-signature-checks #:path-steps path-steps))
   (when (null? paths)
-    ;; a search that the budget stopped says so, whatever dead end came first
-    (verify-error "~a" (if truncated? "certificate chain too complex" (finding-message failure))))
+    ;; a search that a bound stopped says so, whatever dead end came first
+    (if truncated?
+        (verify-error/code 'too-complex too-complex-message)
+        (verify-error/code (finding-code failure) "~a" (finding-message failure))))
   (check-path (car paths) purpose distrusted?)
   #t)
 
@@ -868,7 +949,9 @@
 ;; verdict. Paths may go through distrusted intermediates, which
 ;; path-findings reports. Returns (values paths failure truncated?) as
 ;; build-paths does, paths as lists of DER byte strings.
-(define (chain-paths peer-ders anchors #:purpose [purpose #f] #:limit [limit 16])
+(define (chain-paths peer-ders anchors #:purpose [purpose #f] #:limit [limit 16]
+                     #:path-signature-checks [path-signature-checks default-path-signature-checks]
+                     #:path-steps [path-steps default-path-steps])
   (define leaf (and (pair? peer-ders) (parse-or-false (car peer-ders))))
   (cond
     [(not leaf) (values '() (finding 'unparsable 0 (if (null? peer-ders)
@@ -878,7 +961,8 @@
     [else
      (define-values (paths failure truncated?)
        (build-paths leaf (car peer-ders) (filter values (map parse-or-false (cdr peer-ders)))
-                    (make-trust-view anchors purpose) (lambda (c) #t) #:limit limit))
+                    (make-trust-view anchors purpose) (lambda (c) #t) #:limit limit
+                    #:path-signature-checks path-signature-checks #:path-steps path-steps))
      (values (for/list ([p (in-list paths)]) (map certificate-der p)) failure truncated?)]))
 
 ;; Every problem of one path (a list of DER byte strings, leaf first, as
