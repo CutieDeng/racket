@@ -518,7 +518,9 @@
     (check-equal? (stat srv http-stats-accepted) 1)
     (custodian-shutdown-all cust)
     (check-true (and (memv (next-byte c) (list eof 'reset)) #t))
-    (check-true (wait-until (lambda () (= 2 (stat srv http-stats-accepted)))))
+    ;; /wait has been read: with /echo/2 behind it in one read, a thread would answer both
+    (check-true (wait-until (lambda () (= 3 (stat srv http-stats-requests)))))
+    (check-equal? (stat srv http-stats-accepted) 2)
     (send! d (req #"/echo/2"))
     (sync/timeout 1.2 never-evt)
     (semaphore-post go)

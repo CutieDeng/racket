@@ -842,12 +842,14 @@
          [(fx> k 0) (loop (fx+ at k))]
          [else (values at (not (eqv? k RKTTLS_WANT_READ)))]))]))
 
-;; Encrypts [0, n) of bs and puts the records at the start of the bytes in the box out, which it
+;; Encrypts [start, end) of bs and puts the records at the start of the bytes in the box out, which it
 ;; replaces by longer ones when they do not fit. -> their length, or #f when the connection failed
-(define (rkttls-records-seal! r bs n out)
+(define (rkttls-records-seal! r bs start end out)
   (define t (rkttls-records-ptr r))
-  (unless (and t (bytes? bs) (fixnum? n) (fx<= 0 n (bytes-length bs)) (box? out) (bytes? (unbox out)))
-    (raise-arguments-error 'rkttls-records-seal! "returned records, or input out of range" "records" r "n" n))
+  (unless (and t (bytes? bs) (fixnum? start) (fixnum? end) (fx<= 0 start end (bytes-length bs)) (box? out) (bytes? (unbox out)))
+    (raise-arguments-error 'rkttls-records-seal! "returned records, or input out of range"
+                           "records" r "start" start "end" end))
+  (define n (fx- end start))
   ;; 22 bytes for each record of 16 KiB; a peer may ask for smaller ones, then take! makes room
   (define need (fx+ n (fx* 32 (fx+ 2 (fxquotient n chunk)))))
   (when (fx< (bytes-length (unbox out)) need) (set-box! out (make-bytes need)))
@@ -863,11 +865,11 @@
        (bytes-copy! more 0 bs)
        (set-box! out more)
        (take! (fx+ at k))]))
-  (let loop ([s 0] [at 0])
+  (let loop ([s start] [at 0])
     (cond
-      [(fx= s n) (take! at)]
+      [(fx= s end) (take! at)]
       [else
-       (define k (rkttls_write t (if (eqv? s 0) bs (ptr-add bs s)) (fxmin chunk (fx- n s))))
+       (define k (rkttls_write t (if (eqv? s 0) bs (ptr-add bs s)) (fxmin chunk (fx- end s))))
        (cond
          [(fx> k 0) (loop (fx+ s k) at)]
          [(eqv? k RKTTLS_WANT_WRITE) (loop s (take! at))]

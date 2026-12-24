@@ -1,6 +1,6 @@
 #lang racket/base
-;; TLS connections in the event loop (README "H21"): what only TLS has. loop-test runs its server
-;; tests over TLS too. The client here is an engine over plain TCP ports, so that the tests choose
+;; TLS connections in the event loop (README "H21") and in threads of their own ("H22"), which both
+;; borrow the TLS engine: what only TLS has. loop-test runs its server tests over TLS too. The client here is an engine over plain TCP ports, so that the tests choose
 ;; how records are cut and what is in them. Then the engine's lending in openssl/rkttls.
 ;; Prints one datum with the counts at the end.
 (require rackunit
@@ -12,8 +12,9 @@
          net/http/server/component/clock
          net/http/server/util/config
          net/http/server/util/loop
+         net/http/server/util/message
          net/http/transport/component/rkttls-engine
-         (only-in net/http/transport/util/interface http-records-enter! http-records-leave!))
+         (only-in net/http/transport/util/interface http-records-enter! http-records-leave! http-transport-in http-transport-out))
 
 (define-runtime-path certs "certs")
 (define (cert f) (path->string (build-path certs f)))
@@ -34,9 +35,12 @@
     (if (zero? k) acc (loop (bytes-append acc (subbytes buf 0 k))))))
 ;; ciphertext, bs plaintext
 (define (seal e bs)
-  (let loop ([s 0])
-    (when (< s (bytes-length bs)) (loop (+ s (rkttls-engine-write! e bs s)))))
-  (output e))
+  (let loop ([s 0] [acc '()])
+    (define k (if (< s (bytes-length bs)) (rkttls-engine-write! e bs s) 0))
+    (cond
+      [(eq? k 'want-output) (loop s (cons (output e) acc))]
+      [(zero? k) (apply bytes-append (reverse (cons (output e) acc)))]
+      [else (loop (+ s k) acc)])))
 (define (send-raw! c bs) (write-bytes bs (client-out c)) (flush-output (client-out c)))
 (define (send! c bs) (send-raw! c (seal (client-e c) bs)))
 ;; feeds what TCP has next; #f after secs without any
@@ -107,10 +111,11 @@
 (define (threads) (hash-count answered-by))
 (define gate (make-semaphore 0))   ; /gated answers after a post
 (define-syntax-rule (server-case name (srv #:read-buffer read-buffer arg ...) body ...)
-  (for ([n '(#f 3)])
-    (test-case (if n (format "~a [~a loops]" name n) name)
+  (for ([n '(#f 3 threads)])
+    (test-case (format "~a [~a]" name (case n [(#f) "one loop"] [(threads) "no loop"] [else (format "~a loops" n)]))
       (hash-clear! answered-by)
-      (define srv (http-serve #:host "127.0.0.1" #:fast router #:event-loop 0 #:loops n #:tls server-tls
+      (define srv (http-serve #:host "127.0.0.1" #:fast router #:event-loop (and (not (eq? n 'threads)) 0)
+                              #:loops (and (number? n) n) #:tls server-tls
                               #:config (make-http-server-config #:log void #:read-buffer read-buffer arg ...)
                               #:handler (lambda (r)
                                           (when (equal? (http-request-path r) #"/gated") (sync/timeout secs gate))
@@ -183,6 +188,32 @@
   (check-equal? (responses c 2) '(#"2" close-notify))
   (check-not-false (none-left? srv))
   (close! c))
+
+;; the thread has borrowed the engine before the loop takes the connection
+(for ([n '(#f 3)])
+  (test-case (format "from a thread that has the engine into the loop, or not when the peer has ended [~a]" n)
+    (hash-clear! answered-by)
+    (define slow (fast-router [GET "/slow" (lambda (v out)
+                                             (hash-update! answered-by (current-thread) add1 0)
+                                             (sync/timeout 0.2 never-evt)
+                                             (fast-respond! out v ok #"slow"))]))
+    (define srv (http-serve #:host "127.0.0.1" #:fast slow #:event-loop 3 #:loops n #:tls server-tls
+                            #:handler (lambda (r) (http-response 200 '() "full"))))
+    (define c (connect srv)) (define ends (connect srv))
+    (for ([k 3])
+      (send! c (req #"/slow")) (send! ends (req #"/slow"))
+      ;; while the third request is being answered: the thread finds the end when it leaves for the loop
+      (when (= k 2) (sync/timeout 0.1 never-evt) (rkttls-engine-shutdown! (client-e ends)) (send-raw! ends (output (client-e ends))))
+      (check-equal? (responses c 1) '(#"slow"))
+      (check-equal? (responses ends 1) '(#"slow")))
+    (check-equal? (next ends) 'close-notify)
+    (check-equal? (threads) 2)
+    (send! c (req #"/slow"))
+    (check-equal? (responses c 1) '(#"slow"))
+    (check-equal? (threads) 3)
+    (close! c) (close! ends)
+    (http-server-stop! srv #:grace 1)
+    (set! tests (add1 tests))))
 
 ;; a client that does not get it cannot tell the end from a cut connection (RFC 8446 section 6.1)
 (server-case "the server ends connections in the loop with close_notify: idle, a router that raised, the stop"
@@ -300,6 +331,100 @@
       (http-server-stop! srv #:grace 1)
       (set! tests (add1 tests)))))
 
+;; ---- in the connection's thread: what a loop leaves to it
+
+(define (echo-body r) (http-response 200 '() (let ([in (http-request-body r)]) (define o (open-output-bytes)) (let loop () (define b (read-bytes 5000 in)) (unless (eof-object? b) (write-bytes b o) (loop))) (get-output-bytes o))))
+(define-syntax-rule (thread-case name (srv handler arg ...) body ...)
+  (test-case name
+    (define srv (http-serve #:host "127.0.0.1" #:tls server-tls #:handler handler #:config (make-http-server-config #:log void arg ...)))
+    (dynamic-wind void (lambda () body ... (void)) (lambda () (http-server-stop! srv #:grace 1)))
+    (set! tests (add1 tests))))
+(define (post path body) (bytes-append #"POST " path #" HTTP/1.1\r\nHost: h\r\nContent-Length: " (string->bytes/utf-8 (number->string (bytes-length body))) #"\r\n\r\n" body))
+(define (warm! c) (for ([k 2]) (send! c (post #"/" #"warm")) (check-equal? (responses c 1) '(#"warm"))))
+
+(thread-case "request content: in one piece, in pieces cut inside records, behind a head, with a request behind it" (srv echo-body)
+  (define c (connect srv))
+  (warm! c)
+  (for ([n '(1 5000 16384 100000 700000)])
+    (define body (subbytes big n (* 2 n)))
+    (send! c (post #"/" body))
+    (check-true (equal? (responses c 1) (list body)))
+    (define sealed (seal (client-e c) (bytes-append (post #"/" body) (post #"/" #"next"))))
+    (define cut (max 1 (quotient (bytes-length sealed) 3)))
+    (for ([s (in-range 0 (bytes-length sealed) cut)])
+      (send-raw! c (subbytes sealed s (min (bytes-length sealed) (+ s cut))))
+      (sync/timeout 0.01 never-evt))
+    (check-true (equal? (responses c 2) (list body #"next"))))
+  (close! c)
+  (check-not-false (none-left? srv)))
+
+(thread-case "Expect: 100-continue, and content that the handler waits for" (srv echo-body)
+  (define c (connect srv))
+  (warm! c)
+  (send! c #"POST / HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 6\r\n\r\n")
+  (check-regexp-match #rx#"^HTTP/1.1 100 " (next c))
+  (send! c #"abc") (sync/timeout 0.05 never-evt) (send! c #"def")
+  (check-equal? (responses c 1) '(#"abcdef"))
+  (close! c))
+
+(thread-case "an upgrade gets the ports, and what came behind its request"
+             (srv (lambda (r)
+                    (if (equal? (http-request-path r) #"/up")
+                        (http-upgrade #:headers '((#"Upgrade" . #"x") (#"Connection" . #"Upgrade"))
+                                      (lambda (t leftover)
+                                        (define out (http-transport-out t))
+                                        (write-bytes (bytes-append #"<" leftover) out)
+                                        (let loop ()
+                                          (define b (read-bytes 1 (http-transport-in t)))
+                                          (unless (eof-object? b) (write-bytes b out) (loop)))
+                                        (write-bytes #">" out)))
+                        (echo-body r))))
+  (define c (connect srv))
+  (warm! c)
+  (send! c #"GET /up HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n12")
+  (define (until rx acc) (if (regexp-match? rx acc) acc (let ([p (next c)]) (if (bytes? p) (until rx (bytes-append acc p)) (list acc p)))))
+  (check-regexp-match #rx#"^HTTP/1.1 101 .*\r\n\r\n<12$" (until #rx#"<12$" #""))
+  (send! c #"345")
+  (check-equal? (until #rx#"345$" #"") #"345")
+  (rkttls-engine-shutdown! (client-e c))
+  (send-raw! c (output (client-e c)))
+  (check-equal? (until #rx#">$" #"") #">")
+  (check-equal? (next c) 'close-notify)
+  (close! c)
+  (check-not-false (none-left? srv)))
+
+(thread-case "a peer that reads nothing: the write timeout" (srv (lambda (r) (if (equal? (http-request-path r) #"/big") (http-response 200 '() big) (echo-body r)))
+                                                             #:timeouts (make-http-timeouts #:write 0.3))
+  (define before (rkttls-live-connection-count))
+  (define c (connect srv))
+  (warm! c)
+  (send! c (apply bytes-append (for/list ([k 10]) (req #"/big"))))
+  (check-not-false (none-left? srv))
+  (check-equal? (hash-ref (http-stats-errors (http-server-stats srv)) 'write-timeout 0) 1)
+  (close! c)
+  (check-not-false (wait-until (lambda () (collect-garbage 'minor) (<= (rkttls-live-connection-count) before)))))
+
+(thread-case "half a request head: the header timeout" (srv echo-body #:timeouts (make-http-timeouts #:header 0.4))
+  (define c (connect srv))
+  (warm! c)
+  (send! c #"GET / HTTP/1.1\r\nHo")
+  (define answer (next c))
+  (check-regexp-match #rx#"^HTTP/1.1 408 " answer)
+  (check-equal? (next c) 'close-notify)
+  (close! c)
+  (check-not-false (none-left? srv)))
+
+(thread-case "TCP ends without close_notify, between requests and inside one; the engines are freed" (srv echo-body)
+  (define before (rkttls-live-connection-count))
+  (for ([rest (list #"" #"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 10\r\n\r\nabc")])
+    (define c (connect srv))
+    (warm! c)
+    (unless (equal? rest #"") (send! c rest))
+    (sync/timeout 0.05 never-evt)
+    (close! c)
+    (check-not-false (none-left? srv)))
+  (check-not-false (wait-until (lambda () (= before (rkttls-live-connection-count))))))
+
 ;; ---- lending, without a network
 
 (define (connected-pair)
@@ -328,14 +453,14 @@
   (check-equal? (open! r (bytes-append (subbytes one 10) (seal c #"-more"))) '(#"hello-more" #f))
   (define text (subbytes big 0 600000))
   (define b (box #""))
-  (define k (rkttls-records-seal! r text (bytes-length text) b))
+  (define k (rkttls-records-seal! r text 0 (bytes-length text) b))
   (let feed ([at 0] [got '()])
     (define n (rkttls-engine-read! c room))
     (cond
       [(exact-integer? n) (feed at (cons (subbytes room 0 n) got))]
       [(< at k) (feed (+ at (rkttls-engine-input! c (unbox b) at k)) got)]
       [else (check-true (equal? (apply bytes-append (reverse got)) text))]))
-  (check-equal? (rkttls-records-seal! r #"" 0 b) 0)
+  (check-equal? (rkttls-records-seal! r #"" 0 0 b) 0)
   (check-exn exn:fail:contract? (lambda () (rkttls-records-open! r one (bytes-length one) (make-bytes 100))))
   (check-exn exn:fail:contract? (lambda () (rkttls-records-open! r (make-bytes 20000) 20000 room)))
   (define last (seal c #"last"))
@@ -388,7 +513,7 @@
     (end s cust)
     (define left (rkttls-live-connection-count))
     ;; still usable by the borrower
-    (check-true (> (rkttls-records-seal! r #"abc" 3 (box #"")) 0))
+    (check-true (> (rkttls-records-seal! r #"abc" 0 3 (box #"")) 0))
     (rkttls-engine-return! s r)
     (check-equal? (rkttls-live-connection-count) (sub1 left))
     (raises code (lambda () (rkttls-engine-read! s room)))
