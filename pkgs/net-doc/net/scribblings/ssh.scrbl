@@ -267,6 +267,9 @@ the server connects to @racket[remote]. @racket[ssh-forward-remote] has
 the server listen at @racket[remote], and connects to @racket[local] from
 here. Both are @tech{SSH addresses}; port 0 takes any free port, which
 is then in @racket[ssh-listener-address].
+The listener belongs to the current custodian: when that is shut down, the
+listener is closed and the connections that were passed on end, while the
+client stays usable.
 
 When one side of a connection is closed altogether, what it has sent still
 goes to the other side. It is given up, and @racket[log] is called, when the
@@ -286,7 +289,14 @@ other side takes nothing for @racket[linger] seconds.
 
 A connection that the server makes to @racket[address], and connections
 that the server takes at @racket[address], for use in this program.
-@racket[origin] is where the connection comes from, as told to the server.}
+@racket[origin] is where the connection comes from, as told to the server.
+The listener belongs to the current custodian, and ends when that is shut
+down, when it is closed, or when the client's connection ends. Connections
+that came before the client's connection ended can still be accepted after
+that, with the data that they had received; then @racket[ssh-listener-accept-evt]
+raises an exception. An address has one listener at a time: while there is
+one, @racket[ssh-client-listen] raises an exception, but when that one is just
+ending, it waits for the end.}
 
 @deftogether[(
 @defstruct*[ssh-stream ([in input-port?] [out output-port?] [close (-> any)] [abandon (-> any)] [peer any/c])]
@@ -491,7 +501,13 @@ is not plugged in. With
 @racket[ssh-resident-keys]. Without @racket[touch?], the key signs
 without a touch, which servers refuse unless told otherwise. Few devices
 make a @racket['p384] key; one that does not refuses with
-@racket['unsupported-algorithm].}
+@racket['unsupported-algorithm].
+
+With @racket[verify?] or @racket[resident?], a device that has no way to
+protect such keys (credProtect, a part of CTAP 2.1) is refused before
+anything is made, with @racket['unsupported]: it would sign without the PIN
+for whoever changes the file, or list the keys it keeps for whoever has
+it.}
 
 @defproc[(ssh-resident-keys [device any/c]
                             [path-for (-> any/c bytes? (or/c #f path-string?))]
@@ -553,13 +569,17 @@ types are the four with AES (@rfc[3962] and @rfc[8009]).
                     [#:config config any/c (make-session-config)]
                     [#:max-connections max-connections exact-positive-integer? 1000]
                     [#:max-unauthenticated max-unauthenticated exact-positive-integer? 50]
+                    [#:max-sftp-handles max-sftp-handles exact-positive-integer? 256]
+                    [#:max-connection-sftp-handles max-connection-sftp-handles exact-positive-integer? 512]
+                    [#:terminal-linger terminal-linger (>=/c 0) 0.2]
                     [#:on-note on-note (-> string? any) void]
                     [#:on-error on-error (-> any/c any) void])
          ssh-server?]{
 
 Starts a server and returns. It offers nothing that is not asked for: at
 least one way to log in must be given, and sessions, files, and
-forwarding are off by default.
+forwarding are off by default. A host key that this library cannot use,
+such as an RSA key that is too large, is an error.
 
 @bold{All of the server runs as the user of this process.} The name that
 a client logs in with is only passed on to the procedures below; there is
@@ -611,9 +631,21 @@ and values, by default a few variables of this process such as
 @envvar{HOME} and @envvar{PATH}, together with those of the client that
 @racket[accept-env] allows. @racket[agent?] and @racket[x11?] allow
 clients to forward their agent and X display to these programs.
+A session with a terminal ends with its program, once the output that is
+still in the terminal has been passed on. When programs in the background
+keep the terminal, it ends after @racket[terminal-linger] seconds in which
+no output came from them. Mac OS drops output that nobody has taken from the
+terminal about half a second after the program's end, so a client that does
+not read for so long can miss the last of it.
 
 With @racket[sftp], the procedure is called for each SFTP session with
 the user's name and the session's info, and returns the files to serve.
+A session can have @racket[max-sftp-handles] files and directories open at
+once, and all sessions of a connection together
+@racket[max-connection-sftp-handles]; opening another one fails. Each open
+file of @racket[make-local-fs] takes a file descriptor of this process, so
+the two limits, times the number of connections, should suit what the
+system allows it.
 
 @bold{Forwarding.} @racket[connect] is called with the user's name, the
 info, and the @tech{SSH address} that the client wants to connect to, and
@@ -734,6 +766,11 @@ in bytes.}
                               [#:keepalive-count keepalive-count exact-positive-integer? 3]
                               [#:window window (integer-in 32768 2147483647) 2097152]
                               [#:max-channels max-channels exact-positive-integer? 1000]
+                              [#:max-forwarded max-forwarded exact-positive-integer? 1000]
+                              [#:max-listeners max-listeners exact-positive-integer? 100]
+                              [#:max-requests max-requests exact-positive-integer? 1000]
+                              [#:max-request-bytes max-request-bytes exact-positive-integer? 1048576]
+                              [#:request-timeout request-timeout (or/c #f (>/c 0)) 60]
                               [#:output-buffer output-buffer exact-positive-integer? 262144]
                               [#:output-limit output-limit exact-positive-integer? 1048576]
                               [#:linger linger (>=/c 0) 5])
@@ -748,12 +785,35 @@ connection to a machine that is gone can stay open for ever.
 @racket[window] is how much a peer can send on a channel before the
 program has read it; it also limits the speed over long distances.
 
-@racket[max-channels] limits how many channels are open at once. What the
+@racket[max-channels] limits how many channels the peer can have open at
+once. What the
 peer has started with a channel, such as a command or a connection to a
 target, counts until it has ended, even when the channel is closed.
 When a client closes the session of a terminal, its program is hung up;
 a command without a terminal goes on until it ends by itself or the
 connection does.
+
+@racket[max-forwarded] limits the connections that this side's listeners
+have accepted and forward to the peer, such as those of
+@racket[ssh-forward-local] in a client and of
+@racket[ssh-forward-remote] in the server, all of them together. The next
+one waits until another has ended. They do not count for the peer's
+@racket[max-channels]. @racket[max-listeners] is how many listeners a client
+can have in the server.
+
+@racket[max-requests] and @racket[max-request-bytes] limit what the peer has
+asked for while the program's procedures, such as those of
+@racket[set-ssh-session-on-signal!] and @racket[#:on-note], have not
+returned from what came before. At either limit nothing more that the peer
+sends is looked at, on any channel, until some of it is done. A procedure
+that itself waits for something from the peer can then block the connection,
+so it should do that in a thread of its own.
+
+A connection that is blocked in this way may soon stop reading, and then
+it cannot notice that the peer is gone. So it ends when it has not read for
+@racket[request-timeout] seconds and none of these procedures has returned in
+that time. With @racket[#f] it waits for as long as they take.
+@racket[keepalive] does not count this time.
 
 @racket[linger] is how many seconds the last output may take when the
 connection is closed. In a server it is also the time after which forwarded

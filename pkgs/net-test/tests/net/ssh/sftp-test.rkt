@@ -143,6 +143,40 @@
   (check-equal? (mode-string #o104755) "-rwsr-xr-x") (check-equal? (mode-string #o041777) "drwxrwxrwt") (check-equal? (mode-string #o120644) "lrw-r--r--")
   (check-true (regexp-match? #rx#"^-rw-r--r--    1      501       20        5 Sep  9  2001 a b$" (long-name #"a b" (attrs 5 501 20 #o100644 0 1000000000)))))
 
+(test-case "what a file system raises ends its request only"
+  (define base (make-local-fs #:root dir)) (define errors '())
+  (for ([raises (list (lambda () (error "plain")) (lambda () (raise (exn:fail:network "network" (current-continuation-marks)))))])
+    (define-values (a b) (make-pipe)) (define-values (from d) (make-pipe))
+    (void (thread (lambda () (with-handlers ([exn:fail? void]) (sftp-serve a d (struct-copy sftp-fs base [stat (lambda (p follow?) (raises))]) #:on-error (lambda (e) (set! errors (cons (exn-message e) errors)))))
+                    (close-output-port d))))
+    (define c (sftp-start (pipe-stream from b)))
+    (check-code FX-FAILURE (sftp-stat c "/x"))
+    (check-equal? (sftp-realpath c "/x") #"/x" "the session goes on")
+    (sftp-close! c))
+  (check-equal? errors '("network" "plain")))
+
+(test-case "a limit on open files that sessions share"
+  (define places (make-semaphore 3)) (define opened 0)
+  (define base (make-local-fs #:root dir)) (call-with-output-file (in-dir "shared") void)
+  (define fs (struct-copy sftp-fs base [open (lambda (p flags a) (if (equal? p #"/none") (error "cannot") (begin (set! opened (add1 opened)) ((sftp-fs-open base) p flags a))))]))
+  (define (session)
+    (define-values (a b) (make-pipe)) (define-values (from d) (make-pipe))
+    (define t (thread (lambda () (sftp-serve a d fs #:max-handles 2 #:places places) (close-output-port d))))
+    (cons (sftp-start (pipe-stream from b)) t))
+  (define (open s) (with-handlers ([exn:fail:sftp? (lambda (e) (if (regexp-match? #rx"too many" (exn-message e)) 'full 'other))]) (sftp-open (car s) "/shared" '(read))))
+  (define s1 (session)) (define s2 (session))
+  (define f (open s1)) (check-pred sftp-file? f) (check-pred sftp-file? (open s1)) (check-equal? (open s1) 'full "its own limit")
+  (define g (open s2)) (check-pred sftp-file? g) (check-equal? (open s2) 'full "the limit of both") (check-equal? opened 3)
+  (sftp-file-close! g)
+  ;; a failure gives its place back
+  (for ([i 5]) (check-exn exn:fail:sftp? (lambda () (sftp-open (car s2) "/none" '(read)))))
+  (check-equal? (length (sftp-list (car s2) "/")) (length (sftp-list (car s2) "/")) "directories, too, give theirs back")
+  (check-pred sftp-file? (open s2)) (check-equal? (open s2) 'full)
+  ;; so does the end of a session
+  (sftp-close! (car s1)) (check-not-false (sync/timeout 5 (cdr s1))) (check-pred sftp-file? (open s2))
+  (sftp-close! (car s2)) (check-not-false (sync/timeout 5 (cdr s2)))
+  (check-true (for/and ([i 3]) (semaphore-try-wait? places))) (check-false (semaphore-try-wait? places)))
+
 (define theirs (for/or ([p '("/usr/libexec/sftp-server" "/usr/lib/openssh/sftp-server" "/usr/libexec/openssh/sftp-server" "/usr/lib/ssh/sftp-server")]) (and (file-exists? p) p)))
 (when theirs
   (test-case "the client with the system's sftp-server"

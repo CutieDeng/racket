@@ -15,8 +15,10 @@
 (struct listing (path [names #:mutable]))
 
 ;; Serves until the client ends the connection or breaks the protocol; closes the files that it left open.
+;; max-handles: files and directories open at once; places: a semaphore with one post for each one that may be open in all
+;; the calls that share it, or #f
 ;; on-error: exception -> void, for failures in fs other than exn:fail:sftp
-(define (sftp-serve in out fs #:max-handles [max-handles 256] #:on-error [on-error void])
+(define (sftp-serve in out fs #:max-handles [max-handles 256] #:places [places #f] #:on-error [on-error void])
   (define handles (make-hash))      ; bytes -> sftp-fs-file or listing
   (define next 0)
   (define (fail code fmt . args) (apply sftp-fail 'sftp code fmt args))
@@ -30,12 +32,15 @@
     (define h (need 4))
     (define n (and h (integer-bytes->integer h #f #t)))
     (and n (<= 1 n MAX-SFTP-PACKET) (need n)))
-  (define (add-handle! v)
+  ;; get: -> what the new handle stands for
+  (define (add-handle! get)
+    (unless (and (< (hash-count handles) max-handles) (or (not places) (semaphore-try-wait? places))) (fail FX-FAILURE "too many open files"))
+    (define v (with-handlers ([(lambda (e) #t) (lambda (e) (leave!) (raise e))]) (get)))
     (define h (u32 next))
     (set! next (add1 next))
     (hash-set! handles h v)
     h)
-  (define (room!) (when (>= (hash-count handles) max-handles) (fail FX-FAILURE "too many open files")))
+  (define (leave!) (when places (semaphore-post places)))
   (define (file h) (define f (hash-ref handles h #f)) (if (sftp-fs-file? f) f (fail FX-FAILURE "not an open file")))
   (define (ok id v) (status id FX-OK))
   (define (names id l)    ; l: list of (vector name longname attrs)
@@ -49,15 +54,14 @@
     (case-type
      [FXP-OPEN
       (define p (path)) (define bits (rd-u32 r)) (define a (read-attrs r))
-      (room!)
       (define flags (for/list ([b (list FXF-READ FXF-WRITE FXF-APPEND FXF-CREAT FXF-TRUNC FXF-EXCL)] [s '(read write append create truncate exclusive)]
                                #:unless (zero? (bitwise-and b bits))) s))
-      (send! (u8 FXP-HANDLE) (u32 id) (sstring (add-handle! ((sftp-fs-open fs) p flags a))))]
+      (send! (u8 FXP-HANDLE) (u32 id) (sstring (add-handle! (lambda () ((sftp-fs-open fs) p flags a)))))]
      [FXP-CLOSE
       (define h (rd-string r))
       (define v (hash-ref handles h (lambda () (fail FX-FAILURE "not an open file"))))
       (hash-remove! handles h)
-      (when (sftp-fs-file? v) ((sftp-fs-file-close v)))
+      (dynamic-wind void (lambda () (when (sftp-fs-file? v) ((sftp-fs-file-close v)))) leave!)
       (ok id #t)]
      [FXP-READ
       (define f (file (rd-string r))) (define offset (rd-u64 r)) (define n (rd-u32 r))
@@ -73,8 +77,7 @@
      [FXP-FSETSTAT (define f (file (rd-string r))) (ok id ((sftp-fs-file-set-stat f) (read-attrs r)))]
      [FXP-OPENDIR
       (define p (path))
-      (room!)
-      (send! (u8 FXP-HANDLE) (u32 id) (sstring (add-handle! (listing p (list* #"." #".." ((sftp-fs-list fs) p))))))]
+      (send! (u8 FXP-HANDLE) (u32 id) (sstring (add-handle! (lambda () (listing p (list* #"." #".." ((sftp-fs-list fs) p)))))))]
      [FXP-READDIR
       (define l (hash-ref handles (rd-string r) #f))
       (unless (listing? l) (fail FX-FAILURE "not an open directory"))
@@ -122,7 +125,7 @@
         (when id
           (with-handlers ([exn:fail:sftp? (lambda (e) (status id (or (exn:fail:sftp-code e) FX-FAILURE) (regexp-replace #rx"^sftp: " (exn-message e) "")))]
                           [exn:fail:ssh? (lambda (e) (status id FX-BAD-MESSAGE))]
-                          [(lambda (e) (and (exn:fail? e) (not (exn:fail:network? e)) (not (port-closed? out)))) (lambda (e) (on-error e) (status id FX-FAILURE))])
+                          [(lambda (e) (and (exn:fail? e) (not (port-closed? out)))) (lambda (e) (on-error e) (status id FX-FAILURE))])
             (answer type id r))
           ;; answers to requests that are here already go out together
           (unless (byte-ready? in) (flush-output out))
@@ -140,6 +143,7 @@
        (flush-output out)
        (serve)))
    (lambda ()
-     (for ([v (in-list (hash-values handles))] #:when (sftp-fs-file? v))
-       (with-handlers ([exn:fail? on-error]) ((sftp-fs-file-close v))))))
+     (for ([v (in-list (hash-values handles))])
+       (when (sftp-fs-file? v) (with-handlers ([exn:fail? on-error]) ((sftp-fs-file-close v))))
+       (leave!))))
   (void))

@@ -3,6 +3,7 @@
 ;; macOS and Linux.
 
 (require ffi/unsafe
+         ffi/unsafe/atomic
          ffi/unsafe/custodian
          ffi/unsafe/port
          "../../program/util/interface.rkt"
@@ -30,6 +31,7 @@
 (define-c fcntl (_fun #:varargs-after 2 _int _int _long -> _int))
 (define-c waitpid (_fun #:save-errno 'posix _int (s : (_ptr o _int)) _int -> (r : _int) -> (cons r s)))
 (define-c kill (_fun _int _int -> _int))
+(define-c tcgetpgrp (_fun _int -> _int))
 (define-c ptsname_r (_fun _int _bytes _size -> _int))
 (define openpty (and terminals? (get-ffi-obj 'openpty libutil (_fun #:save-errno 'posix (m : (_ptr o _int)) (s : (_ptr o _int)) _bytes _pointer _bytes -> (r : _int) -> (values r m s)))))
 
@@ -124,8 +126,23 @@
 ;; path: full path of the program; arguments: byte strings, including the zeroth; env: list of (cons name value) byte strings
 ;; -> program. When the current custodian ends, the terminal closes, which hangs up on the programs in it.
 (define (spawn-in-pty spec path arguments env #:directory [directory #f])
+  (need 'spawn-in-pty)
+  (define owner (current-custodian))
+  (define result #f)                    ; procedure that returns or raises
+  ;; In a thread that nobody else ends: killing this one in between would leave descriptors open, and a process that
+  ;; nobody hangs up on or collects. Only the ports belong to the caller's custodian.
+  (parameterize-break #f
+    (sync (parameterize ([current-custodian (make-custodian-at-root)])
+            (thread (lambda ()
+                      (set! result
+                            (with-handlers ([(lambda (e) #t) (lambda (e) (lambda () (raise e)))])
+                              (define p (start-in-pty owner spec path arguments env directory))
+                              (lambda () p))))))))
+  (result))
+
+(define SIGHUP 1)
+(define (start-in-pty owner spec path arguments env directory)
   (define who 'spawn-in-pty)
-  (need who)
   (define-values (r master slave) (openpty #f #f (size-bytes spec)))
   (unless (zero? r) (error who "no pseudo-terminal\n  system error: errno=~a" (saved-errno)))
   (define owner? #t)
@@ -157,19 +174,39 @@
      (define-values (e pid) (posix_spawn path actions attr argv envp))
      (posix_spawn_file_actions_destroy actions) (posix_spawnattr_destroy attr)
      (unless (zero? e) (error who "cannot start the program\n  program: ~a\n  system error: errno=~a" path e))
-     (define-values (in out) (unsafe-file-descriptor->port master 'pty '(read write)))
-     (set! owner? #f)
-     (file-stream-buffer-mode out 'none)
+     (define in #f) (define out #f)
+     (define (closed?) (not (and in (not (and (port-closed? in) (port-closed? out))))))
      (define status #f)
      (define done (make-semaphore 0))
-     ;; outside of the current custodian, since somebody has to collect the process when that ends
-     (parameterize ([current-custodian (make-custodian-at-root)])
-       (thread (lambda ()
-                 ;; there is no notice of the end of the process
-                 (let loop ([pause 0.005])
-                   (define r (waitpid pid 1))
-                   (cond [(zero? (car r)) (sleep pause) (loop (min 0.1 (* pause 1.5)))]
-                         [else (set! status (if (= (car r) pid) (cdr r) 0)) (semaphore-post done)])))))
+     ;; whether the terminal has become the controlling terminal of the program's session, as far as is known
+     (define controlling? #f)
+     (define (look!) (start-atomic) (unless (closed?) (set! controlling? (positive? (tcgetpgrp master)))) (end-atomic))
+     ;; somebody has to collect the process, also when the caller's custodian ends; there is no notice of its end
+     (define (collect)
+       (let loop ([pause 0.005] [open? #t])
+         (define r (waitpid pid 1))
+         (cond [(not (zero? (car r))) (set! status (if (= (car r) pid) (cdr r) 0)) (semaphore-post done)]
+               [(and open? (closed?))
+                ;; The system hangs up on the programs of a controlling terminal only. On macOS it is none until a program
+                ;; opens it by its own name, which shells do as they start and others never do.
+                (unless controlling? (kill (- pid) SIGHUP))
+                (loop 0.005 #f)]
+               [else
+                (when (and open? (not controlling?)) (look!))
+                (sleep pause)
+                (loop (min 0.1 (* pause 1.5)) open?)])))
+     (dynamic-wind
+      void
+      (lambda ()
+        (define-values (i o) (parameterize ([current-custodian owner]) (unsafe-file-descriptor->port master 'pty '(read write))))
+        (set! owner? #f)
+        (set! in i) (set! out o)
+        ;; a custodian that has ended closes nothing any more
+        (when (custodian-shut-down? owner)
+          (close-input-port in) (close-output-port out)
+          (error who "the custodian has been shut down")))
+      (lambda () (thread collect)))
+     (file-stream-buffer-mode out 'none)
      (program out (until-hangup in) #f
               (lambda ()
                 (sync (semaphore-peek-evt done))

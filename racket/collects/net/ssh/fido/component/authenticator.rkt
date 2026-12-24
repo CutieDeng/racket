@@ -269,12 +269,15 @@
   (call-with-session
    c device on-touch touch-time
    (lambda (s)
+     ;; without it, whoever has the device and the file could sign without the PIN, or find a resident key
+     (when (and (or verify? resident?) (not (protects? s)))
+       (fail 'unsupported "the device cannot protect keys that need the PIN or that it keeps"))
      (define base
        (let* ([h (hash 1 challenge 2 (hash "id" application) 3 (hash "id" (if resident? ((ssh-crypto-random-bytes c) 32) (make-bytes 32 0)) "name" user "displayName" user)
                        4 (list (hash "alg" algorithm "type" "public-key")))]
               [h (if resident? (hash-set h 7 (hash "rk" #t)) h)])
          ;; 3: the device itself refuses to sign without the PIN; 2: it does not tell that it has the key
-         (cond [(and protects? verify?) (hash-set h 6 (hash "credProtect" 3))] [(and protects? resident?) (hash-set h 6 (hash "credProtect" 2))] [else h])))
+         (cond [verify? (hash-set h 6 (hash "credProtect" 3))] [resident? (hash-set h 6 (hash "credProtect" 2))] [else h])))
      (define (ask token) (call s 1 (with-token c base token challenge 8 9)))
      (define r
        (if (or verify? resident?)
