@@ -9,6 +9,10 @@
 
 (require racket/tcp
          racket/port
+         (only-in racket/file make-temporary-file)
+         (only-in ffi/unsafe
+                  ffi-lib get-ffi-obj _fun _ptr _int _pointer ->)
+         ffi/unsafe/atomic
          ffi/unsafe/port)
 
 (define wait-limit 20)
@@ -36,6 +40,31 @@
 
 (define (let-block)
   (sync (system-idle-evt)))
+
+;; returns the descriptors of a master and a slave, or two #fs; `openpty`
+;; is #f if there are no pseudo-terminals
+(define openpty
+  (for/or ([lib (in-list (if (eq? 'windows (system-type))
+                             '()
+                             '(#f "libutil")))])
+    (define l (ffi-lib lib '("1" #f) #:fail (lambda () #f)))
+    (and l
+         (get-ffi-obj "openpty" l
+                      (_fun (m : (_ptr o _int)) (s : (_ptr o _int))
+                            (_pointer = #f) (_pointer = #f) (_pointer = #f)
+                            -> (r : _int)
+                            -> (if (zero? r) (values m s) (values #f #f)))
+                      (lambda () #f)))))
+
+;; writes until the OS doesn't take more
+(define (fill o)
+  (define big (make-bytes 65536 1))
+  ;; the buffers of the OS can still grow a little after they are full
+  (let loop ([full 0])
+    (when (full . < . 20)
+      (if (eqv? 0 (write-bytes-avail* big o))
+          (begin (sleep 0.005) (loop (add1 full)))
+          (loop 0)))))
 
 ;; ----------------------------------------
 ;; Alternating waits on both ends, each of which blocks
@@ -250,6 +279,83 @@
   (close-input-port ci)
   (close-output-port co))
 
+;; the same, when no other port keeps the socket open; closing it right
+;; after the output port must not go unnoticed until some later event
+(for ([close (in-list (list (lambda (si so c) (close-output-port so) (close-input-port si))
+                            (lambda (si so c) (tcp-abandon-port so) (close-input-port si))
+                            (lambda (si so c) (custodian-shutdown-all c))))]
+      #:when #t
+      [i (in-range 5)])
+  (define c (make-custodian))
+  (define-values (ci co si so) (parameterize ([current-custodian c]) (tcp-pair)))
+  (define get (in-thread
+               (lambda ()
+                 (with-handlers ([exn:fail? (lambda (x) 'closed)])
+                   (read-byte si)))))
+  (let-block)
+  (close si so c)
+  (test 'closed get)
+  (custodian-shutdown-all c))
+
+;; an output port that can't be written, when the OS is not told that
+;; the port is closed
+(let-values ([(ci co si so) (tcp-pair)])
+  (fill so)
+  (define get (in-thread (lambda () (sync so) 'ready)))
+  (let-block)
+  (tcp-abandon-port so)
+  (test 'ready get)
+  (for-each close-input-port (list ci si))
+  (close-output-port co))
+
+;; the same for a descriptor that an input port keeps open, and also for
+;; a thread that is in the middle of a write; CS doesn't wake up the
+;; threads
+(when (and openpty (eq? 'racket (system-type 'vm)))
+  (for ([wait (in-list (list (lambda (o) (write-bytes-avail #"more" o))
+                             (lambda (o) (sync (write-bytes-avail-evt #"more" o)))
+                             sync))])
+    (define-values (m s) (openpty))
+    (when m
+      (define-values (in out) (unsafe-file-descriptor->port s 'tty '(read write)))
+      (define min (unsafe-file-descriptor->port m 'tty-master '(read)))
+      (fill out)
+      (define get (in-thread (lambda ()
+                               (with-handlers ([exn:fail? void])
+                                 (wait out))
+                               'done)))
+      (let-block)
+      (define close (in-thread (lambda () (close-output-port out) 'closed)))
+      (test 'closed close)
+      (test 'done get)
+      (close-input-port min)
+      (close-input-port in))))
+
+;; ----------------------------------------
+;; A thread that waits for a filesystem change, which can use the same
+;; OS-level queue, doesn't take events away from threads that wait for
+;; input
+
+(let ([dir (make-temporary-file "tcp-wait~a" 'directory)])
+  (define e (with-handlers ([exn:fail:unsupported? (lambda (x) #f)])
+              (filesystem-change-evt dir)))
+  (when e
+    (define-values (ci co si so) (tcp-pair))
+    (define waiter (thread (lambda () (sync e))))
+    (test 'done (in-thread
+                 (lambda ()
+                   (for ([i (in-range 300)])
+                     (define t (thread (lambda () (send so (bytes (read-byte si))))))
+                     (when (even? i) (let-block))
+                     (send co #"x")
+                     (read-byte ci))
+                   'done)))
+    (kill-thread waiter)
+    (filesystem-change-evt-cancel e)
+    (for-each close-input-port (list ci si))
+    (for-each close-output-port (list co so)))
+  (delete-directory dir))
+
 ;; ----------------------------------------
 ;; Input that is in the port's buffer, but that is not enough for a
 ;; waiting peek, doesn't keep the process busy
@@ -338,6 +444,311 @@
   (test (list #"abcdef" #"ef") (lambda () (for/list ([get (in-list gets)]) (get))))
   (for-each close-input-port (list ci si))
   (for-each close-output-port (list co so)))
+
+;; the same, while a thread peeks and also reads, so that the number of
+;; peeked bytes is the same as before: the waiting peek must not skip
+;; a byte; CS doesn't start a peek again, so it isn't tested
+(when (eq? 'racket (system-type 'vm))
+  (let-values ([(ci co si so) (tcp-pair)])
+    (define buf (make-bytes 1))
+    (send co #"ab")
+    (define get (in-thread (lambda () (peek-bytes 6 0 si))))
+    (sync si)
+    (let-block)
+    (start-atomic)
+    (send co #"c")
+    (define n (let loop ([tries 0])
+                (define n (peek-bytes-avail!* buf 2 #f si))
+                (if (and (eqv? n 0) (tries . < . 1000000))
+                    (loop (add1 tries))
+                    n)))
+    (define r (and (eqv? n 1) (read-bytes 1 si)))
+    (end-atomic)
+    (test #"a" values r)
+    (let-block)
+    (send co #"defghijk")
+    (test #"bcdefg" get)
+    (test #"bcdefghijk" read-bytes 10 si)
+    (for-each close-input-port (list ci si))
+    (for-each close-output-port (list co so))))
+
+;; ----------------------------------------
+;; A progress event ends a peek that waits for more input, even though no
+;; input arrives
+
+(let ()
+  ;; CS checks the event only before it waits for more input than was
+  ;; peeked already
+  (define event-ends-wait? (eq? 'racket (system-type 'vm)))
+  (define (tcp-in)
+    (define-values (ci co si so) (tcp-pair))
+    (values si co (lambda () (close-input-port ci) (close-output-port so))))
+  (define (pipe-in)
+    (define-values (i o) (make-pipe))
+    (values i o void))
+  (define (commit-one in)
+    (port-commit-peeked 1 (port-progress-evt in) always-evt in))
+  (define buf (make-bytes 4))
+
+  (for* ([make-in (in-list (list tcp-in pipe-in))]
+         [peek (in-list (list (lambda (skip pe in) (peek-bytes-avail! buf skip pe in))
+                              (lambda (skip pe in) (peek-bytes-avail!/enable-break buf skip pe in))
+                              (lambda (skip pe in) (peek-byte-or-special in skip pe))))]
+         [skip (in-list '(2 5))]
+         [progress (in-list (list read-byte
+                                  (lambda (in) (read-bytes 1 in))
+                                  commit-one
+                                  close-input-port))]
+         #:when event-ends-wait?)
+    (define-values (in out done) (make-in))
+    (send out #"ab")
+    (test #"ab" peek-bytes 2 0 in)
+    (define pe (port-progress-evt in))
+    (define get (in-thread (lambda () (peek skip pe in))))
+    (let-block)
+    ;; a peek that doesn't wait must not make the waiting one forget the event
+    (test 0 peek-bytes-avail!* buf 2 #f in)
+    (progress in)
+    (test 0 get)
+    (unless (eq? progress close-input-port)
+      (send out #"cd")
+      (test #"bcd" read-bytes 3 in)
+      (close-input-port in))
+    (close-output-port out)
+    (done))
+
+  ;; the same, when the port had no input, and some arrives and is read
+  ;; before the waiting thread can run; `left` is what remains
+  (for* ([make-in (in-list (list tcp-in pipe-in))]
+         [left (in-list '(#"" #"y"))])
+    (define-values (in out done) (make-in))
+    (define pe (port-progress-evt in))
+    (define get (in-thread (lambda () (peek-bytes-avail! buf 0 pe in))))
+    (let-block)
+    (start-atomic)
+    (send out (bytes-append #"x" left))
+    (define one (make-bytes 1))
+    (define n (let loop ([tries 0])
+                (define n (read-bytes-avail!* one in))
+                (if (and (eqv? n 0) (tries . < . 1000000))
+                    (loop (add1 tries))
+                    n)))
+    (peek-bytes-avail!* buf 0 #f in)
+    (end-atomic)
+    (test '(1 #"x") list n one)
+    (test 0 get)
+    (send out #"z")
+    (test (bytes-append left #"z") read-bytes (add1 (bytes-length left)) in)
+    (close-input-port in)
+    (close-output-port out)
+    (done))
+
+  ;; a wait doesn't take the processor, also when breaks are enabled
+  (let-values ([(in out) (make-pipe)])
+    (send out #"ab")
+    (define get (in-thread (lambda () (peek-bytes-avail!/enable-break buf 2 #f in))))
+    (define start-msecs (current-process-milliseconds))
+    (sleep 0.5)
+    (test #t < (- (current-process-milliseconds) start-msecs) 250)
+    (send out #"c")
+    (test 1 get)
+    (test 99 bytes-ref buf 0))
+
+  ;; the event of one thread doesn't end the peek of another thread, no
+  ;; matter which one waits first
+  (for* ([make-in (in-list (list tcp-in pipe-in))]
+         [with-event-first? (in-list '(#f #t))]
+         #:when event-ends-wait?)
+    (define-values (in out done) (make-in))
+    (send out #"ab")
+    (test #"ab" peek-bytes 2 0 in)
+    (define pe (port-progress-evt in))
+    (define (start-with-event)
+      (begin0 (in-thread (lambda () (peek-bytes-avail! (make-bytes 1) 2 pe in)))
+              (let-block)))
+    (define get1 (and with-event-first? (start-with-event)))
+    (define result #f)
+    (define waiter (thread (lambda () (set! result (peek-bytes 1 2 in)))))
+    (let-block)
+    (define get2 (or get1 (start-with-event)))
+    (test 97 read-byte in)
+    (test 0 get2)
+    (test #f sync/timeout 0.02 waiter)
+    (send out #"cd")
+    (test waiter sync/timeout wait-limit waiter)
+    (test 1 bytes-length result)
+    (close-input-port in)
+    (close-output-port out)
+    (done)))
+
+;; ----------------------------------------
+;; A progress event of a port that forwards to another port
+
+(let ()
+  (define event-ends-wait? (eq? 'racket (system-type 'vm)))
+  (define (commit-to in)
+    (lambda (n pe target) (port-commit-peeked n (port-progress-evt in) target in)))
+  (define (redirect in)
+    (make-input-port 'redirect in in void
+                     (lambda () (port-progress-evt in))
+                     (commit-to in)))
+  ;; `in` can only be a port that is not a custom port, because CS gives
+  ;; a custom port that a peek is forwarded to the wrong evt
+  (define (redirect-with-evt in)
+    (make-input-port 'redirect in in void
+                     (lambda () (wrap-evt (port-progress-evt in) void))
+                     (commit-to in)))
+  (define (call in)
+    (make-input-port 'call
+                     (lambda (b)
+                       (define n (read-bytes-avail!* b in))
+                       (if (eqv? n 0) (wrap-evt in (lambda (x) 0)) n))
+                     (lambda (b skip pe)
+                       (define n (peek-bytes-avail!* b skip pe in))
+                       (cond
+                         [(not (eqv? n 0)) n]
+                         [(and pe (sync/timeout 0 pe)) #f]
+                         [else
+                          (define e (wrap-evt (peek-bytes-evt 1 skip #f in) (lambda (x) 0)))
+                          (if pe
+                              (choice-evt e (wrap-evt pe (lambda (x) #f)))
+                              e)]))
+                     void
+                     (lambda () (port-progress-evt in))
+                     (commit-to in)))
+  (define (via-pipe in)
+    (make-input-port 'via-pipe
+                     (lambda (b) in)
+                     (lambda (b skip pe) in)
+                     void
+                     (lambda () (wrap-evt (port-progress-evt in) void))
+                     (commit-to in)))
+  (define (relocate in) (relocate-input-port in 1 0 1))
+  (define (transplant in) (transplant-input-port in #f 1))
+  (define peeks
+    (list (lambda (skip pe in) (peek-bytes-avail! (make-bytes 1) skip pe in))
+          (lambda (skip pe in) (peek-bytes-avail!/enable-break (make-bytes 1) skip pe in))
+          (lambda (skip pe in) (peek-byte-or-special in skip pe))))
+  (define (peek* skip pe in) (peek-bytes-avail!* (make-bytes 1) skip pe in))
+
+  (for ([forward (in-list (list redirect
+                                (lambda (in) (redirect (redirect (redirect in))))
+                                (lambda (in) (call (relocate (transplant in))))
+                                relocate transplant call
+                                redirect-with-evt
+                                (lambda (in) (redirect (redirect-with-evt in)))
+                                via-pipe
+                                (lambda (in) (redirect (via-pipe in)))))]
+        ;; whether an evt from the other port is used where the thread waits
+        [ends-wait? (in-list '(#t #t #t #t #t #t #f #f #f #f))])
+    (define-values (in out) (make-pipe))
+    (define c (forward in))
+    (send out #"abc")
+    (define pe (port-progress-evt c))
+    (for ([peek (in-list peeks)])
+      (test #t exact-positive-integer? ((in-thread (lambda () (peek 1 pe c))))))
+    (test 1 peek* 1 pe c)
+    (test 97 (in-thread (lambda () (read-byte c))))
+    (test pe sync/timeout 0 (wrap-evt pe (lambda (v) pe)))
+    (for ([peek (in-list peeks)])
+      (test 0 (in-thread (lambda () (peek 0 pe c))))
+      (test 0 (in-thread (lambda () (peek 5 pe c)))))
+    (test 0 peek* 0 pe c)
+    ;; the event becomes ready while a thread waits
+    (when (and event-ends-wait? ends-wait?)
+      (for ([peek (in-list peeks)])
+        (define pe (port-progress-evt c))
+        (define get (in-thread (lambda () (peek 5 pe c))))
+        (let-block)
+        (send out #"d")
+        (read-byte c)
+        (test 0 get)))
+    (close-output-port out))
+
+  ;; several threads that each use an event to take a byte
+  (for ([forward (in-list (list redirect relocate transplant call
+                                (lambda (in) (relocate (redirect in)))))])
+    (define-values (in out) (make-pipe))
+    (define c (forward in))
+    (define gets
+      (for/list ([i (in-range 3)])
+        (in-thread (lambda ()
+                     (let loop ([n 0])
+                       (if (eof-object? (sync (read-bytes-evt 1 c)))
+                           n
+                           (loop (add1 n))))))))
+    (for ([i (in-range 300)])
+      (write-byte (modulo i 256) out)
+      (when (zero? (modulo i 5)) (sleep 0)))
+    (close-output-port out)
+    (test 300 (lambda (ns) (and (andmap number? ns) (apply + ns)))
+          (for/list ([get (in-list gets)]) (get))))
+
+  ;; so many ports that the C stack overflows in BC
+  (let-values ([(in out) (make-pipe)])
+    (define c (for/fold ([in in]) ([i (in-range 20000)])
+                (make-input-port 'redirect in in void)))
+    (send out #"abcd")
+    (define buf (make-bytes 4 0))
+    (test 3 (in-thread (lambda () (peek-bytes-avail! buf 1 #f c))))
+    (test #"bcd\0" values buf)
+    (test #"abcd" (in-thread (lambda () (read-bytes 4 c))))))
+
+;; ----------------------------------------
+;; Two threads wait for the same terminal, and one of them peeks the EOF
+;; of a control-D, which the OS reports only once
+
+(let ()
+  (define (check block-first block-second)
+    (define-values (m s) (openpty))
+    (when m
+      (define in (unsafe-file-descriptor->port s 'tty '(read)))
+      (define-values (min mout) (unsafe-file-descriptor->port m 'tty-master '(read write)))
+      (define gets
+        (for/list ([f (in-list (list block-first block-second))])
+          (begin0
+            (in-thread (lambda () (f in)))
+            (let-block))))
+      (send mout (bytes 4))
+      (sleep 0.2)
+      (send mout #"z\n")
+      (define results (for/list ([get (in-list gets)]) (get)))
+      (define-values (read-result peek-result)
+        (apply values (if (eq? block-first read-byte) results (reverse results))))
+      ;; the read gets the EOF; the peek gets it, too, or what follows
+      ;; if the read was first
+      (test eof values read-result)
+      (test #t (lambda (v) (or (eof-object? v) (eqv? v 122))) peek-result)
+      (close-input-port in)
+      (close-input-port min)
+      (close-output-port mout)))
+  (when openpty
+    (check read-byte peek-byte)
+    (check peek-byte read-byte)
+
+    ;; a peek that doesn't wait finds the EOF
+    (let-values ([(m s) (openpty)])
+      (when m
+        (define in (unsafe-file-descriptor->port s 'tty '(read)))
+        (define-values (min mout) (unsafe-file-descriptor->port m 'tty-master '(read write)))
+        (define get (in-thread (lambda () (read-byte in))))
+        (define buf (make-bytes 1))
+        (let-block)
+        (start-atomic)
+        (send mout (bytes 4))
+        (define p (let loop ([tries 0])
+                    (define v (peek-bytes-avail!* buf 0 #f in))
+                    (if (and (eqv? v 0) (tries . < . 1000000))
+                        (loop (add1 tries))
+                        v)))
+        (end-atomic)
+        (test eof values p)
+        (test eof get)
+        (send mout #"z\n")
+        (test 122 (in-thread (lambda () (read-byte in))))
+        (close-input-port in)
+        (close-input-port min)
+        (close-output-port mout)))))
 
 ;; ----------------------------------------
 ;; A parallel thread closes the port, while the scheduler may be sleeping

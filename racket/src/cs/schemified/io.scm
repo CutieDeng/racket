@@ -42085,7 +42085,9 @@
                                           bstr62_0
                                           start63_0
                                           end64_0)))))
-                                (if (vector? r_0)
+                                (if (if (vector? r_0)
+                                      (not (racket-error? r_0 23))
+                                      #f)
                                   (|#%app|
                                    handle-error_0
                                    (lambda ()
@@ -42093,7 +42095,9 @@
                                       who59_0
                                       r_0
                                       "send failed")))
-                                  (if (eqv? r_0 0)
+                                  (if (if (eqv? start63_0 end64_0)
+                                        (vector? r_0)
+                                        (eqv? r_0 0))
                                     (if (not wait?53_0)
                                       (begin (end-rktio) #f)
                                       (begin
@@ -42169,7 +42173,7 @@
                   u60_0)))))))
         (loop_0))))))
 (define handle-error-later (lambda (thunk_0) (begin (end-rktio) thunk_0)))
-(define finish_2690
+(define finish_2644
   (make-struct-type-install-properties
    '(udp-send-evt)
    2
@@ -42200,7 +42204,7 @@
                           (let ((u_0 (udp-sending-evt-u self_0)))
                             (unbox (udp-s-box u_0)))
                           ps_0
-                          1))))
+                          2))))
                     (values #f self_0)))))))))))
    (current-inspector)
    #f
@@ -42215,7 +42219,7 @@
    #f
    #f
    '(2 . 0)))
-(define effect_2114 (finish_2690 struct:udp-sending-evt))
+(define effect_2114 (finish_2644 struct:udp-sending-evt))
 (define udp-sending-evt66.1
   (|#%name|
    udp-sending-evt
