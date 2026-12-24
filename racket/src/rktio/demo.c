@@ -1,7 +1,19 @@
+#ifndef _GNU_SOURCE
+# define _GNU_SOURCE /* for `RTLD_NEXT` */
+#endif
 #include "rktio.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef RKTIO_SYSTEM_UNIX
+# include <dlfcn.h>
+# include <fcntl.h>
+# include <netdb.h>
+# include <pthread.h>
+# include <sys/socket.h>
+# include <sys/uio.h>
+# include <unistd.h>
+#endif
 
 static void do_check_valid(rktio_t *rktio, int ok, int where)
 {
@@ -543,7 +555,6 @@ static void check_ltps_kept(rktio_t *rktio, rktio_fd_t *fd, rktio_fd_t *fd2)
 #endif
 
 #if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
-# include <sys/socket.h>
 
 static rktio_fd_t *connect_loop(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_addrinfo_t *local_addr);
 static rktio_fd_t *accept_loop(rktio_t *rktio, rktio_listener_t *lnr);
@@ -644,6 +655,27 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
   PUT("hello");
   READ(5);
 
+  /* The same, when it is removed through another record for the same
+     descriptor, or when another record takes over the registration: */
+  for (i = 0; i < 2; i++) {
+    rktio_fd_t *fdx;
+    h = CREATE(READ_KEPT);
+    PUT("hello");
+    check_ltps_signals(rktio, lt, h);
+    READ(5);
+    fdx = rktio_system_fd(rktio, rktio_fd_system_fd(rktio, fd), rktio_fd_modes(rktio, fd) & ~RKTIO_OPEN_OWN);
+    if (i == 1) {
+      h = rktio_ltps_add(rktio, lt, fdx, RKTIO_LTPS_CREATE_READ_KEPT);
+      check_ltps_signals(rktio, lt, NULL);
+    }
+    check_expected_racket_error(!rktio_ltps_add(rktio, lt, fdx, RKTIO_LTPS_REMOVE),
+                                RKTIO_ERROR_LTPS_REMOVED);
+    check_ltps_signals(rktio, lt, (i == 1) ? h : NULL);
+    rktio_forget(rktio, fdx);
+    PUT("hello");
+    READ(5);
+  }
+
   /* Closing the ltps drops the registration, so a short read leaves the
      next one to look: */
   h = CREATE(READ_KEPT);
@@ -726,6 +758,264 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
 #undef LOOK
 #undef READ
 }
+
+/* writes `s`, passing along a descriptor */
+static void write_with_descriptor(rktio_t *rktio, int s, char *str)
+{
+  struct msghdr mh;
+  struct iovec io;
+  union {
+    struct cmsghdr align;
+    char buffer[CMSG_SPACE(sizeof(int))];
+  } control;
+  struct cmsghdr *cm;
+
+  memset(&mh, 0, sizeof(mh));
+  memset(&control, 0, sizeof(control));
+  io.iov_base = str;
+  io.iov_len = strlen(str);
+  mh.msg_iov = &io;
+  mh.msg_iovlen = 1;
+  mh.msg_control = control.buffer;
+  mh.msg_controllen = sizeof(control.buffer);
+  cm = CMSG_FIRSTHDR(&mh);
+  cm->cmsg_level = SOL_SOCKET;
+  cm->cmsg_type = SCM_RIGHTS;
+  cm->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(cm), &s, sizeof(int));
+  check_valid(sendmsg(s, &mh, 0) == (ssize_t)strlen(str));
+}
+
+/* On a socket other than a TCP socket, a read can get less than it asks
+   for and still leave input that was reported by the same event: a
+   read stops at the end of a message or after the bytes that a
+   descriptor came with. */
+static void check_ltps_message_read(rktio_t *rktio, int type, int with_descriptor)
+{
+  rktio_ltps_t *lt;
+  rktio_ltps_handle_t *h;
+  rktio_fd_t *fd;
+  char buffer[16];
+  int s[2], i;
+  intptr_t got;
+
+  if (socketpair(AF_UNIX, type, 0, s))
+    return; /* not every OS has every type */
+
+  fd = rktio_system_fd(rktio, s[0], (RKTIO_OPEN_SOCKET | RKTIO_OPEN_READ | RKTIO_OPEN_WRITE
+                                     | RKTIO_OPEN_INIT | RKTIO_OPEN_OWN));
+  lt = rktio_ltps_open(rktio);
+
+  for (i = 0; i < 2; i++) {
+    check_valid(read_or_wait(rktio, fd, buffer, sizeof(buffer)) == 0);
+    h = rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_CREATE_READ_KEPT);
+    check_valid(h);
+    check_ltps_signals(rktio, lt, NULL);
+    if (with_descriptor)
+      write_with_descriptor(rktio, s[1], "abcd");
+    else
+      check_valid(write(s[1], "abcd", 4) == 4);
+    check_valid(write(s[1], "ef", 2) == 2);
+    pause_briefly(rktio);
+    check_ltps_signals(rktio, lt, h);
+    /* some OSes don't stop a read at a descriptor */
+    got = read_or_wait(rktio, fd, buffer, sizeof(buffer));
+    check_valid((got == 4) || (with_descriptor && (got == 6)));
+    if (got == 4)
+      check_valid(read_or_wait(rktio, fd, buffer, sizeof(buffer)) == 2);
+  }
+
+  check_expected_racket_error(!rktio_ltps_add(rktio, lt, fd, RKTIO_LTPS_REMOVE),
+                              RKTIO_ERROR_LTPS_REMOVED);
+  rktio_ltps_close(rktio, lt);
+  check_valid(rktio_close(rktio, fd));
+  check_valid(!close(s[1]));
+}
+#endif
+
+rktio_addrinfo_t *lookup_loop(rktio_t *rktio,
+                              const char *hostname, int portno,
+                              int family, int passive, int tcp);
+
+#ifdef RKTIO_SYSTEM_UNIX
+
+/* These definitions are used by the rktio library instead of the ones
+   of the C library. They hold up a lookup of "held" or "held-error"
+   until `release_lookup` is called, and they count results. */
+
+typedef int (*getaddrinfo_t)(const char *, const char *, const struct addrinfo *, struct addrinfo **);
+typedef void (*freeaddrinfo_t)(struct addrinfo *);
+
+static pthread_mutex_t held_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t held_cond = PTHREAD_COND_INITIALIZER;
+static int held_started, held_released, live_results;
+
+int getaddrinfo(const char *name, const char *svc, const struct addrinfo *hints, struct addrinfo **res)
+{
+  int r, hold = (name && !strncmp(name, "held", 4));
+
+  if (hold) {
+    pthread_mutex_lock(&held_lock);
+    held_started++;
+    pthread_cond_broadcast(&held_cond);
+    while (held_released < held_started)
+      pthread_cond_wait(&held_cond, &held_lock);
+    pthread_mutex_unlock(&held_lock);
+  }
+
+  if (hold && !strcmp(name, "held-error"))
+    return EAI_NONAME;
+
+  r = ((getaddrinfo_t)dlsym(RTLD_NEXT, "getaddrinfo"))(hold ? "127.0.0.1" : name, svc, hints, res);
+
+  pthread_mutex_lock(&held_lock);
+  if (!r)
+    live_results++;
+  pthread_mutex_unlock(&held_lock);
+
+  return r;
+}
+
+void freeaddrinfo(struct addrinfo *a)
+{
+  pthread_mutex_lock(&held_lock);
+  --live_results;
+  pthread_mutex_unlock(&held_lock);
+  ((freeaddrinfo_t)dlsym(RTLD_NEXT, "freeaddrinfo"))(a);
+}
+
+/* waits until the lookup thread has started on `n` lookups to hold up */
+static void wait_held_lookup(int n)
+{
+  pthread_mutex_lock(&held_lock);
+  while (held_started < n)
+    pthread_cond_wait(&held_cond, &held_lock);
+  pthread_mutex_unlock(&held_lock);
+}
+
+static void release_lookup()
+{
+  pthread_mutex_lock(&held_lock);
+  held_released++;
+  pthread_cond_broadcast(&held_cond);
+  pthread_mutex_unlock(&held_lock);
+}
+
+static int count_open_fds()
+{
+  int i, n = 0;
+  for (i = 0; i < 1024; i++)
+    if (fcntl(i, F_GETFD) != -1)
+      n++;
+  return n;
+}
+
+static void wait_lookup_finished(rktio_t *rktio, rktio_addrinfo_lookup_t *lookup)
+{
+  rktio_poll_set_t *ps = rktio_make_poll_set(rktio);
+  rktio_poll_add_addrinfo_lookup(rktio, lookup, ps);
+  rktio_sleep(rktio, 0, ps, NULL);
+  rktio_poll_set_forget(rktio, ps);
+}
+
+/* Stops a lookup in every state that it can have */
+static void check_lookup_stop(rktio_t *rktio)
+{
+  rktio_addrinfo_lookup_t *lookup, *lookup2, *lookup3;
+  rktio_addrinfo_t *addr;
+  int fds, results, err, j;
+  int others[8];
+
+  /* Make sure that the lookup thread is running: */
+  rktio_addrinfo_free(rktio, lookup_loop(rktio, "127.0.0.1", 50, -1, 0, 1));
+
+  fds = count_open_fds();
+  results = live_results;
+
+#define START(name) rktio_start_addrinfo_lookup(rktio, name, 50, -1, 0, 1)
+#define SYNC_THREAD() rktio_addrinfo_free(rktio, lookup_loop(rktio, "127.0.0.1", 50, -1, 0, 1))
+#define CHECK_CLEAN() do { check_valid(count_open_fds() == fds); check_valid(live_results == results); } while (0)
+
+  for (err = 0; err < 2; err++) {
+    char *held = (err ? "held-error" : "held");
+
+    /* The lookup thread is using it: */
+    lookup = START(held);
+    wait_held_lookup(held_released + 1);
+    check_valid(rktio_poll_addrinfo_lookup_ready(rktio, lookup) == RKTIO_POLL_NOT_READY);
+    rktio_addrinfo_lookup_stop(rktio, lookup);
+
+    /* Waiting for the lookup thread, at each position in the list; the
+       lookup must be gone before the lookup thread continues: */
+    j = count_open_fds();
+    lookup = START("127.0.0.1");
+    lookup2 = START("127.0.0.1");
+    lookup3 = START("127.0.0.1");
+    rktio_addrinfo_lookup_stop(rktio, lookup2);
+    rktio_addrinfo_lookup_stop(rktio, lookup);
+    lookup = START("127.0.0.1");
+    rktio_addrinfo_lookup_stop(rktio, lookup);
+    check_valid(rktio_poll_addrinfo_lookup_ready(rktio, lookup3) == RKTIO_POLL_NOT_READY);
+    rktio_addrinfo_lookup_stop(rktio, lookup3);
+    check_valid(count_open_fds() == j);
+
+    /* ... while another lookup stays in the list and gets a result: */
+    lookup = START("127.0.0.1");
+    lookup2 = START("127.0.0.1");
+    rktio_addrinfo_lookup_stop(rktio, lookup);
+    release_lookup();
+    wait_lookup_finished(rktio, lookup2);
+    check_valid(rktio_poll_addrinfo_lookup_ready(rktio, lookup2) == RKTIO_POLL_READY);
+    addr = rktio_addrinfo_lookup_get(rktio, lookup2);
+    check_valid(addr);
+    rktio_addrinfo_free(rktio, addr);
+    SYNC_THREAD();
+    CHECK_CLEAN();
+
+    /* Finished, but not polled: */
+    lookup = START(held);
+    wait_held_lookup(held_released + 1);
+    release_lookup();
+    wait_lookup_finished(rktio, lookup);
+    rktio_addrinfo_lookup_stop(rktio, lookup);
+    SYNC_THREAD();
+    CHECK_CLEAN();
+
+    /* Polled as ready, which releases a descriptor. Its number may be
+       used for something else that `stop` must not close: */
+    lookup = START(held);
+    wait_held_lookup(held_released + 1);
+    release_lookup();
+    wait_lookup_finished(rktio, lookup);
+    check_valid(rktio_poll_addrinfo_lookup_ready(rktio, lookup) == RKTIO_POLL_READY);
+    check_valid(rktio_poll_addrinfo_lookup_ready(rktio, lookup) == RKTIO_POLL_READY);
+    check_valid(count_open_fds() == fds);
+    for (j = 0; j < 8; j++)
+      others[j] = dup(0);
+    rktio_addrinfo_lookup_stop(rktio, lookup);
+    for (j = 0; j < 8; j++)
+      check_valid(!close(others[j]));
+    SYNC_THREAD();
+    CHECK_CLEAN();
+
+    /* Received, so there's nothing to stop: */
+    lookup = START(held);
+    wait_held_lookup(held_released + 1);
+    release_lookup();
+    wait_lookup_finished(rktio, lookup);
+    check_valid(rktio_poll_addrinfo_lookup_ready(rktio, lookup) == RKTIO_POLL_READY);
+    addr = rktio_addrinfo_lookup_get(rktio, lookup);
+    check_valid(err ? !addr : (addr != NULL));
+    if (addr)
+      rktio_addrinfo_free(rktio, addr);
+    CHECK_CLEAN();
+  }
+
+#undef START
+#undef SYNC_THREAD
+#undef CHECK_CLEAN
+}
+
 #endif
 
 void check_many_lookup(rktio_t *rktio)
@@ -798,6 +1088,90 @@ rktio_addrinfo_t *lookup_loop(rktio_t *rktio,
   check_valid(addr);
 
   return addr;
+}
+
+static intptr_t receive_datagram(rktio_t *rktio, rktio_fd_t *fd)
+{
+  rktio_length_and_addrinfo_t *r;
+  char buffer[16];
+  intptr_t len;
+
+  r = rktio_udp_recvfrom(rktio, fd, buffer, sizeof(buffer));
+  if (!r) {
+    check_expected_racket_error(!r, RKTIO_ERROR_TRY_AGAIN);
+    return -1;
+  }
+
+  len = r->len;
+  free(r->address[0]);
+  free(r->address[1]);
+  free(r->address);
+  free(r);
+
+  return len;
+}
+
+/* Sending an empty datagram returns 0, and it sends one datagram */
+static void check_empty_datagram(rktio_t *rktio)
+{
+  rktio_addrinfo_t *intf_addr, *addr;
+  rktio_fd_t *fd, *fd2;
+  int i;
+
+  intf_addr = lookup_loop(rktio, "127.0.0.1", 0, -1, 1, 0);
+  fd = rktio_udp_open(rktio, intf_addr, RKTIO_FAMILY_ANY);
+  fd2 = rktio_udp_open(rktio, intf_addr, RKTIO_FAMILY_ANY);
+  check_valid(fd);
+  check_valid(fd2);
+  rktio_addrinfo_free(rktio, intf_addr);
+
+  addr = lookup_loop(rktio, "127.0.0.1", 4536, -1, 1, 0);
+  check_valid(rktio_udp_bind(rktio, fd, addr, 1));
+
+  for (i = 0; i < 2; i++) {
+    if (i == 1)
+      check_valid(rktio_udp_connect(rktio, fd2, addr));
+    check_valid(rktio_udp_sendto(rktio, fd2, (i == 1) ? NULL : addr, "", 0) == 0);
+    check_valid(rktio_udp_sendto_in(rktio, fd2, (i == 1) ? NULL : addr, "hello", 3, 5) == 2);
+    check_valid(rktio_udp_sendto_in(rktio, fd2, (i == 1) ? NULL : addr, "hello", 3, 3) == 0);
+    wait_read(rktio, fd);
+    check_valid(receive_datagram(rktio, fd) == 0);
+    wait_read(rktio, fd);
+    check_valid(receive_datagram(rktio, fd) == 2);
+    wait_read(rktio, fd);
+    check_valid(receive_datagram(rktio, fd) == 0);
+    check_valid(receive_datagram(rktio, fd) == -1);
+  }
+
+  rktio_addrinfo_free(rktio, addr);
+  check_valid(rktio_close(rktio, fd));
+  check_valid(rktio_close(rktio, fd2));
+
+#ifdef RKTIO_SYSTEM_UNIX
+  /* If sending would block, then the result is an error for an empty
+     datagram, and 0 otherwise. Local sockets are the way to make it
+     block without a network; not every OS reports a full one this way. */
+  {
+    int s[2];
+    intptr_t r;
+
+    check_valid(!socketpair(AF_UNIX, SOCK_DGRAM, 0, s));
+    fd = rktio_system_fd(rktio, s[0], (RKTIO_OPEN_SOCKET | RKTIO_OPEN_READ | RKTIO_OPEN_WRITE
+                                       | RKTIO_OPEN_UDP | RKTIO_OPEN_INIT | RKTIO_OPEN_OWN));
+    for (i = 0; i < 100000; i++) {
+      r = rktio_udp_sendto(rktio, fd, NULL, "hello", 5);
+      if (r != 5)
+        break;
+    }
+    if (r == 0) {
+      r = rktio_udp_sendto(rktio, fd, NULL, "", 0);
+      check_expected_racket_error(r == RKTIO_WRITE_ERROR, RKTIO_ERROR_TRY_AGAIN);
+      check_valid(rktio_udp_sendto(rktio, fd, NULL, "hello", 5) == 0);
+    }
+    check_valid(rktio_close(rktio, fd));
+    check_valid(!close(s[1]));
+  }
+#endif
 }
 
 static void pause_for_process(rktio_t *rktio, rktio_process_t *process, int dont_rely_on_sigchild)
@@ -1174,6 +1548,12 @@ int main(int argc, char **argv)
 
   /* Networking */
 
+#ifdef RKTIO_SYSTEM_UNIX
+  if (verbose)
+    printf("lookup\n");
+  check_lookup_stop(rktio);
+#endif
+
   if (verbose)
     printf("tcp\n");
 
@@ -1246,6 +1626,9 @@ int main(int argc, char **argv)
     if (verbose)
       printf(" short reads\n");
     check_ltps_short_read(rktio, addr, lnr);
+    check_ltps_message_read(rktio, SOCK_STREAM, 1);
+    check_ltps_message_read(rktio, SOCK_DGRAM, 0);
+    check_ltps_message_read(rktio, SOCK_SEQPACKET, 0);
 #endif
 
     fd = connect_loop(rktio, addr, NULL);
@@ -1318,6 +1701,10 @@ int main(int argc, char **argv)
     check_valid(rktio_close(rktio, fd));
     check_valid(rktio_close(rktio, fd2));
   }
+
+  if (verbose)
+    printf(" empty\n");
+  check_empty_datagram(rktio);
 
   /* Processes */
 

@@ -256,13 +256,15 @@ int rktio_ltps_has_waiting(rktio_ltps_t *lt);
    reports EOF, an error, or urgent data is counted as final: a short
    read can leave data or an EOF behind those. An event also gives the
    bytes it found where the OS reports them (kqueue), and a short read
-   counts as taking all only after reads took that many. The ltps tells
-   the descriptor whether it keeps the registration. */
+   counts as taking all only after reads took that many. On a socket
+   that is not a TCP socket, a short read doesn't count, because a read
+   can also stop at the end of a message. The ltps tells the descriptor
+   whether it keeps the registration. */
 void rktio_fd_count_read_event(rktio_fd_t *rfd, int final, intptr_t avail);
 void rktio_fd_set_read_kept(rktio_fd_t *rfd, int kept);
 void rktio_fd_start_socket_read(rktio_fd_t *rfd);
 void rktio_fd_socket_read_empty(rktio_fd_t *rfd);
-void rktio_fd_socket_read_short(rktio_fd_t *rfd, intptr_t got);
+void rktio_fd_socket_read_short(rktio_t *rktio, rktio_fd_t *rfd, intptr_t got);
 int rktio_fd_is_read_empty(rktio_fd_t *rfd);
 int rktio_fd_can_skip_socket_read(rktio_fd_t *rfd);
 #else
@@ -287,6 +289,8 @@ rktio_fd_t *rktio_socket_dup(rktio_t *rktio, rktio_fd_t *rfd);
 
 int rktio_socket_poll_write_ready(rktio_t *rktio, rktio_fd_t *rfd, rktio_err_t *err);
 int rktio_socket_poll_read_ready(rktio_t *rktio, rktio_fd_t *rfd, rktio_err_t *err);
+
+int rktio_socket_is_tcp(rktio_t *rktio, rktio_fd_t *rfd);
 
 intptr_t rktio_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t len, rktio_err_t *err);
 intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, int will_wait, rktio_err_t *err);

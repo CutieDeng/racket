@@ -633,8 +633,11 @@ static void tcp_close_output(Scheme_Output_Port *port)
     rktio_socket_shutdown(scheme_rktio, data->tcp, RKTIO_SHUTDOWN_WRITE);
   }
 
-  if (--data->b.refcount)
+  if (--data->b.refcount) {
+    /* the OS doesn't report an abandoned port */
+    scheme_wake_rktio_fd_writers(data->tcp);
     return;
+  }
 
   (void)scheme_rktio_fd_to_semaphore(data->tcp, MZFD_REMOVE);
 
@@ -2006,6 +2009,7 @@ static Scheme_Object *do_udp_send_it(const char *name, Scheme_UDP *udp,
                                      int can_block, int can_error)
 {
   intptr_t x;
+  int would_block;
 
   while (1) {
     if (!udp->s) {
@@ -2037,9 +2041,12 @@ static Scheme_Object *do_udp_send_it(const char *name, Scheme_UDP *udp,
     x = rktio_udp_sendto(scheme_rktio, udp->s, dest_addr,
                          bstr XFORM_OK_PLUS start, end - start);
     
-    if (x == RKTIO_WRITE_ERROR) {
-      break;
-    } else if (!x) {
+    if (x == RKTIO_WRITE_ERROR)
+      would_block = scheme_last_error_is_racket(RKTIO_ERROR_TRY_AGAIN);
+    else
+      would_block = (!x && (start != end)); /* 0 can mean that an empty datagram was sent */
+
+    if (would_block) {
       if (can_block) {
         /* Block and eventually try again. */
         Scheme_Object *sema;
@@ -2055,6 +2062,8 @@ static Scheme_Object *do_udp_send_it(const char *name, Scheme_UDP *udp,
         if (free_addr) rktio_addrinfo_free(scheme_rktio, dest_addr);
         return scheme_false;
       }
+    } else if (x == RKTIO_WRITE_ERROR) {
+      break;
     } else if (x != (end - start)) {
       /* this isn't supposed to happen: */
       if (free_addr) rktio_addrinfo_free(scheme_rktio, dest_addr);

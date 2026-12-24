@@ -68,6 +68,7 @@ struct rktio_fd_t {
   unsigned read_events_seen; /* `read_events` before the last read */
   int read_empty; /* whether the last read found nothing, or all that `read_budget` allowed */
   int read_kept; /* whether the ltps keeps an edge-triggered read registration */
+  int read_tcp; /* 1 for a TCP socket, -1 for any other, 0 if not checked, yet */
   int read_final; /* whether an event reported EOF, an error, or urgent data; atomic */
   intptr_t read_avail; /* bytes that the last event reported, 0 if the OS doesn't say; atomic */
   intptr_t read_budget; /* `read_avail` for the event before the last read, less what reads took */
@@ -444,19 +445,25 @@ void rktio_fd_socket_read_empty(rktio_fd_t *rfd)
   rfd->read_empty = 1;
 }
 
-/* A stream socket's read that gets less than it asks for takes all that
+/* A TCP socket's read that gets less than it asks for takes all that
    the OS has, except before urgent data, EOF, or an error. On Linux, an
    event that reports any of those makes `read_final` set, and then
    nothing is known. macOS reports EOF and errors, but not urgent data,
    at which a read stops; it does report the bytes there are, so reads
    must take all of those first. Bytes that arrive after an event make
-   another event. */
-void rktio_fd_socket_read_short(rktio_fd_t *rfd, intptr_t got)
+   another event. A read from other sockets also stops at the end of a
+   datagram or record, or where a descriptor was passed along. */
+void rktio_fd_socket_read_short(rktio_t *rktio, rktio_fd_t *rfd, intptr_t got)
 {
   rfd->read_budget -= got;
   if ((rfd->read_budget <= 0)
-      && !__atomic_load_n(&rfd->read_final, __ATOMIC_SEQ_CST))
-    rfd->read_empty = 1;
+      && rfd->read_kept /* otherwise, the answer isn't used */
+      && !__atomic_load_n(&rfd->read_final, __ATOMIC_SEQ_CST)) {
+    if (!rfd->read_tcp)
+      rfd->read_tcp = (rktio_socket_is_tcp(rktio, rfd) ? 1 : -1);
+    if (rfd->read_tcp > 0)
+      rfd->read_empty = 1;
+  }
 }
 
 /* Nothing to read, and the OS will report new input with an event */

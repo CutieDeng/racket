@@ -93,6 +93,109 @@
   (test #t byte-ready? r)
   (test #f char-ready? r))
 
+;; Reading a byte that was peeked before is progress, no matter whether
+;; the port keeps one peeked byte or more, and how the byte is read:
+(call-in-temporary-directory
+ (lambda ()
+   (with-output-to-file "tmp8"
+     (lambda () (write-string "hello")))
+   (for* ([peek-n (in-list '(1 3))]
+          [read-one (in-list (list read-byte
+                                   read-char
+                                   (lambda (p) (read-bytes 1 p))
+                                   (lambda (p) (read-bytes-avail!* (make-bytes 1) p))))])
+     (define p (open-input-file "tmp8"))
+     (peek-bytes peek-n 0 p)
+     (define e (port-progress-evt p))
+     (test #f sync/timeout 0 e)
+     (read-one p)
+     (test e sync/timeout 0 e)
+     (test #f port-commit-peeked 1 e always-evt p)
+     (test #"ello" read-bytes 10 p)
+     (close-input-port p))
+   (delete-file "tmp8")))
+
+;; Threads that peek and read the same port: each byte is delivered once,
+;; even if a thread is swapped out while it gets bytes that were peeked
+;; before. The thread switches are not under the control of the test, so
+;; it repeats for a while.
+(call-in-temporary-directory
+ (lambda ()
+   (define len 24)
+   (define total (* len 100000))
+   (with-output-to-file "tmp8"
+     (lambda () (write-bytes (make-bytes total 97))))
+   (define end (+ (current-inexact-milliseconds) 3000))
+   (define (try)
+     (define p (open-input-file "tmp8"))
+     (define counts (make-vector 4 0))
+     (define ts
+       (for/list ([i (in-range 4)])
+         (thread
+          (lambda ()
+            (define peeked (make-bytes len))
+            (let loop ()
+              (define bstr (make-bytes len 0))
+              (peek-bytes-avail! peeked 0 #f p)
+              (define n (read-bytes-avail! bstr p))
+              (unless (eof-object? n)
+                ;; bytes that are not from the port are not counted
+                (define got (if (and (= n len) (eqv? 97 (bytes-ref bstr (sub1 n))))
+                                n
+                                (for/sum ([b (in-bytes bstr)]) (if (eqv? b 97) 1 0))))
+                (vector-set! counts i (+ got (vector-ref counts i)))
+                (loop)))))))
+     (define done? (for/and ([t (in-list ts)]) (and (sync/timeout 20 t) #t)))
+     (for-each kill-thread ts)
+     (close-input-port p)
+     (list done? (for/sum ([c (in-vector counts)]) c)))
+   (define result
+     (let loop ()
+       (define r (try))
+       (if (and (equal? r (list #t total))
+                (< (current-inexact-milliseconds) end))
+           (loop)
+           r)))
+   (test (list #t total) values result)
+   (delete-file "tmp8")))
+
+;; Threads that peek a special from the same port, where other threads
+;; run while the port's progress evt or location is checked
+(let ()
+  (define (special src line col pos) 'special)
+  (define (make-in read-in peek-in get-location)
+    (define in
+      (make-input-port 'special read-in peek-in void
+                       (lambda () (guard-evt (lambda () (sleep 0) never-evt)))
+                       (lambda (n evt target) #f)
+                       get-location))
+    (when get-location (port-count-lines! in))
+    in)
+  (define direct (list (lambda (bstr) special)
+                       (lambda (bstr skip evt) special)))
+  (define other (apply make-input-port 'other (append direct (list void))))
+  (define (peek-one in evt) (peek-byte-or-special in 0 evt))
+  (define (peek-avail in evt)
+    (define v (peek-bytes-avail! (make-bytes 4) 0 evt in))
+    (if (procedure? v) (v #f #f #f #f) v))
+  (for* ([procs (in-list (list (list other other) direct))]
+         [get-location (in-list (list #f (lambda () (sleep 0) (values 1 0 1))))]
+         [peeks (in-list (list (list peek-one peek-one)
+                               (list peek-avail peek-avail)
+                               (list peek-one peek-avail)))])
+    (define in (make-in (car procs) (cadr procs) get-location))
+    (define results (make-vector (length peeks) #f))
+    (define ts
+      (for/list ([peek (in-list peeks)]
+                 [i (in-naturals)])
+        (thread (lambda ()
+                  (define evt (port-progress-evt in))
+                  (vector-set! results i
+                               (for/and ([j (in-range 20)])
+                                 (eq? 'special (peek in evt))))))))
+    (for ([t (in-list ts)]) (sync t))
+    (test '#(#t #t) values results)))
+
 ;; Progress evts for a closed port should start out ready:
 (let ()
   (define-values (i o) (make-pipe))
