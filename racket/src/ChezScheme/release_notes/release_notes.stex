@@ -121,6 +121,15 @@ Online versions of both books can be found at
 %-----------------------------------------------------------------------------
 \section{Functionality Changes}\label{section:functionality}
 
+\subsection{Limited retries for compare-and-set (10.5.0)}
+
+On architectures where \scheme{box-cas!}, \scheme{vector-cas!},
+\scheme{car-cas!}, and \scheme{cdr-cas!} can fail spuriously, these
+procedures now try again up to 3 times when the old value is still in
+place. An optional last argument specifies a different limit between 0
+and 255. A spurious failure is less likely as a result, but it is still
+possible.
+
 \subsection{Anonymous fields in struct and union ftypes (10.5.0)}
 
 Struct and union ftypes now support anonymous fields, which mirror anonymous

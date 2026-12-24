@@ -1180,8 +1180,6 @@ Notes:
         (define-syntax define-set-immediate
           (syntax-rules ()
             [(_ set (args ... val))
-             (define-set-immediate set (args ... val) void-rec)]
-            [(_ set (args ... val) ret)
              (define-specialize 2 set
                [(args ... val) (values `(call ,preinfo ,pr
                                               ,args ...
@@ -1190,17 +1188,38 @@ Notes:
                                                           ,(lookup-primref 3 '$fixmediate)
                                                           ,val)
                                                    val))
-                                       ret ntypes #f #f)])]))
+                                       void-rec ntypes #f #f)])]))
+        (define-syntax define-cas-immediate
+          (syntax-rules ()
+            [(_ cas (args ... val) retries)
+             (define-specialize 2 cas
+               [(args ... val) (values `(call ,preinfo ,pr
+                                              ,args ...
+                                              ,(if (non-literal-fixmediate? val (get-type val))
+                                                   `(call ,(make-preinfo-call)
+                                                          ,(lookup-primref 3 '$fixmediate)
+                                                          ,val)
+                                                   val))
+                                       boolean-pred ntypes #f #f)]
+               [(args ... val retries) (values `(call ,preinfo ,pr
+                                                      ,args ...
+                                                      ,(if (non-literal-fixmediate? val (get-type val))
+                                                           `(call ,(make-preinfo-call)
+                                                                  ,(lookup-primref 3 '$fixmediate)
+                                                                  ,val)
+                                                           val)
+                                                      ,retries)
+                                               boolean-pred ntypes #f #f)])]))
         (define-set-immediate $record-set! (rec i val))
-        (define-set-immediate $record-cas! (rec i old new) boolean-pred)
+        (define-cas-immediate $record-cas! (rec i old new) retries)
         (define-set-immediate vector-set! (vec i val))
-        (define-set-immediate vector-cas! (vec i old new) boolean-pred)
+        (define-cas-immediate vector-cas! (vec i old new) retries)
         (define-set-immediate set-box! (b val))
-        (define-set-immediate box-cas! (b old new) boolean-pred)
+        (define-cas-immediate box-cas! (b old new) retries)
         (define-set-immediate set-car! (p val))
         (define-set-immediate set-cdr! (p val))
-        (define-set-immediate car-cas! (p old new) boolean-pred)
-        (define-set-immediate cdr-cas! (p old new) boolean-pred))
+        (define-cas-immediate car-cas! (p old new) retries)
+        (define-cas-immediate cdr-cas! (p old new) retries))
 
       (define-specialize 2 (record? $sealed-record? record-instance? $sealed-record-instance?)
         [(val rtd) (let* ([alt-if-record (case (primref-name pr)

@@ -4336,7 +4336,7 @@
 ! 5_8.mo:Expected error in mat box-cas!: "incorrect argument count in call (box-cas! bx1 1)".
   5_8.mo:Expected error in mat box-cas!: "box-cas!: 1 is not a mutable box".
   5_8.mo:Expected error in mat box-cas!: "box-cas!: #&1 is not a mutable box".
-  6.mo:Expected error in mat port-operations: "open-input-file: failed for nonexistent file: no such file or directory".
+  5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count -1".
 --- 4629,4636 ----
   5_7.mo:Expected error in mat putprop-getprop: "getprop: 3 is not a symbol".
   5_7.mo:Expected error in mat putprop-getprop: "putprop: "hi" is not a symbol".
@@ -4345,7 +4345,7 @@
 ! 5_8.mo:Expected error in mat box-cas!: "incorrect number of arguments 2 to #<procedure box-cas!>".
   5_8.mo:Expected error in mat box-cas!: "box-cas!: 1 is not a mutable box".
   5_8.mo:Expected error in mat box-cas!: "box-cas!: #&1 is not a mutable box".
-  6.mo:Expected error in mat port-operations: "open-input-file: failed for nonexistent file: no such file or directory".
+  5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count -1".
 ***************
 *** 4668,4689 ****
   6.mo:Expected error in mat port-operations: "clear-output-port: not permitted on closed port #<output port testfile.ss>".

@@ -1746,6 +1746,38 @@
         (custodian-shutdown-all c)
         (andmap thread-dead? ts)))
 
+;; --------------------
+;; Compare-and-set with a limited number of retries: no update is lost
+;; or done twice, including when neighbouring slots are written
+
+(let ()
+  (define per-thread 20000)
+  (define (check cas!)
+    (define v (vector '(0) '(0) 0))
+    (define (add! pos)
+      (let loop ()
+        (define old (vector-ref v pos))
+        ;; allocated, so that a collection can happen meanwhile
+        (unless (cas! v pos old (list (add1 (car old))))
+          (loop))))
+    (define ts
+      (for/list ([j (in-range 4)])
+        (thread #:pool 'own
+                (lambda ()
+                  (for ([i (in-range per-thread)])
+                    (add! 0)
+                    (add! (bitwise-and i 1))
+                    (vector-set! v 2 i))))))
+    (for-each thread-wait ts)
+    (list (car (vector-ref v 0)) (car (vector-ref v 1))))
+  (define expected (list (* 4 (+ per-thread (quotient per-thread 2)))
+                         (* 4 (quotient per-thread 2))))
+  (define n (string->number "2"))
+  (test expected 'cas-default (check (lambda (v pos old new) (vector-cas! v pos old new))))
+  (test expected 'cas-0 (check (lambda (v pos old new) (vector-cas! v pos old new 0))))
+  (test expected 'cas-255 (check (lambda (v pos old new) (vector-cas! v pos old new 255))))
+  (test expected 'cas-variable (check (lambda (v pos old new) (vector-cas! v pos old new n)))))
+
 ; --------------------
 
 (report-errs)

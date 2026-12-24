@@ -337,9 +337,11 @@ Unsafe versions of @racket[unbox] and @racket[set-box!], where the
 @schemeidfont{box*} variants can be faster but do not work on
 @tech{impersonators}.}
 
-@defproc[(unsafe-box*-cas! [loc box?] [old any/c] [new any/c]) boolean?]{
+@defproc[(unsafe-box*-cas! [loc box?] [old any/c] [new any/c] [retries byte? 3]) boolean?]{
   Unsafe version of @racket[box-cas!].  Like @racket[unsafe-set-box*!], it does
   not work on @tech{impersonators}.
+
+@history[#:changed "9.3.41" @elem{Added the @racket[retries] argument.}]
 }
 
 @deftogether[(
@@ -352,7 +354,7 @@ Unsafe versions of @racket[unbox] and @racket[set-box!], where the
 @defproc[(unsafe-vector*-length [v (and/c vector? (not/c impersonator?))]) fixnum?]
 @defproc[(unsafe-vector*-ref [v (and/c vector? (not/c impersonator?))] [k fixnum?]) any/c]
 @defproc[(unsafe-vector*-set! [v (and/c vector? (not/c impersonator?))] [k fixnum?] [val any/c]) void?]
-@defproc[(unsafe-vector*-cas! [v (and/c vector? (not/c impersonator?))] [k fixnum?] [old-val any/c] [new-val any/c]) boolean?]
+@defproc[(unsafe-vector*-cas! [v (and/c vector? (not/c impersonator?))] [k fixnum?] [old-val any/c] [new-val any/c] [retries byte? 3]) boolean?]
 @defproc[(unsafe-vector*-copy [v vector?] [start fixnum? 0] [end fixnum? (vector-length v)]) vector?]
 @defproc[(unsafe-vector*-set/copy [v vector?] [pos fixnum?] [val any/c]) vector?]
 @defproc[(unsafe-vector*-append [v vector?] ...) vector?]
@@ -369,7 +371,8 @@ A vector's size can never be larger than a @tech{fixnum}, so even
 @history[#:changed "6.11.0.2" @elem{Added @racket[unsafe-vector*-cas!].}
          #:changed "8.11.1.9" @elem{Added @racket[unsafe-vector-copy], @racket[unsafe-vector*-copy],
                                     @racket[unsafe-vector-set/copy], @racket[unsafe-vector*-set/copy],
-                                    @racket[unsafe-vector-append], and @racket[unsafe-vector*-append].}]}
+                                    @racket[unsafe-vector-append], and @racket[unsafe-vector*-append].}
+         #:changed "9.3.41" @elem{Added the @racket[retries] argument to @racket[unsafe-vector*-cas!].}]}
 
 
 @defproc[(unsafe-vector*->immutable-vector! [v (and/c vector? (not/c impersonator?))]) (and/c vector? immutable?)]{
@@ -520,7 +523,7 @@ and @racket[stencil-vector-update].
 @defproc[(unsafe-struct-set! [v any/c] [k fixnum?] [val any/c]) void?]
 @defproc[(unsafe-struct*-ref [v (not/c impersonator?)] [k fixnum?]) any/c]
 @defproc[(unsafe-struct*-set! [v (not/c impersonator?)] [k fixnum?] [val any/c]) void?]
-@defproc[(unsafe-struct*-cas! [v (not/c impersonator?)] [k fixnum?] [old-val any/c] [new-val any/c]) boolean?]
+@defproc[(unsafe-struct*-cas! [v (not/c impersonator?)] [k fixnum?] [old-val any/c] [new-val any/c] [retries byte? 3]) boolean?]
 )]{
 
 Unsafe field access and update for an instance of a structure
@@ -532,7 +535,8 @@ the number of fields in the structure (exclusive). In the case of
 field must be mutable. The @racket[unsafe-struct*-cas!] operation
 is analogous to @racket[box-cas!] to perform an atomic compare-and-set.
 
-@history[#:changed "6.11.0.2" @elem{Added @racket[unsafe-struct*-cas!].}]}
+@history[#:changed "6.11.0.2" @elem{Added @racket[unsafe-struct*-cas!].}
+         #:changed "9.3.41" @elem{Added the @racket[retries] argument to @racket[unsafe-struct*-cas!].}]}
 
 
 @defproc[(unsafe-struct*-type [v any/c]) struct-type?]{

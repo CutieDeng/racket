@@ -99,8 +99,10 @@
    [(vec start) ((unsafe-primitive vector-copy) vec start (fx- ((unsafe-primitive vector-length) vec) start))]
    [(vec start end) ((unsafe-primitive vector-copy) vec start (fx- end start))]))
 
-(define (unsafe-struct*-cas! s k old new)
-  (#3%$record-cas! s k old new))
+(define unsafe-struct*-cas!
+  (case-lambda
+   [(s k old new) (#3%$record-cas! s k old new)]
+   [(s k old new retries) (#3%$record-cas! s k old new retries)]))
 
 (define unsafe-unbox* (unsafe-primitive unbox))
 (define unsafe-set-box*! (unsafe-primitive set-box!))

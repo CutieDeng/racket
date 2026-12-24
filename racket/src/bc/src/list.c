@@ -95,6 +95,7 @@ static Scheme_Object *unbox_star (int argc, Scheme_Object *argv[]);
 static Scheme_Object *set_box (int argc, Scheme_Object *argv[]);
 static Scheme_Object *set_box_star (int argc, Scheme_Object *argv[]);
 Scheme_Object *scheme_box_cas (int argc, Scheme_Object *argv[]);
+static Scheme_Object *checked_box_cas (int argc, Scheme_Object *argv[]);
 static Scheme_Object *chaperone_box(int argc, Scheme_Object **argv);
 static Scheme_Object *impersonate_box(int argc, Scheme_Object **argv);
 
@@ -570,7 +571,7 @@ scheme_init_list (Scheme_Startup_Env *env)
                                                             | SCHEME_PRIM_AD_HOC_OPT);
   scheme_addto_prim_instance("set-box*!", p, env);
 
-  p = scheme_make_immed_prim(scheme_box_cas, "box-cas!", 3, 3);
+  p = scheme_make_immed_prim(checked_box_cas, "box-cas!", 3, 4);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED);
   scheme_addto_prim_instance("box-cas!", p, env);
 
@@ -1084,7 +1085,7 @@ scheme_init_unsafe_list (Scheme_Startup_Env *env)
   scheme_addto_prim_instance("unsafe-set-box*!", p, env);
   scheme_unsafe_set_box_star_proc = p;
 
-  p = scheme_make_prim_w_arity(scheme_box_cas, "unsafe-box*-cas!", 3, 3);
+  p = scheme_make_prim_w_arity(scheme_box_cas, "unsafe-box*-cas!", 3, 4);
   SCHEME_PRIM_PROC_FLAGS(p) |= scheme_intern_prim_opt_flags(SCHEME_PRIM_IS_NARY_INLINED);
   scheme_addto_prim_instance("unsafe-box*-cas!", p, env);
 }
@@ -2129,6 +2130,29 @@ Scheme_Object *scheme_unbox_star(Scheme_Object *obj)
 static void bad_cas_box(Scheme_Object *box)
 {
   scheme_wrong_contract("box-cas!", "(and/c box? (not/c immutable?) (not/c impersonator?))", 0, 1, &box);
+}
+
+/* The optional last argument of a compare-and-set is a number of
+   retries after a spurious failure. BC uses an operation that cannot
+   fail spuriously, so the argument is checked but otherwise unused. */
+void scheme_check_cas_retries(const char *who, int which, int argc, Scheme_Object *argv[])
+{
+  if (which < argc) {
+    if (!SCHEME_INTP(argv[which])
+        || (SCHEME_INT_VAL(argv[which]) < 0)
+        || (SCHEME_INT_VAL(argv[which]) > 255))
+      scheme_wrong_contract(who, "byte?", which, argc, argv);
+  }
+}
+
+static Scheme_Object *checked_box_cas(int argc, Scheme_Object *argv[])
+{
+  if (!SCHEME_MUTABLE_BOXP(argv[0])) {
+    bad_cas_box(argv[0]);
+    return NULL;
+  }
+  scheme_check_cas_retries("box-cas!", 3, argc, argv);
+  return scheme_box_cas(argc, argv);
 }
 
 Scheme_Object *scheme_box_cas(int argc, Scheme_Object *argv[])

@@ -1087,7 +1087,23 @@
       (set-box! v 77)
       (tri0 #f '(lambda (b i v) (box-cas! b (gensym) v))
             (lambda () v) 0 "other"
-            (lambda () (test 77 unbox v))))
+            (lambda () (test 77 unbox v)))
+      ;; literal and computed number of retries
+      (for ([retries '(0 1 255 (string->number "2"))])
+        (set-box! v 10)
+        (tri0 #t `(lambda (b i v) (box-cas! b (unbox b) v ,retries))
+              (lambda () v) 0 "other"
+              (lambda () (test "other" unbox v))
+              #:retries cas-retries)
+        (tri0 #f `(lambda (b i v) (box-cas! b (gensym) v ,retries))
+              (lambda () v) 0 "next"
+              (lambda () (test "other" unbox v))))
+      (for ([retries '(-1 256 'a (string->number "256"))])
+        (err/rt-test ((eval `(lambda (b) (box-cas! b "other" 1 ,retries))) v)
+                     exn:fail:contract?
+                     #rx"box-cas!.*byte[?]"))
+      (err/rt-test ((eval `(lambda (b) (box-cas! b 1 2 0))) 'not-a-box) exn:fail:contract? #rx"box-cas!.*box[?]")
+      (test "other" unbox v))
 
     (let ([v (vector 1 0)])
       (check-error-message 'vector-cas! (eval `(lambda (x) (vector-cas! x 10 11 12))))
@@ -1103,7 +1119,34 @@
             (lambda () v) 1 "next"
             (lambda ()
               (test 1 vector-ref v 0)
-              (test "other" vector-ref v 1))))
+              (test "other" vector-ref v 1)))
+      ;; literal and computed number of retries
+      (for ([retries '(0 1 255 (string->number "2"))])
+        (vector-set! v 1 0)
+        (tri0 #t
+              `(lambda (v i nv) (vector-cas! v i (vector-ref v i) nv ,retries))
+              (lambda () v) 1 "other"
+              (lambda ()
+                (test 1 vector-ref v 0)
+                (test "other" vector-ref v 1))
+              #:retries cas-retries)
+        (tri0 #f
+              `(lambda (v i nv) (vector-cas! v i (gensym) nv ,retries))
+              (lambda () v) 1 "next"
+              (lambda ()
+                (test 1 vector-ref v 0)
+                (test "other" vector-ref v 1))))
+      (for ([retries '(-1 256 'a (string->number "256"))])
+        (err/rt-test ((eval `(lambda (v) (vector-cas! v 1 "other" 1 ,retries))) v)
+                     exn:fail:contract?
+                     #rx"vector-cas!.*byte[?]"))
+      (err/rt-test ((eval `(lambda (v) (vector-cas! v 0 1 2 0))) 'not-a-vector) exn:fail:contract? #rx"vector-cas!.*vector[?]")
+      ;; the index is checked, with and without a number of retries
+      (for* ([args '((0 1) (0 1 0) (0 1 (string->number "2")))]
+             [i '(2 100 -1 -100)])
+        (err/rt-test ((eval `(lambda (v i) (vector-cas! v i ,@args))) v i) exn:fail:contract?)
+        (err/rt-test ((eval `(lambda (v) (vector-cas! v ,i ,@args))) v) exn:fail:contract?))
+      (test "other" vector-ref v 1))
 
     (bin-exact #t 'procedure-arity-includes? cons 2 #t)
     (bin-exact #f 'procedure-arity-includes? cons 1)

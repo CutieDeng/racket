@@ -590,7 +590,13 @@
                 'unsafe-box*-cas! b 0 1
                 #:pre (lambda () (set-box! b 0))
                 #:post (lambda (x) (list x (unbox b)))
-                #:literal-ok? #f))
+                #:literal-ok? #f)
+      (for ([retries '(0 1 255)])
+        (test-tri (list #true 1)
+                  `(lambda (b ov nv) (unsafe-box*-cas! b ov nv ,retries)) b 0 1
+                  #:pre (lambda () (set-box! b 0))
+                  #:post (lambda (x) (list x (unbox b)))
+                  #:literal-ok? #f)))
     ;; failure
     (test-tri (list #false 1)
               'unsafe-box*-cas! b2 0 7
@@ -605,7 +611,13 @@
                 '(lambda (v ov nv) (unsafe-vector*-cas! v 0 ov nv)) v 0 1
                 #:pre (lambda () (vector-set! v 0 0))
                 #:post (lambda (x) (list x (vector-ref v 0)))
-                #:literal-ok? #f))
+                #:literal-ok? #f)
+      (for ([retries '(0 1 255)])
+        (test-tri (list #true 1)
+                  `(lambda (v ov nv) (unsafe-vector*-cas! v 0 ov nv ,retries)) v 0 1
+                  #:pre (lambda () (vector-set! v 0 0))
+                  #:post (lambda (x) (list x (vector-ref v 0)))
+                  #:literal-ok? #f)))
     ;; failure
     (test-tri (list #false 1)
               '(lambda (v ov nv) (unsafe-vector*-cas! v 1 ov nv)) v 0 7
@@ -757,7 +769,13 @@
                     '(lambda (p ov nv) (unsafe-struct*-cas! p 1 ov nv)) p 200 201
                     #:pre (lambda () (unsafe-struct*-set! p 1 200))
                     #:post (lambda (x) (list x (unsafe-struct*-ref p 1)))
-                    #:literal-ok? #f))
+                    #:literal-ok? #f)
+          (for ([retries '(0 1 255)])
+            (test-tri (list #true 201)
+                      `(lambda (p ov nv) (unsafe-struct*-cas! p 1 ov nv ,retries)) p 200 201
+                      #:pre (lambda () (unsafe-struct*-set! p 1 200))
+                      #:post (lambda (x) (list x (unsafe-struct*-ref p 1)))
+                      #:literal-ok? #f)))
         ;; failure
         (test-tri (list #false 200)
                   '(lambda (p ov nv) (unsafe-struct*-cas! p 1 ov nv)) p 199 202
