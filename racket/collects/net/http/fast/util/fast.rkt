@@ -15,7 +15,8 @@
 ;;    to send the request the full way. Without #:else, a path no clause matches goes the full way.
 ;;  - (define-response-head id status ([name value] ...)) checks the status, names and values when
 ;;    the module is compiled and makes the status line and those fields one bytes value.
-;; fast-respond! adds the server's fields (Server), Date and Content-Length; no content for HEAD.
+;; fast-respond! adds the server's fields (Server), Date and Content-Length; no content for HEAD, and
+;; neither content nor Content-Length for a status that has none (204, 304).
 
 (require (for-syntax racket/base
                      "../../message/util/syntax.rkt"
@@ -53,13 +54,22 @@
                              [mark #:mutable])
   #:authentic #:sealed)
 
-(define (make-wbuf [size 4096]) (wbuf (make-bytes size) 0 #"" #f #"" 0))
-(define (wbuf-reset! w) (set-wbuf-n! w 0))
+(define initial-size 4096)
+(define (make-wbuf [size initial-size]) (wbuf (make-bytes size) 0 #"" #f #"" 0))
 
+;; Empties w, which keeps its bytes for the next responses. When there are more than `keep` of them, only
+;; as long as it holds more than `keep` each time: they would be made again for every large response.
+(define (wbuf-reset! w keep)
+  ;; keep comes from the configuration, so it may be more than a fixnum
+  (when (and (> (bytes-length (wbuf-bs w)) keep) (<= (wbuf-n w) keep))
+    (set-wbuf-bs! w (make-bytes initial-size)))
+  (set-wbuf-n! w 0))
+
+;; date: bytes, or #f for no Date
 (define (wbuf-set-date! w date)
   (unless (eq? date (wbuf-date w))
     (set-wbuf-date! w date)
-    (set-wbuf-date-line! w (bytes-append #"Date: " date #"\r\n"))))
+    (set-wbuf-date-line! w (if date (bytes-append #"Date: " date #"\r\n") #""))))
 
 (define (reserve! w more)
   (define bs (wbuf-bs w))
@@ -88,7 +98,8 @@
 
 ;; ---- responses
 
-(struct response-head (bytes) #:authentic #:sealed)
+;; content?: whether a response with this status can have content
+(struct response-head (bytes content?) #:authentic #:sealed)
 
 (define-syntax (define-response-head stx)
   (syntax-case stx ()
@@ -107,10 +118,12 @@
        (with-syntax ([bs (apply bytes-append
                                 (string->bytes/utf-8 (format "HTTP/1.1 ~a " code))
                                 (http-status-reason code) #"\r\n"
-                                (for/list ([n names] [v values]) (bytes-append n #": " v #"\r\n")))])
-         #'(define id (response-head bs))))]))
+                                (for/list ([n names] [v values]) (bytes-append n #": " v #"\r\n")))]
+                     [content? (not (http-status-without-content? code))])
+         #'(define id (response-head bs content?))))]))
 
-;; head, the server's fields, Date, Content-Length, and body (none for HEAD)
+;; head, the server's fields, Date, Content-Length, and body (none for HEAD); a head with a status that
+;; has no content: neither of the last two
 (define (fast-respond! w v head body)
   (unless (and (wbuf? w) (rview? v) (response-head? head) (bytes? body))
     (raise-arguments-error 'fast-respond! "expected a fast output, request, response head and bytes"
@@ -118,10 +131,13 @@
   (add! w (response-head-bytes head))
   (add! w (wbuf-extra w))
   (add! w (wbuf-date-line w))
-  (add! w #"Content-Length: ")
-  (add-digits! w (bytes-length body))
-  (add! w #"\r\n\r\n")
-  (unless (head-method? v) (add! w body)))
+  (cond
+    [(response-head-content? head)
+     (add! w #"Content-Length: ")
+     (add-digits! w (bytes-length body))
+     (add! w #"\r\n\r\n")
+     (unless (head-method? v) (add! w body))]
+    [else (add! w #"\r\n")]))
 
 ;; The request whose head starts at start in bs: when the head is complete and plain HTTP/1.1, keeps
 ;; the connection, and router answers it, adds the response to w and returns the index after the

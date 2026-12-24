@@ -90,6 +90,15 @@
   (check-exn exn:fail:contract? (λ () (http-headers-add empty-http-headers #"a" #"b\r\n")))
   (check-exn exn:fail:contract? (λ () (http-headers-set empty-http-headers #"a b" #"c"))))
 
+(test-case "headers: fields->http-headers checks the fields, which anyone can make"
+  (check-equal? (http-headers->list (fields->http-headers (list (http-field #"x-a" #"X-A" #"1") (http-field #"b" #"b" #""))))
+                '((#"X-A" . #"1") (#"b" . #"")))
+  (for ([bad (list (http-field #"x-a" #"X-A" #"1\r\nInjected: yes") (http-field #"x-a" #"X-A\r\nY" #"1")
+                   (http-field #"x-a" #"X-B" #"1") (http-field #"X-A" #"X-A" #"1") (http-field #"x-a" #"X-A" "1")
+                   (http-field #"" #"" #"1") (http-field "a" "a" #"1") 'not-a-field)])
+    (check-exn exn:fail:contract? (λ () (fields->http-headers (list bad))) (format "~s" bad)))
+  (check-exn exn:fail:contract? (λ () (fields->http-headers (http-field #"a" #"a" #"1")))))
+
 (test-case "headers: a literal name is lower-cased at expansion; other names at run time"
   (define h (make-http-headers '((#"Content-Type" . #"a") (#"X-Two" . #"1") (#"x-two" . #"2") (#"Connection" . #"Keep-Alive, CLOSE"))))
   (define name #"CONTENT-TYPE")
@@ -169,6 +178,12 @@
   (check-exn exn:fail:contract? (lambda () (http-response 200 bad #"")))
   (check-exn exn:fail:contract? (lambda () (http-response 200 bad #""))))
 
+(test-case "response: a reason phrase that could split the head is refused"
+  (check-equal? (http-response-reason (http-response 200 '() #"" #:reason "Fine")) "Fine")
+  (check-equal? (http-response-reason (http-response 200 '() #"" #:reason #"Fine")) #"Fine")
+  (for ([bad (list "a\r\nX: y" #"a\nb" "\0" 'OK 7)])
+    (check-exn exn:fail:contract? (lambda () (http-response 200 '() #"" #:reason bad)) (format "~s" bad))))
+
 ;; ---- persistence, Expect, Upgrade
 
 (test-case "message: keep-alive (RFC 9112 §9.3)"
@@ -202,6 +217,18 @@
     (check-equal? (host bad) '(#f #f) (format "~s" bad)))
   (define-values (h p) (http-request-head-host (req #"GET" #"/" '((#"Host" . #"x:1")))))
   (check-equal? (list h p) '(#"x" 1)))
+
+;; RFC 9112 §3.2.2: an origin server ignores Host when the target is in absolute-form
+(test-case "message: the host of a request comes from the target when it has one"
+  (define (host-of method target) (call-with-values (λ () (http-request-head-host (req method target '((#"Host" . #"b.example:2"))))) list))
+  (check-equal? (host-of #"GET" #"/x") '(#"b.example" 2))
+  (check-equal? (host-of #"OPTIONS" #"*") '(#"b.example" 2))
+  (check-equal? (host-of #"GET" #"http://a.example/x") '(#"a.example" #f))
+  (check-equal? (host-of #"GET" #"http://a.example:81?q=/") '(#"a.example" 81))
+  (check-equal? (host-of #"GET" #"HTTP://[::1]:8080") '(#"[::1]" 8080))
+  (check-equal? (host-of #"CONNECT" #"c.example:443") '(#"c.example" 443))
+  (check-equal? (host-of #"GET" #"http://user@a.example/") '(#f #f))
+  (check-equal? (host-of #"GET" #"urn:x") '(#f #f)))
 
 ;; ---- Content-Type
 
@@ -255,3 +282,7 @@
   (check-false (http-status-has-body? #"GET" 100))
   (check-false (http-status-has-body? #"CONNECT" 200))
   (check-true (http-status-has-body? #"CONNECT" 407)))
+
+(test-case "status: which responses end HTTP on the connection"
+  (for ([c '((#"GET" 101 #t) (#"GET" 200 #f) (#"CONNECT" 200 #t) (#"CONNECT" 299 #t) (#"CONNECT" 300 #f) (#"CONNECT" 101 #t))])
+    (check-equal? (http-status-switches? (car c) (cadr c)) (caddr c) (format "~s" c))))

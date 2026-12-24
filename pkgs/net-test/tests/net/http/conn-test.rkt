@@ -233,6 +233,15 @@
   (http1-conn-respond! c 0 201 '() #:body #"")
   (check-equal? (http1-conn-state c) 'open))
 
+(test-case "100-continue: no longer to come once the response has started, so the content's timeout runs"
+  (define c (conn))
+  (feed c (rq #"PUT" #"/u" '((#"Expect" . #"100-continue") (#"Content-Length" . #"4"))) 1000)
+  (check-false (http1-conn-next-deadline c 1000))
+  (http1-conn-respond! c 0 200 '())
+  (check-false (http1-conn-continue! c 0))
+  (check-equal? (http1-conn-next-deadline c 1000) 31000)
+  (check-equal? (kinds (http1-conn-timeout! c 31000)) '((body-error 0 408 body-timeout))))
+
 (test-case "100-continue: a final answer without reading the content closes the connection"
   (define c (conn))
   (feed c (rq #"PUT" #"/u" '((#"Expect" . #"100-continue") (#"Content-Length" . #"4"))))
@@ -349,6 +358,120 @@
   (check-equal? (kinds (http1-conn-timeout! f 50000)) '((body-error 0 408 body-timeout)))
   (http1-conn-respond! f 0 408 '() #:body #"")
   (check-equal? (field (car (responses (http1-conn-take-output! f) '(#"POST"))) #"Connection") #"close"))
+
+;; the application answers the first request long after half of the next one came
+(test-case "timeouts: a head received in part while a request is unanswered is timed from the answer"
+  (define c (conn))
+  (feed c (bytes-append (rq #"GET" #"/one") #"GET /two HTTP/1.1\r\nHo") 0)
+  (check-false (http1-conn-next-deadline c 0))
+  (check-equal? (http1-conn-timeout! c 15000) '())
+  (http1-conn-respond! c 0 200 '() #:body #"one")
+  (check-equal? (http1-conn-next-deadline c 15000) 25000)
+  (check-equal? (http1-conn-next-deadline c 16000) 25000)
+  (check-equal? (http1-conn-timeout! c 24999) '())
+  (check-equal? (kinds (http1-conn-timeout! c 25000)) '((error 408 header-timeout)))
+  ;; the rest in time: the request is read as usual, and the next head has its own time
+  (define d (conn))
+  (feed d (bytes-append (rq #"GET" #"/one") #"GET /two HTTP/1.1\r\nHo") 0)
+  (http1-conn-respond! d 0 200 '() #:body #"one")
+  (check-equal? (http1-conn-next-deadline d 15000) 25000)
+  (define-values (evs used) (feed d #"st: h\r\n\r\n" 20000))
+  (check-equal? (kinds evs) '((req 1 #"/two") (end 1)))
+  (http1-conn-respond! d 1 200 '() #:body #"two")
+  (feed d #"GET" 30000)
+  (check-equal? (http1-conn-next-deadline d 30000) 40000))
+
+(test-case "timeouts: content idle counts the time in which the application waits for the content"
+  (define c (conn))
+  (feed c (rq #"POST" #"/" '((#"Content-Length" . #"10")) #"abc") 0)
+  (http1-conn-content-wanted! c -inf.0 40000)
+  (check-equal? (http1-conn-timeout! c 40000) '())
+  (check-equal? (http1-conn-next-deadline c 40000) 70000)
+  ;; the wait ended after 10 s; the next one, much later, has 20 s left, and the one after it, begun as
+  ;; that one ended, no more
+  (http1-conn-content-wanted! c 50000 100000)
+  (check-equal? (http1-conn-next-deadline c 100000) 120000)
+  (http1-conn-content-wanted! c 110000 110000)
+  (check-equal? (http1-conn-next-deadline c 110000) 120000)
+  ;; content came after the last wait ended: the time starts again
+  (feed c #"d" 115000)
+  (http1-conn-content-wanted! c 112000 200000)
+  (check-equal? (http1-conn-next-deadline c 200000) 230000)
+  (check-equal? (kinds (http1-conn-timeout! c 230000)) '((body-error 0 408 body-timeout)))
+  ;; no content is being received: nothing to time
+  (define d (conn))
+  (http1-conn-content-wanted! d -inf.0 5000)
+  (check-equal? (http1-conn-next-deadline d 5000) 10000))
+
+(test-case "body-limit that raises, or returns no bound: that request is answered 500, the ones before it as usual"
+  (for ([bad (list (λ (head) (error "no limit")) (λ (head) (raise 'odd)) (λ (head) -1) (λ (head) #f) (λ (head) "1"))])
+    (define c (conn (make-http-conn-config #:body-limit (λ (head) (if (equal? (http-request-head-target head) #"/ok") 10 (bad head))))))
+    (define-values (evs used) (feed c (bytes-append (rq #"GET" #"/ok") (rq #"GET" #"/bad"))))
+    (check-equal? (kinds evs) '((req 0 #"/ok") (end 0) (error 500 body-limit)))
+    (http1-conn-respond! c 0 200 '() #:body #"fine")
+    (check-equal? (map status-of (responses (http1-conn-take-output! c) '(#"GET" #"GET"))) '(200 500))
+    (check-equal? (http1-conn-state c) 'closed)))
+
+(test-case "content: a range that is not one of the bytes is refused with every framing, and nothing is added"
+  (for* ([status+length '((200 #f) (200 40000) (204 #f))] [size '(100 20000)])
+    (define c (conn))
+    (feed c (rq #"GET" #"/"))
+    (http1-conn-respond! c 0 (car status+length) '() #:length (cadr status+length))
+    (define before (http1-conn-output-size c))
+    (define bs (make-bytes size 97))
+    (for ([range (list (list 2 (add1 size)) (list 3 2) (list -1 5) (list 0.0 5) (list 0 5.0) (list (add1 size)))])
+      (check-exn exn:fail:contract? (λ () (apply http1-conn-send-body! c bs range)) (format "~a ~a ~a" status+length size range)))
+    (check-exn exn:fail:contract? (λ () (http1-conn-send-body! c "text" 0 4)))
+    (check-equal? (http1-conn-output-size c) before)
+    (http1-conn-send-body! c bs size)
+    (http1-conn-send-body! c bs 0 size)))
+
+(test-case "a response that is refused leaves nothing in the output; one in progress can be taken back"
+  (define c (conn))
+  (feed c (rq #"GET" #"/"))
+  (for ([refused (list (λ () (http1-conn-respond! c 0 200 '() #:reason "OK\r\nX: y" #:body #""))
+                       (λ () (http1-conn-respond! c 0 200 '() #:date 'today #:body #""))
+                       (λ () (http1-conn-respond! c 0 200 '((#"X" . #"a\r\nb")) #:body #""))
+                       (λ () (http1-conn-informational! c 0 103 '((#"X" . #"a\r\nb")))))])
+    (check-exn exn:fail:contract? refused)
+    (check-equal? (http1-conn-output-size c) 0)
+    (check-false (http1-conn-responding? c)))
+  (check-false (http1-conn-retract! c))
+  (http1-conn-continue! c 0)
+  (http1-conn-informational! c 0 103 '())
+  (define before (http1-conn-output-size c))
+  (http1-conn-respond! c 0 200 '() #:length 40000)
+  (check-true (http1-conn-responding? c))
+  (http1-conn-send-body! c (make-bytes 20000 1))
+  (check-exn exn:fail:contract? (λ () (http1-conn-send-body! c (make-bytes 30000 1))))
+  (check-true (http1-conn-retract! c))
+  (check-equal? (http1-conn-output-size c) before)
+  (check-false (http1-conn-output-borrowed? c))
+  (check-equal? (http1-conn-current-request c) 0)
+  ;; not once some of the output was taken
+  (http1-conn-respond! c 0 200 '())
+  (http1-conn-send-body! c #"ab")
+  (http1-conn-take-output! c)
+  (check-false (http1-conn-retract! c))
+  (check-exn exn:fail:contract? (λ () (http1-conn-finish! c '((#"X" . #"a\r\nb")))))
+  (check-equal? (http1-conn-output-size c) 0)
+  (http1-conn-finish! c)
+  (check-equal? (http1-conn-take-output! c) #"0\r\n\r\n"))
+
+(test-case "output: its size, the part after some bytes, and whether its content can change"
+  (define c (conn))
+  (feed c (apply bytes-append (for/list ([k 3]) (rq #"GET" #"/"))))
+  (http1-conn-respond! c 0 200 '() #:body (make-bytes 16383 1))
+  (http1-conn-respond! c 1 200 '() #:body (bytes->immutable-bytes (make-bytes 20000 2)))
+  (check-false (http1-conn-output-borrowed? c))
+  (http1-conn-respond! c 2 200 '() #:body (make-bytes 20000 3))
+  (check-true (http1-conn-output-borrowed? c))
+  (define n (http1-conn-output-size c))
+  (define parts (for/list ([k '(0 5 16400 16500 40000 56000)]) (http1-conn-output-from c k)))
+  (define all (http1-conn-take-output! c))
+  (check-equal? (bytes-length all) n)
+  (for ([p parts] [k '(0 5 16400 16500 40000 56000)]) (check-true (equal? p (subbytes all k))))
+  (check-false (http1-conn-output-borrowed? c)))
 
 (test-case "end of input: idle closes; owed responses go out with close; cut-short requests"
   (define c (conn))

@@ -16,7 +16,7 @@
 ;;
 ;; websocket-upgrade turns a handshake request into the handler result for the server: an
 ;; http-upgrade whose procedure runs (proc ws) in the connection's thread, or the http-response for a
-;; failed handshake. When proc returns the connection is closed with 1000 (1011 when it raises) and
+;; failed handshake. When proc returns the connection is closed with 1000 (1011 when it raises or escapes) and
 ;; the server closes TCP after the closing handshake (RFC 6455 §7.1.1). When the server stops, open
 ;; WebSockets are closed with 1001.
 
@@ -25,6 +25,7 @@
          "../../ws/util/conn.rkt"
          "../../ws/util/handshake.rkt"
          "../../server/util/message.rkt"
+         "../../wire/util/error.rkt"
          "../../transport/util/interface.rkt")
 
 (provide websocket-upgrade
@@ -121,9 +122,7 @@
                                     #:stop-evt stop-evt #:now now #:read-buffer read-buffer
                                     #:send-buffer send-buffer #:queue queue-limit
                                     #:write-timeout write-timeout #:close? #f))
-        (define failure (with-handlers ([(lambda (x) (not (exn:break? x))) values])
-                          (proc ws)
-                          #f))
+        (define failure (attempt values (proc ws) #f))
         (websocket-close! ws #:code (if failure 1011 1000) #:reason (if failure "internal error" ""))
         (sync (websocket-closed-evt ws))
         (when failure (raise failure)))

@@ -25,10 +25,7 @@
 
 ;; After close_notify, read and drop what the peer still sends until it ends, for up to
 ;; linger-seconds or linger-bytes (as the tcp transport does, RFC 9112 §9.6)
-(define linger-seconds 1)
-(define linger-bytes 262144)
-
-(define (linger in)
+(define (linger in linger-seconds linger-bytes)
   (define scratch (make-bytes 4096))
   (define deadline (+ (current-inexact-milliseconds) (* 1000 linger-seconds)))
   (let loop ([total 0])
@@ -39,10 +36,12 @@
 
 ;; context: from rkttls-server-context (give it #:alpn '("http/1.1") to answer ALPN);
 ;; handshake-timeout: seconds for the TLS handshake; write-timeout: seconds a write may wait for TCP
-;; (the server's own write timeout is in its config: whoever makes both passes the same value)
+;; (the server's own write timeout is in its config: whoever makes both passes the same value);
+;; linger, linger-bytes: see `linger`; 0 for either closes at once
 (define (make-rkttls-engine-http-listener context #:host [host #f] #:port [port 0] #:backlog [backlog 511]
                                           #:reuse? [reuse? #t] #:handshake-timeout [handshake-timeout 10]
-                                          #:write-timeout [write-timeout 30])
+                                          #:write-timeout [write-timeout 30]
+                                          #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144])
   (unless (rkttls-context? context)
     (raise-argument-error 'make-rkttls-engine-http-listener "rkttls-context?" context))
   (define l (tcp-listen port backlog reuse? host))
@@ -68,12 +67,13 @@
                     (with-handlers ([exn:fail:network? void]) (close-output-port out)))
                   (http-pending-connection
                    peer-host peer-port
-                   (lambda () (start context in out peer-host peer-port handshake-timeout write-timeout))
+                   (lambda () (start context in out peer-host peer-port handshake-timeout write-timeout
+                                     linger-seconds linger-bytes))
                    drop)))))
    (lambda () (tcp-close l))
    local-port))
 
-(define (start context tcp-in tcp-out peer-host peer-port handshake-timeout write-timeout)
+(define (start context tcp-in tcp-out peer-host peer-port handshake-timeout write-timeout linger-seconds linger-bytes)
   (define e (rkttls-engine-server context))
   (define leftover
     (with-handlers ([(lambda (x) #t)
@@ -84,7 +84,8 @@
                        (raise x))])
       (handshake! e tcp-in tcp-out handshake-timeout)))
   (define-values (in out finish abandon records)
-    (rkttls-engine-ports e tcp-in tcp-out leftover #:write-timeout write-timeout))
+    (rkttls-engine-ports e tcp-in tcp-out leftover #:write-timeout write-timeout
+                        #:linger linger-seconds #:linger-bytes linger-bytes))
   (define info (rkttls-engine-info e))
   (http-transport in out finish abandon peer-host peer-port
                   (for/hasheq ([k (in-list '(alpn cipher group resumed?))]) (values k (hash-ref info k #f)))
@@ -140,7 +141,8 @@
 ;; already read from TCP. finish sends close_notify, closes TCP (after reading what the peer still
 ;; sends, see linger) and frees the engine; abandon closes TCP and frees the engine. records: an
 ;; http-records, with which its borrower uses the engine without the ports (README, "H21", "H22").
-(define (rkttls-engine-ports e tcp-in tcp-out [pending #""] #:write-timeout [write-timeout 30])
+(define (rkttls-engine-ports e tcp-in tcp-out [pending #""] #:write-timeout [write-timeout 30]
+                            #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144])
   (define ibuf (make-bytes chunk))
   (define obuf (make-bytes (+ chunk 1024)))
   ;; ciphertext the engine has not taken: [pin-s, pin-e) of pin
@@ -240,7 +242,7 @@
       (rkttls-engine-shutdown! e)
       (send!))
     (with-handlers ([exn:fail:network? void]) (close-output-port tcp-out))
-    (linger tcp-in)
+    (linger tcp-in linger-seconds linger-bytes)
     (close-input-port tcp-in)
     (rkttls-engine-free! e))
   (define (abandon)

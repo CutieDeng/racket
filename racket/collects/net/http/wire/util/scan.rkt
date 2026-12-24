@@ -2,7 +2,8 @@
 ;; PROTOTYPE (fast lane): an allocation-free scan of one HTTP/1.x request head. It accepts the
 ;; heads that the parser's fast path takes as plain (parser.rkt, fast-request-head) with an
 ;; origin-form target, and also a Connection of close, or of keep-alive in HTTP/1.0: no
-;; Transfer-Encoding, Content-Length, Upgrade or Expect, one Host of a plain reg-name, every limit
+;; Transfer-Encoding, Content-Length, Upgrade or Expect, a method other than CONNECT (whose target is
+;; never origin-form), one Host of a plain reg-name, every limit
 ;; respected, the same byte classes and line ends. It records offsets
 ;; into the caller's bytes in a reusable view instead of building a head: no bytes, fields or
 ;; events are allocated.
@@ -50,6 +51,7 @@
   (cond
     [(fx= sp1 end) 'more]
     [(not (and (fx> sp1 i) (fx= (bytes-ref bs sp1) 32))) 'other]
+    [(and (fx= (fx- sp1 i) 7) (connect? bs i)) 'other]
     [else
      (define pe (span 16 bs ts end))
      (define sp2 (if (and (fx< pe end) (fx= (bytes-ref bs pe) 63)) (span 4 bs pe end) pe))
@@ -70,6 +72,12 @@
            (set-rview-ms! v i) (set-rview-me! v sp1)
            (set-rview-ts! v ts) (set-rview-te! v sp2) (set-rview-pe! v pe)
            (scan-fields v bs (fx+ v0 10) end limits)])])]))
+
+;; the seven bytes at i are CONNECT
+(define (connect? bs i)
+  (and (fx= (bytes-ref bs i) 67) (fx= (bytes-ref bs (fx+ i 1)) 79) (fx= (bytes-ref bs (fx+ i 2)) 78)
+       (fx= (bytes-ref bs (fx+ i 3)) 78) (fx= (bytes-ref bs (fx+ i 4)) 69) (fx= (bytes-ref bs (fx+ i 5)) 67)
+       (fx= (bytes-ref bs (fx+ i 6)) 84)))
 
 ;; The field lines from k0 to the empty line. Most requests have Host and Connection: keep-alive, so
 ;; those are compared first and the class span goes on behind them: it need not read them again,
