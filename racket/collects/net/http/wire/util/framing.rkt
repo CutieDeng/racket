@@ -3,7 +3,8 @@
 ;; this server reading one request two ways is request smuggling (RFC 9112 §6.3, §11.2):
 ;;  - Transfer-Encoding together with Content-Length: 400 (RFC 9112 §6.1 allows rejecting);
 ;;  - Transfer-Encoding in an HTTP/1.0 request: 400 (§6.1: the framing is faulty);
-;;  - chunked not the last coding, or more than once: 400 (§6.3 item 4, §7);
+;;  - chunked not the last coding, more than once, or with a parameter: 400 (§6.3 item 4, §7; §7.1
+;;    defines none for it, and a peer that drops it would read another framing than one that does not);
 ;;  - a coding other than chunked: 501 (§6.1);
 ;;  - Content-Length not 1*DIGIT, or values that differ: 400; repeated equal values are one value
 ;;    (RFC 9110 §8.6).
@@ -46,7 +47,7 @@
   (define status (http-response-head-status head))
   (define h (http-response-head-headers head))
   (cond
-    [(or (= status 101) (and (bytes=? method #"CONNECT") (<= 200 status 299))) 'switch]
+    [(http-status-switches? method status) 'switch]
     [(not (http-status-has-body? method status)) 0]
     [(pair? (http-headers-ref* h #"transfer-encoding"))
      (define codings (transfer-codings (http-headers-ref* h #"transfer-encoding")))
@@ -60,13 +61,16 @@
     [(content-length h)]
     [else 'close]))
 
-;; transfer-coding names, lower-cased, parameters dropped
+;; transfer-coding names, lower-cased, parameters dropped; chunked has none
 (define (transfer-codings values)
   (for*/list ([v (in-list values)] [e (in-list (http-list-elements v))])
     (define semi (for/first ([b (in-bytes e)] [i (in-naturals)] #:when (= b 59)) i))
     (define-values (s end) (trim-ows e 0 (or semi (bytes-length e))))
     (unless (token? e s end) (raise-http-error 400 'bad-framing "transfer coding ~s" e))
-    (ascii-downcase e s end)))
+    (define name (ascii-downcase e s end))
+    (when (and semi (bytes=? name #"chunked"))
+      (raise-http-error 400 'bad-framing "transfer coding ~s: chunked has no parameters" e))
+    name))
 
 ;; The Content-Length of a header table, #f when absent; raises exn:fail:http when a value is not
 ;; 1*DIGIT or the values differ. More than 18 digits is past any body limit: 413.

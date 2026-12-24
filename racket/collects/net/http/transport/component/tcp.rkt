@@ -9,12 +9,9 @@
 (provide make-tcp-http-listener)
 
 ;; After the write side is closed, read and drop what the peer still sends, for up to linger-seconds
-;; or linger-bytes, so that closing the socket with unread input (which makes the kernel send RST)
+;; or linger-bytes (the listener's arguments, 1 and 262144), so that closing the socket with unread input (which makes the kernel send RST)
 ;; does not destroy a response the peer has not read yet (RFC 9112 §9.6).
-(define linger-seconds 1)
-(define linger-bytes 262144)
-
-(define (linger in)
+(define (linger in linger-seconds linger-bytes)
   (define scratch (make-bytes 4096))
   (define deadline (+ (current-inexact-milliseconds) (* 1000 linger-seconds)))
   (let loop ([total 0])
@@ -23,8 +20,10 @@
       (define n (with-handlers ([exn:fail? (lambda (e) eof)]) (read-bytes-avail!* scratch in)))
       (when (exact-integer? n) (loop (+ total n))))))
 
-;; host: address to bind, #f for all; port: 0 picks a free port
-(define (make-tcp-http-listener #:host [host #f] #:port [port 0] #:backlog [backlog 511] #:reuse? [reuse? #t])
+;; host: address to bind, #f for all; port: 0 picks a free port; linger, linger-bytes: see `linger`; 0
+;; for either closes at once
+(define (make-tcp-http-listener #:host [host #f] #:port [port 0] #:backlog [backlog 511] #:reuse? [reuse? #t]
+                                #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144])
   (define l (tcp-listen port backlog reuse? host))
   (define-values (local-host local-port remote-host remote-port) (tcp-addresses l #t))
   (http-listener
@@ -46,7 +45,7 @@
                     (with-handlers ([exn:fail:network? void]) (close-output-port out)))
                   (define (close)
                     (with-handlers ([exn:fail:network? void]) (close-output-port out))
-                    (linger in)
+                    (linger in linger-seconds linger-bytes)
                     (close-input-port in))
                   (http-pending-connection
                    peer-host peer-port

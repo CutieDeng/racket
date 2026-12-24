@@ -325,16 +325,18 @@
                                   #:protocol (lambda (offered) (and (member #"v2.chat" offered) #"v2.chat"))
                                   #:headers '((#"X-Room" . #"7"))))))
 
-(test-case* "http-serve: a procedure that returns closes with 1000, one that raises with 1011"
+(test-case* "http-serve: a procedure that returns closes with 1000, one that raises or escapes with 1011"
   (with-serve
    (lambda (srv port)
      (define-values (s1 h1 i1 o1) (handshake port "/return"))
      (check-equal? (recv (client-over i1 o1)) (ws-closed 1000 "" #t))
-     (define-values (s2 h2 i2 o2) (handshake port "/raise"))
-     (check-equal? (recv (client-over i2 o2)) (ws-closed 1011 "internal error" #t)))
+     (for ([path '("/raise" "/escape")])
+       (define-values (s2 h2 i2 o2) (handshake port path))
+       (check-equal? (recv (client-over i2 o2)) (ws-closed 1011 "internal error" #t))))
    #:log (lambda (level message e) (void))
    #:websocket (list (cons "/return" (lambda (req ws) (void)))
-                     (cons "/raise" (lambda (req ws) (error "handler failed"))))))
+                     (cons "/raise" (lambda (req ws) (error "handler failed")))
+                     (cons "/escape" (lambda (req ws) ((error-escape-handler)))))))
 
 (test-case* "http-serve: stopping the server closes open WebSockets with 1001"
   (define srv (http-serve #:host "127.0.0.1" #:websocket (list (cons "/echo" (lambda (req ws) (echo-loop ws))))))

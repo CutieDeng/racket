@@ -1,6 +1,8 @@
 #lang racket/base
 ;; Configuration of the WebSocket connection engine: the limits and timers of README §5.
 
+(require "../../wire/util/define-config.rkt")
+
 (provide (struct-out ws-config)
          make-ws-config
          default-ws-config)
@@ -12,27 +14,12 @@
 ;; close-timeout: seconds to wait for the peer's Close after sending one;
 ;; fragment-size: #f, or the payload size at which outgoing messages are split into frames;
 ;; text: 'string or 'bytes, how received text messages are delivered
-(struct ws-config (max-frame max-message max-fragments ping-interval idle-timeout close-timeout fragment-size text)
-  #:transparent
-  #:sealed)
-
-(define (make-ws-config #:max-frame [max-frame (* 1024 1024)]
-                        #:max-message [max-message (* 16 1024 1024)]
-                        #:max-fragments [max-fragments 1024]
-                        #:ping-interval [ping-interval 30]
-                        #:idle-timeout [idle-timeout 90]
-                        #:close-timeout [close-timeout 5]
-                        #:fragment-size [fragment-size #f]
-                        #:text [text 'string])
-  (define who 'make-ws-config)
-  (for ([v (list max-frame max-message max-fragments)] [n '(max-frame max-message max-fragments)])
-    (unless (exact-positive-integer? v) (raise-argument-error who (format "~a: exact-positive-integer?" n) v)))
-  (for ([v (list ping-interval idle-timeout)] [n '(ping-interval idle-timeout)])
-    (unless (or (not v) (and (real? v) (positive? v))) (raise-argument-error who (format "~a: (or/c #f positive real)" n) v)))
-  (unless (and (real? close-timeout) (positive? close-timeout)) (raise-argument-error who "close-timeout: positive real" close-timeout))
-  (unless (or (not fragment-size) (exact-positive-integer? fragment-size))
-    (raise-argument-error who "fragment-size: (or/c #f exact-positive-integer?)" fragment-size))
-  (unless (memq text '(string bytes)) (raise-argument-error who "text: (or/c 'string 'bytes)" text))
-  (ws-config max-frame max-message max-fragments ping-interval idle-timeout close-timeout fragment-size text))
-
-(define default-ws-config (make-ws-config))
+(define-config ws-config make-ws-config default-ws-config
+  [max-frame (* 1024 1024) positive-integer]
+  [max-message (* 16 1024 1024) positive-integer]
+  [max-fragments 1024 positive-integer]
+  [ping-interval 30 positive-real/false]
+  [idle-timeout 90 positive-real/false]
+  [close-timeout 5 positive-real]
+  [fragment-size #f positive-integer/false]
+  [text 'string (cons (lambda (v) (memq v '(string bytes))) "(or/c 'string 'bytes)")])

@@ -8,8 +8,11 @@
 ;;
 ;; A connection leaves the loop with the bytes read and the output not written when its input is
 ;; anything but whole plain requests that the router answers, or its output does not go out at once.
-;; A router that raises: the responses before that request go out, then a 500 with Connection: close,
-;; and the connection ends; the others go on. A router that blocks stops every connection here.
+;; So the loop keeps no output; at pending-output bytes (http-limits) it sends what it has before it
+;; answers more of the requests that it read.
+;; A router that raises, or escapes: the responses before that request go out, then a 500 with
+;; Connection: close, and the connection ends; the others go on. A router that blocks stops every
+;; connection here.
 ;;
 ;; The bytes of a TLS connection (README, "H21") go through its http-records on their way in and out.
 ;; What it needs beyond that (its orderly end, an answer to the peer's TLS) is left to a thread.
@@ -22,6 +25,7 @@
 (require ffi/unsafe/schedule
          racket/fixnum
          (only-in racket/future futures-enabled?)
+         "../../wire/util/error.rkt"
          "../../wire/util/limits.rkt"
          "../../wire/util/scan.rkt"
          "../../conn/util/config.rkt"
@@ -126,6 +130,10 @@
   (define cfg (http-loop-host-config host))
   (define conn-cfg (http-server-config-conn cfg))
   (define limits (http-conn-config-limits conn-cfg))
+  ;; compared with > and <: it may be more than a fixnum
+  (define output-limit (http-limits-pending-output limits))
+  ;; an output buffer larger than this is kept only as long as the output is larger too (wbuf-reset!)
+  (define largest-kept (* 2 output-limit))
   (define timeouts (http-conn-config-timeouts conn-cfg))
   (define keep-alive (* 1000 (http-timeouts-keep-alive timeouts)))
   (define longest-sleep (min keep-alive (* 1000 (http-timeouts-header timeouts))))
@@ -259,24 +267,29 @@
         [(eq? n 0) (when more? (leave! k c #"" #"" #f))]
         [(fixnum? n)
          (set! key k)
-         (set! answered 0)
-         (set! phase 'route)
-         (define used
-           (let answer ([i 0])
-             (define next (and (fx< i n) (fast-answer! router view out input i n limits)))
-             (cond
-               [next (set! answered (fx+ answered 1)) (answer next)]
-               [else i])))
-         (set! phase #f)
-         (respond! k c used n #f)]
+         (answer! k c 0 n)]
         ;; its end, or it is broken
         [else (drop! k c)])))
+
+  ;; the requests in input from i to n
+  (define (answer! k c i n)
+    (set! answered 0)
+    (set! phase 'route)
+    (define used
+      (let answer ([i i])
+        (define next (and (fx< i n) (< (wbuf-n out) output-limit) (fast-answer! router view out input i n limits)))
+        (cond
+          [next (set! answered (fx+ answered 1)) (answer next)]
+          [else i])))
+    (set! phase #f)
+    (respond! k c used n #f))
 
   (define (leave! key c input output end?)
     (forget! key)
     (hand-off! c input output end?))
 
-  ;; sends what is in out; the connection stays when that and its input are done
+  ;; Sends what is in out; the connection stays when that and its input are done. When the output went
+  ;; out and had come to the limit, the rest of the input is answered.
   (define (respond! k c used n end?)
     (when (fx> answered 0)
       ((http-loop-host-count-requests! host) answered)
@@ -295,13 +308,24 @@
           0
           (or (write-bytes-avail* bs (socket-out c) 0 len) 0)))
     (set! phase #f)
-    (unless (and (fx= sent len) (fx= used n) (not end?) (not more?))
-      (leave! k c (if end? #"" (subbytes input used n)) (subbytes bs sent len) end?))
-    (wbuf-reset! out))
+    (define full? (>= (wbuf-n out) output-limit))
+    (cond
+      [(and full? (fx= sent len) (fx< used n) (not end?))
+       (reset-output!)
+       (answer! k c used n)]
+      [else
+       (unless (and (fx= sent len) (fx= used n) (not end?) (not more?))
+         (leave! k c (if end? #"" (subbytes input used n)) (subbytes bs sent len) end?))
+       (reset-output!)]))
+
+  (define (reset-output!)
+    (when (and (> (bytes-length (unbox sealed-out)) largest-kept) (<= (wbuf-n out) largest-kept))
+      (set-box! sealed-out #""))
+    (wbuf-reset! out largest-kept))
 
   (define (router-failed! x)
     (count-error! 'handler)
-    ((http-loop-host-log! host) 'error (format "fast handler failed: ~a" (if (exn? x) (exn-message x) x)) (and (exn? x) x))
+    ((http-loop-host-log! host) 'error (string-append "fast handler " (raised-text x)) (and (exn? x) x))
     (fast-respond-failure! out)
     (set! answered (fx+ answered 1))
     (respond! key (vector-ref conns key) 0 0 #t))
@@ -393,12 +417,12 @@
     ;; one exception handler around all rounds, not one per request; after an exception for one
     ;; connection the round goes on with the others
     (let resume ([recover! void])
-      (define failure (with-handlers* ([(lambda (x) (not (exn:break? x))) box]) (recover!) (run) #f))
+      (define failure (attempt box (recover!) (run) #f))
       (define during phase)
       (set! phase #f)
       (case (and failure during)
         [(route) (resume (lambda () (router-failed! (unbox failure))))]
-        [(write) (resume (lambda () (wbuf-reset! out) (drop! key (vector-ref conns key))))]
+        [(write) (resume (lambda () (reset-output!) (drop! key (vector-ref conns key))))]
         [else
          (when failure
            ((http-loop-host-log! host) 'fatal "the event loop failed; its connections are closed"

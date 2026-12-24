@@ -2,7 +2,8 @@
 ;; Configuration of the HTTP/1.1 server connection engine: the limits of README §5, the timeouts,
 ;; and the per-request content bound.
 
-(require "../../wire/util/limits.rkt")
+(require "../../wire/util/define-config.rkt"
+         "../../wire/util/limits.rkt")
 
 (provide (struct-out http-timeouts)
          make-http-timeouts
@@ -14,21 +15,22 @@
 ;; seconds (positive reals):
 ;; header: from the first byte of a request until its header section ends -> 408, close;
 ;;   also how long a new connection may stay silent before its first byte -> close
-;; body-idle: longest pause inside request content while the engine reads it -> the request's
-;;   content fails with 408, close after its response
+;; body-idle: longest pause inside request content while it is waited for -> the request's content
+;;   fails with 408, close after its response. A driver whose handler asks for the content counts only
+;;   the time in which the handler waits for it (http1-conn-content-wanted!)
 ;; keep-alive: idle time between requests -> close
 ;; write: how long a peer may leave output unread -> abandon (enforced by the connection driver,
-;;   which is the one that sees writes block)
-(struct http-timeouts (header body-idle keep-alive write) #:transparent
-  #:sealed)
-
-(define (make-http-timeouts #:header [header 10] #:body-idle [body-idle 30]
-                            #:keep-alive [keep-alive 60] #:write [write 30])
-  (for ([v (list header body-idle keep-alive write)] [n '(header body-idle keep-alive write)])
-    (unless (and (real? v) (positive? v)) (raise-argument-error 'make-http-timeouts (format "~a: positive real" n) v)))
-  (http-timeouts header body-idle keep-alive write))
-
-(define default-http-timeouts (make-http-timeouts))
+;;   which is the one that sees writes block). It bounds a pause, not a response: any byte the peer
+;;   takes starts it again
+;; write-rate: bytes per second, or #f: the least rate at which a peer must take output that it keeps
+;;   waiting -> abandon. Judged each time the waits add up to `write` seconds; #f sets no such bound,
+;;   and a peer that takes a little in every `write` seconds then keeps its connection
+(define-config http-timeouts make-http-timeouts default-http-timeouts
+  [header 10 positive-real]
+  [body-idle 30 positive-real]
+  [keep-alive 60 positive-real]
+  [write 30 positive-real]
+  [write-rate #f positive-real/false])
 
 ;; limits: http-limits; timeouts: http-timeouts;
 ;; body-limit: #f, or a procedure from an http-request-head to the content bound of that request in

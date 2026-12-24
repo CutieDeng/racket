@@ -409,9 +409,52 @@
     (close-input-port in)
     (with-handlers ([exn:fail? void]) (close-output-port out))))
 
+;; ---- how long a closing connection reads on, from the listener's arguments and from http-serve's #:config
+
+(define (closing-ms srv kind)
+  (define-values (in out) (connect kind (http-server-port srv)))
+  (request! out #"/x" #"Connection: close\r\n")
+  (check-equal? (read-status in) 200)
+  (define t (current-inexact-milliseconds))
+  (check-true (wait-until (lambda () (zero? (active srv)))))
+  (begin0 (- (current-inexact-milliseconds) t)
+          (close-input-port in)
+          (with-handlers ([exn:fail? void]) (close-output-port out))
+          (http-server-stop! srv #:grace 0)))
+
+(for ([kind (if rkttls-available? '(tcp engine) '(tcp))])
+  (test-case (format "~a: the linger time comes from the listener, and from #:config in http-serve" kind)
+    (define (context) (rkttls-server-context (cert "server.crt") (cert "server.key")))
+    (define (answer req) (http-response 200 '() #""))
+    (define (made linger)
+      (define srv (make-http-server (make-http-server-config)
+                                    #:listener (if (eq? kind 'tcp)
+                                                   (make-tcp-http-listener #:host "127.0.0.1" #:linger linger)
+                                                   (make-rkttls-engine-http-listener (context) #:host "127.0.0.1" #:linger linger))
+                                    #:handler answer #:clock clock))
+      (http-server-start! srv)
+      srv)
+    (define (served linger)
+      (http-serve #:host "127.0.0.1" #:tls (and (eq? kind 'engine) (context)) #:handler answer
+                  #:config (make-http-server-config #:linger linger)))
+    (for ([make (list made served)])
+      (check-true (< (closing-ms (make 0) kind) 300))
+      (check-true (< 450 (closing-ms (make 0.6) kind) 950)))))
+
+(test-case "configuration: the checks"
+  (for ([make (list (lambda () (make-http-server-config #:linger -1))
+                    (lambda () (make-http-server-config #:linger +inf.0))
+                    (lambda () (make-http-server-config #:linger-bytes 1.5))
+                    (lambda () (make-http-server-config #:accept-retry -1))
+                    (lambda () (make-http-server-config #:content-chunk 0))
+                    (lambda () (make-http-server-config #:server-header #"a\r\nX: y"))
+                    (lambda () (make-http-timeouts #:write-rate 0))
+                    (lambda () (make-http-limits #:pending-output 0)))])
+    (check-exn exn:fail:contract? make)))
+
 ;; ---- values that are not exceptions, raised after the handler returned
 
-(for ([case (list (cons "response content" (lambda (req) (http-response 200 '() (lambda (send) (raise 'not-an-exception)))))
+(for ([case (list (cons "response content" (lambda (req) (http-response 200 '() (lambda (send) (send #"some") (raise 'not-an-exception)))))
                   (cons "an upgraded connection" (lambda (req) (http-upgrade (lambda (t leftover) (raise 'not-an-exception))
                                                                              #:headers '((#"Upgrade" . #"x"))))))])
   (test-case (format "a value that is not an exception raised by ~a is logged" (car case))

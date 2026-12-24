@@ -1,7 +1,8 @@
 #lang racket/base
 ;; Server configuration and the clock interface.
 
-(require "../../wire/util/limits.rkt"
+(require "../../message/util/syntax.rkt"
+         "../../wire/util/limits.rkt"
          "../../conn/util/config.rkt")
 
 (provide (struct-out http-server-config)
@@ -15,7 +16,15 @@
 ;; log: #f (the server's own logger, topic 'http-server), or (level message exn-or-#f) -> void
 ;; sweep-interval: seconds between the server's checks for connections whose thread was killed; about
 ;;   the longest such a connection keeps its socket and its place in the limits
-(struct http-server-config (conn read-buffer server-header log sweep-interval) #:transparent
+;; content-chunk: bytes read at a time from an input port that is a response's content
+;; accept-retry: seconds to wait after a failed accept (no descriptor left, for one) before the next
+;; linger, linger-bytes: after the last response of a connection that the server closes, how long, in
+;;   seconds, and up to how many bytes it reads and drops what the peer still sends, so that the peer
+;;   gets the response and not a reset (RFC 9112 §9.6). For the listeners that http-serve makes; the
+;;   server itself does not use them
+(struct http-server-config (conn read-buffer server-header log sweep-interval content-chunk accept-retry
+                                 linger linger-bytes)
+  #:transparent
   #:sealed)
 
 (define (make-http-server-config #:limits [limits default-http-limits]
@@ -24,21 +33,38 @@
                                  #:read-buffer [read-buffer 16384]
                                  #:server-header [server-header #f]
                                  #:log [log #f]
-                                 #:sweep-interval [sweep-interval 1])
+                                 #:sweep-interval [sweep-interval 1]
+                                 #:content-chunk [content-chunk 16384]
+                                 #:accept-retry [accept-retry 0.05]
+                                 #:linger [linger 1]
+                                 #:linger-bytes [linger-bytes 262144])
   (unless (and (exact-integer? read-buffer) (>= read-buffer 1024))
     (raise-argument-error 'make-http-server-config "exact integer >= 1024" read-buffer))
-  (unless (or (not server-header) (bytes? server-header))
-    (raise-argument-error 'make-http-server-config "(or/c #f bytes?)" server-header))
+  (unless (or (not server-header) (and (bytes? server-header) (field-value? server-header)))
+    (raise-argument-error 'make-http-server-config "(or/c #f bytes?), a field value without control characters"
+                          server-header))
   (unless (or (not log) (procedure-arity-includes? log 3))
     (raise-argument-error 'make-http-server-config "(or/c #f (-> symbol? string? (or/c exn? #f) any))" log))
   (unless (and (real? sweep-interval) (< 0 sweep-interval +inf.0))
     (raise-argument-error 'make-http-server-config "positive finite real" sweep-interval))
+  (unless (exact-positive-integer? content-chunk)
+    (raise-argument-error 'make-http-server-config "content-chunk: exact-positive-integer?" content-chunk))
+  (for ([v (list accept-retry linger)] [n '(accept-retry linger)])
+    (unless (and (real? v) (<= 0 v) (< v +inf.0))
+      (raise-argument-error 'make-http-server-config (format "~a: nonnegative finite real" n) v)))
+  (unless (exact-nonnegative-integer? linger-bytes)
+    (raise-argument-error 'make-http-server-config "linger-bytes: exact-nonnegative-integer?" linger-bytes))
   (http-server-config (make-http-conn-config #:limits limits #:timeouts timeouts #:body-limit body-limit)
-                      read-buffer server-header log sweep-interval))
+                      read-buffer server-header log sweep-interval content-chunk accept-retry
+                      linger linger-bytes))
 
 (define default-http-server-config (make-http-server-config))
 
-;; now: () -> real, milliseconds from a monotonic origin
-;; date: () -> bytes, the current time as an IMF-fixdate for the Date field
-(struct http-clock (now date)
+;; now: () -> real, milliseconds from a monotonic origin; it must not raise
+;; date: () -> bytes, the current time as an IMF-fixdate for the Date field, or #f for no Date. When it
+;;   raises or gives anything else, responses go out without Date and the server logs an error
+;; safe-date?: not a constructor argument. Whether date is known to do neither, so that the server need
+;;   not guard its calls, which costs 1250 instructions each
+(struct http-clock (now date [safe-date? #:auto #:mutable])
+  #:auto-value #f
   #:sealed)
