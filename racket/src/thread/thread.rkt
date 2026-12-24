@@ -1041,11 +1041,12 @@
 ;; Pause the current thread to let other threads run. If all threads
 ;; are paused, then `sched-info` contains information (such as a
 ;; timeout for the current thread's sleep) needed for a global sleep
-(define (thread-yield sched-info)
+(define (thread-yield sched-info [poll-again? (lambda () #f)])
   (atomically/no-barrier-exit
    (cond
     [(or (not sched-info)
-         (schedule-info-did-work? sched-info))
+         (schedule-info-did-work? sched-info)
+         (poll-again?))
      (thread-did-work!)]
     [else (thread-poll-done! (current-thread/in-racket))])
    (set-thread-sched-info! (current-thread/in-racket) sched-info))

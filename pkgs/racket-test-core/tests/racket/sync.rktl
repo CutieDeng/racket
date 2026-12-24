@@ -739,6 +739,388 @@
                               void)))))))
 
 ;; ----------------------------------------
+;; Suspend and resume or break (while breaks are disabled) a thread
+;; while a guard runs inside `replace-evt`: the thread must wait at
+;; most once on each event, so that no post is lost, and it must not
+;; wait at all while it is suspended or after it is killed
+
+(let ()
+  (define (replaced evt) (replace-evt evt (lambda (v) (wrap-evt always-evt (lambda (_) v)))))
+  (define (gated ready go evt)
+    (guard-evt (lambda ()
+                 (semaphore-post ready)
+                 (semaphore-wait go)
+                 evt)))
+  (define (suspend+resume t)
+    (thread-suspend t)
+    (thread-resume t))
+  (define (sync-thread evt)
+    (parameterize-break #f
+      (thread (lambda () (sync evt)))))
+
+  (for* ([wrap (in-list (list values replaced (lambda (evt) (replaced (replaced evt)))))]
+         [interrupt (in-list (list suspend+resume break-thread))])
+    ;; interrupted in the guard; the second post is not for the thread
+    (let* ([s (make-semaphore)]
+           [ready (make-semaphore)]
+           [go (make-semaphore)]
+           [t (sync-thread (wrap (gated ready go s)))])
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post go)
+      (sync (system-idle-evt))
+      (semaphore-post s)
+      (test t sync/timeout 10 t)
+      (semaphore-post s)
+      (test #t semaphore-try-wait? s))
+
+    ;; the same with a channel; a second message has no receiver
+    (let* ([ch (make-channel)]
+           [ready (make-semaphore)]
+           [go (make-semaphore)]
+           [t (sync-thread (wrap (gated ready go ch)))])
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post go)
+      (sync (system-idle-evt))
+      (channel-put ch 'message)
+      (test t sync/timeout 10 t)
+      (test #f sync/timeout 0 (channel-put-evt ch 'message)))
+
+    ;; interrupted in the guard, and an event outside of `wrap` is
+    ;; ready before the thread continues: a post is left for others
+    (let* ([s (make-semaphore)]
+           [outer-s (make-semaphore)]
+           [ready (make-semaphore)]
+           [go (make-semaphore)]
+           [t (sync-thread (choice-evt outer-s (wrap (gated ready go s))))])
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post outer-s)
+      (semaphore-post go)
+      (test t sync/timeout 10 t)
+      (test #f semaphore-try-wait? outer-s)
+      (semaphore-post s)
+      (test #t semaphore-try-wait? s))
+
+    ;; interrupted in the first guard, then suspended or killed in the
+    ;; second guard, when the thread already waits on `s`; both guards
+    ;; are the same, since their order may be random
+    (for ([stop (in-list (list thread-suspend kill-thread))])
+      (define s (make-semaphore))
+      (define ready (make-semaphore))
+      (define go (make-semaphore))
+      (define t (sync-thread (wrap (choice-evt (gated ready go s)
+                                               (gated ready go s)))))
+      (semaphore-wait ready)
+      (interrupt t)
+      (semaphore-post go)
+      (semaphore-wait ready)
+      (stop t)
+      (semaphore-post s)
+      (test #t semaphore-try-wait? s)
+      (when (eq? stop thread-suspend)
+        (thread-resume t)
+        (semaphore-post go)
+        (sync (system-idle-evt))
+        (semaphore-post s)
+        (test t sync/timeout 10 t)
+        (semaphore-post s)
+        (test #t semaphore-try-wait? s)))))
+
+;; Checks that `run`, which gets a time to sleep, returns true. The
+;; checks below look for a thread that is never woken while the rest of
+;; the process sleeps. Waking up this thread to look again would hide
+;; the problem, so start over with a longer sleep if the thread might
+;; just be slow.
+(define (woken-during-sleep? run)
+  (or (run 0.05)
+      (run 1.0)))
+
+;; ----------------------------------------
+;; An event inside `replace-evt` is selected without selecting anything
+;; in the enclosing `sync`; the enclosing `sync` must notice when it
+;; goes to sleep and when it times out
+
+(let ()
+  (define (replaced evt) (replace-evt evt (lambda (v) (wrap-evt always-evt (lambda (_) v)))))
+  (define (own-thread thunk) (thread thunk #:pool 'own))
+
+  ;; `a` is posted while the replacement for `b` is computed, and maybe
+  ;; after `a` was polled in the same round, depending on a random
+  ;; order. Nothing else happens in the process until the sleep is over,
+  ;; and then this thread runs before `t` can poll again.
+  (for* ([thread (in-list (list thread own-thread))]
+         [wrap (in-list (list replaced (lambda (evt) (replaced (replaced evt)))))]
+         [i (in-range 12)])
+    (test #t woken-during-sleep?
+          (lambda (secs)
+            (define a (make-semaphore))
+            (define b (make-semaphore))
+            (define c (make-semaphore))
+            (define ready (make-semaphore))
+            (define go (make-semaphore))
+            (define t (thread
+                       (lambda ()
+                         (sync (wrap a)
+                               (replace-evt b (lambda (v)
+                                                (semaphore-post ready)
+                                                (semaphore-wait go)
+                                                c))))))
+            (sync (system-idle-evt))
+            (semaphore-post b)
+            (semaphore-wait ready)
+            (semaphore-post a)
+            (semaphore-post go)
+            (sleep secs)
+            (begin0
+              (thread-dead? t)
+              (kill-thread t)))))
+
+  ;; More steps than the number that is tried in one poll
+  (define (many-steps v)
+    (for/fold ([evt (wrap-evt always-evt (lambda (_) v))])
+              ([i (in-range 25)])
+      (guard-evt (lambda () evt))))
+
+  ;; The post precedes the timeout, but the thread continues only after
+  ;; the timeout. If this thread is so slow that the timeout is first,
+  ;; then the post must be left.
+  (define (sync/late-timeout evt post [thread thread])
+    (define result 'none)
+    (define t (thread (lambda () (set! result (sync/timeout 0.1 evt)))))
+    (sync (system-idle-evt))
+    (post)
+    (thread-suspend t)
+    (sleep 0.15)
+    (thread-resume t)
+    (test t sync/timeout 10 t)
+    (kill-thread t)
+    result)
+  (for* ([thread (in-list (list thread own-thread))]
+         [wrap (in-list (list values
+                              replaced
+                              (lambda (evt) (replaced (replaced evt)))
+                              (lambda (evt) (choice-evt never-evt (replaced evt)))
+                              (lambda (evt) (replace-evt evt many-steps))))])
+    (define s (make-semaphore))
+    (define result (sync/late-timeout (wrap s) (lambda () (semaphore-post s)) thread))
+    (test (not result) semaphore-try-wait? s))
+
+  ;; A sequence of replacements, where all events are ready in time
+  (let ([ss (for/list ([i (in-range 6)]) (make-semaphore))])
+    (define result
+      (sync/late-timeout (let loop ([ss ss])
+                           (if (null? ss)
+                               always-evt
+                               (replace-evt (car ss) (lambda (v) (loop (cdr ss))))))
+                         (lambda () (for-each semaphore-post ss))))
+    (for ([s (in-list ss)])
+      (test (not result) semaphore-try-wait? s)))
+
+  ;; The timeout passes while the replacement is computed
+  (let ()
+    (define s (make-semaphore))
+    (define result 'none)
+    (define t (thread (lambda ()
+                        (set! result (sync/timeout 0.1 (replace-evt s (lambda (v)
+                                                                        (sleep 0.15)
+                                                                        (many-steps v))))))))
+    (sync (system-idle-evt))
+    (semaphore-post s)
+    (test t sync/timeout 10 t)
+    (test (not result) semaphore-try-wait? s))
+
+  ;; A timeout still applies to a replacement that is not ready...
+  (let ([s (make-semaphore)])
+    (test #f sync/late-timeout
+          (replace-evt s (lambda (v) never-evt))
+          (lambda () (semaphore-post s))))
+
+  ;; ... and a post that comes in reply to the replacement is too late,
+  ;; so it is left for others
+  (let ()
+    (define s (make-semaphore))
+    (define request (make-semaphore))
+    (define reply (make-semaphore))
+    (define replier (thread (lambda ()
+                              (semaphore-wait request)
+                              (semaphore-post reply))))
+    (test #f sync/late-timeout
+          (replace-evt s (lambda (v)
+                           (semaphore-post request)
+                           (replaced reply)))
+          (lambda () (semaphore-post s)))
+    (semaphore-post request) ; in case the timeout was first
+    (test replier sync/timeout 10 replier)
+    (test #t semaphore-try-wait? reply))
+
+  ;; ... and when every replacement leads to another one, which is
+  ;; selected immediately
+  (let ([s (make-semaphore)])
+    (define (forever v)
+      (replace-evt always-evt forever))
+    (test #f sync/late-timeout
+          (replace-evt s forever)
+          (lambda () (semaphore-post s))))
+
+  ;; ... or which is selected by a post from another thread
+  (let ()
+    (define s (make-semaphore))
+    (define again (make-semaphore 1))
+    (define poster (thread (lambda ()
+                             (let loop ()
+                               (semaphore-wait again)
+                               (semaphore-post s)
+                               (loop)))))
+    (define (repeat)
+      (replace-evt s (lambda (v)
+                       (semaphore-post again)
+                       (repeat))))
+    (define t (thread (lambda () (sync/timeout 0.05 (repeat)))))
+    (test t sync/timeout 10 t)
+    (kill-thread t)
+    (kill-thread poster))
+
+  ;; Selecting an event inside `replace-evt` does not end the wait, so
+  ;; breaks must stay enabled
+  (let ()
+    (define s (make-semaphore))
+    (define result 'none)
+    (define t (parameterize-break #f
+                (thread (lambda ()
+                          (with-handlers ([exn:break? (lambda (exn) (set! result 'break))])
+                            (sync/enable-break (replace-evt s (lambda (v) never-evt))))))))
+    (sync (system-idle-evt))
+    (semaphore-post s)
+    (sync (system-idle-evt))
+    (break-thread t)
+    (test t sync/timeout 10 t)
+    (test 'break values result)
+    (kill-thread t)))
+
+;; ----------------------------------------
+;; A thread that has polled all of its events and yielded must poll
+;; again if one of the events is selected before the scheduler sleeps
+
+(let ()
+  (define (replaced evt) (replace-evt evt (lambda (v) (wrap-evt always-evt (lambda (_) v)))))
+  (define (own-thread thunk) (thread thunk #:pool 'own))
+
+  ;; Never ready, but a thread that waits on it keeps polling
+  (struct polled-evt ()
+    #:property prop:evt (unsafe-poller (lambda (self wakeups) (values #f self))))
+
+  ;; When `x` is posted, `poster` makes the event of `waiter` ready while
+  ;; it polls, and it makes no other progress. The order of the threads
+  ;; determines whether `waiter` is polled before or after that in the
+  ;; same round. As above, nothing else happens until the sleep is over.
+  ;; The `make` procedure returns an event for `waiter`, a procedure
+  ;; that receives `waiter` and makes the event ready, and a procedure
+  ;; for more checks. The `make-replacement` procedure gets a thunk to
+  ;; make the event ready.
+  (define (check-wakes thread waiter-first? make
+                       [make-replacement (lambda (make-ready)
+                                           (make-ready)
+                                           never-evt)])
+    (define check-more void)
+    (test #t woken-during-sleep?
+          (lambda (secs)
+            (define-values (evt make-ready more) (make))
+            (define x (make-semaphore))
+            (define waiter #f)
+            (define poster #f)
+            (define (start-waiter!)
+              (set! waiter (thread (lambda () (sync (polled-evt) evt)))))
+            (define (start-poster!)
+              (set! poster (thread (lambda ()
+                                     (sync (polled-evt)
+                                           (replace-evt x (lambda (v)
+                                                            (make-replacement
+                                                             (lambda () (make-ready waiter))))))))))
+            (when waiter-first? (start-waiter!))
+            (start-poster!)
+            (unless waiter-first? (start-waiter!))
+            (sleep 0.01)
+            (semaphore-post x)
+            (sleep secs)
+            (set! check-more more)
+            (begin0
+              (thread-dead? waiter)
+              (kill-thread waiter)
+              (kill-thread poster))))
+    (check-more))
+
+  (define ((make-pipe-event make-ready expected) [wrap values])
+    (define-values (i o) (make-pipe))
+    (values (wrap i)
+            (lambda (waiter) (make-ready o))
+            (lambda () (test expected read-byte i))))
+  (define make-written-pipe (make-pipe-event (lambda (o) (write-byte 65 o)) 65))
+  (define make-closed-pipe (make-pipe-event close-output-port eof))
+
+  (for* ([thread (in-list (list thread own-thread))]
+         [waiter-first? (in-list '(#t #f))])
+    (for ([wrap (in-list (list values (lambda (evt) (replaced (replaced evt)))))])
+      (define (check make)
+        (check-wakes thread waiter-first? make))
+      (check (lambda ()
+               (define s (make-semaphore))
+               (values (wrap s)
+                       (lambda (waiter) (semaphore-post s))
+                       (lambda () (test #f semaphore-try-wait? s)))))
+      (check (lambda ()
+               (define s (make-semaphore))
+               (values (wrap (semaphore-peek-evt s))
+                       (lambda (waiter) (semaphore-post s))
+                       (lambda () (test #t semaphore-try-wait? s)))))
+      (check (lambda ()
+               (define ch (make-channel))
+               (values (wrap ch)
+                       (lambda (waiter) (channel-put ch 'message))
+                       void)))
+      (check (lambda ()
+               (define ch (make-channel))
+               (values (wrap (channel-put-evt ch 'message))
+                       (lambda (waiter) (channel-get ch))
+                       void)))
+      (check (lambda ()
+               (values (wrap (thread-receive-evt))
+                       (lambda (waiter) (thread-send waiter 'message))
+                       void)))
+      (check (lambda ()
+               (define lg (make-logger))
+               (values (wrap (make-log-receiver lg 'info))
+                       (lambda (waiter) (log-message lg 'info "message" #f))
+                       void)))
+      (check (lambda ()
+               (define t (thread (lambda () (semaphore-wait (make-semaphore)))))
+               (values (wrap (thread-dead-evt t))
+                       (lambda (waiter) (kill-thread t))
+                       void)))
+      ;; A pipe is ready without selecting the event of a waiting thread
+      (check (lambda () (make-written-pipe wrap)))
+      (check (lambda () (make-closed-pipe wrap))))
+
+    ;; Make a pipe ready in a later poll than the one where the
+    ;; replacement is computed, since there are more steps than the
+    ;; number that is tried in one poll. A `guard-evt` is a structure
+    ;; with a `prop:evt` procedure, unlike a `poll-guard-evt`. Use two
+    ;; numbers of steps, because a poll that happens to end with the
+    ;; last step that is tried is always followed by another one.
+    (for* ([make-step (in-list (list guard-evt
+                                     (lambda (next) (poll-guard-evt (lambda (poll?) (next))))))]
+           [steps (in-list '(13 15))])
+      (check-wakes thread waiter-first?
+                   make-written-pipe
+                   (lambda (make-ready)
+                     (let loop ([n steps])
+                       (make-step (lambda ()
+                                    (cond
+                                      [(zero? n) (make-ready) never-evt]
+                                      [else (loop (sub1 n))])))))))))
+
+;; ----------------------------------------
 ;; Structures as waitables
 
 ;; Bad property value:
