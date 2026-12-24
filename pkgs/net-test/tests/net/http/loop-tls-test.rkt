@@ -453,14 +453,18 @@
   (check-equal? (open! r (bytes-append (subbytes one 10) (seal c #"-more"))) '(#"hello-more" #f))
   (define text (subbytes big 0 600000))
   (define b (box #""))
-  (define k (rkttls-records-seal! r text 0 (bytes-length text) b))
+  ;; behind what is in the box, which grows
+  (define k0 (rkttls-records-seal! r text 0 100 b 0))
+  (define k (rkttls-records-seal! r text 100 (bytes-length text) b k0))
+  (check-true (< k0 200 600000 k))
+  (check-exn exn:fail:contract? (lambda () (rkttls-records-seal! r text 0 1 b (add1 (bytes-length (unbox b))))))
   (let feed ([at 0] [got '()])
     (define n (rkttls-engine-read! c room))
     (cond
       [(exact-integer? n) (feed at (cons (subbytes room 0 n) got))]
       [(< at k) (feed (+ at (rkttls-engine-input! c (unbox b) at k)) got)]
       [else (check-true (equal? (apply bytes-append (reverse got)) text))]))
-  (check-equal? (rkttls-records-seal! r #"" 0 0 b) 0)
+  (check-equal? (rkttls-records-seal! r #"" 0 0 b 0) 0)
   (check-exn exn:fail:contract? (lambda () (rkttls-records-open! r one (bytes-length one) (make-bytes 100))))
   (check-exn exn:fail:contract? (lambda () (rkttls-records-open! r (make-bytes 20000) 20000 room)))
   (define last (seal c #"last"))
@@ -513,7 +517,7 @@
     (end s cust)
     (define left (rkttls-live-connection-count))
     ;; still usable by the borrower
-    (check-true (> (rkttls-records-seal! r #"abc" 0 3 (box #"")) 0))
+    (check-true (> (rkttls-records-seal! r #"abc" 0 3 (box #"") 0) 0))
     (rkttls-engine-return! s r)
     (check-equal? (rkttls-live-connection-count) (sub1 left))
     (raises code (lambda () (rkttls-engine-read! s room)))

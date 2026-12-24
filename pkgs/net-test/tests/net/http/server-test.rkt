@@ -520,3 +520,51 @@
   (define rs (read-responses cin '(#"POST" #"GET")))
   (check-equal? (map body-of rs) '(#"hi" #""))
   (check-not-false (sync/timeout 5 (thread-dead-evt th))))
+
+;; a port that takes at most the next of limits (#f: nothing now) at each write, then everything
+(define (limited-port limits writes got)
+  (define (take! bs s e)
+    (define limit (if (pair? limits) (car limits) (- e s)))
+    (when (pair? limits) (set! limits (cdr limits)))
+    (define n (and limit (min limit (- e s))))
+    (set-box! writes (cons n (unbox writes)))
+    (when n (write-bytes bs got s (+ s n)))
+    n)
+  (make-output-port 'limited always-evt
+                    (lambda (bs s e non-block? breakable?) (if (= s e) 0 (take! bs s e)))
+                    void #f
+                    (lambda (bs s e) (guard-evt (lambda () (wrap-evt always-evt (lambda (_) (or (take! bs s e) (take! bs s e)))))))))
+
+(test-case "L2: a head and large content go out in one write, or in order when the port takes less"
+  (define (content n) (let ([b (make-bytes n)]) (for ([i (in-range n)]) (bytes-set! b i (modulo (quotient i 7) 251))) b))
+  (define head-size
+    (let ([o (open-output-bytes)])
+      (http-serve-connection (open-input-bytes (rq #"GET" #"/" '((#"Connection" . #"close")))) o
+                             (lambda (r) (http-response 200 '() (content 20000))) #:clock clock)
+      (- (bytes-length (get-output-bytes o)) 20000)))
+  (for* ([n '(16384 65536 130000 131072 300000)]
+         [limits (list '() '(10) (list head-size) (list (add1 head-size)) '(#f) '(20000 #f 7) '(50 50 50 50 50 50 50 #f 30000 #f))])
+    (define body (content n))
+    (define last (rq #"GET" #"/" '((#"Connection" . #"close"))))
+    (for ([requests (list last (bytes-append (rq #"GET" #"/") last))] [k '(1 2)])
+      (define writes (box '()))
+      (define got (open-output-bytes))
+      (http-serve-connection (open-input-bytes requests) (limited-port limits writes got)
+                             (lambda (r) (http-response 200 '() body)) #:clock clock)
+      (define rs (read-responses (open-input-bytes (get-output-bytes got)) (for/list ([_ k]) #"GET")))
+      (check-equal? (length rs) k)
+      (for ([r rs]) (check-true (equal? (body-of r) body) (format "~a bytes, ~a" n limits)))
+      (when (and (null? limits) (= k 1) (<= n 130000))
+        (check-equal? (length (unbox writes)) 1 (format "~a bytes" n))))))
+
+(test-case "L2: a failed write ends the connection without an exception, whatever the size of the response"
+  (for* ([n '(10 65536 300000)] [requests (list (rq #"GET" #"/") (bytes-append (rq #"GET" #"/") (rq #"GET" #"/")))])
+    (define calls 0)
+    (define (failing bs s e non-block? breakable?)
+      (cond
+        [(= s e) 0]
+        [else (set! calls (add1 calls)) (error 'write "connection reset")]))
+    (http-serve-connection (open-input-bytes requests)
+                           (make-output-port 'failing always-evt failing void)
+                           (lambda (r) (http-response 200 '() (make-bytes n 1))) #:clock clock)
+    (check-equal? calls 1 (format "~a bytes" n))))

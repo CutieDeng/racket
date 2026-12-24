@@ -230,7 +230,7 @@
   (define records
     (http-records tcp-in tcp-out enter!
                   (lambda (bs n dest) (rkttls-records-open! lent bs n dest))
-                  (lambda (bs start end out) (rkttls-records-seal! lent bs start end out))
+                  (lambda (bs start end out at) (rkttls-records-seal! lent bs start end out at))
                   leave!
                   rkttls-records-input-limit rkttls-records-open-room
                   ;; what the ports read into: they hold nothing while the engine is lent

@@ -99,7 +99,8 @@
 ;; fast: a fast-router (fast/util/fast.rkt), or #f (README, "H13")
 ;; opened, sealed: spares, buffers for one step of a borrowed TLS connection (README, "H22"): bytes for
 ;; plaintext, a box with bytes for ciphertext
-(struct ctx (config handler clock counters stop-evt stopped? fast opened sealed)
+;; joined: a spare, bytes of length join-size (README, "H23")
+(struct ctx (config handler clock counters stop-evt stopped? fast opened sealed joined)
   #:authentic #:sealed)
 
 ;; A spare is a box with a buffer that no thread is using, or #f. A thread takes it, or makes another
@@ -113,6 +114,10 @@
 
 ;; how much plaintext is encrypted for one write: more would only make the spare larger
 (define seal-size 131072)
+
+;; Output in parts (a head, then large content by reference) up to this size is copied together, for one
+;; write: a second one costs more than the copy (README, "H23")
+(define join-size 131072)
 
 (define (log! c level message e)
   (define f (http-server-config-log (ctx-config c)))
@@ -256,7 +261,7 @@
   (define flag (http-server-stop-flag srv))
   (define c (ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv) (http-server-counters srv)
                  (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag)) (http-server-fast srv)
-                 (box #f) (box #f)))
+                 (box #f) (box #f) (box #f)))
   (define maker (http-server-loop-maker srv))
   (when maker
     (define loop (parameterize ([current-custodian (http-server-cust srv)]) ((http-loop-maker-start maker) (loop-host srv c))))
@@ -463,7 +468,7 @@
     (with-handlers ([exn:fail? void]) (close-output-port out)))
   (drive (ctx config handler clock (make-counters) stop-evt
               (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t)))
-              fast (box #f) (box #f))
+              fast (box #f) (box #f) (box #f))
          (http-transport in out close-both close-both #f #f #f #f)
          #f #f #"" #"" #f))
 
@@ -515,21 +520,51 @@
              larger)]
     [else (values n #f)]))
 
-;; (write-to! port bytes start end) for the ciphertext of [start, end) of bs, in pieces. -> #f when the
-;; connection failed
-(define (write-records! ln bs start end write-to!)
+;; (write-to! port bytes start end) for the ciphertext of what (each write) passes to write, as bytes
+;; start end, in as few pieces as seal-size allows. Calls fail, which escapes, when the connection failed
+(define (write-records! ln each write-to! fail)
   (define r (loan-records ln))
   (define ciphertext (take-spare! (loan-sealed ln) (lambda () (box #""))))
-  (let loop ([i start])
-    (cond
-      [(< i end)
-       (define j (min end (+ i seal-size)))
-       (define n ((http-records-seal! r) bs i j ciphertext))
-       (and n
-            (begin
-              (write-to! (http-records-socket-out r) (unbox ciphertext) 0 n)
-              (loop j)))]
-      [else (set-box! (loan-sealed ln) ciphertext) #t])))
+  (define at 0)
+  (define room seal-size)
+  (define (send!)
+    (write-to! (http-records-socket-out r) (unbox ciphertext) 0 at)
+    (set! at 0)
+    (set! room seal-size))
+  (each (lambda (bs start end)
+          (let loop ([i start])
+            (when (< i end)
+              (define j (min end (+ i room)))
+              (set! at (or ((http-records-seal! r) bs i j ciphertext at) (fail)))
+              (set! room (- room (- j i)))
+              (when (eqv? room 0) (send!))
+              (loop j)))))
+  (when (> at 0) (send!))
+  (set-box! (loan-sealed ln) ciphertext))
+
+;; The output of e, of size bytes in parts, to out: a copy in one piece, without blocking; then what did
+;; not go out, from the parts, by write-to!, so that the copy is not kept while the peer does not read
+(define (write-joined! c e out size write-to!)
+  (define joined (take-spare! (ctx-joined c) (lambda () (make-bytes join-size))))
+  (http1-conn-copy-output! e joined)
+  (define sent (or (write-bytes-avail* joined out 0 size) 0))
+  (set-box! (ctx-joined c) joined)
+  (http1-conn-write-output! e (lambda (bs start end)
+                                (define skip (min sent (- end start)))
+                                (set! sent (- sent skip))
+                                (when (< (+ start skip) end) (write-to! out bs (+ start skip) end)))))
+
+;; The output of e in parts, by (write-to! port bytes start end), in one write if it is not too large.
+;; Calls fail, which escapes, when that fails
+(define (write-parts! c ln e out write-to! fail)
+  (define size (http1-conn-output-parted-size e))
+  (cond
+    [(borrowed? ln) (write-records! ln (lambda (write) (http1-conn-write-output! e write)) write-to! fail)]
+    [(<= size join-size)
+     (call-with-exception-handler
+      (lambda (x) (if (exn:fail? x) (fail) x))
+      (lambda () (write-joined! c e out size write-to!)))]
+    [else (http1-conn-write-output! e (lambda (bs start end) (write-to! out bs start end)))]))
 
 ;; ---- the connection driver
 
@@ -765,17 +800,23 @@
           [(eq? v 'stop) (stop!)]
           [else (read-input!)]))
 
+      ;; bs: #f for the output of e, in parts. (A case here, not a call in flush!: flush! would refer to more
+      ;; variables, which cost every request 260 instructions.)
       (define (write-all! bs start end)
-        (if (borrowed? ln)
-            (unless (write-records! ln bs start end write-to!) (abort 'write-failed))
-            (write-to! out bs start end)))
+        (cond
+          [(not bs) (write-parts! c ln e out write-to! write-failed)]
+          [(borrowed? ln) (write-records! ln (lambda (write) (write bs start end)) write-to! write-failed)]
+          [else (write-to! out bs start end)]))
+
+      (define (write-failed) (abort 'write-failed))
+      ;; abort is already an escape: the handler jumps to it from the raise
+      (define (writing thunk)
+        (call-with-exception-handler (lambda (x) (if (exn:fail? x) (write-failed) x)) thunk))
 
       ;; a non-blocking write first; the sync under the write timeout only when the peer's window
       ;; or the socket buffer is full (README, "H10")
       (define (write-to! out bs start end)
-        ;; abort is already an escape: the handler jumps to it from the raise
-        (call-with-exception-handler
-         (lambda (x) (if (exn:fail? x) (abort 'write-failed) x))
+        (writing
          (lambda ()
           (let loop ([i start])
             (when (< i end)
@@ -791,13 +832,13 @@
 
       ;; what a loop encrypted and could not send, which the transport holds
       (define (write-held!)
-        (call-with-exception-handler
-         (lambda (x) (if (exn:fail? x) (abort 'write-failed) x))
-         (lambda () (flush-output out))))
+        (writing (lambda () (flush-output out))))
 
       (define (flush!)
         (when (or (http1-conn-output-pending? e) (eq? (http1-conn-state e) 'closing))
-          (http1-conn-write-output! e write-all!)))
+          (if (http1-conn-output-parted-size e)
+              (write-all! #f 0 0)
+              (http1-conn-write-output! e write-all!))))
 
       ;; the next request event, or #f when the connection can carry no more
       (define (next-request!)
