@@ -1818,11 +1818,14 @@
                                                   (lambda (lock)
                                                     #`(lambda (orig ...)
                                                         (let ([id ((ctype-s->c type) name orig)] ...)
-                                                          (when #,lock (mutex-acquire #,lock))
-                                                          (let ([r (retain
-                                                                    orig ...
-                                                                    (proc id ...))])
-                                                            (when #,lock (mutex-release #,lock))
+                                                          (let ([r (with-foreign-mark
+                                                                    (begin
+                                                                      (when #,lock (mutex-acquire #,lock))
+                                                                      (let ([r (retain
+                                                                                orig ...
+                                                                                (proc id ...))])
+                                                                        (when #,lock (mutex-release #,lock))
+                                                                        r)))])
                                                             ((ctype-c->s out-type) r)))))])
                                              #`(let*-values ([(type in-types) (values (car in-types) (cdr in-types))]
                                                              ...)
@@ -1842,18 +1845,22 @@
                       [else
                        (lambda orig-args
                          (let ([args (map (lambda (a t) ((ctype-s->c t) name a)) orig-args in-types)])
-                           ((ctype-c->s out-type) (retain
-                                                   orig-args
-                                                   (#%apply proc args)))))]))]
+                           ((ctype-c->s out-type) (with-foreign-mark
+                                                   (retain
+                                                    orig-args
+                                                    (#%apply proc args))))))]))]
                  [else
                   (lambda orig-args
                     (let ([args (map (lambda (a t) ((ctype-s->c t) name a)) orig-args in-types)])
-                      (when lock (mutex-acquire lock))
-                      (let ([r (retain
-                                orig-args
-                                (#%apply (gen-proc (ftype-pointer-address proc-p))
-                                         args))])
-                        (when lock (mutex-release lock))
+                      (let ([r (with-foreign-mark
+                                (begin
+                                  (when lock (mutex-acquire lock))
+                                  (let ([r (retain
+                                            orig-args
+                                            (#%apply (gen-proc (ftype-pointer-address proc-p))
+                                                     args))])
+                                    (when lock (mutex-release lock))
+                                    r)))])
                         ((ctype-c->s out-type) r))))])
                arity-mask
                name
@@ -1914,10 +1921,12 @@
                                             [ret-ptr (unlock-cpointer ret-ptr) (enable-interrupts/reset) ret-ptr]
                                             [save-errno (enable-interrupts/reset) (car r)]
                                             [else r]))))])
-                             (if (and orig-place?
-                                      (not (eqv? 0 (get-thread-id))))
-                                 (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda () (go)) #f #t #t #t)
-                                 (go))))])
+                             (when exns? (future-barricade-for-foreign-escape))
+                             (with-foreign-mark
+                              (if (and orig-place?
+                                       (not (eqv? 0 (get-thread-id))))
+                                  (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda () (go)) #f #t #t #t)
+                                  (go)))))])
                  ((ctype-c->s out-type) r)))
              (fxsll 1 (length in-types))
              name
@@ -2174,6 +2183,12 @@
               (case-lambda
                [(v) (lambda () v)]
                [args (lambda () (#%apply values args))]))))))))))
+
+;; Use before `call-guarding-foreign-escape`, because capturing a
+;; continuation blocks a future, and that's too late when the
+;; continuation includes the frame of `call-with-c-return`
+(define (future-barricade-for-foreign-escape)
+  (maybe-future-barricade the-root-continuation-prompt-tag))
 
 ;; `call-with-c-return` looks like a foreign function, due to a "cast"
 ;; to and from a callback, so returning from `call-with-c-return` will
@@ -2492,26 +2507,44 @@
 (define-syntax (ffi2-procedure-maker stx)
   (syntax-case stx (quote)
     [(_  (conv ...) (in-type ...) out-type)
-     (let ([convs (datum (conv ...))])
+     (let* ([convs (datum (conv ...))]
+            [conv-stxs (#%filter
+                        (lambda (v) v)
+                        (map convert-convention #'(conv ...)))]
+            [errno? (#%ormap (lambda (conv-stx)
+                               (memq (syntax->datum conv-stx) '(__errno __get_last_error)))
+                             conv-stxs)])
        (with-syntax ([((decl ...) (in-type ...) (out-type)) (convert-types #'(in-type ...) (list #'out-type) #f 0)]
-                     [(conv ...) (#%filter
-                                  (lambda (v) v)
-                                  (map convert-convention #'(conv ...)))]
+                     [(conv ...) conv-stxs]
                      [wrap (cond
                              [(memq '__callback_exns convs)
                               #'make-call-guarding-foreign-escape]
                              [(memq '__original_place convs)
-                              (if (or (memq '__errno convs)
-                                      (memq '__get_last_error convs))
+                              (if errno?
                                   #'make-call-in-original-place/errno
                                   #'make-call-in-original-place)]
                              [else
-                              #'begin])])
-       #'(let ()
-           decl
-           ...
-           (lambda (ptr)
-             (wrap (foreign-procedure conv ... (ftype-pointer-address ptr) (in-type ...) out-type))))))]))
+                              #'begin])]
+                     [(prep ...) (if (memq '__callback_exns convs)
+                                     #'((future-barricade-for-foreign-escape))
+                                     #'())])
+         (with-syntax ([(arg ...) (generate-temporaries
+                                   ;; a struct or union result adds an argument
+                                   (syntax-case #'out-type ()
+                                     [(and-id . _) (eq? '& (datum and-id)) #'(out-type in-type ...)]
+                                     [_ #'(in-type ...)]))]
+                       [(result ...) (if errno? #'(r errno) #'(r))])
+           #'(let ()
+               decl
+               ...
+               (lambda (ptr)
+                 (let ([proc (wrap (foreign-procedure conv ... (ftype-pointer-address ptr) (in-type ...) out-type))])
+                   (lambda (arg ...)
+                     prep ...
+                     (let ([mark (start-foreign)])
+                       (let-values ([(result ...) (proc arg ...)])
+                         (end-foreign mark)
+                         (values result ...))))))))))]))
 
 (define (make-call-guarding-foreign-escape proc)
   (lambda args

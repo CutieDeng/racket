@@ -99,12 +99,18 @@
 (define answered-by (make-hasheq))
 ;; only the thread itself changes its count
 (define (note!) (hash-update! answered-by (current-thread) add1 0))
+;; a value whose printing calls fail
+(struct unprintable (fail) #:property prop:custom-write (lambda (v port mode) ((unprintable-fail v))))
+(define (escape) (abort-current-continuation (default-continuation-prompt-tag) void))
 (define router
   (fast-router
    [GET "/echo/:x" (lambda (v out s e) (note!) (fast-respond! out v ok (subbytes (fast-request-bytes v) s e)))]
    [GET "/big" (lambda (v out) (note!) (fast-respond! out v ok big))]
    [GET "/boom" (lambda (v out) (error "failed"))]
    [GET "/raise" (lambda (v out) (raise 'not-an-exn))]
+   [GET "/escape" (lambda (v out) (escape))]
+   [GET "/unprintable" (lambda (v out) (raise (unprintable (lambda () (error "cannot print")))))]
+   [GET "/unprintable-escape" (lambda (v out) (raise (unprintable escape)))]
    [GET "/half" (lambda (v out) (fast-respond! out v ok #"half") #f)]
    ;; declines after 5 ms of computing
    [GET "/late" (lambda (v out)
@@ -115,10 +121,10 @@
 (define loops (make-parameter #f))
 (define (serve after #:timeouts [timeouts default-http-timeouts] #:limits [limits default-http-limits]
                #:handler [handler (lambda (r) (http-response 200 '() "full"))] #:read-buffer [read-buffer 16384]
-               #:sweep-interval [sweep-interval 1])
+               #:sweep-interval [sweep-interval 1] #:log [log void])
   (hash-clear! answered-by)
   (http-serve #:host "127.0.0.1" #:fast router #:event-loop after #:loops (loops) #:tls (and (tls?) server-tls)
-              #:config (make-http-server-config #:timeouts timeouts #:limits limits #:log void #:read-buffer read-buffer
+              #:config (make-http-server-config #:timeouts timeouts #:limits limits #:log log #:read-buffer read-buffer
                                                 #:sweep-interval sweep-interval)
               #:handler handler))
 (define tests 0)
@@ -208,6 +214,28 @@
   (check-false ((http-poll-set-key ps) (open-input-bytes #"")))
   (tcp-close l)
   (set! tests (add1 tests))))
+
+;; The numbers of closed descriptors are used again at once: a wake! that still used them would end the
+;; waits of the next set, or write into another file.
+(test-case "poll set: wake! does nothing once the custodian of the set was shut down"
+  (define early
+    (for/list ([k 5])
+      (define c (make-custodian))
+      (define dead (parameterize ([current-custodian c]) (make-tcp-http-poll-set #:parallel? #t)))
+      (custodian-shutdown-all c)
+      (define c2 (make-custodian))
+      (define next (parameterize ([current-custodian c2]) (make-tcp-http-poll-set #:parallel? #t)))
+      ((http-poll-set-wake! dead))
+      (define waited
+        (thread-wait (thread #:pool 'own #:keep 'results
+                             (lambda ()
+                               (define t (current-inexact-milliseconds))
+                               ((http-poll-set-wait! next) 80 (lambda () #f))
+                               (- (current-inexact-milliseconds) t)))))
+      (custodian-shutdown-all c2)
+      waited))
+  (check-true (> (apply min early) 60) (format "waits of 80 ms took ~a" early))
+  (set! tests (add1 tests)))
 
 (test-case "arguments"
   (check-exn #rx"needs #:fast" (lambda () (http-serve #:event-loop #t)))
@@ -338,8 +366,10 @@
   (define slow (connect srv)) (define other (connect srv))
   (ask slow #"/echo/0") (ask other #"/echo/0")
   (send! slow (bytes-append (req #"/big") (req #"/echo/after")))
-  (check-true (wait-until (lambda () (= 4 (stat srv http-stats-requests)))))
+  ;; the request behind it waits until the peer has read
+  (check-true (wait-until (lambda () (= 3 (stat srv http-stats-requests)))))
   (for ([k 50]) (check-equal? (ask other #"/echo/1") '(200 . #"1")))
+  (check-equal? (stat srv http-stats-requests) 53)
   (define r (response slow))
   (check-equal? (car r) 200)
   (check-true (equal? (cdr r) big))
@@ -358,11 +388,18 @@
 
 ;; ---- failures
 
-(server-case "a router that raises: its connection ends with a 500, the others go on" (srv 0)
+;; message -> how often it was logged; from one thread
+(define messages (make-hash))
+(server-case "a router that raises or escapes: its connection ends with a 500, the others go on"
+    (srv 0 #:log (lambda (level message x) (hash-update! messages message add1 0)))
+  (hash-clear! messages)
   (define cs (for/list ([k 20]) (define c (connect srv)) (ask c #"/echo/0") c))
   ;; all in one round: this thread does not wait between the writes
   (for ([c cs] [k (in-naturals)])
-    (send! c (case (modulo k 4) [(0) (bytes-append (req #"/echo/x") (req #"/boom") (req #"/echo/y"))] [(1) (req #"/raise")] [else (req #"/echo/z")])))
+    (send! c (case (modulo k 4)
+               [(0) (bytes-append (req #"/echo/x") (req (if (zero? (modulo k 8)) #"/boom" #"/escape")) (req #"/echo/y"))]
+               [(1) (req (list-ref '(#"/raise" #"/escape" #"/unprintable" #"/unprintable-escape" #"/raise") (quotient k 4)))]
+               [else (req #"/echo/z")])))
   (for ([c cs] [k (in-naturals)])
     (define (failed) (check-equal? (response c) '(500 . #"")) (check-equal? (next-byte c) eof))
     (case (modulo k 4)
@@ -370,6 +407,12 @@
       [(1) (failed)]
       [else (check-equal? (response c) '(200 . #"z")) (check-equal? (ask c #"/echo/1") '(200 . #"1"))]))
   (check-equal? (errors srv 'handler) 10)
+  (check-true (wait-until (lambda () (= 10 (apply + (hash-values messages))))))
+  (check-equal? messages
+                (make-hash '(("fast handler failed: failed" . 3)
+                             ("fast handler failed: escaped to the default continuation prompt" . 3)
+                             ("fast handler raised 'not-an-exn" . 2)
+                             ("fast handler raised a value that cannot be printed" . 2))))
   (for-each close! cs)
   (check-true (wait-until (lambda () (= 0 (stat srv http-stats-active))))))
 
@@ -466,7 +509,8 @@
     (check-true (<= lo (cadr r) hi) (format "~a closed after ~a ms" name (cadr r))))
   (check-closed 'silent 590 950)
   (check-closed 'idle 1190 1550)
-  (check-closed 'late-out 1150 1600)
+  ;; the peer sees the end of the response later than the server is done with it
+  (check-closed 'late-out 1000 1600)
   (check-closed 'busy (+ 1600 1190) (+ 2000 1550))
   (check-equal? (hash-ref results 'part) 408)
   (check-equal? (errors srv 'idle-timeout) 4)

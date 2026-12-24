@@ -3,10 +3,11 @@
 
 (require rackunit racket/list racket/port racket/runtime-path racket/string
          net/ssh/auth/util/client net/ssh/auth/util/server
+         net/ssh/conn/util/conn net/ssh/conn/util/mux
          net/ssh/crypto/component/rktcrypto
          net/ssh/key/util/public net/ssh/key/util/signer net/ssh/key/component/file
          net/ssh/session/component/client net/ssh/session/component/connection net/ssh/session/component/relay net/ssh/session/component/server
-         net/ssh/session/util/config net/ssh/session/util/error
+         net/ssh/session/util/config net/ssh/session/util/details net/ssh/session/util/error
          net/ssh/sock/component/tcp net/ssh/sock/util/interface
          net/ssh/term/util/modes
          net/ssh/transport/util/config net/ssh/transport/util/transport)
@@ -166,8 +167,130 @@
     (check-equal? (port->bytes (ssh-stream-in b)) #"question")
     (write-bytes #"answer" (ssh-stream-out b)) (close-output-port (ssh-stream-out b))
     (check-equal? (port->bytes (ssh-stream-in a)) #"answer"))
+  ;; an address that is in use
+  (check-exn exn:fail:ssh:open? (lambda () (ssh-client-listen cl (cons "127.0.0.1" port))))
+  (define a ((ssh-dialer-connect dialer) (cons "127.0.0.1" port))) (define b (sync/timeout 5 (ssh-listener-accept-evt l)))
+  (check-pred ssh-stream? b "the listener that has it goes on") ((ssh-stream-abandon a)) ((ssh-stream-abandon b))
   ((ssh-listener-close l))
   (check-exn exn:fail:network? (lambda () ((ssh-dialer-connect dialer) (cons "127.0.0.1" port)))))
+
+(test-case "a request to listen that is given up while its answer is on its way"
+  ;; the server's answer comes when `go` is posted
+  (define asked (make-semaphore 0)) (define go (make-semaphore 0)) (define ends '())
+  (define (listen user info address)
+    (define closed (make-semaphore 0))
+    (semaphore-post asked) (semaphore-wait go) (set! ends (cons (semaphore-peek-evt closed) ends))
+    (ssh-listener never-evt (lambda () (semaphore-post closed)) address (semaphore-peek-evt closed)))
+  (define s (start-server #:services (make-ssh-services #:listen listen))) (define cl (login s))
+  (define (given-up end!)
+    (define cust (make-custodian))
+    (define t (parameterize ([current-custodian cust]) (thread (lambda () (with-handlers ([exn:break? void]) (ssh-client-listen cl "address") (sync never-evt))))))
+    (semaphore-wait asked) (end! cust t) (semaphore-post go)
+    ;; the server's listener is closed, and the address can be used again
+    (check-true (let loop ([n 100]) (or (and (pair? ends) (sync/timeout 0 (car ends)) #t) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))))
+    (semaphore-post go) (define l (ssh-client-listen cl "address")) (semaphore-wait asked)
+    ((ssh-listener-close l)) (check-not-false (sync/timeout 5 (car ends))) (set! ends '()))
+  (given-up (lambda (cust t) (custodian-shutdown-all cust)))
+  (given-up (lambda (cust t) (break-thread t)))
+  (given-up (lambda (cust t) (kill-thread t)))
+  ;; a custodian that is shut down later, and one that is already
+  (define cust (make-custodian)) (semaphore-post go)
+  (define l (parameterize ([current-custodian cust]) (ssh-client-listen cl "address")))
+  (check-false (sync/timeout 0 (car ends))) (custodian-shutdown-all cust)
+  (check-not-false (sync/timeout 5 (ssh-listener-closed-evt l))) (check-not-false (sync/timeout 5 (car ends))) ((ssh-listener-close l))
+  (check-exn #rx"custodian" (lambda () (parameterize ([current-custodian cust]) (ssh-client-listen cl "address"))))
+  (ssh-client-close! cl) (ssh-server-stop! s))
+
+(test-case "an address whose listener is ending can be asked for again at once"
+  (define asked (make-semaphore 0)) (define go (make-semaphore 0)) (define open 0)
+  ;; as a real port, the address can be used once
+  (define (listen user info address)
+    (semaphore-post asked) (semaphore-wait go)
+    (unless (zero? open) (error "in use"))
+    (define closed (make-semaphore 0)) (set! open 1)
+    (ssh-listener never-evt (lambda () (sleep 0.1) (set! open 0) (semaphore-post closed)) address (semaphore-peek-evt closed)))
+  (define s (start-server #:services (make-ssh-services #:listen listen))) (define cl (login s))
+  (define (listen!) (with-handlers ([exn:fail? values]) (ssh-client-listen cl "address")))
+  (define (try) (define r (make-channel)) (thread (lambda () (channel-put r (listen!)))) r)
+  (define (close l) ((ssh-listener-close l)))
+  (for ([i 5])
+    (define cust (make-custodian)) (semaphore-post go)
+    (define l (parameterize ([current-custodian cust]) (ssh-client-listen cl "address"))) (semaphore-wait asked)
+    (semaphore-post go) (custodian-shutdown-all cust)
+    (define l2 (listen!)) (check-pred ssh-listener? l2) (semaphore-wait asked)
+    (when (ssh-listener? l2) (close l2)))
+  ;; the first request is given up before its answer
+  (define t (thread (lambda () (ssh-client-listen cl "address")))) (semaphore-wait asked)
+  (kill-thread t) (define r (try)) (check-false (sync/timeout 0.2 r)) (semaphore-post go) (semaphore-post go)
+  (define l (sync/timeout 10 r)) (check-pred ssh-listener? l)
+  ;; one that is not ending
+  (check-pred exn:fail:ssh:open? (sync/timeout 10 (try))) (close l) (semaphore-wait asked)
+  ;; of requests at the same time one gets it
+  (define rs (for/list ([i 4]) (try))) (semaphore-wait asked) (semaphore-post go)
+  (define all (for/list ([r rs]) (sync/timeout 10 r)))
+  (check-equal? (length (filter ssh-listener? all)) 1) (check-equal? (length (filter exn:fail:ssh:open? all)) 3)
+  ;; whoever waits for the end can be broken, and learns of the connection's end
+  (for-each close (filter ssh-listener? all))
+  (define t2 (thread (lambda () (ssh-client-listen cl "address")))) (semaphore-wait asked) (kill-thread t2)
+  (define r2 (try)) (define broken (thread (lambda () (with-handlers ([exn:break? void]) (ssh-client-listen cl "address")))))
+  (check-false (sync/timeout 0.1 r2 broken)) (break-thread broken) (check-not-false (sync/timeout 5 broken))
+  (ssh-client-close! cl) (check-pred exn:fail:ssh:closed? (sync/timeout 5 r2))
+  (semaphore-post go) (ssh-server-stop! s))
+
+(test-case "a server that listens at a free port and does not say which"
+  ;; the request fails, and the next one is made as if it had not been
+  (define answers '(#t #t #"\0\0\4\0")) (define asked 0)
+  (define (on-global name data)
+    (and (equal? name "tcpip-forward") (begin0 (list-ref answers asked) (set! asked (add1 asked)))))
+  (define s
+    (ssh-server-start (make-tcp-listener 0 #:host "127.0.0.1")
+                      (lambda (stream)
+                        (start-connection stream (lambda (now) (make-server-conn (make-transport-config) crypto now identities policy (lambda (out) (make-mux out))))
+                                          (make-session-config) #:on-global on-global))))
+  (define cl (login s))
+  (define (try) (define r (make-channel)) (thread (lambda () (channel-put r (with-handlers ([exn:fail? values]) (ssh-client-listen cl '("h" . 0)))))) (sync/timeout 10 r))
+  (check-pred exn:fail? (try)) (check-pred exn:fail? (try)) (check-equal? asked 2)
+  (define l (try)) (check-pred ssh-listener? l)
+  (when (ssh-listener? l) (check-equal? (ssh-listener-address l) '("h" . 1024)))
+  (ssh-client-close! cl) (ssh-server-stop! s))
+
+(test-case "connections that came before the client's connection ended"
+  (define N 20000)
+  ;; -> client, listener, with three connections that wait and have all their data
+  (define (prepare)
+    (define s (start-server)) (define cl (login s))
+    (define l (ssh-client-listen cl '("127.0.0.1" . 0)))
+    (define (received) (ssh-traffic-received-bytes (ssh-details-traffic (ssh-client-details cl))))
+    (define before (received))
+    (for ([i 3])
+      (define a ((ssh-dialer-connect dialer) (cons "127.0.0.1" (cdr (ssh-listener-address l)))))
+      (write-bytes (make-bytes N i) (ssh-stream-out a)) (flush-output (ssh-stream-out a)))
+    (check-true (let loop ([n 200]) (or (>= (received) (+ before (* 3 N))) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))))
+    (ssh-server-stop! s) (sync (connection-closed-evt (ssh-client-connection cl)))
+    (values cl l))
+  (define (accept l) (sync/timeout 5 (ssh-listener-accept-evt l)))
+  (for ([i 5])
+    (define-values (cl l) (prepare))
+    (check-not-false (sync/timeout 0 (ssh-listener-closed-evt l)))
+    (define got (for/list ([k 3]) (define s (accept l)) (read-bytes N (ssh-stream-in s))))
+    (check-equal? (sort (map (lambda (b) (list (bytes-length b) (bytes-ref b 0))) got) < #:key cadr) (list (list N 0) (list N 1) (list N 2)))
+    (check-exn exn:fail:ssh:closed? (lambda () (accept l))) (check-exn exn:fail:ssh:closed? (lambda () (accept l))))
+  ;; a listener that is closed gives them up; one that waits already learns of the end
+  (define-values (cl l) (prepare)) ((ssh-listener-close l)) (check-exn exn:fail:ssh:closed? (lambda () (accept l)))
+  (define s (start-server)) (define cl2 (login s)) (define l2 (ssh-client-listen cl2 '("127.0.0.1" . 0)))
+  (define r (make-channel)) (thread (lambda () (channel-put r (with-handlers ([exn:fail? values]) (accept l2)))))
+  (check-false (sync/timeout 0.1 r)) (ssh-server-stop! s) (check-pred exn:fail:ssh:closed? (sync/timeout 5 r)))
+
+(test-case "a channel that is accepted when the connection has just ended"
+  (define s (start-server)) (define cl (login s)) (define ran 0)
+  (define l (ssh-client-listen cl '("127.0.0.1" . 0)))
+  (ssh-client-set-handler! cl "forwarded-tcpip"
+                           (lambda (data) (connection-close! (ssh-client-connection cl) #:wait? #f)
+                             (accept-channel (lambda (ch name data) #f) (lambda (ch) (set! ran (add1 ran))) #"" #f)))
+  ((ssh-dialer-connect dialer) (cons "127.0.0.1" (cdr (ssh-listener-address l))))
+  (check-not-false (sync/timeout 5 (connection-closed-evt (ssh-client-connection cl))))
+  (sleep 0.1) (check-equal? ran 0 "nobody would end what it starts")
+  (ssh-server-stop! s))
 
 (test-case "login: what fails and how"
   (check-exn #rx"host key was not accepted" (lambda () (login srv #:check (lambda (p a) #f))))
@@ -225,6 +348,29 @@
   (check-exn #rx"not answered" (lambda () (read-byte (ssh-process-out p))))
   (check-true (< 150 (- (current-inexact-milliseconds) t0) 3000))
   ((ssh-listener-close l)))
+
+(test-case "a client uses what the server's policy accepts"
+  ;; the server says which signature algorithms those are, and the client takes its preferred one among them
+  (define rsa-signer (read-key-signer crypto (build-path keys "rsa")))
+  (for ([names '(("rsa-sha2-256") ("rsa-sha2-512") ("ssh-ed25519" "rsa-sha2-256"))])
+    (define s (start-server #:policy (make-auth-policy #:key (lambda (u pub) #t) #:signature-names names)))
+    (define c (with-handlers ([exn:fail:ssh:auth? values]) (login s #:credentials (list (key-credential rsa-signer)))))
+    (check-pred ssh-client? c)
+    (when (ssh-client? c)
+      (check-equal? (hash-ref (ssh-details-extensions (ssh-client-details c)) "server-sig-algs")
+                    (string->bytes/latin-1 (string-join (append names (for/list ([n names]) (string-append n "-cert-v01@openssh.com"))) ",")))
+      (ssh-client-close! c))
+    (ssh-server-stop! s))
+  (define s (start-server #:policy (make-auth-policy #:key (lambda (u pub) #t) #:signature-names '("ssh-ed25519"))))
+  (check-exn #rx"no signature algorithm" (lambda () (login s #:credentials (list (key-credential rsa-signer)))))
+  (ssh-server-stop! s))
+
+(test-case "the login's time limit holds while the policy decides whether more is needed"
+  (define s (start-server #:config (make-session-config #:login-timeout 0.5) #:policy (make-auth-policy #:password (lambda (u p) #t) #:further (lambda (u done) (sync never-evt)))))
+  (define c ((ssh-dialer-connect dialer) (address s)))
+  (define t (thread (lambda () (with-handlers ([exn:fail? void]) (login #f #:stream c #:credentials (list (password-credential (lambda (n) "x") #f 1)))))))
+  (check-not-false (sync/timeout 5 t)) (check-equal? (let loop ([n 40]) (define l (ssh-server-connections s)) (if (or (null? l) (zero? n)) (length l) (begin (sleep 0.05) (loop (sub1 n))))) 0)
+  ((ssh-stream-abandon c)) (ssh-server-stop! s))
 
 (test-case "limits on connections"
   (define l (make-tcp-listener 0 #:host "127.0.0.1"))

@@ -3,6 +3,7 @@
          "host.rkt"
          "atomic.rkt"
          "parameter.rkt"
+         "future.rkt"
          "error.rkt")
 
 (provide unsafe-os-thread-enabled?
@@ -43,6 +44,7 @@
 ;; thread that is working toward posting the semaphore
 (define/who (unsafe-os-semaphore-wait s)
   (check who os-semaphore? s)
+  (define foreign (future-start-foreign))
   (host:mutex-acquire (os-semaphore-mutex s))
   (let loop ()
     (cond
@@ -51,7 +53,9 @@
        (loop)]
       [else
        (set-os-semaphore-count! s (sub1 (os-semaphore-count s)))]))
-  (host:mutex-release (os-semaphore-mutex s)))
+  (host:mutex-release (os-semaphore-mutex s))
+  (when foreign
+    (future-end-foreign foreign)))
 
 (define (raise-unsupported who)
   (raise

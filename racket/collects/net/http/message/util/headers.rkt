@@ -5,7 +5,8 @@
 ;; Each field keeps its name as received or given (what a writer sends) and its lower-case key (what
 ;; lookups compare). Names and values are bytes. make-http-headers and the updaters check the syntax
 ;; (name a token, value free of CR, LF, NUL and other controls), so a table built through them cannot
-;; split a message when written. fields->http-headers takes fields the parser already checked.
+;; split a message when written. fields->http-headers checks the fields it is given;
+;; parsed-fields->http-headers does not: it is for the parser, which made them from bytes it checked.
 
 (require (for-syntax racket/base)
          "syntax.rkt")
@@ -15,6 +16,7 @@
          http-headers-fields
          make-http-headers
          fields->http-headers
+         parsed-fields->http-headers
          empty-http-headers
          http-headers-count
          http-headers-ref
@@ -41,7 +43,21 @@
 
 (define empty-http-headers (http-headers '()))
 
-(define (fields->http-headers fields) (http-headers fields))
+(define (fields->http-headers fields)
+  (unless (and (list? fields) (andmap valid-field? fields))
+    (raise-argument-error 'fields->http-headers
+                          "list of http-field, each with a token as name, its lower case as key, and a value without control characters"
+                          fields))
+  (http-headers fields))
+
+(define (valid-field? f)
+  (and (http-field? f)
+       (let ([key (http-field-key f)] [name (http-field-name f)] [value (http-field-value f)])
+         (and (bytes? name) (token? name)
+              (bytes? key) (bytes=? key (ascii-downcase/shared name))
+              (bytes? value) (field-value? value)))))
+
+(define (parsed-fields->http-headers fields) (http-headers fields))
 
 ;; pairs: list of (cons name value); name: bytes, string or symbol; value: bytes, string or exact
 ;; nonnegative integer

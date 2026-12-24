@@ -15,7 +15,8 @@
          port-commit-peeked
 
          check-progress-evt
-         unwrap-progress-evt)
+         unwrap-progress-evt
+         user-progress-evt-ready?)
 
 (struct progress-evt (port evt)
   #:property prop:evt (lambda (pe)
@@ -63,8 +64,10 @@
      (send core-input-port in commit
            amt (progress-evt-evt progress-evt) evt
            ;; in atomic mode and with the port lock (but maybe leaves atomic mode in between)
-           (lambda (bstr)
-             (port-count! in (bytes-length bstr) bstr 0))))))
+           (lambda (bstr-or-amt)
+             (if (bytes? bstr-or-amt)
+                 (port-count! in (bytes-length bstr-or-amt) bstr-or-amt 0)
+                 (port-count-non-newlines! in bstr-or-amt)))))))
 
 (define (check-progress-evt who progress-evt in)
   (unless (progress-evt?* progress-evt in)
@@ -75,3 +78,10 @@
 (define (unwrap-progress-evt progress-evt)
   (and progress-evt
        (progress-evt-evt progress-evt)))
+
+;; no port lock held and not in atomic mode, because polling the event
+;; can call arbitrary functions; the argument is a result of
+;; `unwrap-progress-evt`, and any number of values from the event means
+;; that it's ready, the same as for a `progress-evt`
+(define (user-progress-evt-ready? evt)
+  (sync/timeout 0 (wrap-evt evt (lambda args #t))))

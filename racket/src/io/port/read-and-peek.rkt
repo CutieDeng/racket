@@ -10,7 +10,8 @@
          "count.rkt"
          "check.rkt"
          "prepare-change.rkt"
-         "progress-evt.rkt")
+         "progress-evt.rkt"
+         "commit-port.rkt")
 
 (provide read-some-bytes!
          peek-some-bytes!
@@ -155,7 +156,35 @@
                           #:copy-bstr? [copy-bstr? #t]
                           #:special-ok? [special-ok? #t]
                           #:limit-special-arity? [limit-special-arity? #t])
-  (let loop ([in orig-in])
+  ;; A port in the `commit-input-port` family makes its own progress
+  ;; evts, and the port can check them while its lock is held. Any
+  ;; other progress evt is from a procedure that was given to
+  ;; `make-input-port`, and polling it can call arbitrary functions, so
+  ;; that must happen while no lock is held.
+  (define user-progress-evt
+    (and progress-evt
+         (not (commit-input-port? orig-in))
+         progress-evt))
+  (define (user-progress?)
+    (and user-progress-evt
+         (user-progress-evt-ready? user-progress-evt)))
+  ;; `v` is a number of bytes or EOF. If a port gets a peek redirected
+  ;; from a port with a user progress evt, then it doesn't check for
+  ;; progress, and other threads may have read from it since the last
+  ;; check here. If there's no progress now, then there was none when
+  ;; `v` was determined.
+  (define (check-progress in v)
+    (if (and user-progress-evt
+             (commit-input-port? in)
+             (user-progress?))
+        0
+        v))
+  (define (loop in)
+    (if (and (not (= start end))
+             (user-progress?))
+        0
+        (peek in)))
+  (define (peek in)
     (port-lock in)
     (prepare-change in)
     (cond
@@ -164,8 +193,8 @@
        0]
       ;; check progress evt before continuing with other possibilities
       [(and progress-evt
-            ;; the lock must require atomic mode if we get progress-evt
-            (sync/timeout 0 progress-evt))
+            (not user-progress-evt)
+            (send commit-input-port in progress-made? progress-evt))
        (port-unlock in)
        0]
       [(core-port-closed? in)
@@ -173,7 +202,7 @@
       ;; previously detected EOF? (never skip past it)
       [(core-input-port-pending-eof? in)
        (port-unlock in)
-       eof]
+       (check-progress in eof)]
       [else
        (define buffer (core-port-buffer in))
        (define buf-pos (+ (direct-pos buffer) skip))
@@ -184,12 +213,16 @@
           (define v (min (- buf-end buf-pos) (- end start)))
           (bytes-copy! bstr start (direct-bstr buffer) buf-pos (fx+ buf-pos v))
           (port-unlock in)
-          v]
+          (check-progress in v)]
          [else
           (define peek-in (method core-input-port in peek-in))
           (cond
             [(procedure? peek-in)
-             (define v (peek-in in bstr start end skip progress-evt copy-bstr? (not zero-ok?)))
+             (define in-progress-evt (if (and user-progress-evt
+                                              (commit-input-port? in))
+                                         #f
+                                         progress-evt))
+             (define v (peek-in in bstr start end skip in-progress-evt copy-bstr? (not zero-ok?)))
              (port-unlock in)
              (let result-loop ([v v])
                (cond
@@ -199,13 +232,13 @@
                      (if zero-ok?
                          0
                          (loop in))]
-                    [(v . <= . (- end start)) v]
+                    [(v . <= . (- end start)) (check-progress in v)]
                     [else
                      (raise-arguments-error who
                                             "result integer is larger than the supplied byte string"
                                             "result" v
                                             "byte-string length" (- end start))])]
-                 [(eof-object? v) eof]
+                 [(eof-object? v) (check-progress in eof)]
                  [(eq? v 'retry) (loop in)]
                  [(not v)
                   ;; `progress-evt` became ready
@@ -242,7 +275,8 @@
                   (internal-error (format "weird peek-bytes result ~s" v))]))]
             [else
              (port-unlock in)
-             (loop (->core-input-port peek-in))])])])))
+             (loop (->core-input-port peek-in))])])]))
+  (loop orig-in))
 
 ;; Try the buffer shortcut first
 (define (read-a-byte who in #:special-ok? [special-ok? #f])

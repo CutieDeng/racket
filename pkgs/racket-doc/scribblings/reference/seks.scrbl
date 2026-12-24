@@ -95,6 +95,24 @@ was created from by @racket[sek->mutable-sek], and a mutable sek made
 by @racket[mutable-sek-copy]. A sek that shares no chunk with the
 mutable sek is not affected.
 
+Operations that modify a mutable sek are not atomic with respect to
+termination and breaks. If a thread is terminated (as with
+@racket[kill-thread] or @racket[custodian-shutdown-all]) or a
+@tech{break} exception is raised in it while it modifies a mutable sek,
+the modification can remain partially done: the length and the elements
+of the mutable sek are then unspecified, and the length can differ from
+the number of elements that a traversal or
+@racket[mutable-sek->list] produces. As in the case of concurrent
+operations, only memory safety is guaranteed: later operations on the
+mutable sek do not access memory outside the sek's own objects, and they
+return an unspecified result or raise @racket[exn:fail:contract]. Seks
+that share chunks with the mutable sek can be affected in the same way
+as by concurrent operations. After @racket[mutable-sek-clear!], the
+mutable sek is empty and can be used normally. A program that needs a
+consistent sequence after a thread is terminated can keep an immutable
+sek and replace it as a whole (for example, with @racket[set-box!])
+after each change.
+
 Because seks share chunks, an element can remain reachable from a sek
 after it has been removed from that sek:
 

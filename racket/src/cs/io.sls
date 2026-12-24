@@ -137,6 +137,11 @@
       (syntax-case stx ()
         [(_ t v) #'(call-enabling-ffi-callbacks (lambda () (wrap-result t v)))]))
     
+    (meta define (string-prefix? prefix str)
+          (let ([len (string-length prefix)])
+            (and (> (string-length str) len)
+                 (string=? (substring str 0 len) prefix))))
+
     (meta define (convert-function stx)
           (syntax-case stx ()
             [(_ (flag ...) orig-ret-type name ([orig-arg-type arg-name] ...))
@@ -147,7 +152,16 @@
                                            #'())]
                            [wrap-result (if (#%memq 'msg-queue (map syntax->datum #'(flag ...)))
                                             #'wrap-result/allow-callbacks
-                                            #'wrap-result)])
+                                            #'wrap-result)]
+                           ;; A digest, cryptography, or random-number function can take a long
+                           ;; time, and it uses only its arguments, so handle it like a foreign
+                           ;; call: a shutdown of a future does not wait for it. Other librktio
+                           ;; functions use resources of the place, so a shutdown must wait.
+                           [mark (let ([str (symbol->string (syntax->datum #'name))])
+                                   (if (#%ormap (lambda (prefix) (string-prefix? prefix str))
+                                                '("rktcrypto_" "rktrandom_" "rktio_sha1_" "rktio_sha2_"))
+                                       #'with-foreign-mark
+                                       #'begin))])
                #'(let ([addr (rktio-lookup 'name)])
                    (if addr
                        (let ([proc (foreign-procedure conv ... addr
@@ -156,7 +170,7 @@
                          (lambda (arg-name ...)
                            (let-unwrappers
                             ([orig-arg-type arg-name] ...)
-                            (wrap-result orig-ret-type (proc arg-name ...)))))
+                            (wrap-result orig-ret-type (mark (proc arg-name ...))))))
                        ;; optional subsystem entry missing from this build
                        (lambda (arg-name ...)
                          (#%error 'name "unavailable: librktcrypto is not part of this Racket build")))))]))

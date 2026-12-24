@@ -72,15 +72,23 @@
   (case (request-target-form (http-request-head-method head) t)
     [(origin) (subbytes t 0 (or (index-of t 63 0) (bytes-length t)))]
     [(absolute)
-     (define after-scheme (fx+ (index-of t 58 0) 1))
-     (define path-start
-       (if (and (fx<= (fx+ after-scheme 2) (bytes-length t))
-                (fx= (bytes-ref t after-scheme) 47) (fx= (bytes-ref t (fx+ after-scheme 1)) 47))
-           (or (index-of-any t (fx+ after-scheme 2) '(47 63)) (bytes-length t))
-           after-scheme))
+     (define-values (authority path-start) (absolute-form-authority t))
      (define path-end (or (index-of t 63 path-start) (bytes-length t)))
      (if (fx= path-start path-end) #"/" (subbytes t path-start path-end))]
     [else t]))
+
+;; Of an absolute-form target, still encoded: (values authority path-start). authority: the bytes
+;; between "//" and the path, the query or the end, or #f when there is no "//"; path-start: the index
+;; where the path, the query or nothing follows
+(define (absolute-form-authority t)
+  (define after-scheme (fx+ (index-of t 58 0) 1))
+  (cond
+    [(and (fx<= (fx+ after-scheme 2) (bytes-length t))
+          (fx= (bytes-ref t after-scheme) 47) (fx= (bytes-ref t (fx+ after-scheme 1)) 47))
+     (define s (fx+ after-scheme 2))
+     (define e (or (index-of-any t s '(47 63)) (bytes-length t)))
+     (values (subbytes t s e) e)]
+    [else (values #f after-scheme)]))
 
 ;; http-request-head-path without the copy when an origin-form target has no query: the result may
 ;; be the target itself, so the caller must not mutate it (the router and the WebSocket dispatch;
@@ -100,9 +108,15 @@
      (and q (subbytes t (fx+ q 1)))]
     [else #f]))
 
-;; (values host port) from the Host field, or (values #f #f) when it is absent or not valid
+;; (values host port) that the request is for, or (values #f #f) when absent or not valid: from the
+;; target when it has them (absolute-form and authority-form), which then counts and not the Host field
+;; (RFC 9112 §3.2.2), otherwise from the Host field. An authority with userinfo is not valid.
 (define (http-request-head-host head)
-  (define v (http-headers-ref (http-request-head-headers head) #"host"))
+  (define t (http-request-head-target head))
+  (define v (case (request-target-form (http-request-head-method head) t)
+              [(absolute) (let-values ([(authority path-start) (absolute-form-authority t)]) authority)]
+              [(authority) t]
+              [else (http-headers-ref (http-request-head-headers head) #"host")]))
   (if v (parse-host v) (values #f #f)))
 
 (define (index-of bs b start)

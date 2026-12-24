@@ -20,6 +20,7 @@
          
          port-count!
          port-count-byte!
+         port-count-non-newlines!
 
          port-count-all!
          port-count-byte-all!
@@ -190,22 +191,40 @@
 ;; If `b` is not a byte, it is treated like
 ;; a non-whitespace byte.
 (define (port-count-byte! in b)
-  (increment-offset! in 1)
   (define loc (core-port-count in))
-  (when loc
-    (cond
-     [(or (location-state loc)
-          (location-cr-state loc)
-          (and (fixnum? b) (b . > . 127))
-          (eq? b (char->integer #\return))
-          (eq? b (char->integer #\newline))
-          (eq? b (char->integer #\tab)))
-      (port-count! in 1 (bytes b) 0)]
-     [else
+  (cond
+    [(and loc
+          (or (location-state loc)
+              (location-cr-state loc)
+              (and (fixnum? b) (b . > . 127))
+              (eq? b (char->integer #\return))
+              (eq? b (char->integer #\newline))
+              (eq? b (char->integer #\tab))))
+     ;; also increments the offset
+     (port-count! in 1 (bytes b) 0)]
+    [else
+     (increment-offset! in 1)
+     (when loc
+       (let ([column (location-column loc)]
+             [position (location-position loc)])
+         (when position (set-location-position! loc (add1 position)))
+         (when column (set-location-column! loc (add1 column)))))]))
+
+;; with lock held
+;; Like `port-count!` for `amt` ASCII bytes that are not newlines, returns,
+;; or tabs, but without needing a byte string, since `amt` can be large
+(define (port-count-non-newlines! in amt)
+  (unless (eqv? amt 0)
+    ;; the first byte completes any pending decoding
+    (port-count-byte! in (char->integer #\x))
+    (define more-amt (sub1 amt))
+    (increment-offset! in more-amt)
+    (define loc (core-port-count in))
+    (when loc
       (let ([column (location-column loc)]
             [position (location-position loc)])
-        (when position (set-location-position! loc (add1 position)))
-        (when column (set-location-column! loc (add1 column))))])))
+        (when position (set-location-position! loc (+ position more-amt)))
+        (when column (set-location-column! loc (+ column more-amt)))))))
 
 ;; with lock held
 (define (port-count-byte-all! in extra-ins b)

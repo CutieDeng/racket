@@ -46,6 +46,8 @@
          http-server-port
          (struct-out http-stats)
          ;; configuration
+         make-http-server-config
+         default-http-server-config
          make-http-limits
          default-http-limits
          make-http-timeouts
@@ -111,7 +113,7 @@
 ;; port: 0 picks a free one (see http-server-port); tls: #f, or an rkttls server context.
 ;; routes: a list of route. websocket: a list of (cons path (request websocket -> any)), path a
 ;; string or bytes.
-;; config: a whole http-server-config, in place of limits, timeouts, body-limit, server-header, log.
+;; config: a whole http-server-config (make-http-server-config), in place of limits, timeouts, body-limit, server-header, log.
 ;; fast: a fast-router, tried first for plain HTTP/1.1 keep-alive requests; what it declines goes to
 ;; the websocket paths, routes and handler (README "H13").
 ;; event-loop: #t to have one thread answer the requests of all connections that `fast` answers, also
@@ -164,10 +166,14 @@
   (define listener
     (if tls
         (make-rkttls-engine-http-listener tls #:host host #:port port #:backlog backlog
+                                          #:linger (http-server-config-linger config)
+                                          #:linger-bytes (http-server-config-linger-bytes config)
                                           #:write-timeout (http-timeouts-write
                                                             (http-conn-config-timeouts
                                                              (http-server-config-conn config))))
-        (make-tcp-http-listener #:host host #:port port #:backlog backlog)))
+        (make-tcp-http-listener #:host host #:port port #:backlog backlog
+                                #:linger (http-server-config-linger config)
+                                #:linger-bytes (http-server-config-linger-bytes config))))
   (define srv
     (make-http-server config
                       #:listener listener

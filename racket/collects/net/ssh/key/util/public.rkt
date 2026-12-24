@@ -23,6 +23,7 @@
          verify-signature
          (struct-out signature-info)
          public-rsa-bits
+         key-problem
          public-fingerprint
          certificate-problem
          pattern-match?
@@ -168,6 +169,9 @@
 (define (public-rsa-bits pub)
   (and (equal? "ssh-rsa" (ssh-public-type pub)) (integer-length (bytes->nat (caddr (ssh-public-key pub))))))
 
+;; -> #f, or a string that says why the library cannot make or check signatures of this key
+(define (key-problem crypto pub) ((ssh-crypto-key-problem crypto) (ssh-public-key pub)))
+
 ;; ---- signatures
 
 (define (scheme-of algorithm)
@@ -269,6 +273,7 @@
   (cond
     [(not (eq? kind (ssh-cert-kind c))) (format "it is not a ~a certificate" kind)]
     [(and (public-rsa-bits ca) (< (public-rsa-bits ca) min-rsa)) "its CA key is too short"]
+    [(key-problem crypto ca) => (lambda (p) (string-append "its CA key cannot be used: " p))]
     ;; before anything else in it is looked at: until here it can be from anyone
     [(not (verify-signature crypto ca ca-algorithm (ssh-cert-signed c) (ssh-cert-signature c)))
      "its signature is invalid"]
@@ -282,6 +287,7 @@
     [(for/first ([k (in-hash-keys (ssh-cert-critical c))] #:unless (member k known)) k)
      => (lambda (k) (format "it has the unsupported critical option ~a" k))]
     [(and (public-rsa-bits pub) (< (public-rsa-bits pub) min-rsa)) "its key is too short"]
+    [(key-problem crypto pub) => (lambda (p) (string-append "its key cannot be used: " p))]
     [else #f]))
 
 ;; "*.example.com" in host certificates; * and ? as in known_hosts

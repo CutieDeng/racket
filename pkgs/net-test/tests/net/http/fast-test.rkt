@@ -17,6 +17,7 @@
          net/http/wire/util/limits
          net/http/message/util/message
          net/http/conn/util/conn
+         (only-in net/http/fast/util/fast fast-answer! make-wbuf wbuf-bs wbuf-n wbuf-reset!)
          racket/port
          net/http/server/component/server
          net/http/server/component/clock
@@ -37,7 +38,10 @@
         #"GET /u HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
         #"GET /e HTTP/1.1\r\nHost: h\r\nHost: h\r\n\r\n"
         #"GET /f HTTP/1.1\r\nX: y\r\n\r\n"
-        #"GET http://h/ HTTP/1.1\r\nHost: h\r\n\r\n"))
+        #"GET http://h/ HTTP/1.1\r\nHost: h\r\n\r\n"
+        #"CONNECT /b/3 HTTP/1.1\r\nHost: h\r\n\r\n"
+        #"CONNECT h:80 HTTP/1.1\r\nHost: h\r\n\r\n"
+        #"CONNEXT /b/3 HTTP/1.1\r\nHost: h\r\n\r\n"))
 
 (define interesting (bytes 13 10 32 9 58 0 128 65 47 63 127 44))
 
@@ -95,9 +99,11 @@
   (check-false (rview-keep-alive? v10))
   (define-values (r2 v2) (scan (list-ref bases 2)))
   (check-equal? (subbytes (rview-bs v2) (rview-ts v2) (rview-pe v2)) #"/b/1024")
-  (for ([k '(8 9 10 11 12)])
+  (for ([k '(8 9 10 11 12 13 14)])
     (define-values (r v) (scan (list-ref bases k)))
-    (check-eq? r 'other (format "base ~a" k))))
+    (check-eq? r 'other (format "base ~a" k)))
+  (define-values (r15 v15) (scan (list-ref bases 15)))
+  (check-true (fixnum? r15)))
 
 ;; the names come from the table that the scanner's matcher is generated from
 (test-case "scanner: field classes, in any spelling"
@@ -176,10 +182,30 @@
   (check-false (http1-conn-idle? e))
   (check-exn #rx"not idle" (lambda () (http1-conn-answered-outside! e))))
 
+(test-case "the output buffer: one for large responses is kept as long as they are large"
+  (define w (make-wbuf))
+  (define v (make-rview))
+  (define head (car bases))
+  (define-response-head ok 200 ())
+  ;; the size of the buffer after a response with n bytes of content
+  (define (after n)
+    (check-true (fixnum? (fast-answer! (lambda (v out) (fast-respond! out v ok (make-bytes n))) v w
+                                       head 0 (bytes-length head) default-http-limits)))
+    (check-true (> (wbuf-n w) n))
+    (wbuf-reset! w 100000)
+    (check-equal? (wbuf-n w) 0)
+    (bytes-length (wbuf-bs w)))
+  (define kept (after 300000))
+  (check-true (>= kept 300000))
+  (check-equal? (after 150000) kept)
+  (check-true (< (after 10) 100000)))
+
 ;; ---- end to end
 
 (define-response-head ok 200 ([#"Content-Type" #"text/plain"]))
 (define-response-head nf 404 ())
+(define-response-head no-content 204 ())
+(define-response-head not-modified 304 ([#"ETag" #"x"]))
 (define fast
   (fast-router
    [GET "/b/:n" (lambda (v out s e)
@@ -188,6 +214,9 @@
    [HEAD "/h" (lambda (v out) (fast-respond! out v ok #"abc"))]
    [GET "/boom" (lambda (v out) (error 'boom "handler failed"))]
    [GET "/raise" (lambda (v out) (raise #f))]
+   [GET "/escape" (lambda (v out) (abort-current-continuation (default-continuation-prompt-tag) void))]
+   [GET "/204" (lambda (v out) (fast-respond! out v no-content #"dropped"))]
+   [GET "/304" (lambda (v out) (fast-respond! out v not-modified #"dropped"))]
    [GET "/any/:x" (lambda (v out s e) (fast-respond! out v ok (subbytes (fast-request-bytes v) s e)))]))
 
 (define routes
@@ -276,8 +305,15 @@
           (has #rx#"500 Internal Server Error\r\nServer: t\r\nDate: [^\r]*\r\nConnection: close\r\n"))
 (e2e-case "fast handler raises a value that is not an exception: the same" ((bytes-append (req #"/b/3") (req #"/raise"))) '(200 500) #t
           (has #rx#"Connection: close\r\n"))
+(e2e-case "fast handler escapes to the default prompt: the same" ((bytes-append (req #"/b/3") (req #"/escape"))) '(200 500) #t
+          (has #rx#"Connection: close\r\n"))
 (e2e-case "HEAD on a fast clause: Content-Length, no content" ((req #"/h" #:method #"HEAD")) '(200) #f
           (has #rx#"Content-Length: 3\r\n\r\n$"))
+(e2e-case "a status without content: neither content nor Content-Length, and the next response follows"
+          ((bytes-append (req #"/204") (req #"/304") (req #"/204" #:method #"HEAD") (req #"/b/3"))) '(204 304 404 200) #f
+          (lacks #rx#"dropped") (has #rx#"^HTTP/1.1 204 No Content\r\nServer: t\r\nDate: [^\r]*\r\n\r\nHTTP/1.1 304 ")
+          (has #rx#"304 Not Modified\r\nETag: x\r\nServer: t\r\nDate: [^\r]*\r\n\r\nHTTP/1.1 404 "))
+(e2e-case "CONNECT with a path: the engine answers 400" ((req #"/b/3" #:method #"CONNECT")) '(400) #t)
 (e2e-case "HEAD without a fast clause: the routes (GET)" ((req #"/b/3" #:method #"HEAD")) '(200) #f
           (has #rx#"Content-Length: 4\r\n\r\n$"))
 (e2e-case "GET with content: the full way" ((bytes-append (req #"/b/3" #"Content-Length: 1\r\n") #"x")) '(200) #f (has #rx#"slow$"))

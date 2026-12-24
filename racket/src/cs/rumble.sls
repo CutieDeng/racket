@@ -1020,6 +1020,8 @@
           ;; --- not exported to Racket: ---
           make-pthread-parameter
           fork-pthread
+          fork-pthread/exit
+          with-foreign-mark
           pthread?
           get-thread-id
           get-initial-pthread

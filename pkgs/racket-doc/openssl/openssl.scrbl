@@ -366,6 +366,43 @@ The @racket[ssl-accept/enable-break] procedure is analogous to
 Analogous to @racket[tcp-abandon-port].}
 
 
+@defproc[(ssl-port-status [p ssl-port?])
+         (or/c 'open 'close-notify 'eof 'error)]{
+
+Reports how the connection of @racket[p] stands. An SSL input port
+produces @racket[eof] both when the peer has ended its data with a
+@tt{close_notify} alert and when the underlying port has ended without
+one. In the second case the end may have been forged, or data may have
+been lost, so a protocol that does not itself mark the end of its data
+should check the status after it has read the @racket[eof]:
+
+@itemlist[
+
+@item{@racket['close-notify]: the peer sent @tt{close_notify}; the data
+read is complete.}
+
+@item{@racket['eof]: the underlying port ended without
+@tt{close_notify}; the data may be truncated. Peers that do not send
+@tt{close_notify} exist: a server made by this library sends one only
+with @racket[#:shutdown-on-close?], and after the peer's own
+@tt{close_notify} only with @racket[#:close-original?] as well and if the
+underlying port accepts it immediately (see @racket[ports->ssl-ports]).}
+
+@item{@racket['error]: the connection ended with a fatal alert, sent or
+received, or it is unusable because a thread was killed while using
+it.}
+
+@item{@racket['open]: none of the above has been seen so far.}
+
+]
+
+The status is the connection's, for either of its ports, and it is the
+state of the input as received from the underlying port, which can be
+ahead of what the program has read.
+
+@history[#:added "9.3.42"]}
+
+
 @defproc[(ssl-addresses [p (or/c ssl-port? ssl-listener?)]
                         [port-numbers? any/c #f])
          (or/c (values string? string?)
@@ -451,6 +488,15 @@ accepts output. Two peers that each write a large amount before
 reading anything therefore both wait until one of them reads, as they
 would on the underlying ports alone.
 
+After a fatal alert, sent or received, the connection carries nothing
+more: writing to the SSL output port raises @racket[exn:fail:network],
+and so does reading from the input port once the data already received
+has been read. Flushing and closing the ports do not raise. Data written
+before the alert arrived may have been lost.
+
+@history[#:changed "9.3.42" @elem{A write after a fatal alert raises
+                                  instead of being ignored.}]
+
 @defproc[(ports->ssl-ports
            [input-port input-port?]
 	   [output-port output-port?]
@@ -502,7 +548,12 @@ is closed, it sends a shutdown message to the other end of the SSL
 connection. When shutdown is enabled, closing the
 output port can fail if the given output port becomes unwritable
 (e.g., because the other end of the given port has been closed by
-another process).
+another process). After a shutdown message from the other end, the
+message is sent only if @racket[close-original?] is true, because the
+other end need not read it, and it would be left in front of whatever is
+written to the given output port next. Closing the output port then does
+not wait to send the message: if the given output port does not accept it
+immediately, the message is lost, which is not an error.
 
 The @racket[error] argument is an error procedure to use for raising
 communication errors. The default is @racket[error], which raises
@@ -1147,6 +1198,56 @@ Hostname verification does not imply certificate verification. To
 verify the certificate itself, also call @racket[ssl-set-verify!].
 }
 
+@defproc[(ssl-set-peer-limits! [cl (or/c ssl-client-context? ssl-server-context? ssl-listener?)]
+                               [#:path-signature-checks path-signature-checks
+                                (or/c exact-nonnegative-integer? +inf.0)
+                                @#,elem{unchanged}]
+                               [#:path-steps path-steps
+                                (or/c exact-nonnegative-integer? +inf.0)
+                                @#,elem{unchanged}]
+                               [#:client-auth-requests client-auth-requests
+                                (or/c exact-nonnegative-integer? +inf.0)
+                                @#,elem{unchanged}]
+                               [#:handshake-message-bytes handshake-message-bytes
+                                (or/c exact-positive-integer? +inf.0)
+                                @#,elem{unchanged}])
+         void?]{
+
+Bounds the work and the memory that a peer of a connection made with
+@racket[cl] can cause. A limit that is not given keeps its value;
+@racket[+inf.0] stands for no limit.
+
+@itemlist[
+
+@item{@racket[path-signature-checks], initially @racket[64], and
+@racket[path-steps], initially @racket[5000], bound the search for a
+certification path from the peer's certificate to a trust anchor: the
+signatures verified, and the certificates looked at as a possible issuer
+plus the certificates the search goes on from. The second is needed
+because a few certificates that all issued each other can be put in an
+exponential number of orders. A chain that needs more is rejected as
+too complex. Ordinary chains, cross-signed ones included, take fewer
+than 20 steps.}
+
+@item{@racket[client-auth-requests], initially @racket[100], applies to
+a client that has a certificate and a private key: it is the number of
+times, on one connection, that the client signs in answer to the
+server's requests for its certificate after the handshake (on TLS 1.2,
+the renegotiations with such a request). A further request ends the
+connection with a fatal alert.}
+
+@item{@racket[handshake-message-bytes], initially @racket[131072], is the
+length of the longest handshake message accepted. The connection holds
+the messages of a handshake, and the bytes of an incomplete message,
+before the peer has authenticated. A handshake accepts each kind of
+message at most once, so the whole stays within a few times this limit.
+A longer message ends the connection with a fatal alert when its header arrives. The longest
+messages in practice are certificate chains.}
+
+]
+
+@history[#:added "9.3.42"]}
+
 @defproc[(ssl-set-revocation-check! [ctx ssl-client-context?] [on? any/c])
          void?]{
 
@@ -1303,7 +1404,9 @@ reading and creating certificates that are not described here.
           [chain (non-empty-listof (or/c bytes? certificate?))]
           [anchors (listof (or/c bytes? certificate?))]
           [#:purpose purpose (or/c 'server 'client #f) #f]
-          [#:time time exact-integer? (current-seconds)])
+          [#:time time exact-integer? (current-seconds)]
+          [#:path-signature-checks path-signature-checks
+                                   (or/c exact-nonnegative-integer? +inf.0) 64])
          path-result?]{
 
 Builds a certification path from the first certificate of
@@ -1323,12 +1426,16 @@ from @racket[chain] as the issuer. Any certificate in @racket[anchors]
 ends the path where it is reached, including the end entity itself; the
 result reports what kind of certificate that anchor is. A certificate
 in @racket[chain] (after the first) or in @racket[anchors] that does not
-parse is left out and listed in the result.
+parse is left out and listed in the result. When more than
+@racket[path-signature-checks] signatures would have to be verified to
+find the issuers, the path ends there and the result has a problem for
+the path as a whole.
 
 Raises @racket[exn:fail] only if the first certificate of @racket[chain]
 does not parse.
 
-@history[#:added "9.3.14"]}
+@history[#:added "9.3.14"
+         #:changed "9.3.42" @elem{Added the @racket[#:path-signature-checks] argument.}]}
 
 @deftogether[(
 @defproc[(path-result? [v any/c]) boolean?]
@@ -1369,15 +1476,32 @@ One certificate on a path. The role of an end entity that is itself the
 anchor is @racket['leaf].
 
 @racket[path-entry-signature] is the outcome of checking the
-certificate's signature with the public key of the next entry:
-@racket['valid]; @racket['not-checked] when there is no next entry to
-check it with (the anchor, whose own signature is not checked, or the
-last certificate before the path length limit of 10 certificates); and,
-for the last entry of a path that reaches no anchor, @racket['no-issuer]
-(no certificate names this one's issuer), or @racket['invalid] or
-@racket['unsupported] (certificates name the issuer, but their keys do
-not verify the signature, or use a signature or key algorithm that is
-not implemented). @racket[path-entry-rejected-issuers] lists the
+certificate's signature with the public key of the next entry, so only
+the last entry of a path has an outcome other than @racket['valid]. When
+the path reaches an anchor, the last entry is the anchor, whose own
+signature is @racket['not-checked]. The last entry of a path that
+reaches no anchor has one of these outcomes:
+
+@itemlist[
+
+@item{@racket['no-issuer]: no certificate names this one's issuer.}
+
+@item{@racket['invalid] or @racket['unsupported]: certificates name the
+issuer, but their keys do not verify the signature, or use a signature
+or key algorithm that is not implemented.}
+
+@item{@racket['not-checked]: a limit ended the path before the issuer was
+found. The limit is either the path length of 10 certificates or, since
+version 9.3.42, the @racket[#:path-signature-checks] argument of
+@racket[validate-certificate-path].}
+
+]
+
+A last entry with @racket['not-checked] is therefore the anchor only if
+@racket[path-result-anchor] is not @racket[#f].
+@racket[path-result-problems] tells the two limits apart.
+
+@racket[path-entry-rejected-issuers] lists the
 certificates that were tried as the issuer and did not verify the
 signature, with the outcome for each.
 
@@ -1622,8 +1746,9 @@ The first path is the one a non-staged handshake would validate. When
 path the system built comes last. A path
 may go through a certificate that @racket[trust] distrusts (see
 @racket[ssl-load-distrusted-certificates!]); @racket[ssl-staged-path-findings]
-reports it. The search is bounded, so a peer that presents many
-certificates with the same name may get fewer paths.}
+reports it. The search is bounded by the limits of @racket[trust] (see
+@racket[ssl-set-peer-limits!]), so a peer that presents many certificates
+with the same name may get fewer paths.}
 
 @defproc[(ssl-staged-path-findings [staged ssl-staged?]
                                    [path (non-empty-listof bytes?)]
@@ -1721,6 +1846,8 @@ is still in progress.
                           [#:ocsp-staple ocsp-staple (or/c bytes? #f) #f]
                           [#:client-cert client-cert (or/c #f 'request 'require) #f]
                           [#:client-ca-names client-ca-names (listof bytes?) null]
+                          [#:client-auth-limit client-auth-limit (or/c exact-nonnegative-integer? +inf.0) 100]
+                          [#:handshake-limit handshake-limit (or/c exact-positive-integer? +inf.0) 131072]
                           [#:keylog? keylog? any/c #f]
                           [#:random-bytes random-bytes (-> exact-nonnegative-integer? bytes?) @#,elem{the system random source}]
                           [#:now now (-> real?) current-inexact-milliseconds]
@@ -1744,6 +1871,11 @@ resume; @racket[ticket-key] is, for a server, the 32-byte key under which
 it issues self-contained session tickets, or @racket[#f] to issue none.
 @racket[client-cert] makes a server request or require a client
 certificate, naming the @racket[client-ca-names] (DER names) it accepts.
+@racket[client-auth-limit] is, for a client with an identity, the number
+of times it signs in answer to the server's requests for its certificate
+on the open connection (on TLS 1.2, in renegotiations); one more request
+is a protocol failure, and so is a handshake message of more than
+@racket[handshake-limit] bytes.
 Cipher suites, groups and signature schemes are the IANA code points, in
 preference order.
 

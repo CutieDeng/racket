@@ -169,9 +169,11 @@
        (equal? (strip-leading-zeros g) (bytes 2))
        (or (equal? p* (dh-prime 'ffdhe bits)) (equal? p* (dh-prime 'modp bits)))
        p*))
-;; private exponent size per prime size (RFC 7919 §5.2: twice the security level)
-;; twice the group's security level, as SP 800-57 estimates it: 8192 bits is ~200, the rest at most ~160
-(define (dh-privbits p) (case (bytes-length p) [(256) 225] [(384) 275] [(1024) 400] [else 325]))
+;; private exponent size per prime size (RFC 7919 §5.2: twice the security level). The prime can be of any size, since an
+;; SSH server chooses the group in the group exchange; between two of the RFC's sizes, the larger one's exponent is taken
+(define (dh-privbits p)
+  (define n (bytes-length p))
+  (cond [(<= n 256) 225] [(<= n 384) 275] [(<= n 512) 325] [(<= n 768) 375] [else 400]))
 
 ;; -> (values private public); randomness is drawn in C
 (define (dh-generate prime)
