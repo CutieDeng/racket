@@ -54,9 +54,10 @@
 (define (currently-running-future)
   (define f (current-future))
   (cond
-    [f (and (not (future*-parallel f))
-            f)]
+    [(and f (not (future*-parallel f))) f]
     [else
+     ;; a parallel thread's own future is not reported, but it may be
+     ;; running a future that it touched
      (continuation-mark-set-first
       #f
       currently-running-future-key

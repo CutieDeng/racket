@@ -13541,8 +13541,8 @@
 (define currently-running-future
   (lambda ()
     (let ((f_0 (1/current-future)))
-      (if f_0
-        (if (not (future*-parallel f_0)) f_0 #f)
+      (if (if f_0 (not (future*-parallel f_0)) #f)
+        f_0
         (continuation-mark-set-first
          #f
          currently-running-future-key
@@ -14129,7 +14129,9 @@
                                  (1/current-future f6_0)
                                  (begin0
                                    (|#%app| thunk_0)
-                                   (1/current-future #f))))
+                                   (if (eq? (1/current-future) f6_0)
+                                     (1/current-future #f)
+                                     (void)))))
                              future-start-prompt-tag
                              (lambda args_0 (1/touch f6_0))))
                           (lambda results_0
@@ -14188,7 +14190,10 @@
                (void))
              (let ((cust_0 (future-custodian me-f_0)))
                (begin
-                 (if (if cust_0 (not me-f_0) #f)
+                 (if (if cust_0
+                       (let ((or-part_0 (not me-f_0)))
+                         (if or-part_0 or-part_0 (future*-parallel me-f_0)))
+                       #f)
                    (begin
                      (maybe-start-scheduler)
                      (set-custodian-sync-futures?! cust_0 #t))
@@ -14217,7 +14222,7 @@
            (if (if me-f_0 (future*-parallel me-f_0) #f) (future-block) (void))
            (begin
              (|#%app| ensure-place-wakeup-handle)
-             (let ((cust_0 (future-custodian (1/current-future))))
+             (let ((cust_0 (future-custodian me-f_0)))
                (begin
                  (if (if me-f_0 (future*-parallel me-f_0) #f)
                    (future-unblock)
@@ -14225,7 +14230,7 @@
                  (let ((f_0 (create-future thunk_0 cust_0 #t))) f_0))))))))))
 (define future-custodian
   (lambda (me-f_0)
-    (if me-f_0
+    (if (if me-f_0 (not (future*-parallel me-f_0)) #f)
       (future*-custodian me-f_0)
       (thread-representative-custodian (current-thread/in-racket)))))
 (define custodian-shut-down?/other-pthread*
@@ -14621,9 +14626,10 @@
                             msg_0
                             'racket/primitive))))
                     (|#%app| exn:fail app_0 (current-continuation-marks)))))
-               (if (let ((cf_0 (1/current-future)))
+               (if (let ((cf_0 (current-future-in-future-thread)))
                      (if cf_0 (future*-parallel cf_0) #f))
                  (begin
+                   (lock-release-both f_0)
                    (future-block)
                    (begin0 (1/touch f_0) (future-barrier-exit)))
                  (if (eq? s_0 'blocked)
@@ -15058,7 +15064,7 @@
         (if (current-scheduler)
           (void)
           (current-scheduler (start-scheduler pthread-count #f)))
-        (end-atomic)))))
+        (end-atomic/no-barrier-exit)))))
 (define start-scheduler
   (lambda (pthread-count_0 round-robin?_0)
     (begin
