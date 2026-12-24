@@ -1727,5 +1727,25 @@
   (test #f semaphore-try-wait? s))
 
 ; --------------------
+;; Regression check that a custodian shutdown can kill a parallel thread
+;; whose future has just resumed after a `sync` timeout; an internal
+;; error would exit the process
+
+(test #t 'shutdown-during-sync/timeout
+      (for/and ([i (in-range 1500)])
+        (define c (make-custodian))
+        (define ts
+          (parameterize ([current-custodian c])
+            (for/list ([j (in-range 3)])
+              (thread #:pool 'own
+                      (lambda ()
+                        (let loop ()
+                          (sync/timeout 0.0001 never-evt)
+                          (loop)))))))
+        (sync/timeout (* 0.0005 (modulo i 7)) never-evt)
+        (custodian-shutdown-all c)
+        (andmap thread-dead? ts)))
+
+; --------------------
 
 (report-errs)

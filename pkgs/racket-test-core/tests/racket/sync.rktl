@@ -1,7 +1,8 @@
 
 (load-relative "loadtest.rktl")
 
-(require ffi/unsafe/schedule)
+(require ffi/unsafe/schedule
+         (only-in ffi/unsafe/atomic start-atomic end-atomic))
 
 (Section 'synchronization)
 
@@ -1703,6 +1704,31 @@
 ;; ----------------------------------------
 
 (test #t <= starting-monotonic-time (current-inexact-monotonic-milliseconds))
+
+;; ----------------------------------------
+;; regression test to check that a thread can be killed when it has been
+;; woken by a `sync` timeout, but suspended before it could run again;
+;; an internal error would exit the process
+
+(test #t 'kill-suspended-after-timeout
+      (for/and ([i (in-range 10)])
+        (define t (thread (lambda () (sync/timeout 0.005 never-evt))))
+        (sync (system-idle-evt))
+        ;; Keep the scheduler from running until the timeout of `t` has
+        ;; passed; when `busy` is swapped out, the scheduler wakes `t`, but
+        ;; it runs the current thread before `t`
+        (define busy (thread (lambda ()
+                               (define end (+ (current-inexact-monotonic-milliseconds) 10))
+                               (start-atomic)
+                               (let loop ()
+                                 (when (< (current-inexact-monotonic-milliseconds) end)
+                                   (loop)))
+                               (end-atomic))))
+        (sleep)
+        (thread-suspend t)
+        (kill-thread t)
+        (thread-wait busy)
+        (thread-dead? t)))
 
 ;; ----------------------------------------
 

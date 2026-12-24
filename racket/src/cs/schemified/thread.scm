@@ -12898,7 +12898,9 @@
                         (lambda ()
                           (begin
                             (set-syncing-wakeup! s_0 void)
-                            (if (thread-descheduled? t_0)
+                            (if (if (thread-descheduled? t_0)
+                                  (not (is-thread-dead? t_0))
+                                  #f)
                               (thread-reschedule! t_0)
                               (void)))))
                        (let ((temp88_0

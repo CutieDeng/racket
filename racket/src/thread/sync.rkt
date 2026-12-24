@@ -9,7 +9,8 @@
          "thread.rkt"
          "parameter.rkt"
          (only-in (submod "thread.rkt" scheduling)
-                  thread-descheduled?)
+                  thread-descheduled?
+                  is-thread-dead?)
          "schedule-info.rkt"
          "pre-poll.rkt")
 
@@ -734,8 +735,14 @@
          (lambda ()
            (set-syncing-wakeup! s void)
            ;; In case this callback is late, where the thread was
-           ;; already rescheduled for some reason:
-           (when (thread-descheduled? t)
+           ;; already rescheduled for some reason (such as a timeout).
+           ;; Before the thread gets to clear this callback, it may be
+           ;; descheduled again (for example, by a suspend, or because
+           ;; its future took over) and then killed, and `thread-dead!`
+           ;; can get here through the kill callback's
+           ;; `syncing-abandon!` or a post of the thread's dead event:
+           (when (and (thread-descheduled? t)
+                      (not (is-thread-dead? t)))
              (thread-reschedule! t))))
         ;; Suspend and resume callbacks will also
         ;; interrupt and queue a retry, but it's ok
