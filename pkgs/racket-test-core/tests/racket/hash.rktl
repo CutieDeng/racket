@@ -325,10 +325,14 @@
       (λ (v) (eqv? v 2.0)))
 
 ;; Ephemeron with equal-always?: filtering by key
-(test (make-ephemeron-hashalw (list (cons (list 'a) "list-a")))
-      hash-filter-keys
-      (make-ephemeron-hashalw (list (cons (list 'a) "list-a") (cons (list 'b) "list-b")))
-      (λ (k) (equal? k (list 'a))))
+(let ([al1 (list 'a)]
+      [al2 (list 'a)])
+  (test (make-ephemeron-hashalw (list (cons al1 "list-a")))
+        hash-filter-keys
+        (make-ephemeron-hashalw (list (cons al2 "list-a") (cons (list 'b) "list-b")))
+        (λ (k) (equal? k (list 'a))))
+  (black-box al1)
+  (black-box al2))
 
 ;; Ephemeron with equal-always?: filtering by value
 (test (make-ephemeron-hashalw (list (cons 'unique (vector 1 2 3))))
