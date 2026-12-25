@@ -2,6 +2,8 @@
 ;; A WebSocket connection over an http-transport: the ws engine (ws/util/conn.rkt) run by one pump
 ;; thread that owns the transport's I/O. Any thread may send, close or receive.
 ;;
+;; A thread killed while it holds the lock of the connection (see with-lock) does not leave it taken.
+;;
 ;; Pump: one sync over input (while the receive queue has room), writing the engine's output, the
 ;; engine's next timer, new work from senders, and the stop event (Close 1001). Output queued by
 ;; several sends goes out in one write. Received messages go to a queue; while it holds `queue`
@@ -21,6 +23,7 @@
 ;; WebSockets are closed with 1001.
 
 (require racket/random
+         openssl/private/kill-safe-lock
          "../../ws/util/config.rkt"
          "../../ws/util/conn.rkt"
          "../../ws/util/handshake.rkt"
@@ -47,17 +50,44 @@
 (struct websocket (engine lock protocol now send-buffer queue-limit
                           kick                        ; posted when there is new output or room in the queue
                           inbox                       ; counting semaphore: one per item in items
-                          [items #:mutable]           ; ws-message ..., then the ws-closed last
+                          ;; ws-message ..., then the ws-closed last: items, then added, newest first
+                          [items #:mutable]
+                          [added #:mutable]
                           [item-count #:mutable]
                           [writing #:mutable]         ; bytes being written, or #f
                           [writing-pos #:mutable]
                           drained                     ; posted while the queued output is at most send-buffer
                           [closed #:mutable]          ; #f, or the ws-closed
-                          [done #:mutable])          ; an event ready when the pump has ended
+                          [done #:mutable]            ; an event ready when the pump has ended
+                          [broken? #:mutable])        ; a thread was killed while it changed the state
   #:sealed)
 
+;; The lock survives the death of its holder (a thread that the application kills, or whose custodian
+;; it shuts down, while it sends or receives). One that may have changed the state halfway breaks the
+;; connection: it ends as one whose I/O failed (1006). with-lock/read is for those that change nothing.
 (define-syntax-rule (with-lock ws body ...)
-  (call-with-semaphore (websocket-lock ws) (lambda () body ...)))
+  (call-with-kill-safe-lock (websocket-lock ws) #t (lambda (changing?) (taken-over! ws changing?))
+                            (lambda () body ...)))
+(define-syntax-rule (with-lock/read ws body ...)
+  (call-with-kill-safe-lock (websocket-lock ws) #f (lambda (changing?) (taken-over! ws changing?))
+                            (lambda () body ...)))
+
+;; under the lock
+(define (taken-over! ws changing?)
+  (when (and changing? (not (websocket-broken? ws)))
+    (set-websocket-broken?! ws #t)
+    (unless (websocket-closed ws)
+      (deliver! ws (list (ws-closed 1006 "a thread was killed while it used the connection" #f))))
+    (semaphore-post (websocket-kick ws))))
+
+;; under the lock: messages and the ws-closed for the receive queue
+(define (deliver! ws evs)
+  (for ([ev (in-list evs)])
+    (when (or (ws-message? ev) (ws-closed? ev))
+      (when (ws-closed? ev) (set-websocket-closed! ws ev))
+      (set-websocket-added! ws (cons ev (websocket-added ws)))
+      (set-websocket-item-count! ws (add1 (websocket-item-count ws)))
+      (semaphore-post (websocket-inbox ws)))))
 
 ;; ---- starting
 
@@ -85,8 +115,8 @@
     (unless (exact-positive-integer? v) (raise-argument-error who (format "~a: exact-positive-integer?" n) v)))
   (unless (and (real? write-timeout) (positive? write-timeout)) (raise-argument-error who "write-timeout: positive real" write-timeout))
   (define e (make-ws-conn role config (now) #:mask-key (and (eq? role 'client) mask-key)))
-  (define ws (websocket e (make-semaphore 1) protocol now send-buffer queue-limit
-                        (make-semaphore 0) (make-semaphore 0) '() 0 #f 0 (make-semaphore 1) #f #f))
+  (define ws (websocket e (make-kill-safe-lock) protocol now send-buffer queue-limit
+                        (make-semaphore 0) (make-semaphore 0) '() '() 0 #f 0 (make-semaphore 1) #f #f #f))
   (define done (make-semaphore 0))
   (define th (thread (lambda () (pump ws t leftover role config stop-evt read-buffer write-timeout close? done))))
   ;; the pump's end, also when its custodian is shut down
@@ -122,10 +152,10 @@
                                     #:stop-evt stop-evt #:now now #:read-buffer read-buffer
                                     #:send-buffer send-buffer #:queue queue-limit
                                     #:write-timeout write-timeout #:close? #f))
-        (define failure (attempt values (proc ws) #f))
+        (define failure (attempt box (proc ws) #f)) ; in a box: any value may be raised, also #f
         (websocket-close! ws #:code (if failure 1011 1000) #:reason (if failure "internal error" ""))
         (sync (websocket-closed-evt ws))
-        (when failure (raise failure)))
+        (when failure (raise (unbox failure))))
       #:headers (websocket-response-headers hs #:protocol chosen #:headers headers))]))
 
 ;; ---- the pump
@@ -143,21 +173,12 @@
   (define stopped? #f)
   (define write-since #f)   ; when the output last made progress, while there is output
 
-  ;; under the lock
-  (define (deliver! evs)
-    (for ([ev (in-list evs)])
-      (when (or (ws-message? ev) (ws-closed? ev))
-        (when (ws-closed? ev) (set-websocket-closed! ws ev))
-        (set-websocket-items! ws (append (websocket-items ws) (list ev)))
-        (set-websocket-item-count! ws (add1 (websocket-item-count ws)))
-        (semaphore-post (websocket-inbox ws)))))
-
   (define (feed!)
     (with-lock ws
       (define-values (evs next) (ws-conn-receive! e buf bstart bend (now)))
       (set! bstart next)
       (when (= bstart bend) (set! bstart 0) (set! bend 0))
-      (deliver! evs)
+      (deliver! ws evs)
       (queued! ws)))
 
   ;; the engine keeps at most an incomplete frame header (under 14 bytes), so buf never fills
@@ -170,7 +191,7 @@
     (cond
       [(eof-object? n)
        (set! eof? #t)
-       (with-lock ws (deliver! (ws-conn-eof! e (now))))]
+       (with-lock ws (deliver! ws (ws-conn-eof! e (now))))]
       [(and (exact-integer? n) (> n 0))
        (set! bend (+ bend n))
        (feed!)]
@@ -178,7 +199,7 @@
 
   (define (timeout!)
     (with-lock ws
-      (deliver! (ws-conn-timeout! e (now)))
+      (deliver! ws (ws-conn-timeout! e (now)))
       (queued! ws)))
 
   (define (wrote! k)
@@ -196,7 +217,7 @@
   (define (fail-io! message)
     (with-lock ws
       (unless (websocket-closed ws)
-        (deliver! (list (ws-closed 1006 message #f))))))
+        (deliver! ws (list (ws-closed 1006 message #f))))))
 
   (define (run)
     (when (< bstart bend) (feed!))
@@ -212,6 +233,8 @@
           (unless write-since (set! write-since (now)))
           (set! write-since #f))
       (cond
+        ;; the engine may be halfway through a change
+        [(websocket-broken? ws) 'abandon]
         [(and (eq? state 'closed) (not output)) (if (ws-closed-clean? (websocket-closed ws)) 'clean 'unclean)]
         [(and output (>= (- (now) write-since) (* 1000 write-timeout)))
          (fail-io! (format "the peer read nothing for ~a s" write-timeout))
@@ -319,6 +342,9 @@
    (handle-evt (websocket-inbox ws)
                (lambda (_)
                  (with-lock ws
+                   (when (null? (websocket-items ws))
+                     (set-websocket-items! ws (reverse (websocket-added ws)))
+                     (set-websocket-added! ws '()))
                    (define item (car (websocket-items ws)))
                    (cond
                      [(ws-closed? item) (semaphore-post (websocket-inbox ws))]
@@ -343,5 +369,5 @@
   (wrap-evt (websocket-done ws)
             (lambda (_) (or (websocket-closed ws) (ws-closed 1006 "the connection was shut down" #f)))))
 
-(define (websocket-buffered-amount ws) (with-lock ws (buffered ws)))
-(define (websocket-state ws) (with-lock ws (if (websocket-closed ws) 'closed (ws-conn-state (websocket-engine ws)))))
+(define (websocket-buffered-amount ws) (with-lock/read ws (buffered ws)))
+(define (websocket-state ws) (with-lock/read ws (if (websocket-closed ws) 'closed (ws-conn-state (websocket-engine ws)))))

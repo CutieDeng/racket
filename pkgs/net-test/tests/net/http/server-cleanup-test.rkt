@@ -447,6 +447,7 @@
                     (lambda () (make-http-server-config #:linger-bytes 1.5))
                     (lambda () (make-http-server-config #:accept-retry -1))
                     (lambda () (make-http-server-config #:content-chunk 0))
+                    (lambda () (make-http-server-config #:loop-restart +inf.0))
                     (lambda () (make-http-server-config #:server-header #"a\r\nX: y"))
                     (lambda () (make-http-timeouts #:write-rate 0))
                     (lambda () (make-http-limits #:pending-output 0)))])

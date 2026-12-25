@@ -233,24 +233,39 @@
   (for ([c cs]) (check-equal? (next c) 'close-notify) (close! c))
   (check-not-false (sync/timeout 5 stopper)))
 
-;; as when it is stopping
-(test-case "a connection that the loop does not take ends with close_notify"
+(test-case "a connection that the loop does not take: ends with close_notify at a stop, otherwise stays in its thread"
+ (for ([stop? '(#t #f)])
   (define asked 0)
   (define srv (make-http-server (make-http-server-config #:log void)
                                 #:listener (make-rkttls-engine-http-listener server-tls #:host "127.0.0.1")
                                 #:clock (make-system-http-clock) #:fast router
                                 #:handler (lambda (r) (http-response 200 '() "full"))
                                 #:loop (http-loop-maker 0 (lambda (host)
-                                                            (http-loop (lambda (c) (set! asked (add1 asked)) #f)
-                                                                       (lambda () always-evt))))))
+                                                            (http-loop (lambda (c)
+                                                                         (set! asked (add1 asked))
+                                                                         (when stop?
+                                                                           (thread (lambda () (http-server-stop! srv #:grace 1)))
+                                                                           (wait-until (http-loop-host-stopped? host)))
+                                                                         #f)
+                                                                       (lambda () always-evt)
+                                                                       void)))))
   (http-server-start! srv)
   (define c (connect srv))
-  (check-equal? (next c) 'close-notify)
-  (check-equal? asked 1)
+  (cond
+    [stop? (check-equal? (next c) 'close-notify)]
+    [else
+     (for ([k 3])
+       (send! c (req #"/echo/1"))
+       (check-equal? (responses c 1) '(#"1"))
+       (send! c (req #"/none"))
+       (check-equal? (responses c 1) '(#"full")))])
+  ;; before the first request, and then once after each
+  (sync/timeout 0.05 never-evt)
+  (check-true (<= 1 asked (if stop? 1 7)) (format "asked ~a times" asked))
   (close! c)
   (check-not-false (none-left? srv))
-  (http-server-stop! srv #:grace 1)
-  (set! tests (add1 tests)))
+  (http-server-stop! srv #:grace 1))
+ (set! tests (add1 tests)))
 
 (server-case "a record that does not verify: an alert, and the connection ends; the others go on" (srv #:read-buffer 16384)
   (define c (connect srv)) (define other (connect srv))
@@ -357,6 +372,26 @@
     (check-true (equal? (responses c 2) (list body #"next"))))
   (close! c)
   (check-not-false (none-left? srv)))
+
+(let ([raised #f])
+  (thread-case "a record that does not verify while the handler waits for content: the content is incomplete"
+               (srv (lambda (r) (with-handlers ([void (lambda (x) (set! raised x) (raise x))]) (echo-body r))))
+    (for ([warm? '(#f #t)])
+      (set! raised #f)
+      (define c (connect srv))
+      (when warm? (warm! c))
+      (define request (post #"/" (make-bytes 100 65)))
+      (send! c (subbytes request 0 (- (bytes-length request) 50)))
+      (sync/timeout 0.1 never-evt)
+      (define bad (seal (client-e c) (make-bytes 50 65)))
+      (bytes-set! bad (sub1 (bytes-length bad)) (bitwise-xor 1 (bytes-ref bad (sub1 (bytes-length bad)))))
+      (send-raw! c bad)
+      (check-equal? (next c) '(alert 20))
+      (check-not-false (wait-until (lambda () raised)))
+      (check-true (exn:fail:http? raised) (format "~s" raised))
+      (check-equal? (list (exn:fail:http-status raised) (exn:fail:http-kind raised)) '(400 incomplete))
+      (close! c)
+      (check-not-false (none-left? srv)))))
 
 (thread-case "Expect: 100-continue, and content that the handler waits for" (srv echo-body)
   (define c (connect srv))

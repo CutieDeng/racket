@@ -168,9 +168,16 @@
       [else (write-timed-out)])
     (unless (eqv? 0 (bytes-length unsent)) (send-unsent!)))
 
+  ;; rkttls-engine-read!, and when it fails, first the alert that says so: no later write sends it
+  (define (engine-read! dest)
+    (with-handlers ([exn:fail:rkttls? (lambda (x)
+                                        (with-handlers ([exn:fail? void]) (send!))
+                                        (raise x))])
+      (rkttls-engine-read! e dest)))
+
   (define (read-in dest)
     (let loop ()
-      (define r (rkttls-engine-read! e dest))
+      (define r (engine-read! dest))
       (cond
         [(exact-positive-integer? r) r]
         [(eq? r 'want-output) (send!) (loop)]

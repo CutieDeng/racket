@@ -12,12 +12,18 @@
 ;; transport: the http-transport: a plaintext TCP connection, or one with an http-records, which the
 ;;   server has entered
 ;; owner: the server's own record of the connection
+;; parameterization: that of the connection's thread, whose current-custodian is the connection's; the loop
+;;   answers its requests with it
 ;; after: how many requests in a row the fast lane must have answered in the connection's thread for
 ;;   the connection to enter the loop; +inf.0 once a loop could not take it
 ;; served?: whether it has had a request, after which it is idle for the keep-alive timeout, not the
 ;;   header timeout
 ;; deadline: the clock time when it has been idle for too long
-(struct loop-conn (transport owner [after #:mutable] [served? #:mutable] [deadline #:mutable])
+;; declined?: not a constructor argument. Set for a connection that a loop hands off: whether the router
+;;   has declined the first request in input, so that it is not asked again
+(struct loop-conn (transport owner parameterization [after #:mutable] [served? #:mutable] [deadline #:mutable]
+                             [declined? #:auto #:mutable])
+  #:auto-value #f
   #:authentic #:sealed)
 
 ;; What a loop gets from the server.
@@ -33,10 +39,13 @@
   #:sealed)
 
 ;; A loop that runs.
-;; enter!: loop-conn -> whether the loop took it (not when the loop is stopping). The connection is
-;;   between two requests, with nothing to send and no input in its port
+;; enter!: loop-conn -> whether the loop took it (not when the loop is stopping, or has ended and is not
+;;   replaced yet). The connection is between two requests, with nothing to send and no input in its port
 ;; stop!: -> an event ready when the loop has given up all its connections; stopped? is true
-(struct http-loop (enter! stop!)
+;; check!: -> void: called from time to time. Ends a router that keeps the loop's thread although the
+;;   custodian of its connection was shut down: one found running on its closed connection at two calls
+;;   in a row
+(struct http-loop (enter! stop! check!)
   #:sealed)
 
 ;; after: the initial `after` of connections; start: http-loop-host -> http-loop, or #f where there

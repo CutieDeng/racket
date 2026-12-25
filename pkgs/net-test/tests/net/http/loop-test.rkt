@@ -14,6 +14,11 @@
          racket/runtime-path
          openssl/rkttls
          (only-in racket/port read-bytes-evt)
+         (only-in ffi/unsafe/atomic in-atomic-mode?)
+         (only-in ffi/unsafe/port unsafe-port->socket)
+         (only-in racket/future futures-enabled?)
+         net/http/transport/component/tcp
+         net/http/server/component/server
          net/http/transport/util/interface
          net/http/transport/component/poll-set
          net/http/transport/component/rkttls-engine
@@ -101,6 +106,9 @@
 (define (note!) (hash-update! answered-by (current-thread) add1 0))
 ;; a value whose printing calls fail
 (struct unprintable (fail) #:property prop:custom-write (lambda (v port mode) ((unprintable-fail v))))
+;; what the router does for /do before it answers; how often it was asked for /declined
+(define action void)
+(define declined 0)
 (define (escape) (abort-current-continuation (default-continuation-prompt-tag) void))
 (define router
   (fast-router
@@ -116,6 +124,8 @@
    [GET "/late" (lambda (v out)
                   (define end (+ (current-inexact-milliseconds) 5))
                   (let on () (if (< (current-inexact-milliseconds) end) (on) #f)))]
+   [GET "/do" (lambda (v out) (action) (fast-respond! out v ok #"done"))]
+   [GET "/declined" (lambda (v out) (set! declined (add1 declined)) #f)]
    [GET "/block" (lambda (v out) (sync/timeout 0.6 never-evt) (fast-respond! out v ok #"blocked"))]))
 ;; the #:loops of the servers
 (define loops (make-parameter #f))
@@ -427,6 +437,124 @@
   (check-equal? (ask keep #"/echo/k") '(200 . #"k"))
   (close! keep))
 
+;; The same as in the connection's own thread, whose end only that connection notices
+(server-case "a router that shuts down the custodian of its connection, and returns or does not: the others go on"
+             (srv 0 #:sweep-interval 0.1)
+  (define others (for/list ([k 5]) (define c (connect srv)) (ask c #"/echo/0") c))
+  (for ([returns? '(#t #f)])
+    (set! action (lambda ()
+                   (custodian-shutdown-all (current-custodian))
+                   (unless returns? (sync/timeout 30 never-evt))))
+    (define c (connect srv))
+    (ask c #"/echo/0")
+    (send! c (req #"/do"))
+    (check-not-false (memv (next-byte c) (list eof 'reset)))
+    (for ([c others]) (check-equal? (ask c #"/echo/1") '(200 . #"1")))
+    (define new (connect srv))
+    (check-equal? (ask new #"/echo/2") '(200 . #"2"))
+    (close! c) (close! new)
+    (check-true (wait-until (lambda () (= 5 (stat srv http-stats-active))))))
+  (set! action void)
+  (for-each close! others))
+
+;; In the loop the current custodian does not manage the thread, so kill-thread raises: a 500
+(server-case "a router that kills the current thread: its connection ends, the others go on" (srv 0)
+  (define others (for/list ([k 3]) (define c (connect srv)) (ask c #"/echo/0") c))
+  ;; whether the last call ran in a loop; in the connection's thread kill-thread ends it without a response
+  (define in-loop? #f)
+  (set! action (lambda ()
+                 (with-handlers ([exn:fail:contract? (lambda (x) (set! in-loop? #t) (raise x))])
+                   (kill-thread (current-thread)))))
+  ;; a connection moves into the loop after its first response; a request sent before it is there is
+  ;; answered in its thread, so then another try
+  (define c
+    (let try ([k 0])
+      (define c (connect srv))
+      (ask c #"/echo/0")
+      (sync/timeout 0.05 never-evt)
+      (set! in-loop? #f)
+      (send! c (req #"/do"))
+      (define r (response c))
+      (cond
+        [in-loop? (check-equal? (and (pair? r) (car r)) 500 (format "~s" r)) c]
+        [else
+         (check-not-false (memv r (list eof 'reset)) (format "~s" r))
+         (cond
+           [(< k 5) (close! c) (try (add1 k))]
+           [else (fail "the request was never answered in the loop") c])])))
+  (set! action void)
+  (for ([c others]) (check-equal? (ask c #"/echo/1") '(200 . #"1")))
+  (define new (connect srv))
+  (check-equal? (ask new #"/echo/2") '(200 . #"2"))
+  (close! c) (close! new)
+  (for-each close! others))
+
+(server-case "what a router makes belongs to its connection" (srv 0)
+  (define made '())
+  (define a (connect srv)) (define b (connect srv))
+  (set! action (lambda () (set! made (cons (thread (lambda () (sync never-evt))) made))))
+  (for ([c (list a b)])
+    (ask c #"/echo/0")
+    (check-equal? (ask c #"/do") '(200 . #"done")))
+  (set! action void)
+  (check-false (ormap thread-dead? made))
+  (close! b)
+  (check-true (wait-until (lambda () (thread-dead? (car made)))))
+  (check-false (thread-dead? (cadr made)))
+  (close! a)
+  (check-true (wait-until (lambda () (thread-dead? (cadr made))))))
+
+(let ([logged '()])
+  (server-case "a loop whose thread is killed: its connections go on, and later in another loop"
+               (srv 0 #:log (lambda (level message x) (set! logged (cons message logged))))
+    (set! logged '())
+    (define cs (for/list ([k 6]) (define c (connect srv)) (ask c #"/echo/0") c))
+    ;; the threads that answer cs now
+    (define (threads)
+      (define ths '())
+      (set! action (lambda () (set! ths (cons (current-thread) ths))))
+      (for ([c cs]) (check-equal? (ask c #"/do") '(200 . #"done")))
+      (set! action void)
+      (remove-duplicates ths eq?))
+    (define before (threads))
+    (check-equal? (length before) (or (loops) 1))
+    (for-each kill-thread before)
+    (for ([c cs]) (check-equal? (ask c #"/echo/1") '(200 . #"1")))
+    (define new (connect srv))
+    (check-equal? (ask new #"/echo/2") '(200 . #"2"))
+    (close! new)
+    (check-true (wait-until (lambda () (sync/timeout 0.1 never-evt) (= (length (threads)) (or (loops) 1)))))
+    (check-true (wait-until (lambda () (= (or (loops) 1) (length (filter (lambda (m) (regexp-match? #rx"was killed" m)) logged))))))
+    (check-equal? (stat srv http-stats-active) 6)
+    (for-each close! cs)
+    (check-true (wait-until (lambda () (= 0 (stat srv http-stats-active)))))))
+
+(server-case "a request that the router declines: it is not asked again in the thread" (srv 0)
+  (define c (connect srv))
+  (for ([requests (list (list #"/declined") (list #"/echo/1" #"/declined" #"/echo/2") (list #"/declined" #"/declined"))]
+        [answers '((#"full") (#"1" #"full" #"full") (#"full" #"full"))])
+    (ask c #"/echo/0")
+    (set! declined 0)
+    (send! c (apply bytes-append (map req requests)))
+    (check-equal? (for/list ([_ requests]) (cdr (response c))) answers)
+    (check-equal? declined 1))
+  (close! c))
+
+(server-case "a thread killed while it counts or reads the counters: the others are not stopped" (srv 0)
+  (define c (connect srv))
+  (ask c #"/echo/0")
+  (for ([k 100])
+    (define t (thread (lambda () (let on () (stat srv http-stats-errors) (on)))))
+    (sync/timeout (* 0.001 (modulo k 3)) never-evt)
+    (kill-thread t))
+  (check-not-false (sync/timeout secs (thread (lambda () (stat srv http-stats-errors)))))
+  (define d (connect srv))
+  (ask d #"/echo/0")
+  (check-equal? (car (ask d #"/boom")) 500)
+  (check-equal? (ask c #"/echo/1") '(200 . #"1"))
+  (check-equal? (ask c #"/none") '(200 . #"full"))
+  (close! c) (close! d))
+
 ;; ---- many connections
 
 (server-case "600 connections, 100 at a time; descriptors used again; each gets its own answers" (srv 2)
@@ -573,6 +701,29 @@
     (check-equal? (stat srv http-stats-active) 1)
     (close! c) (close! d))))
 
+;; Between the two another thread could close the connection, and a new one get its descriptor. In a
+;; parallel loop that is still possible.
+(test-case "the loop looks whether a connection is closed, and reads from its descriptor, in one step"
+  (define modes '())
+  (define (make-set #:parallel? parallel?)
+    (define s (make-tcp-http-poll-set #:parallel? parallel?))
+    (define (read! key buf)
+      (set! modes (cons (in-atomic-mode?) modes))
+      ((http-poll-set-read! s) key buf))
+    (struct-copy http-poll-set s [read! read!]))
+  (define srv (make-http-server (make-http-server-config #:log void) #:listener (make-tcp-http-listener #:host "127.0.0.1")
+                                #:clock (make-system-http-clock) #:fast router
+                                #:handler (lambda (r) (http-response 200 '() "full"))
+                                #:loop (make-http-loop-maker make-set #:after 0)))
+  (http-server-start! srv)
+  (define c (connect srv))
+  (for ([k 3]) (check-equal? (ask c #"/echo/1") '(200 . #"1")))
+  (http-server-stop! srv #:grace 1)
+  (close! c)
+  (check-true (>= (length modes) 2))
+  (check-false (memv #f modes))
+  (set! tests (add1 tests)))
+
 ;; ---- the stop
 
 (define-syntax-rule (stop-case name body ...)
@@ -598,6 +749,18 @@
   (check-true (< (- (current-inexact-milliseconds) t0) 3000))
   (check-equal? (stat srv http-stats-active) 0)
   (for-each close! cs))
+
+(stop-case "a grace period that is already over: the stop is complete"
+  (for ([grace '(-1 -0.001 0 +nan.0)])
+    (define srv (serve 0 #:handler (lambda (r) (sync/timeout 30 never-evt) (http-response 200 '() "late"))))
+    (define c (connect srv))
+    (ask c #"/echo/0")
+    (send! c (req #"/none"))
+    (check-true (wait-until (lambda () (= 2 (stat srv http-stats-requests)))))
+    (http-server-stop! srv #:grace grace)
+    (check-equal? (stat srv http-stats-active) 0)
+    (check-not-false (memv (next-byte c) (list eof 'reset)))
+    (close! c)))
 
 (stop-case "a custodian shutdown while the loops wait, and while they answer"
   (for ([busy? '(#f #t)])
@@ -640,7 +803,7 @@
                (define-values (ci co) (tcp-connect "127.0.0.1" port))
                (define-values (si so) (tcp-accept l))
                (list (cons ci co) (http-transport si so void void #f #f #f #f))))
-  (define (enter! c) ((http-loop-enter! loop) (loop-conn (cadr c) #f 0 #f +inf.0)))
+  (define (enter! c) ((http-loop-enter! loop) (loop-conn (cadr c) #f (current-parameterization) 0 #f +inf.0)))
   (check-true (enter! (car cs)))
   (send! (caar cs) (req #"/echo/1"))
   (check-true (wait-until (lambda () (= released 1))))
@@ -666,6 +829,46 @@
   (tcp-close l)
   (set! tests (add1 tests)))
 
+;; one connection makes count-requests! raise; the others of its loop have done nothing
+(for ([n '(#f 3)])
+ (test-case (format "a loop that fails gives its connections back, and another one takes connections~a" (if n " [3 loops]" ""))
+  (define l (tcp-listen 0 50 #t "127.0.0.1"))
+  (define-values (lh port rh rp) (tcp-addresses l #t))
+  (define stopped? #f) (define fail? #t) (define released '()) (define handed-off '()) (define logged '())
+  (define loop
+    ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops n))
+     (http-loop-host (make-http-server-config #:loop-restart 0.2) (make-system-http-clock) router (lambda () stopped?)
+                     (lambda (n) (when fail? (set! fail? #f) (error "count failed")))
+                     void (lambda (level message x) (set! logged (cons message logged)))
+                     (lambda (c input output end?) (set! handed-off (cons (list c input output end?) handed-off)))
+                     (lambda (c) (set! released (cons c released))))))
+  (define (make)
+    (define-values (ci co) (tcp-connect "127.0.0.1" port))
+    (define-values (si so) (tcp-accept l))
+    (cons (cons ci co) (loop-conn (http-transport si so void void #f #f #f #f) #f (current-parameterization) 0 #f +inf.0)))
+  (define count (* 3 (or n 1)))
+  (define cs (for/list ([_ count]) (make)))
+  (for ([c cs]) (check-true ((http-loop-enter! loop) (cdr c))))
+  (sync/timeout 0.1 never-evt)
+  (define t0 (current-inexact-milliseconds))
+  (send! (caar cs) (req #"/echo/1"))
+  (check-true (wait-until (lambda () (= 2 (length handed-off)))))
+  (check-equal? released (list (cdar cs)))
+  (for ([h handed-off]) (check-equal? (cdr h) '(#"" #"" #f)))
+  (check-equal? (length logged) 1)
+  (check-regexp-match #rx"failed: count failed" (car logged))
+  ;; there is no other loop for 0.2 s; several loops are asked in turn
+  (define later (make))
+  (unless n (check-false ((http-loop-enter! loop) (cdr later))))
+  (check-true (wait-until (lambda () ((http-loop-enter! loop) (cdr later)))))
+  (unless n (check-true (<= 190 (- (current-inexact-milliseconds) t0))))
+  (check-equal? (ask (car later) #"/echo/2") '(200 . #"2"))
+  (set! stopped? #t)
+  (check-not-false (sync/timeout 5 ((http-loop-stop! loop))))
+  (check-equal? (+ (length released) (length handed-off)) (add1 count))
+  (tcp-close l)
+  (set! tests (add1 tests))))
+
 ;; the loop by itself: whether a connection that comes in around the stop is taken or refused, one
 ;; side ends it
 (for ([n '(#f 3)])
@@ -681,7 +884,7 @@
       ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops n))
        (http-loop-host (make-http-server-config) (make-system-http-clock) router (lambda () stopped?) void void void void
                        (lambda (c) (set! released (add1 released))))))
-    (when ((http-loop-enter! loop) (loop-conn (http-transport si so void void #f #f #f #f) #f 0 #f +inf.0))
+    (when ((http-loop-enter! loop) (loop-conn (http-transport si so void void #f #f #f #f) #f (current-parameterization) 0 #f +inf.0))
       (set! taken (add1 taken)))
     (set! stopped? #t)
     (check-not-false (sync/timeout 5 ((http-loop-stop! loop))))
@@ -691,5 +894,127 @@
   (check-equal? released taken)
   (tcp-close l)
   (set! tests (add1 tests))))
+
+;; A connection closes while it waits to enter, and a new one gets its descriptor and enters in the same
+;; batch (the loop is busy meanwhile): the open one is served, only the closed one is released.
+(test-case "a closed connection and one with its descriptor enter together: the open one stays"
+  (define l (tcp-listen 0 50 #t "127.0.0.1"))
+  (define-values (lh port rh rp) (tcp-addresses l #t))
+  (define stopped? #f) (define released '())
+  (define loop
+    ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0))
+     (http-loop-host (make-http-server-config) (make-system-http-clock) router (lambda () stopped?)
+                     void void void void (lambda (c) (set! released (cons c released))))))
+  ;; (list client loop-conn server-in server-out)
+  (define (make)
+    (define-values (ci co) (tcp-connect "127.0.0.1" port))
+    (define-values (si so) (tcp-accept l))
+    (list (cons ci co) (loop-conn (http-transport si so void void #f #f #f #f) #f (current-parameterization) 0 #f +inf.0) si so))
+  (define inside (make-semaphore 0)) (define go (make-semaphore 0))
+  (define c0 (make))
+  (check-true ((http-loop-enter! loop) (cadr c0)))
+  (set! action (lambda () (semaphore-post inside) (semaphore-wait go)))
+  (send! (car c0) (req #"/do"))
+  (check-not-false (sync/timeout 5 inside))
+  (define c2 (make))
+  (define fd2 (unsafe-port->socket (caddr c2)))
+  (check-true ((http-loop-enter! loop) (cadr c2)))
+  ;; c3's client first, so that its accept gets the descriptor freed, the lowest one free
+  (define-values (ci3 co3) (tcp-connect "127.0.0.1" port))
+  (close-input-port (caddr c2)) (close-output-port (cadddr c2))
+  (define-values (si3 so3) (tcp-accept l))
+  (define c3 (list (cons ci3 co3) (loop-conn (http-transport si3 so3 void void #f #f #f #f) #f (current-parameterization) 0 #f +inf.0)))
+  (check-equal? (unsafe-port->socket si3) fd2)
+  (check-true ((http-loop-enter! loop) (cadr c3)))
+  (set! action void)
+  (semaphore-post go)
+  (check-equal? (response (car c0)) '(200 . #"done"))
+  (check-equal? (ask (car c3) #"/echo/3") '(200 . #"3"))
+  (check-equal? released (list (cadr c2)))
+  (set! stopped? #t)
+  (check-not-false (sync/timeout 5 ((http-loop-stop! loop))))
+  (tcp-close l)
+  (set! tests (add1 tests)))
+
+;; check! is called here, not by a server. A router that shuts down the custodian of its connection
+;; and still runs at one check goes on; at two checks in a row, the loop's thread is killed.
+(for* ([n '(#f 3)] [checks '(1 2)])
+ (test-case (format "a router on its closed connection, ~a check~a~a" checks (if (= checks 1) ": the loop goes on" "s: the loop ends")
+                    (if n " [3 loops]" ""))
+  (define l (tcp-listen 0 50 #t "127.0.0.1"))
+  (define-values (lh port rh rp) (tcp-addresses l #t))
+  (define stopped? #f) (define released '()) (define handed-off '()) (define logged '())
+  (define loop
+    ((http-loop-maker-start (make-http-loop-maker make-tcp-http-poll-set #:after 0 #:loops n))
+     (http-loop-host (make-http-server-config #:loop-restart 0.2) (make-system-http-clock) router (lambda () stopped?)
+                     void void (lambda (level message x) (set! logged (cons message logged)))
+                     (lambda (c input output end?) (set! handed-off (cons c handed-off)))
+                     (lambda (c) (set! released (cons c released))))))
+  ;; a connection with a custodian of its own, current in its parameterization
+  (define (make)
+    (define k (make-custodian))
+    (define-values (ci co) (tcp-connect "127.0.0.1" port))
+    (define-values (si so) (parameterize ([current-custodian k]) (tcp-accept l)))
+    (cons (cons ci co)
+          (loop-conn (http-transport si so void void #f #f #f #f) #f
+                     (parameterize ([current-custodian k]) (current-parameterization)) 0 #f +inf.0)))
+  (define others (for/list ([_ (or n 1)]) (make)))
+  (for ([o others]) (check-true ((http-loop-enter! loop) (cdr o))))
+  (define c (make))
+  (check-true ((http-loop-enter! loop) (cdr c)))
+  (for ([o others]) (check-equal? (ask (car o) #"/echo/0") '(200 . #"0")))
+  (define inside (make-semaphore 0)) (define go (make-semaphore 0))
+  (set! action (lambda ()
+                 (custodian-shutdown-all (current-custodian))
+                 (semaphore-post inside)
+                 (semaphore-wait go)))
+  (send! (car c) (req #"/do"))
+  (check-not-false (sync/timeout 5 inside))
+  (for ([_ checks]) ((http-loop-check! loop)))
+  (set! action void)
+  (semaphore-post go)
+  (check-not-false (wait-until (lambda () (memq (cdr c) released))))
+  (cond
+    [(= checks 1)
+     (for ([o others]) (check-equal? (ask (car o) #"/echo/1") '(200 . #"1")))
+     (check-equal? handed-off '())
+     (check-equal? logged '())]
+    [else
+     ;; the log comes after the connections are handed off
+     (check-true (wait-until (lambda () (pair? logged))))
+     (check-equal? logged '("the thread of an event loop was killed; its connections go on in threads"))
+     ;; with 3 loops, only those in the loop of c
+     (unless n (check-equal? (length handed-off) 1))
+     (for ([o others] #:unless (memq (cdr o) handed-off))
+       (check-equal? (ask (car o) #"/echo/1") '(200 . #"1")))])
+  (set! stopped? #t)
+  (check-not-false (sync/timeout 5 ((http-loop-stop! loop))))
+  (tcp-close l)
+  (set! tests (add1 tests))))
+
+;; the second of two poll sets cannot be made
+(when (futures-enabled?)
+  (test-case "parallel loops: a poll set that cannot be made leaves nothing running"
+    (define made 0)
+    (define (make-set #:parallel? p)
+      (set! made (add1 made))
+      (if (= made 2) (error "no set") (make-tcp-http-poll-set #:parallel? p)))
+    (define cu (make-custodian))
+    (define r
+      (parameterize ([current-custodian cu])
+        (with-handlers ([exn:fail? exn-message])
+          ((http-loop-maker-start (make-http-loop-maker make-set #:after 0 #:loops 2))
+           (http-loop-host (make-http-server-config) (make-system-http-clock) router (lambda () #f)
+                           void void void void void)))))
+    (check-equal? r "no set")
+    (define (live-threads k)
+      (for/sum ([v (in-list (custodian-managed-list k (current-custodian)))])
+        (cond
+          [(thread? v) (if (thread-dead? v) 0 1)]
+          [(custodian? v) (live-threads v)]
+          [else 0])))
+    (check-equal? (live-threads cu) 0)
+    (custodian-shutdown-all cu)
+    (set! tests (add1 tests))))
 
 (writeln (list 'loop-test (list 'cases tests) (list 'descriptors-above-255 (if wide? 'tested 'skipped))))
