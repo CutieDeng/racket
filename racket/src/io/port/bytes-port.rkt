@@ -190,12 +190,16 @@
                  (set! max-pos 0)))]
 
   #:private
-  ;; with lock held
+  ;; with lock held and in slow mode
+  [install-larger!
+   (lambda (new-bstr)
+     (bytes-copy! new-bstr 0 bstr 0 max-pos)
+     (set! bstr new-bstr))]
+
+  ;; with lock held and in slow mode
   [enlarge!
    (lambda (len)
-     (define new-bstr (make-bytes (fx* 2 len)))
-     (bytes-copy! new-bstr 0 bstr 0 pos)
-     (set! bstr new-bstr))]
+     (install-larger! (make-bytes (fx* 2 len))))]
 
   ;; with lock held
   [slow-mode!
@@ -257,9 +261,17 @@
                                   "new position is too large"
                                   "port" this
                                   "position" new-pos))
-         (enlarge! len)
+         ;; The allocation can be large enough to fail, so release the
+         ;; lock for it; other threads can use the port meanwhile
+         (port-unlock this)
+         (define new-bstr (make-bytes (fxmax new-pos (fx* 2 len))))
+         (port-lock this)
+         (slow-mode!)
+         (when ((bytes-length new-bstr) . fx> . (bytes-length bstr))
+           (install-larger! new-bstr))
          (set! pos new-pos)
-         (set! max-pos new-pos)]
+         ;; bytes between the old and new end are 0
+         (set! max-pos (fxmax max-pos new-pos))]
         [else
          (set! pos new-pos)
          (set! max-pos (fxmax max-pos new-pos))])])])

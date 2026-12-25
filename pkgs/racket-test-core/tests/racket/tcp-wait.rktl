@@ -511,4 +511,176 @@
     (close-output-port (vector-ref e 1))
     (close-output-port (vector-ref e 3))))
 
+;; ----------------------------------------
+;; A thread that waits until it can write to a socket isn't woken by what
+;; happens to the input side, and it's woken when the output port is
+;; closed while the input port keeps the socket open
+
+;; writes until the OS accepts nothing for a while
+(define (fill o)
+  (define bstr (make-bytes 65536 65))
+  (let loop ([zeros 0])
+    (when (zeros . < . 10)
+      (cond
+        [(eqv? 0 (write-bytes-avail* bstr o))
+         (sleep 0.02)
+         (loop (add1 zeros))]
+        [else (loop 0)]))))
+
+(for ([act (in-list
+            (list (lambda (ci co so) (close-input-port ci))
+                  (lambda (ci co so) (tcp-abandon-port ci))
+                  ;; moves input to the port's buffer
+                  (lambda (ci co so)
+                    (send so #"abcde")
+                    (let loop ()
+                      (when (eqv? 0 (read-bytes-avail!* (make-bytes 1) ci))
+                        (loop))))
+                  ;; ends a wait for input
+                  (lambda (ci co so) (send so #"a"))))])
+  (define-values (ci co si so) (tcp-pair))
+  (fill co)
+  ;; the OS may accept more after a while, so count only the cases where
+  ;; the port isn't ready after all
+  (define spurious 0)
+  (define t (thread (lambda ()
+                      (let loop ()
+                        (sync co)
+                        (unless (sync/timeout 0 co)
+                          (set! spurious (add1 spurious))
+                          (loop))))))
+  (define get (in-thread (lambda ()
+                           (with-handlers ([exn:fail? void])
+                             (read-byte ci)))))
+  (let-block)
+  (act ci co so)
+  (sync/timeout 0.1 t)
+  (test 0 values spurious)
+  (define drain (thread (lambda ()
+                          (define buf (make-bytes 65536))
+                          (let loop ()
+                            (unless (eof-object? (read-bytes-avail! buf si))
+                              (loop))))))
+  (test t sync/timeout wait-limit t)
+  (close-output-port co)
+  (test drain sync/timeout wait-limit drain)
+  (close-output-port so)
+  (test #f eq? 'timeout (get))
+  (close-input-port ci)
+  (close-input-port si))
+
+(when (eq? 'chez-scheme (system-type 'vm))
+  (for* ([end (in-list (list tcp-abandon-port
+                             close-output-port))]
+         [start (in-list (list (lambda (thunk) (thread thunk))
+                               (lambda (thunk) (thread #:pool 'own thunk))))]
+         [wait (in-list (list (lambda (o) (sync o) 'ready)
+                              (lambda (o) (write-bytes-avail #"abc" o))
+                              (lambda (o) (sync (write-bytes-avail-evt #"abc" o)))))])
+    (define-values (ci co si so) (tcp-pair))
+    (fill co)
+    (define result 'none)
+    (define t (start (lambda ()
+                       (set! result (with-handlers ([exn:fail? exn-message])
+                                      (wait co))))))
+    (define get (in-thread (lambda () (read-byte ci))))
+    (sync/timeout 0.02 t)
+    (when (eq? result 'none) ; the OS may have accepted more
+      (end co)
+      ;; the OS can report the socket as writable after a few seconds
+      (test t sync/timeout 2 t)
+      (test #t values (or (eq? result 'ready)
+                          (and (string? result)
+                               (regexp-match? #rx"output port is closed" result)))))
+    ;; the input side still works
+    (send so #"!")
+    (test 33 get)
+    (close-output-port co)
+    (close-output-port so)
+    (close-input-port ci)
+    (close-input-port si)))
+
+;; ----------------------------------------
+;; Filesystem-change events can use the same OS-level table as sockets,
+;; while parallel threads wait for input
+
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           (vector-ref (system-type 'fs-change) 0)
+           ((processor-count) . > . 1))
+  (define dir (make-temporary-directory))
+  (define evt (filesystem-change-evt dir))
+  (define end-msecs (+ (current-inexact-milliseconds) 2000))
+  (define (done?) ((current-inexact-milliseconds) . > . end-msecs))
+  (define threads
+    (for/list ([i (in-range 4)])
+      (define-values (ci co si so) (tcp-pair))
+      (thread #:pool 'own
+              (lambda ()
+                (define buf (make-bytes 1))
+                (let loop ()
+                  (peek-bytes-avail!* buf 0 #f si)
+                  (send co #"x")
+                  (let wait ()
+                    (when (eqv? 0 (peek-bytes-avail!* buf 0 #f si))
+                      (wait)))
+                  (read-bytes-avail!* buf si)
+                  (unless (done?) (loop)))
+                (close-input-port ci)
+                (close-input-port si)
+                (close-output-port co)
+                (close-output-port so)))))
+  (let loop ()
+    (for ([i (in-range 50)])
+      (define e (filesystem-change-evt dir))
+      (sync/timeout 0 e)
+      (filesystem-change-evt-cancel e))
+    (filesystem-change-evt-ready? evt)
+    (sync/timeout 0.0005 evt)
+    (unless (done?) (loop)))
+  (for ([t (in-list threads)])
+    (test t sync/timeout wait-limit t))
+
+  ;; checking an event in a parallel thread doesn't hide input for
+  ;; another thread from the scheduler
+  (define stop? #f)
+  (define checker (thread #:pool 'own
+                          (lambda ()
+                            (let loop ()
+                              (filesystem-change-evt-ready? evt)
+                              (unless stop? (loop))))))
+  (define-values (ci co si so) (tcp-pair))
+  (define round 0)
+  (define sent-msecs #f)
+  (define sender (thread #:pool 'own
+                         (lambda ()
+                           (let loop ([seen 0])
+                             (cond
+                               [stop? (void)]
+                               [(= round seen) (loop seen)]
+                               [else
+                                (for ([i (in-range (random 200000))]) (void))
+                                (send co #"x")
+                                (set! sent-msecs (current-inexact-milliseconds))
+                                (loop (add1 seen))])))))
+  (define late
+    (for/sum ([i (in-range 100)])
+      (define get (thread (lambda () (read-byte si))))
+      (set! sent-msecs #f)
+      (set! round (add1 round))
+      (define on-time? (sync/timeout 1 get))
+      (define msecs sent-msecs)
+      (define late? (and (not on-time?)
+                         msecs
+                         ((- (current-inexact-milliseconds) msecs) . > . 500)))
+      (test get sync/timeout wait-limit get)
+      (if late? 1 0)))
+  (test 0 values late)
+  (set! stop? #t)
+  (test checker sync/timeout wait-limit checker)
+  (test sender sync/timeout wait-limit sender)
+  (filesystem-change-evt-cancel evt)
+  (for-each close-input-port (list ci si))
+  (for-each close-output-port (list co so))
+  (delete-directory dir))
+
 (report-errs)

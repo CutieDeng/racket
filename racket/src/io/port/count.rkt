@@ -201,7 +201,7 @@
               (eq? b (char->integer #\newline))
               (eq? b (char->integer #\tab))))
      ;; also increments the offset
-     (port-count! in 1 (bytes b) 0)]
+     (port-count! in 1 (bytes (if (fixnum? b) b (char->integer #\x))) 0)]
     [else
      (increment-offset! in 1)
      (when loc

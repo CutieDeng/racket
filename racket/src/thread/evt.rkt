@@ -26,7 +26,8 @@
          prop:secondary-evt
          poller-evt
 
-         evt-impersonator?)
+         evt-impersonator?
+         evt-impersonator-target)
 
 (module+ for-chaperone
   (provide primary-evt? primary-evt-ref
@@ -170,6 +171,19 @@
 (define-values (impersonator-prop:evt evt-impersonator? evt-impersonator-ref)
   (make-impersonator-property 'evt-impersonator))
 
+;; *not* in atomic mode, since it can call arbitrary functions
+;; Calls the interposition procedures of impersonators as for the start
+;; of a synchronization, and returns the event to synchronize on; the
+;; procedures for a synchronization result are dropped
+(define (evt-impersonator-target evt)
+  (cond
+    [(evt-impersonator? evt)
+     (define new-evt
+       (call-with-continuation-barrier
+        (lambda () ((evt-impersonator-ref evt) evt))))
+     (evt-impersonator-target (wrap-evt-evt new-evt))]
+    [else evt]))
+
 ;; Called in atomic mode
 ;; Checks whether an event is ready; returns the same results
 ;; as a poller. If getting an event requires going out of atomic mode
@@ -203,8 +217,10 @@
       [(evt? v) (values #f v)]
       [else (values #f the-never-evt)])))
 
-;; Possible result from `evt-poll`:
+;; Possible result from `evt-poll`; it's also an event that polls to
+;; itself, so it can be kept to call `resume` later
 (struct delayed-poll (resume)
+  #:property prop:evt (poller (lambda (self poll-ctx) (values #f self)))
   #:authentic)
 
 (struct poller-evt (poller)

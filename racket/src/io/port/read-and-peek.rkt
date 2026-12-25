@@ -179,12 +179,26 @@
              (user-progress?))
         0
         v))
-  (define (loop in)
+  ;; Waits for `evt`, but the result is #f if `progress-evt` is ready
+  ;; first; not in atomic mode and with no lock held
+  (define (wait evt)
+    (define progress (and progress-evt
+                          (wrap-evt progress-evt (lambda args #f))))
+    (cond
+      [(and (not progress) (semaphore? evt))
+       (if enable-break?
+           (semaphore-wait/enable-break evt)
+           (semaphore-wait evt))]
+      [enable-break? (if progress (sync/enable-break evt progress) (sync/enable-break evt))]
+      [else (if progress (sync evt progress) (sync evt))]))
+  ;; `in-progress-evt` is `progress-evt` as provided by `in`, or #f if
+  ;; `in` gets a redirected peek and didn't provide the evt
+  (define (loop in in-progress-evt)
     (if (and (not (= start end))
              (user-progress?))
         0
-        (peek in)))
-  (define (peek in)
+        (peek in in-progress-evt)))
+  (define (peek in in-progress-evt)
     (port-lock in)
     (prepare-change in)
     (cond
@@ -218,10 +232,6 @@
           (define peek-in (method core-input-port in peek-in))
           (cond
             [(procedure? peek-in)
-             (define in-progress-evt (if (and user-progress-evt
-                                              (commit-input-port? in))
-                                         #f
-                                         progress-evt))
              (define v (peek-in in bstr start end skip in-progress-evt copy-bstr? (not zero-ok?)))
              (port-unlock in)
              (let result-loop ([v v])
@@ -231,7 +241,7 @@
                     [(zero? v)
                      (if zero-ok?
                          0
-                         (loop in))]
+                         (loop in in-progress-evt))]
                     [(v . <= . (- end start)) (check-progress in v)]
                     [else
                      (raise-arguments-error who
@@ -239,7 +249,7 @@
                                             "result" v
                                             "byte-string length" (- end start))])]
                  [(eof-object? v) (check-progress in eof)]
-                 [(eq? v 'retry) (loop in)]
+                 [(eq? v 'retry) (loop in in-progress-evt)]
                  [(not v)
                   ;; `progress-evt` became ready
                   0]
@@ -247,10 +257,8 @@
                   (cond
                     [zero-ok? 0]
                     [else
-                     (if enable-break?
-                         (semaphore-wait/enable-break v)
-                         (semaphore-wait v))
-                     (loop in)])]
+                     (wait v)
+                     (loop in in-progress-evt)])]
                  [(evt? v)
                   (cond
                     [zero-ok?
@@ -260,9 +268,7 @@
                      (if r
                          (result-loop r)
                          0)]
-                    [else (result-loop (if enable-break?
-                                           (sync/enable-break v)
-                                           (sync v)))])]
+                    [else (result-loop (wait v))])]
                  [(procedure? v)
                   (if special-ok?
                       (if limit-special-arity?
@@ -275,8 +281,15 @@
                   (internal-error (format "weird peek-bytes result ~s" v))]))]
             [else
              (port-unlock in)
-             (loop (->core-input-port peek-in))])])]))
-  (loop orig-in))
+             (let ([to-in (->core-input-port peek-in)])
+               (loop to-in
+                     ;; A `commit-input-port` checks an evt only if the
+                     ;; peek starts with that port; see `check-progress`
+                     (and in-progress-evt
+                          (not (commit-input-port? to-in))
+                          (progress-evt? in-progress-evt peek-in)
+                          (unwrap-progress-evt in-progress-evt))))])])]))
+  (loop orig-in progress-evt))
 
 ;; Try the buffer shortcut first
 (define (read-a-byte who in #:special-ok? [special-ok? #f])

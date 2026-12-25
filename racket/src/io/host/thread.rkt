@@ -33,6 +33,7 @@
     ...))
 
 (bounce thread
+        unsafe-thread-at-root
         thread-suspend-evt
         thread-dead-evt
         current-thread
@@ -70,6 +71,7 @@
 (bounce* choice-evt ; raw variant that takes a list of evts
          prop:secondary-evt
          sync-atomic-poll-evt?
+         evt-impersonator-target
          poller
          poller-evt
          poll-ctx-poll?
