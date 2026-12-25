@@ -837,9 +837,10 @@
   (define-values (code msgs out)
     (run-cli (lines ".context cs (scope library) a=x0 r=x19"
                     ".function cx11w (context cs)" "entry:" "  add x.r, x.a, #1" "  ret" ".end"
-                    ".function cx11 export (in: x.p, out: x.res)" "entry:" "  .save all"
+                    ;; x19 只由 cx11w 改写, .save all 不收: 列出来 (原先这里写 .save all, 调用者的 x19 被改)
+                    ".function cx11 export (in: x.p, out: x.res)" "entry:" "  .save x19, x20, fp, lr"
                     "  add x.k, x.p, #100" "  mov x0, x.p" "  bl cx11w" "  add x.res, x.k, #0"
-                    "  .restore all" "  ret" ".end")))
+                    "  .restore x19, x20, fp, lr" "  ret" ".end")))
   (check-equal? code 0 msgs)
   (define ins (function-instructions out "cx11"))
   (check-false (for/or ([l (in-list ins)]) (regexp-match? #px"^add x19," l)) (format "~s" ins)))

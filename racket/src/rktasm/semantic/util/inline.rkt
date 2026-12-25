@@ -19,6 +19,9 @@
                   function-return? tail-call-target extract-branch-target target-info
                   target-info-value)
          "managed-reg-kinds.rkt"
+         "call-bindings.rkt"
+         "origin-loc.rkt"
+         (only-in "symbol-refs.rkt" statement-symbol-refs)
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
          racket/intmap
@@ -121,9 +124,6 @@
        (values (ast-reg-id formal) actual)]
       [_ (values #f #f)])))
 
-(define (formal-key reg)
-  (cons (ast-reg-kind reg) (ast-reg-id reg)))
-
 (define (validate-inline-bindings target params bindings loc)
   (validate-named-bindings 'inline target params bindings loc))
 
@@ -167,13 +167,6 @@
                              form
                              target
                              (ast->string reg))]))))
-
-(define (lookup-binding bindings formal)
-  (for/first ([binding (in-list bindings)]
-              #:when (match binding
-                       [(list (? ast-reg? f) _) (equal? (formal-key f) (formal-key formal))]
-                       [_ #f]))
-    (second binding)))
 
 (define (resolve-managed-call-abi attrs loc)
   (define abi-name0
@@ -424,11 +417,21 @@
                [id (ast-reg-id temp)]
                [loc (ast-reg-loc temp)]))
 
+;; copies: ((目的 源) ...), 同时发生。同一个目的有几条时最后一条有效 (多个出参绑同一个实参);
+;; 去重在删空复制之前: 原先先删, 最后一条恰是空复制 (实参就是那个出参的返回槽) 时, 前面的
+;; 复制把它盖掉
 (define (parallel-copy-moves copies temp-prefix loc)
+  (define effective
+    (for/fold ([acc '()] [seen '()] #:result acc)
+              ([copy (in-list (reverse copies))])
+      (define key (copy-location-key (first copy)))
+      (if (member key seen)
+          (values acc seen)
+          (values (cons copy acc) (cons key seen)))))
   (define pending0
     (filter (lambda (copy)
               (not (same-reg-location? (first copy) (second copy))))
-            copies))
+            effective))
   (let loop ([pending pending0] [temp-index 0])
     (cond
       [(null? pending) '()]
@@ -770,20 +773,19 @@
     (raise-inline-error loc ".call target has no .function signature: ~a" target))
   (validate-named-bindings 'call target params bindings loc)
   (define slots (function-param-slots params loc attrs))
+  ;; 生成的指令带这一次展开的来历 (origin-loc.rkt): 出参绑到的物理 GPR
+  (define outs
+    (for*/list ([slot (in-list slots)]
+                #:when (mode-needs-output? (param-slot-mode slot))
+                [actual (in-value (lookup-binding bindings (param-slot-formal slot)))]
+                #:when (and (ast-reg? actual) (exact-integer? (ast-reg-id actual))
+                            (eq? (register-kind-file (ast-reg-kind actual)) 'gpr)))
+      (ast-reg-id actual)))
+  (define site-loc (loc-with-call-site loc (call-site (remove-duplicates outs))))
   (append
-   (call-slot-inputs slots bindings loc)
-   (list (ast-ins 'bl #f (list (label-ins target loc)) loc))
-   (call-slot-outputs slots bindings loc)))
-
-(define (call-directive-bindings args)
-  (if (hash? args)
-      (hash-ref args 'bindings '())
-      args))
-
-(define (call-directive-option args key [default #f])
-  (if (hash? args)
-      (hash-ref args key default)
-      default))
+   (call-slot-inputs slots bindings site-loc)
+   (list (ast-ins 'bl #f (list (label-ins target site-loc)) site-loc))
+   (call-slot-outputs slots bindings site-loc)))
 
 (define (build-source-variant-index function-attrs)
   (for/fold ([index (hash)])
@@ -901,7 +903,7 @@
       ['() (reverse prefix)]
       [(cons (? ast-ins? ins) tail)
        (append (reverse prefix)
-               (cons (struct-copy ast-ins ins [loc inline-loc]) tail))]
+               (cons (struct-copy ast-ins ins [loc (loc-with-origin-of inline-loc (ast-ins-loc ins))]) tail))]
       [(cons item tail)
        (loop tail (cons item prefix))])))
 
@@ -948,7 +950,12 @@
 ;; 两端不干涉就合并、分配后同一寄存器就删除; 干涉时传送是语义需要的。
 ;; 原先把形参按名换成实参, 再逐条检测换名不等价的情形改做副本 (别名、视图宽度、物理寄存器、
 ;; 被写的 in: 形参、隐式写 ...), 三轮评审每轮都查出检测之外的错码 (reviews/alpha-m-replan-2026-12-07.md §3)。
-(define (instantiate-inline caller target body inline-loc fresh-id params bindings)
+;; context-regs / context-owners: 被调方 import 的上下文的字段寄存器与 ((编号 . 上下文名) ...),
+;; 记进展开体的指令的来历 (origin-loc.rkt)
+(define (instantiate-inline caller target body inline-loc fresh-id params bindings
+                            #:context-regs [context-regs '()]
+                            #:context-owners [context-owners '()])
+  (define origin (inline-origin target context-regs context-owners))
   (define prefix
     (format "inl_~a_~a_~a"
             (sanitize-symbol-name caller)
@@ -989,13 +996,13 @@
       (define transformed
         (match item
           [(ast-ins 'ret _ _ loc)
-           (list (ast-ins 'b #f (list (ast-label exit-label #f 0 loc)) loc))]
+           (list (ast-ins 'b #f (list (ast-label exit-label #f 0 loc)) (loc-with-inline-origin loc origin)))]
           [(ast-ins mnem suffix operands loc)
            (list (ast-ins mnem
                           suffix
                           (map (lambda (op) (rewrite-operand op label-map rename-symbol))
                                operands)
-                          loc))]
+                          (loc-with-inline-origin loc origin)))]
           [(ast-directive 'label name args loc)
            (list (ast-directive 'label (hash-ref label-map name name) args loc))]
           [(ast-directive 'weak-mov name args loc)
@@ -1061,6 +1068,29 @@
                       [args (hash-set* attrs 'inlined-context-fields fields
                                        'inlined-context-regs regs)]))]))
 
+;; .call 的目标、.inline 展开体里没有定义的符号都指函数之外的定义, 而标号的解析 (控制流图、输出)
+;; 先查函数里的标号: body 里有同名标号时它们会变成指向这个标号, 所以报错。expanded: 一条 .call /
+;; .inline 换成的语句; body: 它所在的函数体 (展开之前)。嵌套内联时逐层查, 外层模板的标号同样会
+;; 抓住内层的符号。标号名就是函数名 own-name 时指的是函数自己, 不冲突。手写的分支与取地址不查:
+;; 标号在本函数内可见是规定 (docs/gnu-frontend-syntax.md)
+(define (check-symbol-capture item expanded body fn-name own-name)
+  (define (label-name i)
+    (and (ast-directive? i) (eq? (ast-directive-kind i) 'label) (ast-directive-name i)))
+  (define labels (for/list ([i (in-list body)] #:when (label-name i)) (label-name i)))
+  (unless (null? labels)
+    (define defined (for/list ([i (in-list expanded)] #:when (label-name i)) (label-name i)))
+    (for* ([st (in-list expanded)]
+           [name (in-list (statement-symbol-refs st))]
+           #:when (and (memq name labels)
+                       (not (memq name defined))
+                       (not (eq? name own-name))))
+      (raise-inline-error
+       (ast-srcloc item)
+       "~a: ~a '~a' 指函数之外的定义, 而函数 ~a 里有同名的标号, 会变成指向这个标号。把标号改名"
+       (format ".~a ~a" (ast-directive-kind item) (ast-directive-name item))
+       (if (eq? (ast-directive-kind item) 'call) "调用的目标" "展开体里的符号")
+       name fn-name))))
+
 (define (with-managed-call header managed-call?)
   (define attrs (ast-directive-args header))
   (if managed-call?
@@ -1113,7 +1143,9 @@
            (define expanded-target
              (expand-body target target-body (cons target stack)))
            (instantiate-inline caller target expanded-target loc (next-inline-id)
-                               target-params bindings)]
+                               target-params bindings
+                               #:context-regs (hash-ref target-attrs 'context-regs '())
+                               #:context-owners (hash-ref target-attrs 'context-owners '()))]
           [(ast-directive 'call target args loc)
            (unless (symbol? target)
              (raise-inline-error loc ".call 目标必须是函数名符号"))
@@ -1130,6 +1162,8 @@
            (set! managed-call? #t)
            (lower-call selected-target target-attrs (call-directive-bindings args) loc)]
           [_ (list item)]))
+      (when (and (ast-directive? item) (memq (ast-directive-kind item) '(call inline)))
+        (check-symbol-capture item expanded body (car stack) (and (null? (cdr stack)) caller)))
       (append out expanded)))
 
   ;; 第二遍：按原顺序重建程序，并对函数体做 inline 展开

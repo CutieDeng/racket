@@ -14,10 +14,13 @@
          racket/pvector
          racket/intmap
          "../../parser/util/ast.rkt"
-         "control-flow.rkt")
+         "control-flow.rkt"
+         (only-in "branch-info.rkt" branch-instruction?))
 
 (provide statement-symbol-refs
-         function-symbol-refs)
+         function-symbol-refs
+         statement-address-refs
+         function-address-refs)
 
 (define (symbols-in x)
   (cond
@@ -41,4 +44,21 @@
    (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
                [st (in-pvector (basic-block-instructions (cdr kv)))]
                [name (in-list (statement-symbol-refs st))])
+     name)))
+
+;; 取地址的引用: 不是分支的指令 (adr/adrp/add/ldr 字面量 ...) 与数据指示 (.quad 一类) 里的。
+;; 直接分支的目标 (b/bl/b.cond/cbz/tbz)、.call、符号属性的指示 (.globl/.type/.size) 不算。
+;; 被这样引用的函数可以经算出的地址 (blr、br) 进入
+(define (statement-address-refs st)
+  (cond
+    [(ast-ins? st) (if (branch-instruction? st) '() (symbols-in (ast-ins-operands st)))]
+    [(and (ast-directive? st) (memq (ast-directive-kind st) '(byte byte2 byte4 byte8 byte16 byte32)))
+     (symbols-in (ast-directive-args st))]
+    [else '()]))
+
+(define (function-address-refs fn)
+  (remove-duplicates
+   (for*/list ([kv (in-intmap-pairs (asm-function-blocks fn))]
+               [st (in-pvector (basic-block-instructions (cdr kv)))]
+               [name (in-list (statement-address-refs st))])
      name)))

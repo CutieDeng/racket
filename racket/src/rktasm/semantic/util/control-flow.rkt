@@ -912,6 +912,18 @@
 (define (build-single-function fn-id fn-name items start-bb-id)
   (define-values (instructions0 label-positions max-internal-align)
     (collect-instructions-and-labels items))
+  ;; 函数名的标号是函数的入口 (输出成函数符号, 对它的引用都到入口): 写在指令之后时这个位置不输出,
+  ;; 到它的跳转去了函数入口。原先照常汇编
+  (let ([p (hash-ref label-positions fn-name #f)])
+    (when (and p (for/or ([i (in-range p)]) (ast-ins? (pvector-ref instructions0 i))))
+      (define loc
+        (for/first ([item (in-list items)]
+                    #:when (and (ast-directive? item) (eq? (ast-directive-kind item) 'label)
+                                (eq? (ast-directive-name item) fn-name)))
+          (ast-directive-loc item)))
+      (error 'cfg "~a标号 '~a' 与函数同名, 只能写在函数开头 (第一条指令之前): 函数名指函数的入口, 写在中间的这个标号不输出, 到它的跳转与调用都去函数入口。给标号换个名字"
+             (if (and (srcloc? loc) (srcloc-line loc)) (format "~a:~a: " (srcloc-source loc) (srcloc-line loc)) "")
+             fn-name)))
   (define instructions (anchor-end-labels fn-name instructions0 label-positions items))
 
   (define n-instructions (pvector-length instructions))
@@ -969,10 +981,14 @@
                [max-align 2])  ;; 默认最小对齐 2
               ([item (in-list items)])
       (match item
-        [(ast-directive 'label name _ _)
-         (values instructions
-                 (hash-set label-positions name (pvector-length instructions))
-                 max-align)]
+        [(ast-directive 'label name _ loc)
+         ;; 同名标号只有一个位置: 原先后一个盖掉前一个, 到前一个的跳转改去后一个, 不报
+         (define pos (pvector-length instructions))
+         (unless (= pos (hash-ref label-positions name pos))
+           (error 'cfg "~a标号 '~a' 在同一个函数里定义了两次"
+                  (if (and (srcloc? loc) (srcloc-line loc)) (format "~a:~a: " (srcloc-source loc) (srcloc-line loc)) "")
+                  name))
+         (values instructions (hash-set label-positions name pos) max-align)]
         [(ast-directive 'align #f (list n _ ...) _)
          (values (pvector-cons-right instructions item)
                  label-positions

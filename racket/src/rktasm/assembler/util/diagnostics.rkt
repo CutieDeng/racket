@@ -29,6 +29,10 @@
          format-linear-fallthrough-warning
          format-end-fallthrough-error
          format-lost-return
+         format-lost-callee-saved
+         format-hand-restored-promise
+         format-field-name-shadow
+         format-frame-pointer-field
          format-tail-call-missing-out
          format-discarded-out
          format-sp-write-error
@@ -158,6 +162,34 @@
       [else "最后一项是展开成指令的指示, 其后没有指令"]))
   (format "~a: 函数 '~a' 的末尾会落到函数之外: ~a。函数须以 ret、无条件跳转 (b、br) 或 brk/udf 结束; 最后一项确实不返回时 (调用不返回的函数) 给函数加 noreturn 属性, 被调用的是外部函数时也可以给它写 .asmp.extern 名字 noreturn"
           loc-str fn-name detail))
+
+;; 没有 .save 的函数改写了 callee-saved 寄存器 (pipeline/util/regalloc/contract-check.rkt lost-callee-saved)
+(define (format-lost-callee-saved fn names)
+  (define loc (fn-get-info fn 'function-loc #f))
+  (format "~a函数 '~a' 改写了 callee-saved 寄存器 ~a (手写的指令, 或它调用的函数按契约可以改写), 没有 .save, 也没有读过它们的原值: 返回后调用方的值变了。写 .save / .restore; 有意交给调用方时用 .context 字段, 或写 abi=naked"
+          (if (and loc (srcloc-line loc)) (format "~a: " (format-srcloc loc)) "")
+          (asm-function-name fn) names))
+
+;; abi= 比平台多承诺的寄存器被改写, 又从帧里装载回来 (contract-check.rkt extra-promise-hand-restored)
+(define (format-hand-restored-promise fn names)
+  (define loc (fn-get-info fn 'function-loc #f))
+  (format "~a函数 '~a' 的契约 (abi=~a) 要保住 ~a, 函数体改写了它们, 之后从自己的帧里装载回来, 汇编器认不出装载的是不是入口的值。要汇编器保存就写 .save / .restore"
+          (if (and loc (srcloc-line loc)) (format "~a: " (format-srcloc loc)) "")
+          (asm-function-name fn) (fn-get-info fn 'abi #f) names))
+
+;; 与上下文字段同名、寄存器类别不同的虚拟寄存器 (stages.rkt)
+(define (format-field-name-shadow fn id kind)
+  (define loc (fn-get-info fn 'function-loc #f))
+  (format "~a函数 '~a' 用了 ~a.~a, 而 '~a' 是它 import 的上下文的字段 (通用寄存器): ~a.~a 是本函数自己的虚拟寄存器, 与字段无关。给它换个名字"
+          (if (and loc (srcloc-line loc)) (format "~a: " (format-srcloc loc)) "")
+          (asm-function-name fn) kind id id kind id))
+
+;; 上下文字段绑在 x29 (stages.rkt)
+(define (format-frame-pointer-field fn field)
+  (define loc (fn-get-info fn 'function-loc #f))
+  (format "~a函数 '~a' import 的上下文字段 '~a' 绑在 x29 (帧指针): .frame、.save 与手写的帧记录改写或恢复它, 函数之间字段值的检查不查 x29, Apple 平台的 ABI 还要求 x29 总指向有效的帧记录。确实要这样用时保证字段的读写之间没有建帧的函数, 否则把字段绑到别的寄存器"
+          (if (and loc (srcloc-line loc)) (format "~a: " (format-srcloc loc)) "")
+          (asm-function-name fn) field))
 
 ;; 返回时 x30 已被调用改写 (pipeline/util/regalloc/return-address.rkt)
 (define (format-lost-return fn-name p)

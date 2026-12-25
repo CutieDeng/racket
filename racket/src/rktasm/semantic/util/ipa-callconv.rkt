@@ -13,6 +13,7 @@
          "control-flow.rkt"
          "function-clone.rkt"
          "managed-reg-kinds.rkt"
+         "call-bindings.rkt"
          "../../pipeline/util/regalloc/abi.rkt"
          "../../pipeline/util/regalloc/abi-config.rkt"
          racket/pvector
@@ -105,11 +106,6 @@
                        (managed-callsite-callee site)
                        (managed-callsite-loc site))))
 
-(define (call-directive-bindings args)
-  (if (hash? args)
-      (hash-ref args 'bindings '())
-      args))
-
 (define (call-directive-abi-name args)
   (and (hash? args)
        (hash-ref args 'abi #f)))
@@ -149,9 +145,6 @@
            (managed-callsite-callee site)
            (managed-callsite-abi-name site))
      #:site-loc (managed-callsite-loc site))))
-
-(define (formal-key reg)
-  (cons (ast-reg-kind reg) (ast-reg-id reg)))
 
 (define (param-reg-class formal loc)
   (define kind (ast-reg-kind formal))
@@ -213,13 +206,6 @@
   (struct-copy ast-reg template
                [kind kind]
                [id (ast-reg-id actual)]))
-
-(define (lookup-binding bindings formal)
-  (for/first ([binding (in-list bindings)]
-              #:when (match binding
-                       [(list (? ast-reg? f) _) (equal? (formal-key f) (formal-key formal))]
-                       [_ #f]))
-    (second binding)))
 
 (define (validate-managed-bindings! caller callee params bindings loc)
   (define param-keys
@@ -327,11 +313,13 @@
           (cons candidate cost)]
          [else best])])))
 
-(define (plan-callconv-group cfg sites candidate-abis min-move-savings)
+(define (plan-callconv-group cfg sites candidate-abis0 min-move-savings excluded)
   (define first-site (car sites))
   (define caller (managed-callsite-caller first-site))
   (define callee (managed-callsite-callee first-site))
   (define callee-fn (cfg-get-function-by-name cfg callee))
+  (define candidate-abis
+    (filter (lambda (abi-name) (not (member (cons callee abi-name) excluded))) candidate-abis0))
   (cond
     [(not callee-fn) (values #f #f)]
     [(fn-public-abi-barrier? callee-fn) (values #f #f)]
@@ -386,9 +374,11 @@
               (values selection report))
             (values #f #f))])]))
 
+;; excluded: ((被调函数 . abi) ...), 不考虑的组合
 (define (plan-callconv-selections cfg
                                   #:candidate-abis candidate-abis
-                                  #:min-move-savings [min-move-savings 1])
+                                  #:min-move-savings [min-move-savings 1]
+                                  #:excluded [excluded '()])
   (for ([abi-name (in-list candidate-abis)])
     (validate-abi-name! abi-name))
   (for/fold ([selections '()]
@@ -396,7 +386,7 @@
              #:result (values (reverse selections) (reverse reports)))
             ([sites (in-list (group-callsites (collect-managed-callsites cfg)))])
     (define-values (selection report)
-      (plan-callconv-group cfg sites candidate-abis min-move-savings))
+      (plan-callconv-group cfg sites candidate-abis min-move-savings excluded))
     (values (if selection (cons selection selections) selections)
             (if report (cons report reports) reports))))
 
@@ -673,13 +663,15 @@
     (remove-duplicates
      (for/list ([selection (in-list edge-selections)])
        (callconv-selection-caller selection))))
+  ;; 只改 .call: 手写的 bl 按被调函数原来的契约摆好了参数, 副本的参数槽、返回槽可以不同
   (define cfg+++
     (if (null? edge-callers)
         cfg++
         (cfg-rewrite-call-targets cfg++
                                   callee
                                   (asm-function-name clone)
-                                  #:callers edge-callers)))
+                                  #:callers edge-callers
+                                  #:kinds '(call))))
   (define cfg++++
     (for/fold ([cfg* cfg+++])
               ([selection (in-list site-selections)])

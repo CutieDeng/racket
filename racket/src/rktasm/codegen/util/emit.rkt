@@ -1839,9 +1839,11 @@
       (define info (ins-branch-info ins))
       (and info (branch-info-is-return? info)))
 
+    ;; 调用 (bl、blr*) 不算: 返回之后落到后继。原先算, 调用是块的最后一条、后继排在别处时不补 b,
+    ;; 返回后执行排在后面的代码 (下一个函数); bl L 紧跟 L: 时这条 bl 被当成到下一块的跳转删掉
     (define (ins-unconditional-branch? ins)
       (define info (ins-branch-info ins))
-      (and info (eq? (branch-info-branch-type info) 'unconditional)))
+      (and info (eq? (branch-info-branch-type info) 'unconditional) (not (call-instruction? ins))))
 
     (define (ins-conditional-branch? ins)
       (define info (ins-branch-info ins))
@@ -1862,7 +1864,8 @@
                   [n (pvector-length instructions)])
              (and (> n 0)
                   (let* ([last-ins (pvector-ref instructions (sub1 n))]
-                         [target (branch-target-label last-ins)]
+                         [target (and (ast-ins? last-ins) (not (call-instruction? last-ins))
+                                      (branch-target-label last-ins))]
                          [target-id (and target (fn-get-id fn target))])
                     (and target-id
                          (= (bb-id-val target-id)

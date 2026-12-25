@@ -176,7 +176,7 @@ entry:
 
 `.inline` 调用点只允许具名绑定：每个实参都必须写成 `formal=actual`，不支持位置参数，也不会因为名字相同而隐式传入。绑定的左侧必须是 callee 签名里声明过的虚拟寄存器形参，右侧是当前调用点中的寄存器；少传、多传、重复传都会报错。`.inline` 与 `.call` 同义（按值传入、按值传出）：展开时被调方的虚拟寄存器（含形参）一律改名成这次展开的寄存器，展开体里不出现调用方的实参；`in` / `inout` 形参在展开体之前从实参复制进来，`out` / `inout` 形参在出口（被调方的 `ret` 改成跳到出口）复制回实参。复制的视图按形参的声明（`w.u=w9` 进出都是 32 位传送，复制回时清高 32 位），规则与 `.call` 的参数槽复制相同（`adapt-bound-reg`）。多个出参绑同一实参时按形参的声明顺序复制回，后写的留下，与 `.call` 相同。`out` 形参在某条路径上没被写时，复制回实参的是没有定义的值，与 `.call` 相同；原先按名替换时实参保留调用前的值，依赖这一点的调用点要把形参写成 `inout`。复制交给寄存器分配器消掉：两端在函数里只按传送的宽度使用时传送是值复制，两端不干涉就合并、分配后落在同一寄存器就删除（`pipeline/util/regalloc/value-copy.rkt`）；高 32 位已确知为零的 `mov wN, wN` 在分配之后删除（`zero-ext.rkt`）。两端干涉时复制留下，那正是按名替换会改变结果的情形（被写的 `in` 形参而调用方之后还读实参、`in` 与 `out` 绑同一实参、物理寄存器实参被被调方改写等）。字段的寄存器不分给虚拟寄存器，出参绑到字段时出口的复制不与形参合并，多一条 `mov`。原先的做法是把形参按名换成实参、逐条检测换名不等价的情形改做副本，三轮评审每轮都查出检测之外的错码（`reviews/alpha-m-replan-2026-12-07.md` §3）。
 
-被内联的函数体的结构限制（拒绝，改用 `.call`）：到展开体之外的分支（尾调用 `b g`、条件分支到外部名字：出参复制不执行）；`bl` 到被调方自己的标号（函数内子程序）；`.save` / `.restore`（展开体没有自己的帧）；`eret`、`retaa`/`retab`。取地址的标号与间接跳转另见下文"不能内联"。被调方定义的标号改名，没有定义的符号原样保留（按"函数体里是否定义"判断，不按名字的写法）。被内联的函数 import 了上下文时，它的字段另记在调用方的 `.function` 属性 `inlined-context-fields` / `inlined-context-regs`：字段的寄存器不分给调用方的虚拟寄存器、不作溢出的临时寄存器，x16/x17 字段的跳板检查对展开体照常进行（评审 2026-12-04 M2：原先调用方没有 import 上下文时不查展开体）。它们不并进调用方自己的 `context-regs`：显式 `.save` 列表不必列出字段寄存器这一豁免只给调用方自己 import 的字段，调用方自己按物理名字写了内联进来的字段寄存器（如 `x19`）而 `.save` 列表没有它时照常报错，与 `.call` 相同。调用方读写字段的集合（它的调用方据此确定 `bl` 前后哪些寄存器带着字段值、x16/x17 字段的跳板检查）也并上内联进来的字段，与 `.call` 经 `bl` 并上被调方的集合相同（评审 m12 第 3 轮：原先只算调用方自己 import 的字段，调用方的调用方把该寄存器分给虚拟寄存器）。
+被内联的函数体的结构限制（拒绝，改用 `.call`）：到展开体之外的分支（尾调用 `b g`、条件分支到外部名字：出参复制不执行）；`bl` 到被调方自己的标号（函数内子程序）；`.save` / `.restore`（展开体没有自己的帧）；`eret`、`retaa`/`retab`。取地址的标号与间接跳转另见下文"不能内联"。被调方定义的标号改名，没有定义的符号原样保留（按"函数体里是否定义"判断，不按名字的写法），指函数之外的定义；展开它的函数（或嵌套时的外层模板）里有同名的标号时报错（原先静默指向那个标号）。`.call` 的目标与所在函数里的标号同名时同样报错；手写的 `bl 名字`、`b 名字` 先找本函数的标号，不变。同一个函数里同名的标号定义两次是错误。被内联的函数 import 了上下文时，它的字段另记在调用方的 `.function` 属性 `inlined-context-fields` / `inlined-context-regs`：字段的寄存器不分给调用方的虚拟寄存器、不作溢出的临时寄存器，x16/x17 字段的跳板检查对展开体照常进行（评审 2026-12-04 M2：原先调用方没有 import 上下文时不查展开体）。它们不并进调用方自己的 `context-regs`：显式 `.save` 列表不必列出字段寄存器这一豁免只给调用方自己 import 的字段，调用方自己按物理名字写了内联进来的字段寄存器（如 `x19`）而 `.save` 列表没有它时照常报错，与 `.call` 相同。调用方读写字段的集合（它的调用方据此确定 `bl` 前后哪些寄存器带着字段值、x16/x17 字段的跳板检查）也并上内联进来的字段，与 `.call` 经 `bl` 并上被调方的集合相同（评审 m12 第 3 轮：原先只算调用方自己 import 的字段，调用方的调用方把该寄存器分给虚拟寄存器）。
 
 如果一个未 `export` 的 `.function` 只作为 `.inline` 目标使用，且展开后没有任何 `bl` 引用它，CLI 输出阶段会省掉它的 standalone 函数体。只要同一个函数被 `.call` 或原始 `bl` 引用，或者带有 `export`，它仍会作为普通函数输出。
 
@@ -271,7 +271,7 @@ entry:
 
 当前已经有 CFG 级 clone MVP：`semantic/util/function-clone.rkt` 可以为一个 `.function` 插入新的 versioned linkage symbol，并把指定 caller 里的直接 `bl target` 或尚未 lower 的 `.call target (...)` 改指向 clone。clone group 记录在 CFG metadata 中，函数自身的 `function-version` 是权威身份来源。clone 即使来自 `export` public root，也会保持 private：canonical public entry 继续保留 `export` / `public-abi-profile`，clone 会清除 public boundary metadata，并额外记录 `public-abi-origin-profile`、`public-abi-origin-header?` 和 `public-abi-origin-visibility` 以便后续 debug/profile/dispatch 归并。这个能力目前是 IPA/ABI 自动选择前的机制层；完整策略选择、clone 数量限制和 debug/profile 归并仍是后续工作。
 
-在此基础上，`semantic/util/ipa-callconv.rkt` 提供了 IPA call-convention clone selector。策略层可以显式给出 `(caller, callee, abi)` selection；也可以调用 `plan-callconv-selections`，让 planner 在候选 ABI 中按 managed `.call` 的 caller-side move 数估算收益，自动产出 selection。selector 会验证目标确实对应一个尚未 lower 的 managed `.call` 边，clone callee，给 clone 写入新的 `abi` metadata，并只重写被选中的 caller。这个 pass 必须运行在 `build-cfg` 之后、`expand-inline-cfg` 之前，因为 `.call` lowering 会读取目标函数的 `abi` 来决定参数 slot。自动 planner 会把 header-visible public root 当作 ABI barrier，不自动为它选择内部 calling convention；显式 `.call abi=...` hint 仍然可以为某个调用点实例化 clone。`visibility=hidden no-header` 的 exported raw/internal root 不算 header-visible barrier，因此可以被自动 planner 当作内部实现候选。当前 planner 不处理原始 `bl` 的 ABI 语义，不看寄存器压力、spill、profile 或递归/SCC 上的 clone 策略；这些留给后续 policy 层。
+在此基础上，`semantic/util/ipa-callconv.rkt` 提供了 IPA call-convention clone selector。策略层可以显式给出 `(caller, callee, abi)` selection；也可以调用 `plan-callconv-selections`，让 planner 在候选 ABI 中按 managed `.call` 的 caller-side move 数估算收益，自动产出 selection。selector 会验证目标确实对应一个尚未 lower 的 managed `.call` 边，clone callee，给 clone 写入新的 `abi` metadata，并只重写被选中的 caller 里的 `.call`；手写的 `bl` 仍到原来的函数（它按原来的契约摆好了参数）。被调函数的函数体兑现不了新契约（要保住的寄存器被手写的指令、调用或尾调用改写而没有保存，见 `docs/abi-contract.md` 第 3 节）的候选不选。这个 pass 必须运行在 `build-cfg` 之后、`expand-inline-cfg` 之前，因为 `.call` lowering 会读取目标函数的 `abi` 来决定参数 slot。自动 planner 会把 header-visible public root 当作 ABI barrier，不自动为它选择内部 calling convention；显式 `.call abi=...` hint 仍然可以为某个调用点实例化 clone。`visibility=hidden no-header` 的 exported raw/internal root 不算 header-visible barrier，因此可以被自动 planner 当作内部实现候选。当前 planner 不处理原始 `bl` 的 ABI 语义，不看寄存器压力、spill、profile 或递归/SCC 上的 clone 策略；这些留给后续 policy 层。
 
 CLI 中可以显式给出候选 ABI 来启用 planner：
 
@@ -289,7 +289,7 @@ racket cli/as.rkt --gnu-input --ipa-callconv-candidates fast20,fast21 input.asm
 )
 ```
 
-这个 hint 会生成一个使用 `fast20` 的 `math.inc` clone，并只把这一条 managed `.call` 改到 clone。同一个 caller 可以多次 `.call` 同一个 callee，并在不同调用点写不同的 `abi=` hint；源码 hint 的粒度是调用点。自动 planner 目前仍按 caller/callee 边估算和选择，如果某条边上出现源码 hint，CLI 会让源码 hint 优先，不再用自动 planner 覆盖这条边。
+这个 hint 会生成一个使用 `fast20` 的 `math.inc` clone，并只把这一条 managed `.call` 改到 clone。同一个 caller 可以多次 `.call` 同一个 callee，并在不同调用点写不同的 `abi=` hint；源码 hint 的粒度是调用点。被调函数的函数体兑现不了这个 ABI 时报错（同上）。自动 planner 目前仍按 caller/callee 边估算和选择，如果某条边上出现源码 hint，CLI 会让源码 hint 优先，不再用自动 planner 覆盖这条边。
 
 调用侧也可以按 source variant 选择手写优化实现，而不用直接写具体实现符号：
 
@@ -586,7 +586,7 @@ loop:
 
 函数里的标号被数据（`.quad L1, L2`、函数中途 `.rodata` 里的表）或非分支指令（`adr`、`adrp`、`add :lo12:`、字面量 `ldr`、`=L`）引用时，它的地址可能被拿去间接跳转（`semantic/util/control-flow.rkt`，评审 3 U-2、F-10）：
 
-- `br` 的后继是这些取地址的块，加上每个取地址的块之后紧接的、只有一条直接 `b` 的块（分支表 `Ltab: b Lc0; b Lc1` 的各项按 `Ltab + 4k` 取到）。只在这些块里用的值在 `br` 处是活的。函数里没有取地址的块时 `br` 是跳出本函数（间接尾调用）。
+- `br` 的后继是这些取地址的块，加上每个取地址的块之后紧接的、只有一条直接 `b` 的块（分支表 `Ltab: b Lc0; b Lc1` 的各项按 `Ltab + 4k` 取到）。只在这些块里用的值在 `br` 处是活的。函数里没有取地址的块时 `br` 是跳出本函数（间接尾调用）；有取地址的块时 `br` 也可以是间接尾调用，契约与上下文字段的检查照样按跳出本函数查（`docs/abi-contract.md`）。
 - 有取地址的块的函数按源码顺序输出全部块，不重排、不删到下一块的 `b`、不删从入口到不了的块，不论本函数里有没有 `br`（复审 r19 G6：原先只在本函数有 `br` 时这样做；表所在的函数自己没有 `br` 时表项 `b Lc1` 一类没有标号的块被当成到不了的块删掉，`t1(1,1)` 得 1，应为 21；`adr` + `blr` 进本函数的表，`t2(1,1)` 得 2，应为 201）。代价：这种函数里无条件跳转之后的死代码照样参与分配、照样输出。
 - 取地址的块照常输出（控制流到不了也输出），数据里的引用写成函数里的输出名（`.8byte .Lf$L1`；Apple 输出 `Lf$L1`）。两个函数都定义了这个标号时报错。
 
@@ -603,7 +603,7 @@ loop:
 - 表项不是单条 `b` 的表（例如每项是 `mov x0, #N; ret` 两条指令，按 8 字节算进去）：只有取地址的标号所在的块和紧接其后的单条 `b` 表项算进入点，后面各项的块不算，那里用到的虚拟寄存器不报错、结果不可靠（复审 r23 J2：`d2x(1,1)` 得地址值，应为 202）。这种表每项前都写一个标号并让它被取地址，或者只用物理寄存器。
 - 有取地址的标号或间接跳转（`br`）的函数不能 `.inline`，报"函数 … 不能内联"：内联副本里标号改名、块重排，数据里的表仍指原来的名字，副本里的表项会被删（原先不报错：`t3(1,1)` 得 1，应为 23；表在模块数据里时输出引用未定义的标号）。改用 `.call`。
 
-**函数名**：普通标号写法（`.globl g` / `g:`）的函数体里对自己名字的引用（递归 `bl g`、`b g`、`adr x0, g`、`=g`）写成函数符号（评审 3 V-2：原先当局部标号写成 `Lg$g`，而它从不输出，Apple 输出 clang 报 "assembler local symbol not defined"，ELF 链接失败）。
+**函数名**：普通标号写法（`.globl g` / `g:`）的函数体里对自己名字的引用（递归 `bl g`、`b g`、`adr x0, g`、`=g`）写成函数符号（评审 3 V-2：原先当局部标号写成 `Lg$g`，而它从不输出，Apple 输出 clang 报 "assembler local symbol not defined"，ELF 链接失败）。与函数同名的标号只能写在函数开头（第一条指令之前）；写在指令之后时报错（原先这个位置不输出，到它的跳转与调用都去了函数入口，照常汇编）。
 
 ## 当前边界
 

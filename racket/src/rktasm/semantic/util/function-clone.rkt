@@ -91,27 +91,28 @@
                                  (asm-function-name fn)
                                  (asm-function-id fn))]))
 
-(define (rewrite-call-target-ins ins old-target new-target)
+;; kinds: 改哪些调用, bl (手写的) 与 call (.call) 的表。副本的调用约定不同时只能改 .call
+(define (rewrite-call-target-ins ins old-target new-target kinds)
   (match ins
     [(ast-ins 'bl suffix (list (ast-label target #f 0 label-loc)) ins-loc)
-     (if (eq? target old-target)
+     (if (and (memq 'bl kinds) (eq? target old-target))
          (ast-ins 'bl suffix (list (ast-label new-target #f 0 label-loc)) ins-loc)
          ins)]
     [(ast-directive 'call target bindings loc)
-     (if (eq? target old-target)
+     (if (and (memq 'call kinds) (eq? target old-target))
          (ast-directive 'call new-target bindings loc)
          ins)]
     [_ ins]))
 
-(define (rewrite-call-target-block block old-target new-target)
+(define (rewrite-call-target-block block old-target new-target kinds)
   (define instructions
     (for/fold ([out (pvector-empty)])
               ([ins (in-pvector (basic-block-instructions block))])
       (pvector-cons-right out
-                          (rewrite-call-target-ins ins old-target new-target))))
+                          (rewrite-call-target-ins ins old-target new-target kinds))))
   (struct-copy basic-block block [instructions instructions]))
 
-(define (rewrite-call-target-in-function fn old-target new-target)
+(define (rewrite-call-target-in-function fn old-target new-target #:kinds [kinds '(bl call)])
   (define old-symbol (target->symbol old-target 'rewrite-call-target-in-function))
   (define new-symbol (target->symbol new-target 'rewrite-call-target-in-function))
   (define blocks
@@ -121,11 +122,12 @@
       (define block (cdr kv))
       (intmap-set out
                   block-id
-                  (rewrite-call-target-block block old-symbol new-symbol))))
+                  (rewrite-call-target-block block old-symbol new-symbol kinds))))
   (struct-copy asm-function fn [blocks blocks]))
 
 (define (cfg-rewrite-call-targets cfg old-target new-target
-                                  #:callers [callers #f])
+                                  #:callers [callers #f]
+                                  #:kinds [kinds '(bl call)])
   (define old-symbol (target->symbol old-target 'cfg-rewrite-call-targets))
   (define new-symbol (target->symbol new-target 'cfg-rewrite-call-targets))
   (define caller-set (normalize-callers callers 'cfg-rewrite-call-targets))
@@ -135,7 +137,7 @@
     (if (caller-selected? fn caller-set)
         (cfg-replace-function
          cfg*
-         (rewrite-call-target-in-function fn old-symbol new-symbol))
+         (rewrite-call-target-in-function fn old-symbol new-symbol #:kinds kinds))
         cfg*)))
 
 (define (cfg-add-function-clone cfg source
