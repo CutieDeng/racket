@@ -156,6 +156,15 @@
       (semaphore-post/atomic s)
       (void))]))
 
+;; Atomic mode excludes other coroutine threads, but not a parallel
+;; thread that uses `semaphore-post` or `semaphore-wait` with just a CAS.
+;; Since a CAS does not order other memory accesses, a post in atomic
+;; mode needs `memory-order-release` before it changes the count, and a
+;; successful wait or peek needs `memory-order-acquire`, the same as the
+;; paths outside of atomic mode. When a post resumes a thread or selects
+;; an event instead of changing the count, the thread continues either in
+;; the current pthread or after its future's lock is taken.
+
 ;; In atomic mode:
 (define (semaphore-post/atomic s)
   (assert-atomic-mode)
@@ -165,6 +174,7 @@
       [(not w)
        (define c (semaphore-count s))
        (assert (not (eqv? c -1)))
+       (memory-order-release)
        (cond
          [(unsafe-struct*-cas! s count-field-pos c (add1 c))
           (void)]
@@ -182,6 +192,7 @@
 (define (semaphore-post-all/atomic s)
   (assert-atomic-mode)
   (define c (semaphore-count s))
+  (memory-order-release)
   (cond
     [(unsafe-struct*-cas! s count-field-pos c +inf.0)
      (queue-remove-all!
@@ -367,6 +378,7 @@
        (cond
          [(or peek?
               (unsafe-struct*-cas! s count-field-pos c (sub1 c)))
+          (memory-order-acquire)
           (values (list result) #f)]
          [else (loop)])]
       [(poll-ctx-poll? poll-ctx)
@@ -400,6 +412,7 @@
                                          (cond
                                            [(or peek?
                                                 (unsafe-struct*-cas! s count-field-pos c (sub1 c)))
+                                            (memory-order-acquire)
                                             (values result #t)]
                                            [else
                                             (inner-loop)])]

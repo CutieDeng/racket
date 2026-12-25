@@ -2183,5 +2183,222 @@
         (thread-dead? t)))
 
 ;; ----------------------------------------
+;; An empty `choice-evt` is like `never-evt`, also for a NACK
+
+(for ([make (list (lambda () never-evt)
+                  (lambda () (choice-evt))
+                  (lambda () (choice-evt never-evt)))]
+      [name '(never empty never-choice)])
+  (define (check how act)
+    (define nack #f)
+    (define s (make-semaphore))
+    (define t (thread (lambda ()
+                        (sync (nack-guard-evt (lambda (n) (set! nack n) (make)))
+                              s))))
+    (sync (system-idle-evt))
+    (act t s)
+    (test 'nack (list 'nack-for-empty how name)
+          (sync/timeout 5 (wrap-evt nack (lambda (v) 'nack)))))
+  (check 'other-selected (lambda (t s) (semaphore-post s)))
+  (check 'killed (lambda (t s) (kill-thread t))))
+
+;; The result of a guard that doesn't return an event is the guard itself
+
+(let ()
+  (define (check make)
+    (define e (make))
+    (define (try-sync e)
+      (with-handlers ([exn:fail? (lambda (x) 'error)])
+        (sync e)))
+    (test #t eq? e (try-sync e))
+    (test #t eq? e (try-sync (choice-evt e never-evt)))
+    (test (list e) try-sync (wrap-evt e list)))
+  (check (lambda () (guard-evt (lambda () 5))))
+  (check (lambda () (poll-guard-evt (lambda (poll?) 5))))
+  (check (lambda () (nack-guard-evt (lambda (nack) 5)))))
+
+;; The procedure of a chaperoned event is called no matter how the event
+;; is constructed and where `sync` gets it
+
+(let ()
+  (define (check name evt expected)
+    (define called 0)
+    (define ch (chaperone-evt evt
+                              (lambda (e)
+                                (set! called (add1 called))
+                                (values e values))))
+    (define (check-one how e)
+      (set! called 0)
+      (test expected (list 'chaperone name how) (sync/timeout 5 e))
+      (test #t (list 'chaperone-called name how) (positive? called)))
+    (check-one 'direct ch)
+    (check-one 'other (choice-evt ch (make-semaphore)))
+    (check-one 'guard (guard-evt (lambda () ch)))
+    (check-one 'poll-guard (poll-guard-evt (lambda (poll?) ch)))
+    (check-one 'nack-guard (nack-guard-evt (lambda (nack) ch)))
+    (check-one 'replace (replace-evt always-evt (lambda (v) ch))))
+  (check 'always always-evt always-evt)
+  (check 'wrap (wrap-evt always-evt (lambda (v) 'w)) 'w)
+  (check 'choice (choice-evt never-evt (wrap-evt always-evt (lambda (v) 'c))) 'c)
+  (check 'big-choice (choice-evt never-evt never-evt never-evt
+                                 (wrap-evt always-evt (lambda (v) 'c)))
+         'c)
+  (check 'guard (guard-evt (lambda () (wrap-evt always-evt (lambda (v) 'g)))) 'g))
+
+;; ----------------------------------------
+;; `thread-receive-evt` while the same thread uses its mailbox in a guard
+
+(let ()
+  ;; Whether a case goes wrong can depend on the order in which `sync`
+  ;; polls the events, so each case runs with several fixed seeds for
+  ;; `current-evt-pseudo-random-generator` and stops at the first
+  ;; unexpected result
+  (define SEEDS 8)
+  (define (seeded-thread seed body)
+    (thread #:keep 'results
+            (lambda ()
+              (parameterize ([current-evt-pseudo-random-generator
+                              (vector->pseudo-random-generator
+                               (vector 1 2 3 4 5 (add1 seed)))])
+                (body)))))
+  (define (for-seeds expected run)
+    (for/fold ([r expected]) ([seed (in-range SEEDS)]
+                              #:break (not (equal? r expected)))
+      (run seed)))
+  ;; Runs `(body)` in a thread that is sent the `msgs`, one at a time
+  (define (check expected msgs body)
+    (test expected 'nested-receive
+          (for-seeds
+           expected
+           (lambda (seed)
+             (define t (seeded-thread seed body))
+             (for ([m (in-list msgs)])
+               (sync (system-idle-evt))
+               (thread-send t m void))
+             (define r (if (sync/timeout 0.2 t)
+                           (thread-wait t)
+                           'waiting))
+             (kill-thread t)
+             r))))
+  (define (outer-sync . evts)
+    (apply sync
+           (wrap-evt (thread-receive-evt)
+                     (lambda (e) (list 'outer (thread-try-receive))))
+           evts))
+  ;; the outer `sync` doesn't lose its wakeup
+  (define (guard-with thunk)
+    (guard-evt (lambda () (thunk) never-evt)))
+  (check '(outer b) '(a b)
+         (lambda () (outer-sync (guard-with thread-receive))))
+  (check '(outer b) '(a b)
+         (lambda ()
+           (outer-sync (guard-with (lambda ()
+                                     (sync (thread-receive-evt))
+                                     (thread-receive))))))
+  (check '(outer a) '(a)
+         (lambda () (outer-sync (guard-with (lambda () (sync (thread-receive-evt)))))))
+  (check '(outer a) '(a)
+         (lambda () (outer-sync (guard-with (lambda () (sync/timeout 0.01 (thread-receive-evt)))))))
+  (check '(outer a) '(a)
+         (lambda ()
+           (sync (replace-evt always-evt
+                              (lambda (v)
+                                (choice-evt
+                                 (wrap-evt (thread-receive-evt)
+                                           (lambda (e) (list 'outer (thread-try-receive))))
+                                 (guard-with (lambda () (sync/timeout 0.01 (thread-receive-evt))))))))))
+  ;; the message arrives after the nested `sync` is done
+  (check '(outer a) '(a)
+         (lambda ()
+           (outer-sync (guard-with (lambda () (sync/timeout 0 (thread-receive-evt)))))))
+  (check '(outer a) '(a)
+         (lambda ()
+           (define s (make-semaphore 1))
+           (outer-sync (guard-with (lambda () (sync (thread-receive-evt) s))))))
+  ;; a nested use in the same `sync` is abandoned before the message
+  (for ([nested (list (lambda (e) (replace-evt e (lambda (v) never-evt)))
+                      (lambda (e) (guard-with (lambda () (sync e)))))]
+        [name '(replace guard)])
+    (test '(outer a) (list 'nested-receive-abandoned name)
+          (for-seeds
+           '(outer a)
+           (lambda (seed)
+             (define s (make-semaphore))
+             (define t (seeded-thread
+                        seed
+                        (lambda ()
+                          (outer-sync (nested (choice-evt s (thread-receive-evt)))))))
+             (sync (system-idle-evt))
+             (semaphore-post s)
+             (sync (system-idle-evt))
+             (thread-send t 'a)
+             (define r (if (sync/timeout 5 t)
+                           (thread-wait t)
+                           'no-wakeup))
+             (kill-thread t)
+             r))))
+  ;; the outer `sync` isn't selected for a message that is gone
+  (check 'waiting '(a)
+         (lambda () (outer-sync (guard-with thread-receive))))
+  (check 'waiting '(a)
+         (lambda ()
+           (outer-sync (guard-with (lambda ()
+                                     (sync (thread-receive-evt))
+                                     (thread-receive))))))
+  ;; a message that is put back
+  (check '(outer z) '()
+         (lambda ()
+           (outer-sync (guard-with (lambda () (thread-rewind-receive '(z)))))))
+  ;; several events for the same mailbox
+  (check '(1 a) '(a)
+         (lambda ()
+           (define (receive n) (wrap-evt (thread-receive-evt) (lambda (e) 1)))
+           (list (sync (receive 1) (receive 2)) (thread-try-receive))))
+  ;; an ignored break while waiting
+  (let ()
+    (define t (thread #:keep 'results
+                      (lambda ()
+                        (parameterize-break #f
+                          (outer-sync (guard-with void))))))
+    (sync (system-idle-evt))
+    (break-thread t)
+    (sync (system-idle-evt))
+    (thread-send t 'a)
+    (test t sync/timeout 5 t)
+    (test '(outer a) thread-wait t)))
+
+;; ----------------------------------------
+;; Leaving `sync/enable-break` by an exception does not leave anything
+;; behind in the thread
+
+(let ()
+  (define (check name go)
+    (define grown
+      (thread-wait
+       (thread #:keep 'results
+               (lambda ()
+                 (define (mem)
+                   (for ([i 3]) (collect-garbage))
+                   (current-memory-use))
+                 (define (run n)
+                   (for ([i (in-range n)])
+                     (with-handlers ([void void])
+                       (go))))
+                 (run 100)
+                 (define before (mem))
+                 (run 10000)
+                 (- (mem) before)))))
+    ;; the leak was more than 100 bytes for each round
+    (test #t (list 'enable-break-memory name grown) (grown . < . 500000)))
+  (define s (make-semaphore))
+  (check 'break (lambda ()
+                  (parameterize-break #f
+                    (break-thread (current-thread))
+                    (sync/enable-break s))))
+  (check 'wrapper (lambda ()
+                    (parameterize-break #f
+                      (sync/enable-break (wrap-evt always-evt (lambda (v) (raise 'no))))))))
+
+;; ----------------------------------------
 
 (report-errs)

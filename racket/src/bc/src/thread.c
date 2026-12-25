@@ -6871,7 +6871,14 @@ static void set_sync_target(Syncing *syncing, int i, Scheme_Object *target,
     } else
       wts = (Evt_Set *)target;
 
-    if (wts->argc == 1) {
+    if (wts->argc == 0) {
+      /* An empty set is like `never-evt`; keep its position, so that
+         a NACK or other information for it stays */
+      Evt *ww;
+      ww = find_evt(scheme_never_ready_evt);
+      evt_set->argv[i] = scheme_never_ready_evt;
+      evt_set->ws[i] = ww;
+    } else if (wts->argc == 1) {
       /* 1 thing in set? Flattening is easy! */
       evt_set->argv[i] = wts->argv[0];
       evt_set->ws[i] = wts->ws[0];

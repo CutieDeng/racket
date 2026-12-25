@@ -2216,6 +2216,62 @@
   (test (void) break-thread t)
   (test #t thread-dead? t))
 
+;; --------------------
+;; Ending a thread that has work for other threads, and ending the main
+;; thread; the scheduler sleeps forever in case of a failure, so use
+;; another process
+
+(let ()
+  (define (check expected-out expected-status name . exprs)
+    (define exe (find-system-path 'exec-file))
+    (define-values (sp o i e)
+      (apply subprocess #f #f (current-error-port)
+             (or (find-executable-path exe) exe)
+             "-l" "racket/base"
+             (let loop ([l exprs])
+               (if (null? l)
+                   null
+                   (list* "-e" (format "~s" (car l)) (loop (cdr l)))))))
+    (close-output-port i)
+    (define done? (sync/timeout 30 sp))
+    (unless done?
+      (subprocess-kill sp #t)
+      (sync sp))
+    (define r (read-bytes 1000 o))
+    (close-input-port o)
+    (test (list expected-out expected-status) name
+          (list (if (eof-object? r) "" (bytes->string/utf-8 r))
+                (and done? (subprocess-status sp)))))
+
+  ;; `a` writes for `t` and doesn't return normally
+  (for ([end '((kill-thread (current-thread))
+               (custodian-shutdown-all c)
+               (thread-suspend (current-thread))
+               (void))])
+    (check "7" 0 (list 'work-before-end end)
+           `(begin
+              (define-values (i o) (make-pipe))
+              (define c (make-custodian))
+              (define t (thread (lambda () (sync i) (write (read-byte i)))))
+              (define a
+                (parameterize ([current-custodian c])
+                  (thread (lambda ()
+                            (for ([k 5]) (sleep)) ; let `t` poll
+                            (write-byte 7 o)
+                            ,end))))
+              (void (sync t)))))
+
+  ;; the main thread is killed by a thread that then ends
+  (for ([other '((void)
+                 (thread (lambda () (sync never-evt)))
+                 (thread #:pool 'own (lambda () (let loop () (loop)))))])
+    (check "" 0 (list 'main-thread-killed other)
+           `(begin
+              (define main (current-thread))
+              (void ,other)
+              (void (thread (lambda () (kill-thread main))))
+              (sync never-evt)))))
+
 ; --------------------
 
 (report-errs)

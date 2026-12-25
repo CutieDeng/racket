@@ -1948,6 +1948,185 @@
 
   (parallel-thread-pool-close pool))
 
+;; --------------------
+;; Stopping a parallel thread at any point (by a break, a suspend and
+;; resume, or a custodian) does not lose track of it
+
+(let ()
+  (define WAIT 20)
+  (define ROUNDS 1000)
+  ;; Stopping is a race with a future pthread only on CS; elsewhere, a
+  ;; suspend and resume takes about a thread quantum, so use fewer
+  (define STOPS (if (eq? 'chez-scheme (system-type 'vm)) 20000 100))
+  (define (spin n) (unless (zero? n) (spin (sub1 n))))
+  ;; Runs `(make i)` to get a thread for `ROUNDS` rounds, calls
+  ;; `(act t i)`, and checks that the thread ends
+  (define (check name make act)
+    (test 'ok name
+          (let loop ([i 0])
+            (cond
+              [(= i ROUNDS) 'ok]
+              [else
+               (define t (make i))
+               (spin (* 20 (modulo i 200)))
+               (act t i)
+               (if (sync/timeout WAIT t)
+                   (loop (add1 i))
+                   (begin
+                     (kill-thread t)
+                     (list 'stuck i)))]))))
+  (define pool (make-parallel-thread-pool 2))
+  (for ([pool (list 'own pool)]
+        [pool-name '(own shared)])
+    (define (make-waiting i)
+      (define s (make-semaphore))
+      (thread #:pool pool
+              (lambda ()
+                (with-handlers ([exn:break? void])
+                  (semaphore-wait s)))))
+    (check (list 'break pool-name)
+           make-waiting
+           (lambda (t i) (break-thread t)))
+    (check (list 'suspend+resume+break pool-name)
+           make-waiting
+           (lambda (t i)
+             (thread-suspend t)
+             (spin (modulo i 37))
+             (thread-resume t)
+             (break-thread t)))
+    ;; a thread that doesn't stop makes progress after each resume
+    (for ([op-name '(semaphore poll)]
+          [op (let ([s (make-semaphore 1)])
+                (list (lambda () (semaphore-wait s) (semaphore-post s))
+                      (lambda () (sync/timeout 0 never-evt))))])
+      (define count (box 0))
+      (define t (thread #:pool pool
+                        (lambda ()
+                          (let loop ([n 1])
+                            (op)
+                            (set-box! count n)
+                            (loop (add1 n))))))
+      (define (progress?)
+        (define before (unbox count))
+        (define end (+ (current-inexact-milliseconds) (* 1000 WAIT)))
+        (let loop ()
+          (cond
+            [(> (unbox count) (add1 before)) #t]
+            [(> (current-inexact-milliseconds) end) #f]
+            [else (sleep) (loop)])))
+      (test 'ok (list 'suspend+resume op-name pool-name)
+            (let loop ([i 0])
+              (cond
+                [(= i STOPS) 'ok]
+                [else
+                 (thread-suspend t)
+                 (thread-resume t)
+                 (for ([k (in-range (random 4))]) (sleep))
+                 (if (progress?)
+                     (loop (add1 i))
+                     (list 'stuck i))])))
+      (kill-thread t)))
+  (parallel-thread-pool-close pool)
+
+  ;; A thread that is created while its custodian is shut down either
+  ;; isn't created or is stopped
+  (test 0 'running-after-shutdown
+        (for/sum ([i (in-range 1000)])
+          (define c (make-custodian))
+          (define ticks (box 0))
+          (define stop? (box #f))
+          (define made #f)
+          (define start (make-semaphore 0))
+          (define t
+            (thread #:pool 'own
+                    (lambda ()
+                      (semaphore-post start)
+                      (with-handlers ([exn:fail? void])
+                        (parameterize ([current-custodian c])
+                          (set! made
+                                (thread #:pool 'own
+                                        (lambda ()
+                                          (let loop ()
+                                            (set-box! ticks (add1 (unbox ticks)))
+                                            (unless (unbox stop?)
+                                              (loop)))))))))))
+          (semaphore-wait start)
+          (spin (* 4000 (modulo i 200)))
+          (custodian-shutdown-all c)
+          (sync t)
+          (define running?
+            (and made
+                 (let ([before (unbox ticks)])
+                   (sleep 0.001)
+                   (not (= before (unbox ticks))))))
+          (set-box! stop? #t)
+          (if running? 1 0)))
+
+  ;; A thread in a closed pool isn't created, and closed pools don't
+  ;; affect others
+  (let ([pool (make-parallel-thread-pool 1)]
+        [s (make-semaphore)])
+    (define t (thread #:pool pool #:keep 'results (lambda () (semaphore-wait s) 'done)))
+    (parallel-thread-pool-close pool)
+    (err/rt-test/once (thread #:pool pool void) exn:fail:contract?)
+    (semaphore-post s)
+    (test t sync/timeout WAIT t)
+    (test 'done thread-wait t)))
+
+;; Try in another process, since a failure is an internal error
+(let ()
+  (define (check expected-out expected-err expected-status name expr)
+    (define exe (find-system-path 'exec-file))
+    (define-values (sp o i e)
+      (subprocess #f #f #f
+                  (or (find-executable-path exe) exe)
+                  "-l" "racket/base" "-e" (format "~s" expr)))
+    (close-output-port i)
+    (define out (open-output-bytes))
+    (define err (open-output-bytes))
+    (define (copy in out)
+      (thread (lambda ()
+                (let loop ()
+                  (define b (read-bytes 1 in))
+                  (unless (eof-object? b)
+                    (write-bytes b out)
+                    (loop))))))
+    (define copy-out (copy o out))
+    (define copy-err (copy e err))
+    (define done? (sync/timeout 30 sp))
+    (unless done?
+      (subprocess-kill sp #t))
+    (sync copy-out)
+    (sync copy-err)
+    (sync sp)
+    (close-input-port o)
+    (close-input-port e)
+    (test (list expected-out expected-err expected-status) name
+          (list (get-output-string out)
+                (get-output-string err)
+                (and done? (subprocess-status sp)))))
+
+  ;; The box is either refused or empty, depending on the VM
+  (check "shut-down" "" 0 'custodian-box
+         '(let ([c (make-custodian)])
+            (custodian-shutdown-all c)
+            (write (thread-wait
+                    (thread #:pool 'own #:keep 'results
+                            (lambda ()
+                              (with-handlers ([exn:fail? (lambda (x) 'shut-down)])
+                                (or (custodian-box-value (make-custodian-box c 1))
+                                    'shut-down))))))))
+
+  ;; Other threads don't run anymore when a parallel thread exits
+  (for ([i (in-range 10)])
+    (check "" "" 3 'exit
+           '(begin
+              (void (thread #:pool 'own (lambda () (sleep 0.01) (exit 3))))
+              (let ([file (collection-file-path "base.rkt" "racket")])
+                (let loop ()
+                  (close-input-port (open-input-file file))
+                  (loop)))))))
+
 ; --------------------
 
 (report-errs)

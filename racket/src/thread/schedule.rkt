@@ -63,7 +63,14 @@
   (set! skipped-time-accums 0)
   (set! thread-swap-count 0))
  
+;; The application (or place) ends when the main thread is dead, no
+;; matter how or by which thread it was terminated
+(define (exit-if-root-thread-dead)
+  (when (is-thread-dead? root-thread)
+    (force-exit 0)))
+
 (define (poll-and-select-thread! leftover-ticks [pending-callbacks null])
+  (exit-if-root-thread-dead)
   (define callbacks (if (null? pending-callbacks)
                         (host:poll-async-callbacks)
                         pending-callbacks))
@@ -78,8 +85,7 @@
   (call-pre-poll-external-callbacks)
   (check-place-activity callbacks)
   (when (check-queued-custodian-shutdown)
-    (when (is-thread-dead? root-thread)
-      (force-exit 0)))
+    (exit-if-root-thread-dead))
   (flush-future-log)
   (define (run-callbacks-in-new-thread callbacks)
     (define remaining-callbacks (make-thread-or-run-callbacks callbacks))
@@ -186,17 +192,12 @@
             (internal-error "terminated in atomic mode!"))
           (flush-end-atomic-callbacks!)
           (thread-dead! t)
-          (when (eq? root-thread t)
-            (force-exit 0))
-          (thread-did-work!)
           (poll-and-select-thread! (- leftover-ticks (- TICKS remaining-ticks)))]
          [else
           ;; Thread continues
           (cond
             [(not-atomic-mode?)
              (flush-end-atomic-callbacks!)
-             (when (is-thread-dead? root-thread)
-               (force-exit 0))
              (define new-leftover-ticks (- leftover-ticks (- TICKS remaining-ticks)))
              (accum-cpu-time! t (new-leftover-ticks . <= . 0))
              (set-thread-future! t (current-future))

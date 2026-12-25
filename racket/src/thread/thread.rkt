@@ -116,8 +116,8 @@
            do-kill-thread
            thread-interrupt-callback
            set-thread-interrupt-callback!
+           thread-pending-break
            thread-update-custodian-pause!
-           thread-custodians-suspended?
            set-future->thread!
            current-break-enabled-cell
            inheritable-break-enabled-cell
@@ -160,7 +160,7 @@
                      [nested-lock-region #:mutable] ; #f or, for a nested thread, see `nested-thread-lock-region`
                      
                      [mailbox #:mutable] ; a queue of messages from `thread-send`
-                     [mailbox-wakeup #:mutable] ; callback to trigger (in atomic mode) on `thread-send`
+                     [mailbox-wakeups #:mutable] ; list of callbacks to trigger (in atomic mode) on `thread-send`
 
                      [results #:mutable] ; #f or a list
 
@@ -213,7 +213,11 @@
                                                                      (inheritable-break-enabled-cell))]
                         #:schedule? [schedule? #t]
                         #:keep-result? [keep-result? #f]
-                        #:return-cells? [return-cells? #f])
+                        ;; Called in atomic mode with the thread and its cells
+                        ;; as part of the step that registers the thread with
+                        ;; its custodian, so nothing can stop the thread
+                        ;; before the procedure has completed its setup
+                        #:when-registered [when-registered void])
   (define p (if (or at-root? initial?)
                 root-thread-group
                 (current-thread-group)))
@@ -257,7 +261,7 @@
                     #f ; nested-lock-region
 
                     (make-queue) ; mailbox
-                    void ; mailbox-wakeup
+                    null ; mailbox-wakeups
 
                     (if keep-result? 'pending 'pending/none)
 
@@ -283,11 +287,10 @@
             (set-thread-descheduled?! t #t)]
            [else
             (thread-group-add! p t)]))
+       (when-registered t cells)
        void]
       [else (lambda () (raise-custodian-is-shut-down who c))])))
-  (if return-cells?
-      (values t cells)
-      t))
+  t)
 
 (define make-thread
   (let ([thread (lambda (proc [keep-result? #f])
@@ -414,12 +417,12 @@
     (unsafe-custodian-unregister t cr))
   (set-thread-custodian-references! t null)
   (set-thread-mailbox! t #f)
-  (set-thread-mailbox-wakeup! t void))
+  (set-thread-mailbox-wakeups! t null))
 
 ;; ----------------------------------------
 ;; Thread termination
 
-;; Called before `t` is scheduled when creating a parallel thread
+;; Called in atomic mode when creating a parallel thread
 (define (thread-init-kill-callback! t cb)
   (set-thread-kill-callbacks! t (vector null cb)))
 
@@ -652,9 +655,7 @@
      (thread-group-remove! (thread-parent t) t)
      (thread-unscheduled-for-work-tracking! t)
      (when timeout-at
-       (add-to-sleeping-threads! t (sandman-merge-timeout #f timeout-at)))
-     (when (eq? t (current-thread/in-racket))
-       (thread-did-work!))])
+       (add-to-sleeping-threads! t (sandman-merge-timeout #f timeout-at)))])
   ;; Beware that this thunk is not used when a thread is descheduled
   ;; by a custodian callback
   (lambda ()
@@ -1096,8 +1097,11 @@
 (define (thread-did-work!)
   (set! poll-done-threads #hasheq()))
 
+;; When a thread is no longer scheduled, because it is dead or
+;; descheduled, then it may have done work since it was last swapped in,
+;; and there is no later point where that work would be noticed
 (define (thread-unscheduled-for-work-tracking! t)
-  (set! poll-done-threads (hash-remove poll-done-threads t)))
+  (thread-did-work!))
 
 ;; ----------------------------------------
 ;; Breaks
@@ -1399,6 +1403,32 @@
   (assert-atomic-mode)
   (queue-add-front! (thread-mailbox thd) v))
 
+;; A thread can wait for mail in several places at once: in a `sync`
+;; that has several `thread-receive-evt`s, or in a `sync` or
+;; `thread-receive` that is nested in a guard procedure of another
+;; `sync`. Each place adds its own callback and removes only that one.
+
+;; in atomic mode
+(define (add-mailbox-wakeup! thd wakeup)
+  (assert-atomic-mode)
+  (set-thread-mailbox-wakeups! thd (cons wakeup (thread-mailbox-wakeups thd))))
+
+;; in atomic mode
+(define (remove-mailbox-wakeup! thd wakeup)
+  (assert-atomic-mode)
+  (set-thread-mailbox-wakeups! thd (remq wakeup (thread-mailbox-wakeups thd))))
+
+;; in atomic mode
+;; Each callback is called at most once and is no longer registered
+;; when it is called
+(define (run-mailbox-wakeups! thd)
+  (assert-atomic-mode)
+  (define wakeups (thread-mailbox-wakeups thd))
+  (unless (null? wakeups)
+    (set-thread-mailbox-wakeups! thd null)
+    (for ([wakeup (in-list (reverse wakeups))])
+      (wakeup))))
+
 (define/who (thread-send thd v [fail-thunk 
                                 (lambda ()
                                   (raise-arguments-error 'thread-send "target thread is not running"))])
@@ -1408,9 +1438,7 @@
     (cond
       [(not (is-thread-dead? thd))
        (enqueue-mail! thd v)
-       (define wakeup (thread-mailbox-wakeup thd))
-       (set-thread-mailbox-wakeup! thd void)
-       (wakeup)
+       (run-mailbox-wakeups! thd)
        void]
       [fail-thunk
        fail-thunk]
@@ -1427,16 +1455,14 @@
          (future-barrier-exit)
          v)]
       [else
-       ;; The current wakeup callback must be `void`, since this thread
-       ;; can't be in the middle of a `sync` (unless interrupted by a break)
-       ;; or `thread-receive`
-       (set-thread-mailbox-wakeup! t (lambda () (thread-reschedule! t)))
+       (define wakeup (lambda () (thread-reschedule! t)))
+       (add-mailbox-wakeup! t wakeup)
        (define do-yield
          (thread-deschedule! t
                              #f
                              ;; Interrupted for break => not waiting for mail
                              (lambda ()
-                               (set-thread-mailbox-wakeup! t void)
+                               (remove-mailbox-wakeup! t wakeup)
                                ;; No retry action, because we always retry:
                                void)))
        ;; called out of atomic mode:
@@ -1457,7 +1483,11 @@
    (define t (current-thread/in-racket))
    (for-each (lambda (msg)
                (push-mail! t msg))
-             lst)))
+             lst)
+   (when (is-mail? t)
+     ;; the current thread may be in a guard procedure of a `sync`
+     (run-mailbox-wakeups! t))
+   (void)))
 
 ;; ----------------------------------------
 
@@ -1471,27 +1501,30 @@
                            [(is-mail? t) (values (list self) #f)]
                            [(poll-ctx-poll? poll-ctx) (values #f self)]
                            [else
-                            (define receive (let ([select-proc (poll-ctx-select-proc poll-ctx)])
-                                              (lambda ()
-                                                (when (is-mail? t)
-                                                  (select-proc)))))
-                            (define (add-wakeup-callback!)
-                              (define wakeup (thread-mailbox-wakeup t))
-                              (set-thread-mailbox-wakeup! t (lambda () (wakeup) (receive))))
-                            (add-wakeup-callback!)
+                            (define select-proc (poll-ctx-select-proc poll-ctx))
+                            (define waiting? #t)
+                            (define (wakeup)
+                              ;; not if an earlier callback for the same
+                              ;; message interrupted this one:
+                              (when waiting?
+                                (select-proc 'notify)))
+                            (add-mailbox-wakeup! t wakeup)
                             (values #f (control-state-evt
                                         async-evt
                                         (lambda (v) self)
-                                        ;; interrupt (all must be interrupted, so just install `void`):
-                                        (lambda () (set-thread-mailbox-wakeup! t void))
-                                        ;; abandon:
-                                        (lambda () (set! receive void))
-                                        ;; retry (was interrupted, but not abandoned):
+                                        ;; interrupt:
                                         (lambda ()
-                                          (add-wakeup-callback!)
-                                          (if (is-mail? t)
-                                              (values self #t)
-                                              (values #f #f)))))])))
+                                          (set! waiting? #f)
+                                          (remove-mailbox-wakeup! t wakeup))
+                                        void
+                                        ;; retry (was interrupted or notified):
+                                        (lambda ()
+                                          (cond
+                                            [(is-mail? t) (values self #t)]
+                                            [else
+                                             (set! waiting? #t)
+                                             (add-mailbox-wakeup! t wakeup)
+                                             (values #f #f)]))))])))
   #:reflection-name 'thread-receive-evt)
 
 (define/who (thread-receive-evt)
