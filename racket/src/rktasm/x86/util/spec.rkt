@@ -39,6 +39,18 @@
          form-memory-width
          form-explicit-operands
          form-vector-length
+         form-memory-accesses
+         memory-action-reads?
+         memory-action-writes?
+         hand-modelled-state-instruction?
+         form-attributes
+         form-effects-beyond-model
+         control-transfer-categories
+         categories-within-model
+         attributes-beyond-model
+         beyond-model-mnemonics
+         unkeyed-reads-within-model
+         no-effect-mnemonics
          memory-operand-bytes
          widen-address-reads
          form-64-bit-mode?
@@ -186,6 +198,27 @@
     op))
 (define (form-accepts-mask? f)
   (for/or ([op (form-operands f)]) (and (memq (list-ref op 1) '(MASK1 MASKNOT0)) #t)))
+;; ---------------------------------------------------------------- memory accesses of a form
+;; Which operands of a form touch memory, and how, as (index . action): index is the position of
+;; the explicit operand (the position of the operand as written), #f for a suppressed one. action
+;; is the table's (r w rw cr cw crw rcw).
+;; Two things the operands as written do not show, so a client that decides "does this touch
+;; memory?" from the shape of the operand text gets both wrong:
+;;   - AGEN (the address lea computes, the operand of the bnd instructions) is written like a
+;;     memory operand and touches no memory;
+;;   - a suppressed memory operand - the stack slot of push, pop, call, ret, enter and leave,
+;;     the destination of stos and the source of lods - is an access with no address written
+;;     down, so nothing can be compared against it.
+(define (memory-role? role) (regexp-match? #rx"^MEM" (symbol->string role)))
+(define (form-memory-accesses f)
+  (append
+   (for/list ([op (form-explicit-operands f)] [i (in-naturals)] #:when (memory-role? (car op)))
+     (cons i (list-ref op 2)))
+   (for/list ([op (form-operands f)]
+              #:when (and (list-ref op 5) (memory-role? (car op))))
+     (cons #f (list-ref op 2)))))
+(define (memory-action-reads? a) (and (memq a '(r cr rw crw rcw)) #t))
+(define (memory-action-writes? a) (and (memq a '(w cw rw crw rcw)) #t))
 ;; the EVEX gathers and scatters: the mask is not optional (k0 is no mask and faults), and the
 ;; instruction clears it as it goes, so it is written as well as read
 (define (form-requires-mask? f)
@@ -374,6 +407,251 @@
            (and (memq category refused-categories)
                 (not (memq mnemonic accepted-in-refused-categories))))
        #t))
+;; Instructions that change allocatable registers the table gives no operand for, and that
+;; x86/util/regalloc.rkt therefore models by hand: vzeroall clears xmm/ymm/zmm 0-15 whole,
+;; vzeroupper their bits 128 and up. (The scheduler does not use this list: it refuses both of
+;; them from the table, through the xmm_state_w attribute and through their empty operand list -
+;; see form-effects-beyond-model below.)
+(define hand-modelled-state-mnemonics '(vzeroall vzeroupper))
+(define (hand-modelled-state-instruction? mnemonic)
+  (and (memq mnemonic hand-modelled-state-mnemonics) #t))
+
+;; ---------------------------------------------------------------- effects beyond a dependence model
+;; A client that reorders instructions can name what one touches in three ways and has no fourth:
+;; a register with an allocation key (x86/util/regkey.rkt), one of the flags the FLAGS row of the
+;; table names, and a memory access. Anything else an instruction does has no name in that model,
+;; so no dependence edge can carry it and the instruction must not be moved at all.
+;;
+;; form-effects-beyond-model answers, from the table, which of a form's effects are of that
+;; fourth kind. It is default-deny four times over:
+;;   - the XED category has to be one of the categories classified below as "the operand list and
+;;     the FLAGS row describe the whole effect"; a category nobody has classified, which is what
+;;     a later XED version's new instructions arrive in, is not;
+;;   - within such a category, a form passes only when every effect its entry lists falls into
+;;     one of the three kinds above;
+;;   - every flag the form writes has to be one of orderable-flags below, which is the allow-list
+;;     of the flags some form within the model tests. A flag nothing within the model tests has a
+;;     field here but no reader, so no edge can be built from a write of it and the write moves
+;;     freely; cli/sti (if) and cld/std (df) are the instructions this layer refuses, and their
+;;     mnemonics are written down nowhere either;
+;;   - a question the table cannot answer - no form for these operands, an operand role nothing
+;;     reads, a lookup name instr-use-def refuses - is an effect beyond the model, not a pass.
+;; So mfence/lfence/sfence, push, pop, call, ret, the string instructions, xchg with memory, the
+;; APX atomics, xrstor, ldmxcsr, stmxcsr, rdtsc, port I/O, Key Locker, cli/sti/cld/std and
+;; vzeroupper all come out of it without being named anywhere. The three short lists below are
+;; the exceptions, each entry with its reason.
+;;
+;; Facts taken from the table: the XED category of the instruction class; the attribute list of
+;; the form; the role, the read/write action and the suppressed flag of every operand; the lookup
+;; name of a suppressed register operand (resolved by implicit-register); the FLAGS row (both
+;; through instr-use-def); which operands touch memory (form-memory-accesses).
+;; Hand-written here: which 11 of the table's 104 attribute names mean "state with no operand",
+;; "atomic", "ring 0" or "an address with no byte range to compare"; which flags of the FLAGS row
+;; are orderable (orderable-flags, itself read off the table by scanning for <flag>-tst);
+;; which 55 of its 97 categories are within the model; refused-categories
+;; above; and the three exception lists. Which registers have an allocation key is not a fact of
+;; the table either - it is the allocator's, and the caller passes the test in as key?, since
+;; x86/util/regkey.rkt requires this file and not the other way round.
+
+;; attribute of a form -> the effect it names that the model has no field for
+(define attributes-beyond-model
+  '((xmm_state_r      . "reads vector registers the table gives no operand for")
+    (xmm_state_w      . "writes vector registers the table gives no operand for")
+    (xmm_state_cw     . "reads and writes vector registers the table gives no operand for")
+    (x87_mmx_state_r  . "reads x87/MMX state")
+    (x87_mmx_state_w  . "writes x87/MMX state")
+    (x87_mmx_state_cw . "reads and writes x87/MMX state")
+    (X87_CONTROL      . "reads or writes the x87 control word")
+    (LOCKED           . "the access carries a lock, which orders every other access")
+    (ATOMIC           . "an atomic read-modify-write, which orders every other access")
+    (RING0            . "a ring-0 instruction: whatever machine state it changes has no field here")
+    ;; the gathers, the scatters, their prefetch forms, bndldx/bndstx, the AMX tile moves and the
+    ;; xsave family: the bytes they touch are not base + index*scale + displacement of one width,
+    ;; so the byte range mem-descriptor would compare is not the one the instruction uses
+    (SPECIAL_AGEN_REQUIRED . "the address is not generated the ordinary way, so the access has no \
+byte range to compare")))
+;; categories whose members transfer control: what runs next is not what follows in the text
+(define control-transfer-categories '(COND_BR UNCOND_BR CALL RET INTERRUPT SYSCALL SYSRET))
+;; Every XED category whose members' whole architectural effect is in the operand list and the
+;; FLAGS row, so that the per-form checks below decide on their own. This is the allow-list the
+;; default-deny rests on: a category that is not here is beyond the model whatever its operands
+;; say, and a category a later XED version adds is not here either, so its instructions are
+;; barriers until somebody classifies them. Classified once over the 97 categories of the table
+;; of 2026-08-23; the ones left out hold port I/O (IO, IOSTRINGOP), the protection-key register
+;; (PKU), the user-mode monitor (WAITPKG), the trace stream (PTWRITE), the hidden Key Locker key
+;; (KEYLOCKER, KEYLOCKER_WIDE), the FS/GS bases (RDWRFSGS), AC (SMAP), the PadLock engine
+;; (VIA_PADLOCK), the weakly ordered direct stores (MOVDIR), the cache-line demote hint
+;; (CLDEMOTE), every control transfer, and the categories refused-categories above already
+;; refuses outright. In the list and yet refused form by form: PUSH and POP (they write rsp),
+;; STRINGOP (a suppressed segment-register operand), SERIALIZE and much of MISC (no effect the
+;; model can see at all).
+;; PREFETCH is in: a prefetch is a hint with no architectural effect, and its memory operand
+;; already orders it against an aliasing store. GATHER and SCATTER are in: their effect is the
+;; vector register, the mask and the memory the table gives operands for.
+(define categories-within-model
+  '(AES APX AVX AVX2 AVX512 AVX512_VBMI AVX_IFMA BINARY BITBYTE BLEND BMI1 BMI2 BROADCAST
+    COMPRESS CONFLICT CONVERT DATAXFER DECIMAL EXPAND FLAGOP FMA4 FP16 GATHER GFNI KMASK
+    LOGICAL LOGICAL_FP LZCNT MISC MMX PCLMULQDQ POP PREFETCH PREFETCHWT1 PUSH RDPID RDRAND
+    RDSEED ROTATE SCATTER SEMAPHORE SERIALIZE SETCC SHA SHA512 SHIFT SSE STRINGOP STTNI TBM
+    VBMI2 VEX VFMA WIDENOP XOP))
+;; The exceptions the table cannot give a reason for, so each carries one here.
+;; (a) beyond the model although nothing in its entry says so:
+(define beyond-model-mnemonics
+  '((cpuid . "serializing: it drains the pipeline and orders every access, and its entry records \
+only eax/ebx/ecx/edx")
+    (clflush . "writes back and invalidates a cache line; the entry records that as a plain \
+memory read, and the ordering it needs has no field here")
+    (ud0 . "raises #UD, which has to happen where the instruction stands; its long form reads \
+like an ordinary two-operand read (ud2 and udb have empty entries and are refused as having no \
+visible effect)")
+    (ud1 . "raises #UD, which has to happen where the instruction stands; its entry reads like \
+an ordinary two-operand read")))
+;; The one fact here that comes from the manual and not from the table: bt, bts, btr and btc with
+;; a memory operand and the bit offset in a register touch the byte at
+;; base + (operand size / 8) * floor(offset / operand size), which is outside the operand the
+;; table describes - so the byte range mem-descriptor compares is the wrong one and an access it
+;; calls disjoint need not be. The table records nothing of it (no attribute, and the operand
+;; reads as an ordinary memory operand of the operand size), and it was found by reading the list
+;; of classes the rules above still let move, not by the rules themselves. Only these forms: with
+;; the offset as an immediate the access stays inside the operand, and with no memory operand
+;; there is no access.
+(define bit-offset-mnemonics '(bt bts btr btc))
+(define (bit-offset-outside-operand? mnemonic f)
+  (and (memq mnemonic bit-offset-mnemonics)
+       (for/or ([op (in-list (form-operands f))])
+         (regexp-match? #rx"^MEM" (symbol->string (car op))))
+       (for/or ([op (in-list (form-explicit-operands f))])
+         (regexp-match? #rx"^REG" (symbol->string (car op))))
+       #t))
+;; (b) within the model although the entry reads as if it were not - a read of state with no
+;; allocation key is otherwise refused, since nothing can order it against the write that
+;; produced the value:
+(define unkeyed-reads-within-model
+  '((rsp . "every write of rsp is beyond the model and so a barrier, so rsp holds still inside a \
+region; mem-descriptor compares a base with no key by name for exactly that reason")
+    (rip . "nothing but a control transfer writes rip, and every control transfer is a barrier")))
+;; (c) an entry that lists no effect at all would read as "this instruction does nothing", which
+;; is how a fence gets moved; one instruction really does nothing:
+(define no-effect-mnemonics
+  '((nop . "its whole effect is nothing (the table marks the wide forms with the NOP attribute)")))
+
+;; The flags the model can actually order, as against the flags the table merely names.
+;;
+;; A flag is a field of the dependence model only so far as an edge can be built from it, and the
+;; flag edges order a write against a *read*. A flag that no instruction within the model tests
+;; therefore has a field and no reader: the write is accepted, no edge is built, and the
+;; instruction moves freely - which is the same shape of defect as a fence with no dependence.
+;; cli and sti are the case that matters: they write if, nothing within the model tests if, so
+;; work moves into and out of the window they open (measured: an imul hoisted between cli and the
+;; stores it was meant to protect).
+;;
+;; Which flags are orderable is read off the table, by asking which flags some form tests
+;; (`<flag>-tst` in the FLAGS row) - see probes/znver5/round3/flag-scan. Five of the six condition
+;; codes below - cf, of, sf, zf, pf - are tested by hundreds of ordinary instructions. af is
+;; tested at this layer by lahf and by aas, daa and das as well: `barrier-reasons` does not
+;; consult form-64-bit-mode?, so those three match a form here and do read af, and what keeps
+;; them out of a 64-bit program is the later operand check and the allocator, which do filter on
+;; that field (the table's DAA has not64 in it). The other classes af-tst names, pushf/pushfd/
+;; pushfq, are barriers. One reader is all an edge needs either way, and af is an
+;; ordinary data-flow flag with none of the machine-state meaning if and df carry, so a write of
+;; it need not be a barrier. Every other flag the table names - if,
+;; df, ac, iopl, vif, vip, vm, nt, rf, tf, id and the x87 condition codes fc0-fc3 - is tested
+;; only by instructions that are barriers for some other reason: pushf/popf (an unkeyed stack
+;; access), the string instructions (a suppressed segment operand), in/out and the ins/outs
+;; family (category IO), int/iret (control transfer), the VTX calls and the x87 arithmetic
+;; (refused categories). So no write of one of them can be ordered against anything.
+;;
+;; An allow-list, so that the default is deny: a flag a later XED version names is refused until
+;; somebody classifies it, and refusing is conservative - a write becomes a barrier that need not
+;; have been one, never a move that should not have happened.
+;;
+;; Reads of these flags need no rule of their own, by the argument that covers rsp: every write
+;; of one is now a barrier, so inside a region the flag holds still.
+(define orderable-flags '(cf of sf zf af pf))
+
+(define (form-attributes f) (let ([a (list-ref f 3)]) (if (list? a) a '())))
+
+;; Does one of the model's three fields cover this operand of a form?
+(define (modelled-operand-role? op)
+  (define role (symbol->string (car op)))
+  (define suppressed? (and (list-ref op 5) #t))
+  (cond
+    ;; the EVEX writemask and the broadcast pseudo-operand: read through operand-decors instead
+    [(memq (list-ref op 1) '(MASK1 MASKNOT0)) #t]
+    [(regexp-match? #rx"^EMX_BROADCAST" role) #t]
+    ;; a memory access. An explicit one has an address to compare; a suppressed one (the stack
+    ;; slot of push, the destination of stos) has no address written down and is taken to alias
+    ;; every other access in the region.
+    [(regexp-match? #rx"^MEM" role) #t]
+    ;; a register: resolved by instr-use-def, then checked for an allocation key below
+    [(regexp-match? #rx"^REG" role) #t]
+    ;; the base and index of a suppressed access (stos: BASE0 is rdi) are registers too, and
+    ;; instr-use-def resolves them. Written as operands of their own - the moffs forms of mov -
+    ;; they are in neither walk, so the model would not see them at all.
+    [(regexp-match? #rx"^(BASE|INDEX)" role) suppressed?]
+    ;; nothing to order: an immediate, a branch displacement, the address lea computes
+    [(regexp-match? #rx"^(IMM|RELBR|AGEN)" role) #t]
+    ;; SEG and SCALE (the string instructions, xlat, the segment forms of mov), PTR (a far
+    ;; pointer), ABSBR (jmpabs): no field, and for a segment register not even a name
+    [else #f]))
+
+;; mnemonic, its XED category, the form match-form picked, the operands as written, and the
+;; allocation-key test -> (listof (cons reason explanation)); '() means every effect of this form
+;; has a field in the dependence model. The reasons are data for a diagnostic and for the tests.
+(define (form-effects-beyond-model mnemonic category f u-ops key?)
+  (cond
+    [(not f) (list (cons '(no-form) "the table has no form for these operands"))]
+    [else
+     (define out '())
+     (define (add! reason why) (set! out (cons (cons reason why) out)))
+     (when (memq category control-transfer-categories)
+       (add! (list 'control-transfer category) "control leaves this point"))
+     (when (unmodelled-state-instruction? mnemonic category)
+       (add! (list 'unmodelled-state category)
+             "the category saves, restores or resets machine state as a whole"))
+     (unless (memq category categories-within-model)
+       (add! (list 'category category)
+             "a category whose members' effect the operand list and the FLAGS row do not \
+describe, or one nobody has classified"))
+     (cond [(assq mnemonic beyond-model-mnemonics)
+            => (lambda (p) (add! (list 'beyond-model mnemonic) (cdr p)))])
+     (when (bit-offset-outside-operand? mnemonic f)
+       (add! (list 'bit-offset mnemonic)
+             "addresses memory by a bit offset held in a register, outside the operand the table \
+describes"))
+     (for ([a (in-list (form-attributes f))])
+       (cond [(assq a attributes-beyond-model)
+              => (lambda (p) (add! (list 'attribute a) (cdr p)))]))
+     (for ([op (in-list (form-operands f))] #:unless (modelled-operand-role? op))
+       (add! (list 'operand-role (car op) (if (list-ref op 5) 'suppressed 'explicit))
+             "an operand role the model has no field for"))
+     ;; what the table says it reads and writes, implicit operands resolved to registers
+     (define-values (uses defs fr fw) (instr-use-def f u-ops))
+     (define (register-name u) (and (pair? u) (eq? (car u) 'reg) (cadr u)))
+     (for ([d (in-list defs)])
+       (define n (register-name d))
+       (when (and n (not (key? d)))
+         (add! (list 'unkeyed-write n)
+               "writes a register with no allocation key: no dependence edge can name it")))
+     (for ([u (in-list uses)])
+       (define n (register-name u))
+       (when (and n (not (key? u))
+                  (not (assq (or (gpr-base-name n) n) unkeyed-reads-within-model)))
+         (add! (list 'unkeyed-read n)
+               "reads state with no allocation key: nothing can order it against the write that \
+produced the value")))
+     (for ([fl (in-list fw)])
+       (unless (memq fl orderable-flags)
+         (add! (list 'unorderable-flag fl)
+               "writes a flag no instruction within the model tests, so the flag has a field \
+here but no edge can be built from it")))
+     (when (and (null? uses) (null? defs) (null? fr) (null? fw)
+                (null? (form-memory-accesses f))
+                (not (assq mnemonic no-effect-mnemonics)))
+       (add! (list 'no-visible-effect)
+             "the entry lists no operand and no flag, so the model would read it as an \
+instruction that does nothing"))
+     (reverse out)]))
 ;; Implicit reads the table gives at 32 bits where 64-bit mode uses the whole register: monitor
 ;; takes the address of the monitored range from rax.
 (define address-width-reads '((monitor (eax . rax))))

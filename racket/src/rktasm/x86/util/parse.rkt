@@ -12,6 +12,7 @@
          "macro.rkt")
 
 (provide (struct-out fn)
+         fn-schedule-request
          (struct-out rodata)
          (struct-out instr)
          (struct-out label)
@@ -26,7 +27,10 @@
          local-label-name)
 
 
-(struct fn (name export? ins outs inouts body save line [simd #:auto] [frame #:auto] [spill #:auto]) #:transparent #:mutable #:auto-value 'sse)
+(struct fn (name export? ins outs inouts body save line [simd #:auto] [frame #:auto] [spill #:auto] [sched #:auto]) #:transparent #:mutable #:auto-value 'sse)
+;; What .sched said about a function: 'on, 'off or #f when the directive is absent (the auto
+;; fields share the auto-value 'sse, so that is what absent looks like).
+(define (fn-schedule-request f) (let ([v (fn-sched f)]) (and (memq v '(on off)) v)))
 (struct rodata (name align lines line) #:transparent)
 (struct instr (mnemonic ops text line) #:transparent)
 (struct label (name line) #:transparent)
@@ -394,6 +398,11 @@
        => (lambda (m) (unless cur (parse-error ln ".save outside .function")) (set-fn-save! cur (string->symbol (cadr m))))]
       [(regexp-match #px"^\\.simd\\s+(sse|avx2|avx512)$" s)
        => (lambda (m) (unless cur (parse-error ln ".simd outside .function")) (set-fn-simd! cur (string->symbol (cadr m))))]
+      ;; .sched on|off: whether the operation scheduler reorders this function
+      ;; (x86/util/schedule.rkt). Absent, the driver decides (--sched, --sched-only, ASMP_SCHED);
+      ;; the auto fields of this struct share one auto-value, so absent reads as 'sse.
+      [(regexp-match #px"^\\.sched\\s+(on|off)$" s)
+       => (lambda (m) (unless cur (parse-error ln ".sched outside .function")) (set-fn-sched! cur (string->symbol (cadr m))))]
       [(regexp-match #px"^\\.call\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\((.*)\\)\\s*$" s)
        => (lambda (m)
             (unless cur (parse-error ln ".call outside .function"))

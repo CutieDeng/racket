@@ -39,11 +39,7 @@
 
 ;; spec 为名字或路径, data-dir 为模型目录 -> sched-model
 (define (load-sched-model spec data-dir)
-  (define path
-    (cond
-      [(or (string-contains? spec "/") (string-suffix? spec ".rktd"))
-       (string->path spec)]
-      [else (build-path data-dir (string-append spec ".rktd"))]))
+  (define path (sched-model-path spec data-dir))   ; 名字解析的规则在 ../util/sched-model.rkt
   (unless (file-exists? path)
     (error 'sched-model "model file not found: ~a" path))
   (datum->sched-model (with-input-from-file path read) path))

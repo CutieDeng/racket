@@ -7,6 +7,7 @@
 
 (provide (struct-out sched-model)
          datum->sched-model
+         sched-model-path
          builtin-apple-m
          current-sched-model
          model-latency
@@ -33,6 +34,14 @@
 
 (define (alist-ref alist key default)
   (cond [(assq key alist) => cdr] [else default]))
+
+;; 模型的名字或路径 -> 文件路径: 含路径分隔符或 .rktd 后缀的按路径读, 别的解析为
+;; <data-dir>/<名字>.rktd。读文件的是调用方 (pipeline/component/sched-model.rkt 与
+;; x86/component/schedule.rkt), 两边的名字解析规则是这一个。
+(define (sched-model-path spec data-dir)
+  (cond
+    [(or (string-contains? spec "/") (string-suffix? spec ".rktd")) (string->path spec)]
+    [else (build-path data-dir (string-append spec ".rktd"))]))
 
 (define (datum->sched-model d source)
   (unless (and (list? d) (andmap pair? d))

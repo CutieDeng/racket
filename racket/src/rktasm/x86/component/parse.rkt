@@ -27,7 +27,7 @@
 
 (require "../util/parse.rkt")   ; 纯定义 (P2b)
 (require racket/string racket/list racket/match racket/path "../util/spec.rkt" "../../parser/util/unroll.rkt" "../util/macro.rkt")
-(provide parse-file parse-string
+(provide parse-file parse-string fn-schedule-request
          (struct-out fn) (struct-out rodata) (struct-out instr) (struct-out label))
 
 (define (parse-file path) (parse-string (call-with-input-file path (lambda (p) (let loop ([acc '()]) (define l (read-line p)) (if (eof-object? l) (string-join (reverse acc) "\n") (loop (cons l acc)))))) (string->symbol (path->string (file-name-from-path path)))))

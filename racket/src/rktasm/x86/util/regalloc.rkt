@@ -18,7 +18,7 @@
 ;;
 ;; Deterministic by construction: node order is first appearance in the body,
 ;; never hash iteration order, so regeneration is byte-stable.
-(require racket/list racket/match racket/string "parse.rkt" "spec.rkt" "abi.rkt" "diag.rkt" "operand-check.rkt")
+(require racket/list racket/match racket/string "parse.rkt" "spec.rkt" "abi.rkt" "diag.rkt" "operand-check.rkt" "regkey.rkt")
 (provide allocate-fn (struct-out alloc-result) (struct-out diagnostic) (struct-out exn:fail:x86-alloc))
 (require racket/function racket/promise racket/vector)
 
@@ -55,24 +55,7 @@
 
 ;; ---------------------------------------------------------------- keys
 ;; A node is a symbol: physical base name (rax, xmm3, k2) or 'v:<name> for a vreg.
-(define (vreg-key name) (string->symbol (format "v:~a" name)))
-(define (vreg-key? k) (regexp-match? #rx"^v:" (symbol->string k)))
-(define (vreg-key-name k) (string->symbol (substring (symbol->string k) 2)))
-(define (phys-base n)
-  ;; any view name -> allocation base: gpr64 name, xmmN, kN; #f for rsp/rip/other
-  (define i (reg-name-info n))
-  (and i
-       (case (car i)
-         [(gpr) (let ([b (gpr-base-name n)]) (and (not (eq? b 'rsp)) b))]
-         [(xmm ymm zmm) (string->symbol (format "xmm~a" (caddr i)))]
-         [(k) n]
-         [else #f])))
-(define (vreg-class cls) (case cls [(gpr) 'gpr] [(xmm ymm zmm) 'vec] [(k) 'k]))
-(define (operand-key u)
-  (match u
-    [(list* 'reg n _) (phys-base n)]
-    [(list* 'vreg cls name _) (vreg-key name)]
-    [_ #f]))
+;; (x86/util/regkey.rkt: the scheduler names dependencies with the same keys.)
 
 ;; ah ch dh bh and the registers that cannot share an instruction with them
 (define (high-byte-operand? u) (match u [(list* 'reg n _) (high-byte-reg? n)] [_ #f]))
@@ -208,11 +191,17 @@
     ;; writes the upper part of each of the sixteen (narrow tag 'upper: the opposite of a 128-bit
     ;; write that keeps the upper part) - what is read of a register afterwards is its low half
     ;; from before, so the value stays live across it.
-    [(eq? mn 'vzeroall) (values '() vzero-registers #f '() '())]
-    [(eq? mn 'vzeroupper)
-     (if (current-fn-wide?)
-         (values '() vzero-registers #f '() (for/list ([r vzero-registers]) (cons r 'upper)))
-         (values '() '() #f '() '()))]
+    ;; (the two of them are hand-modelled-state-instruction? of x86/util/spec.rkt. That list is
+    ;; the allocator's alone: the scheduler does not consult it, and refuses both of them from the
+    ;; table instead - the xmm_state_w attribute and an empty operand list, see
+    ;; form-effects-beyond-model)
+    [(hand-modelled-state-instruction? mn)
+     (case mn
+       [(vzeroall) (values '() vzero-registers #f '() '())]
+       [else
+        (if (current-fn-wide?)
+            (values '() vzero-registers #f '() (for/list ([r vzero-registers]) (cons r 'upper)))
+            (values '() '() #f '() '()))])]
     [else
      ;; jumps to a label go through the table too: jrcxz reads rcx, loop reads and writes it
      (define f (or (match-form mn ops)

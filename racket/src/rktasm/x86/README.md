@@ -19,7 +19,7 @@
   用到 ymm/zmm 时 `ret` 前自动 `vzeroupper`、局部标号改名 `.L<fn>_<label>`）。守卫、符号与段指示、调用后缀、
   文件尾、展开信息的写法来自目标格式数据（`elf`、`coff`，见「目标格式」一节）；一个输出文件可含多个
   （调用约定，目标格式）变体，各在自己的 `#if`/`#elif` 分支里。macOS 的 x86-64 保持 C/intrinsics 路径。
-- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] [--abi NAME] [--format NAME] [--also ABI:FORMAT]… [--suspicious CATEGORY=ACTION]… [--suspicious-in ABI:CATEGORY=ACTION]… [--suspicious-default ACTION] in.asm`
+- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] [--abi NAME] [--format NAME] [--also ABI:FORMAT]… [--suspicious CATEGORY=ACTION]… [--suspicious-in ABI:CATEGORY=ACTION]… [--suspicious-default ACTION] [--sched] [--sched-only NAME,…] [--sched-model NAME] in.asm`
   （`--abi` 以后的选项见「调用约定」「目标格式」「诊断分级」）。
   `--roundtrip` 对每个变体各做一次：用 `clang --target=<该目标格式的 assembler-target> -c` 交叉汇编，以
   `llvm-objdump --x86-asm-syntax=intel`（没有则 `objdump`）读回，比对助记符序列（parse→emit→assemble→disassemble
@@ -35,6 +35,8 @@
 （`regen <kernel>` / `check [kernel]`（字节级再生稳定）/ `gate [kernel]`（仅 x86-64 Linux：
 gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH` 行））。
 
+- `x86/util/schedule.rkt`（组件 `x86/component/schedule.rkt`）：操作级列表调度，默认关闭，模型
+  `data/latency-znver5.rktd`（见「调度」一节）。寄存器键与分配器共用 `x86/util/regkey.rkt`。
 - `x86/util/regalloc.rkt`：虚拟寄存器 → 物理寄存器。指令级活跃性（标号/跳转构成的控制流）、含显式与隐式物理
   寄存器的干涉图（vreg 不会落在正承载 `sha256rnds2` 隐式操作数的 xmm0 上，但 xmm0 空闲时可复用）、
   拷贝合并（Briggs/George，合并后的自拷贝删除；只合并传送宽度不小于两端寄存器用到的最宽宽度的传送：虚拟寄存器按它在本函数里出现过的最宽视图，物理 GPR 与掩码寄存器按整个寄存器，物理向量寄存器按它在本函数里出现过的最宽视图（至少 xmm），带写掩码修饰的传送不算拷贝，`kmovb`/`kmovw`/`kmovd` 按助记符的位数。`mov eax, eax`、`kmovb k1, k1`、VEX 的 `vmovdqa xmm0, xmm0` 会清高位，不是空操作，留在输出里）、Chaitin-Briggs simplify-select；不溢出（寄存器不够时
@@ -94,7 +96,167 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
 现状（X3-5f，2026-10-23）：内核 `sha256`（SHA-NI）、`aes_ctr_vaes`（VAES+AVX-512 CTR）、`ghash_vpclmul`
 （VPCLMULQDQ GHASH）、`gcm_vaes`（AES-GCM 单趟融合，上下文结构体传参）、`chacha20_avx512`（16 块/单元，
 `.simd avx512`）、`poly1305_x86`（MULX radix-2^64）、`chacha20poly1305_x86`（向量 ChaCha + 标量 Poly 融合）、`p256_mul_x86`（MULX/ADX 蒙哥马利乘）、`keccak_avx512`（Keccak-f[1600] 平面布局 + x2 双态）、分配器已按 def-use web 拆分重名值（到达定义 + 并查集；cmovcc 条件写按读改写；掩码修饰符读参与重命名；向量溢出按函数宽度）；`chacha20_avx512` 加双组 32 块内核（2048 字节单位，32 zmm 全作状态，15 GB/s）、`gcm_vaes` 已重排为 AES 轮与前一块 GHASH 在程序序中交错（发射器 `racket/src/crypto/asm/gen/gcm-vaes-x86.rkt`，Karatsuba + x^-1 预乘表，内核 4.1→2.8 周期/块）、`sha512_x86`（标量 rorx）+ `sha512_avx512`（AVX-512VL 四字向量调度，标量轮）、`poly1305_ifma`（AVX-512 IFMA 八路）、`keccak_scalar`（单流标量 Keccak）、P-256 点运算、X25519 整步阶梯、Ed25519 点运算（madd/add/dbl 宏合成 + AVX-512 常数时间 comb 查表，fe64 路径 sign 9.1 / verify 24.8 µs）已落地并由 C 分派；lan-11 gate 全部 0 mismatch。GCM 的 H 表改为单趟内核（缩放域内相乘，16 KB 每次调用 −25 ns，与 OpenSSL 持平）。展开密钥 API（`aead-expand-key`，GCM 表预置）与 Ed25519 展开私钥已加；回退层（与同机屏蔽位的 OpenSSL 对照 0.90–1.02×）：`chacha20_avx2`/`chacha20_ssse3`、`poly1305_avx2`、`gcm_aesni`（VEX）/`gcm_aesni_sse`（同一发射器 `--sse`）、Ed25519 AVX2 查表、`poly1305_sse2`（无 AVX2 且无 BMI2 的层，四块两组两路 6.4 GB/s，与 MULX 持平）、`sha256_avx2`（无 SHA-NI：0.98× OpenSSL AVX2 路径）。GCM 的 E(J0) 与 H 由两块交错 AES-NI 一次算出（每次调用 −15…−48 周期），融合路径阈值三层统一 256 字节（256–511 字节 −21…−25%）；ChaCha20-Poly1305 回退层改融合内核 `chacha20poly1305_avx2`/`chacha20poly1305_ssse3`（向量 ChaCha + MULX Poly 摊入 40 个 QR 槽，同屏蔽 OpenSSL 对照 AVX2 层 1.34–1.37×、SSE 层 1.21×，原 0.90/0.87）；ChaCha20 单独：SSSE3 两组四块内核（b 行驻寄存器、a/c/d 帧槽、半 QR 交错发射）122.8 周期/块 = OpenSSL 4x 的 1.18–1.24×，AVX2 c 行方案 78.1 周期/块 1.01–1.07×；无 SHA-NI SHA-256 两块 ymm 调度 361 周期/块与 OpenSSL 逐周期持平；本核向量整数操作依赖链延迟实测 2 周期（`docs/x86-64-backend-plan.md` X3-5f）
-待做：GCM 调优（2-clmul 约简、轮密钥常驻）、两地址改写、Zen 5 调度模型（X1-3）；`.frame`、`.call` 破坏集已落地（上文），`.alloca` 未实现。
+待做：GCM 调优（2-clmul 约简、轮密钥常驻）、两地址改写；`.frame`、`.call` 破坏集已落地（上文），`.alloca` 未实现。Zen 5 调度模型（X1-3）已落地，见下「调度」一节。
+
+## 调度（操作级列表调度，X1-3）
+
+`x86/util/schedule.rkt`（组件 `x86/component/schedule.rkt`）在**校验之后、寄存器分配之前**，对每个函数的
+每个可调度区段重排指令，把独立的长延迟操作塞进关键链的延迟阴影里。只调度一次（不是每个调用约定变体各一次）：
+每条控制转移都是屏障，`call` 与 `.call` 也是，所以被调方破坏哪些寄存器、用哪个调用约定都影响不到重排结果。
+
+**默认关闭。** 开法三种，一个函数被调度当且仅当：
+
+- 函数体里写了 `.sched on`（内核「要求」调度的方式，优先于下面两条）；或
+- `--sched`（等价 `ASMP_SCHED=1`）或 `--sched-only NAME,...`（等价 `ASMP_SCHED_ONLY=fn1,fn2`）点到它，
+  且函数没写 `.sched off`。
+
+没有内核写 `.sched on`，所以 `regen-x86.sh check` 的产物逐字节不变（25/25 已验证）。
+
+**微架构模型**：`data/latency-znver5.rktd`，格式与 AArch64 侧的 `data/latency.rktd` 相同（`sched-model`
+结构与名字解析在 `pipeline/util/sched-model.rkt`，是两条管线唯一共用的东西；AArch64 的默认模型 apple-m 不受
+影响）。**文件由 `x86/component/schedule.rkt` 自己读**，目录由配置节给它（与 `x86/component/spec.rkt` 读
+`x86/data` 同形），所以 `driver/wiring-x86.rkt` 只 require `x86/` 与 `system/` 的模块。
+`--sched-model <名字或路径>` / `ASMP_SCHED_MODEL` 换模型，名字按 `data/<名字>.rktd` 解析，x86 默认
+`latency-znver5`。模型文件每个实例只读一次。**默认的那个模型**只在真要调度时读，不调度的运行不碰它；
+**由 `--sched-model` 或 `ASMP_SCHED_MODEL` 点名的模型一律在读完旗标之后立刻读**，哪怕这次运行一个函数也不
+调度——这次运行自己点了名，名字解析不了就是这次调用的错，不是输入的错；AArch64 侧的 `ASMP_SCHED_MODEL`
+同样在配置期装载（`driver/wiring.rkt`），两边一致。
+读不了或定义非法时报**配置错误**（`配置错误: <设置>=<名字>: ...`，退出 1），不是 "internal error"——装包漏文件、
+合并残留是部署问题，不是 rktasm 的缺陷。模型里的每个延迟与端口容量都是 lan-11（Ryzen 9 9950X，Zen 5）上实测的，
+量法与原始数字见 `reviews/rktasm-2026-12-25/reports/znver5.md`，探针源码与原始表在
+`reviews/rktasm-2026-12-25/probes/znver5/`；文件开头记了三件这个格式表达不了的事（端口占用 > 1 周期、
+同一助记符的装载形与存储形、操作数宽度），以及由实测条数算端口容量时要把循环自己的 `dec`+`jnz` 宏操作算进去。
+
+**依赖**（区段内，i 在 j 之前）：
+
+- 寄存器 RAW/WAR/WAW，键同分配器（`x86/util/regkey.rkt`，整个寄存器一个键；窄写按规范表同时算读）。
+- 标志**逐位**建模，且按活跃性：读看到到达它的那次写、读之后的写不得提前、「活的」写（区段内有读看到它，
+  或是该标志在区段内最后一次写——区段后面可能是 jcc）之前的写不得越过它。两次没人读的写之间不定序：
+  这正是 `adcx`（只动 CF）与 `adox`（只动 OF）两条进位链能交错、而每一环都读 CF 的 `adc` 链保持原序的原因。
+  若按「写标志即定序」建模，x86 的 ALU 指令几乎全写六个标志，整个内核会被串死。
+- 访存：存储与每一条可能别名的访存定序，两条装载之间不定序。**什么算一次访存由规范表的操作数角色定**
+  （`form-memory-accesses`），不看操作数文本的形状：`lea` 的地址操作数写法与内存操作数一样而不碰内存，
+  `stosq` 碰内存却没有操作数可看（隐式操作数，拿不到地址，于是与区段内每一条访存都算别名）。基址键、索引与比例相同、两边宽度已知且
+  字节区间不相交时判为不别名（`[rsp + 0]` 与 `[rsp + 32]`、同一基址不同偏移），其余一律别名。
+  基址在两条访存之间被改写时，基址上的寄存器边已经把它们定了序，所以比较偏移只会用在不动的基址上。
+  `ASMP_SCHED_NOMEMDIS=1` 关掉消歧（一切别名）。
+
+**屏障**（两侧不交叉，原样写回）：**按构造默认拒绝，不靠助记符名单**。上面三样（有分配键的寄存器、表里的
+标志、访存）就是这个模型全部的字段；一条指令只有在**规范表说它做的每一件事都落在这三样里**时才可以移动，
+否则它成为屏障。判定在 `x86/util/spec.rkt` 的 `form-effects-beyond-model`，它只读表（XED category、form 的
+attribute 列表、每个操作数的角色/读写动作/suppressed 标志、FLAGS 行），返回「这条指令做了哪些这里没有字段的
+事」，四重默认拒绝：
+
+1. **category 必须在允许名单里**——`categories-within-model` 列出表里 97 个 category 中的 55 个，即「成员的全部效果都在
+   操作数列表与 FLAGS 行里」的那些。不在名单里的（端口 I/O `IO`、保护键 `PKU`、用户态监视 `WAITPKG`、
+   trace 流 `PTWRITE`、Key Locker、FS/GS 基址、PadLock、每条控制转移……）一律是屏障；**将来 XED 新增的
+   category 也不在名单里**，所以新指令在有人归类之前默认是屏障。
+2. 名单之内，再逐 form 查：表里标为 `suppressed` 的操作数解析出的寄存器**没有分配键**（读或写都算；
+   `push`/`pop`/`leave`/`enter`/`call` 的 `stackpush`/`stackpop`、`ldmxcsr`/`stmxcsr` 的 `mxcsr`、
+   `rdtsc` 的 `tsc`）、模型没有字段的操作数角色（串指令的 suppressed 段寄存器 `SEG0`、`mov` 的 moffs 形式的
+   `BASE0`/`INDEX`、远指针 `PTR`）、带 `LOCKED`/`ATOMIC` 属性（`xchg r, [m]` 隐含锁、APX 的 `aadd` 一族）、
+   带 `xmm_state_*` / `x87_mmx_state_*` / `X87_CONTROL` 属性（`vzeroupper`、`vzeroall`、`emms`、
+   `fxrstor`、`xrstor` 一族）、带 `RING0`、带 `SPECIAL_AGEN_REQUIRED`（每条 gather/scatter：它们碰的字节不是
+   「基址 + 索引×比例 + 偏移」的一段，没有可比较的字节区间），以及**表里一条效果都没列的 form**
+   ——`mfence`/`lfence`/`sfence`/`pause`/`serialize`/`endbr64`/`ud2` 都在这里：操作数为空、FLAGS 行为空，
+   模型看到的是「这条指令什么也不做」，而那正是栅栏被搬走的原因。
+3. **写了一个「模型排不了序」的标志**也算拒绝。标志之所以是模型的一个字段，只因为能由它建边，而标志边是
+   把一次写排到一次**读**之前；某个标志若没有任何**模型之内**的 form 去测它，那么写它的指令有字段却没有
+   读者，边建不起来，指令照样乱动。`orderable-flags` 因此是**允许名单**，只列六个条件码
+   `cf of sf zf af pf`：`cf`/`of`/`sf`/`zf`/`pf` 被表里成百上千条普通指令测到；`af` 的读者在**调度器这一层**是
+   `lahf` 加上 `aas`/`daa`/`das`——`barrier-reasons` 自己不查 `form-64-bit-mode?`，这三条在这里匹配得上 form
+   也确实读 `af`，把它们挡在 64 位程序之外的是后面的操作数检查与寄存器分配（表里 `DAA` 第 5 字段是 `not64`）；
+   `af-tst` 七个 class 里余下的 `PUSHF`/`PUSHFD`/`PUSHFQ` 是屏障，
+   但**有一个读者就够把边建起来**，而且 `af` 是普通数据流标志，没有 `if`/`df` 那种机器状态语义，所以不必当
+   屏障。表所命名的其余标志（`if`、`df`、`ac`、`iopl`、`vif`、`vip`、`vm`、`nt`、
+   `rf`、`tf`、`id` 与 x87 的 `fc0`–`fc3`）**只被本来就是屏障的指令测到**（`pushf`/`popf` 走栈、串指令带
+   suppressed 段寄存器、`in`/`out` 属 `IO`、`int`/`iret` 是控制转移、VTX 与 x87 在拒绝名单里），所以写它们
+   一律屏障：`cli`/`sti`（写 `if`）与 `cld`/`std`（写 `df`）就是这么拒掉的，**名字同样没有写进任何名单**。
+   哪个标志可排序取自表（扫 FLAGS 行的 `<标志>-tst`，脚本
+   `reviews/rktasm-2026-12-25/probes/znver5/round3/audit-table.rkt` 与报告 §10）；将来 XED 新命名的标志不在
+   允许名单里，于是默认拒绝，而拒绝只会多出不必要的屏障，不会放走本该定序的指令。
+   这些标志的**读**不另设规则：每一次写都已是屏障，所以区段内它们不动，与 rsp 同理。
+4. **问不出答案也算拒绝**：表里没有匹配这些操作数的 form、`instr-use-def` 拒绝某个隐式操作数的查找名或动作
+   （抛异常），都判屏障，绝不判通过。
+
+这样一来 `mfence`/`lfence`/`sfence`、`push`/`pop`、`call`/`ret`、串指令、带锁的读改写、`vzeroupper`、端口 I/O
+与 `cli`/`sti`/`cld`/`std` 都是**由表推出来的**屏障，文件里没有写它们的名字。`.call` 也在其中：解析器把
+`.call g(a)` 变成助记符 `call`，操作数是一个 `(label g)` 加上实参寄存器，表里没有 form 对得上这串操作数，
+于是经 `form-effects-beyond-model` 以 **`(no-form)`** 判屏障——既不是按 XED category `CALL` 拒的，也不是调度器
+自己判的。调度器自己判的只有两样：`.directive` 与 `rep` 前缀（解析器把它折进助记符，`rep_movsb`，没有 form
+对得上），因为它们是本模块形状的事而不是指令的效果。
+
+名单里只剩**例外**，每条写了理由：`cpuid`（serializing，表里只记了 eax/ebx/ecx/edx）、`clflush`（回写并失效
+一条缓存行，表里记成一次普通的内存读）、`ud0`/`ud1`（抛 #UD，必须在写的位置抛；`ud2`/`udb` 的表项是空的，
+已被第 2 条拒绝）、`bt`/`bts`/`btr`/`btc` **带内存操作数且位偏移在寄存器里**的那些 form（访问的字节在表所描述
+的操作数之外，`mem-descriptor` 比较的字节区间是错的——**这一条是查「规则之后还能动的类」时按手册补的，
+表里推不出来**），反方向的例外有两条：`nop`（整条指令的效果确实是空的）与 **rsp/rip 的读**
+（rsp 的每一次写都是屏障，所以区段内 rsp 不动，`mem-descriptor` 按名字比较没有键的基址正是靠这一点；
+rip 只有控制转移会写，而控制转移都是屏障）。
+
+`ASMP_SCHED_DEBUG=1` 对每条屏障打一行 `[sched] <函数>: barrier <指令>: <理由>`，理由就是上面那些标签
+（`(no-visible-effect)`、`(attribute LOCKED)`、`(unkeyed-write stackpush)`、`(category IO)`……）：
+默认拒绝多出来的屏障必须能逐条读回来，否则没法复查。
+
+**确定性**：优先级平手时取输入里靠前的，同输入同输出，再生字节稳定。
+
+**调参**（都有默认值，见 `system/util/config.rkt` 的 `x86-schedule-config` 与 `driver/wiring-x86.rkt` 的
+`default-x86-schedule`）：`ASMP_SCHED_IDENTITY=1` 只过管线不重排、`ASMP_SCHED_PORTS=0` 关端口模型、
+`ASMP_SCHED_ISSUE` 改每周期发射数（默认取模型的 8）、`ASMP_SCHED_MAXDIST` 限制离原序的距离、
+`ASMP_SCHED_PRIO=cp|pmin|blend` 换优先级、`ASMP_SCHED_PLIMIT` 改压力阈值（给 GPR 的上限，向量与掩码按
+默认值的差额跟着动；默认 GPR 13、向量 14、掩码 5，池是 15/16/7 且分配器不切分活跃区间）、
+`ASMP_SCHED_DEBUG=1` 每个区段向 stderr 打一行 `[sched] <函数>: region n=<条数> moved=<位置变了的条数>`，
+每条屏障再打一行 `[sched] <函数>: barrier <指令>: <理由>`（见上「屏障」一节）。
+
+**代价**。结构上的那部分与机器无关：接线在默认路径（不调度）上多装 7 个 rktasm 模块
+（`driver/wiring-x86.rkt` 从 8 个涨到 15 个：调度器的 pass、组件、模型格式、regkey 与解析）。这是「每个接口
+都由 wiring 装配」这条规则的固定代价，没有改：按需装配要么绕过组件层，要么把接口声明搬出 util，两样都破坏
+`test/structure-test.rkt` 查的分层。建图是区段内两两比较（O(n²)），所以单一大区段的函数最贵；
+`ASMP_SCHED_MAXDIST` 限制的只是挑选时离原序的距离，**不改变已经建好的依赖图**，压不下内存。
+若将来默认开调度或给内核加 `.sched on` 并进 CI，建图要改成按窗口切分。
+
+下面这组秒数与 RSS **是 2026-12-25 在有负载的共享开发机上测的，不是可复现的基准**（同一台机器上重测
+差到 3 倍：当天 `sha512_x86` 开调度一次 42 s，而表里是 71.7 s；这台 macOS 机多个会话共用，测量时
+`uptime` 的 1 分钟负载在 8–11 之间）。列在这里只为给出数量级：x86-as 每次调用多约 0.19 s
+（1.66 → 1.85 s）、`sha512_x86` 一个内核 16.5 → 71.7 s / 峰值 RSS 226 → 409 MB、
+`p256_mul_x86` 7.9 → 16.7 s / RSS 217 MB 不变、`keccak_scalar` 2.9 → 3.0 s / RSS 不变、
+MAXDIST=64 为 46.2 s / 407 MB。要当基准用就得在空闲机器上重测；另外 2026-12-25 之后
+`~/Library/Caches/Racket` 里有了本树部分模块的 `.zo`，「每次都从源码展开」这个前提也已不成立。
+
+**收益**（**2026-12-26 在空闲的 lan-11 上重测，对的是当前产物**，周期/单位，base 链已提交 `.S`、sched 链
+全开调度，`taskset` 固定核 + `perf stat -e cycles:u`）：
+
+| 内核 | base | sched | 比值 |
+| --- | --- | --- | --- |
+| sha256（SHA-NI 串行链，无自由度） | 130.303 | 130.303 | **1.0000** |
+| p256 `mont_mul` | 36.191 | 35.103 | **0.9699** |
+| keccak f1600 | 906.942 | 890.048 | **0.9814** |
+| p256 `mont_sqr` | 30.072 | 30.313 | 1.0080 |
+| poly1305 | 14.317 | 14.488 | 1.0120 |
+| chacha20-avx512 | 33.614 | 33.819 | 1.0061 |
+
+手工排好的内核上基本没有收益，三个变慢，所以默认关、由内核逐个要求（本轮没有内核打开）。量法与原始数字见
+`reviews/rktasm-2026-12-25/reports/znver5.md` §5 与 §10。
+
+> 量的前提，写明以便复核：取 `kbench/run2.sh`，7 轮取最小（run 约 1 秒，进程启动占比 < 0.2% 且两个二进制
+> 相同，而别的进程只会抬高周期数，所以最小值是受扰最少的估计），base 与 sched 在同一轮里交替跑。
+> `uptime` 在测前为 `load average: 0.05, 0.84, 0.86`、测后 `0.42, 0.85, 0.87`，1 分钟负载全程 < 1
+> （本项目规矩：负载 ≥ 1 时测出的比值不得发布）。差分法（`run.sh`，3 轮，N 与 2N 相减）互证：
+> sha256 1.0000、`mont_mul` 0.970、keccak 0.981、`mont_sqr` 1.005、poly1305 1.012 与最小法一致；
+> 只有 chacha 在差分法下散（**0.993–1.033**：三轮 base 33.546/33.606/33.638 对 sched 34.229/34.728/33.410，
+> 逐轮比值 1.0204/1.0334/0.9932，三轮里有一轮开调度反而**快**），表里取最小法的 1.0061。
+> 被测的 `.S` 已核对与本树当前生成器的输出逐字节相同（`rsync -c` 两个调用约定各 24 个文件零传输），
+> 所以这组数字对应的是**修复后**的产物，不是早先那版。
+
+**验证**：主机端 `test/x86/sched-tests.rkt`（12 组：排列不变、寄存器与标志与访存依赖、屏障的**每一条理由**
+——三条栅栏、push/pop、串指令、带锁与原子的读改写、`vzeroupper`、gather、端口 I/O、`rdtsc`/`stmxcsr`、
+`cli`/`sti`/`cld`/`std` 这四条排不了序的标志写，以及 `nop`、rsp 读、`sahf`/`rcl`（只碰条件码）这几个反向
+例外；**三条栅栏、`cpuid` 与 `cli`/`sti`/`cld`/`std` 这八条还各有一条端到端断言**：一次存储与另一地址的一次装载不得跨过它
+（同一组里以「中间什么也不放时装载确实被提前」为对照）——`lea` 不算访存、隐式访存、确定性、恒等、端口归类、模型文件的值、
+`--sched-only` 的名字校验）；lan-11 上 25 个内核全部开调度后 `regen-x86.sh gate` 25/25 PASS、
+**4518758 例差分 0 mismatch**，**以及 win64 变体 `regen-x86.sh gate-win64` 25 个内核 + thunk 共 26/26 PASS、
+0 FAIL、0 SKIP、25 行全是 "WIN64 registers kept: all"**（两个变体都覆盖了：调度在分配之前跑一次，两个调用
+约定由同一份重排结果分配；W64DIR 由 `VARIANTS="--abi win64 --format elf" FLAGS=--sched` 生成）。
 
 ## 解码器（反汇编）
 
