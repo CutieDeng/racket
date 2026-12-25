@@ -454,10 +454,7 @@ void S_generic_invoke(ptr tc, ptr code) {
     __except(GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
              EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
     {
-        if (THREAD_GC(tc)->during_alloc)
-            S_error_abort("nonrecoverable invalid memory reference");
-        else
-            S_error_reset("invalid memory reference");
+        S_invalid_memory_reference();
     }
 #else
     (*((void (*)(ptr))(void *)&CODEIT(code,0)))(tc);

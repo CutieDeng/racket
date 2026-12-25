@@ -988,6 +988,698 @@
   ;; the first 0 byte, so the stored string must end with one
   (check _bytes #"hello" (lambda () (bytes-append #"hel" #"lo" #"\0"))))
 
+;; `memcpy` and `memmove` argument forms, all kinds of memory, and
+;; ranges that are not aligned to words
+(let ()
+  (define size 64)
+  (define (init i) (+ 128 (modulo (* i 7) 128)))
+  (define (make mode)
+    (define p (malloc size mode))
+    (for ([i size]) (ptr-set! p _uint8 i (init i)))
+    p)
+  (define (content p) (for/list ([i size]) (ptr-ref p _uint8 i)))
+  (define (expected to from len)
+    (for/list ([i size])
+      (init (if (<= to i (+ to len -1)) (+ (- i to) from) i))))
+  (define modes '(nonatomic interior atomic atomic-interior raw))
+  (define ranges '((0 0 64) (0 16 16) (16 0 16) (8 24 32) (24 8 32) (0 8 56) (8 0 56) (16 16 8)
+                            (0 8 12) (8 0 12) (3 11 40) (11 3 40) (5 13 2) (4 12 4) (0 3 40) (3 0 40) (9 9 0)))
+  (define (check what copy!)
+    (for* ([mode (in-list modes)]
+           [range (in-list ranges)])
+      (define-values (to from len) (apply values range))
+      ;; different blocks:
+      (let ([d (make mode)])
+        (copy! d (make mode) to from len)
+        (test (expected to from len) (list what mode range) (content d)))
+      ;; same block, only for `memmove` if there is an overlap
+      (when (or (memq what '(memmove memmove/ptr-add))
+                (>= (abs (- to from)) len))
+        (let ([d (make mode)])
+          (copy! d d to from len)
+          (test (expected to from len) (list what mode range 'same) (content d))))))
+  (check 'memcpy (lambda (d s to from len) (memcpy d to s from len)))
+  (check 'memmove (lambda (d s to from len) (memmove d to s from len)))
+  (check 'memmove/ptr-add (lambda (d s to from len) (memmove (ptr-add d to) (ptr-add s from) len)))
+  (check 'memcpy/ptr-add (lambda (d s to from len) (memcpy (ptr-add d (+ to 8)) -8 (ptr-add s (- from 8)) 8 len)))
+  (check 'memcpy/no-to (lambda (d s to from len) (memcpy (ptr-add d to) s from len)))
+  (check 'memcpy/no-from (lambda (d s to from len) (memcpy d to (ptr-add s from) len)))
+  (check 'memcpy/no-to/type (lambda (d s to from len) (memcpy (ptr-add d to) s from len _byte)))
+  (check 'memcpy/type (lambda (d s to from len) (memcpy d to s from len _byte)))
+
+  (let ([d (make-bytes 12 0)]
+        [s (bytes 1 2 3 4 5 6 7 8 9 10 11 12)])
+    (memcpy d s 1 2 _int32)
+    (test (bytes 5 6 7 8 9 10 11 12 0 0 0 0) values d))
+  (err/rt-test (memcpy (make-bytes 8) 0 (make-bytes 8) 0 -1 _int32)))
+
+;; Every value of a word is preserved in a copy of nonatomic memory
+(let ()
+  (define s (malloc 256 _intptr 'nonatomic))
+  (define d (malloc 256 _intptr 'nonatomic))
+  (for ([i 256]) (ptr-set! s _intptr i i))
+  (memcpy d s 256 _intptr)
+  (test (for/list ([i 256]) i) 'small-words (for/list ([i 256]) (ptr-ref d _intptr i)))
+  (memmove d 1 d 0 255 _intptr)
+  (test (cons 0 (for/list ([i 255]) i)) 'small-words (for/list ([i 256]) (ptr-ref d _intptr i))))
+
+;; Nested structs and arrays of structs in nonatomic memory
+(let ()
+  (define-cstruct _in ([a _intptr] [b _intptr]) #:malloc-mode 'nonatomic)
+  (define-cstruct _out ([before _intptr] [in _in] [after _intptr]) #:malloc-mode 'nonatomic)
+  (define o (make-out 1 (make-in 15 3) 4))
+  (test '(1 15 3 4) 'nested (list (out-before o) (in-a (out-in o)) (in-b (out-in o)) (out-after o)))
+  (set-out-in! o (make-in 5 6))
+  (test '(1 5 6 4) 'nested (list (out-before o) (in-a (out-in o)) (in-b (out-in o)) (out-after o)))
+  (define a (malloc _in 4 'nonatomic))
+  (for ([i 4]) (ptr-set! a _in i (make-in (* 10 i) (* 100 i))))
+  (test '(0 0 10 100 20 200 30 300) 'array (for/list ([i 8]) (ptr-ref a _intptr i))))
+
+;; A young object that is copied into older nonatomic memory must be
+;; traced by a minor collection, even if the length is not a multiple
+;; of the word size
+(for* ([len (in-list '(8 12 16))]
+       [offset (in-list '(0 4))])
+  (when (= 8 (ctype-sizeof _pointer))
+    (define s (malloc 32 'nonatomic))
+    (define ds (for/list ([i 1000]) (malloc 32 'nonatomic)))
+    (collect-garbage 'major)
+    ;; a store into `s` can cause nearby memory to be traced, too
+    (define (address p) (cast p _pointer _intptr))
+    (define d (for/first ([d (in-list ds)]
+                          #:when (> (abs (- (address d) (address s))) 8192))
+                d))
+    (define v (bytes-append #"hel" #"lo" #"\0"))
+    (ptr-set! s _gcpointer 1 v)
+    (memcpy d (- 8 offset) s (- 8 offset) (+ offset len))
+    (collect-garbage 'minor)
+    (for ([i 1000]) (make-bytes 64 65))
+    (collect-garbage 'minor)
+    (test #t `(copied-pointer ,len ,offset) (ptr-equal? (ptr-ref d _gcpointer 1) v))
+    (test #"hello" ptr-ref d _bytes 1)))
+
+;; The same for a copy from memory that is not traced. The copied
+;; pointers refer to objects that do not move, so they are valid in such
+;; memory, and the copy is the only reference afterward.
+(for ([mode (in-list '(atomic raw nonatomic))])
+  (define-cstruct _s ([n _intptr] [p _gcpointer]))
+  (define ds (for/list ([i 2000]) (malloc _s 2 'nonatomic)))
+  (define (dest k) (list-ref ds (* k 97))) ; far enough apart
+  (collect-garbage 'major)
+  (for ([k 20])
+    (define s (malloc _s mode))
+    (define v (malloc 40 'atomic-interior))
+    (memset v (+ 65 k) 40)
+    (ptr-set! s _intptr k)
+    (ptr-set! s _gcpointer 1 v)
+    (case (modulo k 4)
+      [(0) (memcpy (dest k) 1 s 0 1 _s)]
+      [(1) (memmove (dest k) 1 s 0 1 _s)]
+      [(2) (ptr-set! (dest k) _s 1 (cast s _pointer _s-pointer))]
+      [(3) (memcpy (ptr-add (dest k) 20) (ptr-add s 4) (- (ctype-sizeof _s) 4))])
+    (void/reference-sink v)
+    (when (eq? mode 'raw) (free s)))
+  (for ([i 3]) (collect-garbage 'minor))
+  ;; reuse the memory of any object that was not retained
+  (define keep (for/list ([i 20000])
+                 (define b (malloc 40 'atomic-interior))
+                 (memset b 0 40)
+                 b))
+  (when (= 8 (ctype-sizeof _pointer))
+    (test (for/list ([k 20]) (+ 65 k)) `(copied-from ,mode)
+          (for/list ([k 20]) (ptr-ref (ptr-ref (dest k) _gcpointer 3) _byte 5))))
+  (void/reference-sink keep))
+
+;; A string field of a struct in atomic memory refers to a movable
+;; object. A read of the field just after the store must not be affected
+;; by a collection that the allocation of the result triggers.
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define-cstruct _s ([name _bytes] [n _int]))
+  (define len 1000000)
+  (test 0 'large-field
+        (for/sum ([i 100])
+          (define c (+ 65 (modulo i 26))) ; differs from old content of reused memory
+          (define bstr (make-bytes (add1 len) c))
+          (bytes-set! bstr len 0)
+          (define r (s-name (make-s bstr 1)))
+          (void/reference-sink bstr)
+          (if (equal? r (make-bytes len c)) 0 1))))
+
+;; An operation that fails with an invalid memory reference must not
+;; prevent later thread swaps
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           (memq (system-type) '(unix macosx)))
+  (define bad (cast 4096 _intptr _pointer))
+  (define cell (malloc _pointer 'atomic))
+  (ptr-set! cell _pointer bad)
+  (define (check what thunk)
+    (err/rt-test (thunk) exn:fail? #rx"invalid memory reference")
+    (define ran? #f)
+    (define t (thread (lambda () (set! ran? #t))))
+    (define end (+ 20000 (current-inexact-milliseconds)))
+    (let loop () ; relies on a timer
+      (unless (or ran? (> (current-inexact-milliseconds) end))
+        (loop)))
+    (test #t `(swap-after-failure ,what) ran?))
+  (check 'memmove (lambda () (memmove (malloc 16 'atomic) bad 16)))
+  (check 'bytes (lambda () (ptr-ref cell _bytes)))
+  (check 'ucs-4 (lambda () (ptr-ref cell _string/ucs-4)))
+  (define strlen (get-ffi-obj "strlen" #f (_fun #:save-errno 'posix _pointer -> _size)))
+  (check 'save-errno (lambda () (strlen bad)))
+
+  ;; Interrupts that the program disabled must stay disabled
+  (define vm-primitive (dynamic-require 'ffi/unsafe/vm 'vm-primitive))
+  (define disable (vm-primitive 'disable-interrupts))
+  (define enable (vm-primitive 'enable-interrupts))
+  (define (disable-count)
+    (define n (disable))
+    (enable)
+    (sub1 n))
+  (define-syntax-rule (fails? e)
+    (with-handlers ([exn:fail? (lambda (x) (regexp-match? #rx"invalid memory reference" (exn-message x)))])
+      e
+      #f))
+  (define operations
+    (list (lambda () (ptr-ref bad _int))
+          (lambda () (memmove (malloc 16 'atomic) bad 16))
+          (lambda () (ptr-ref cell _bytes))
+          (lambda () (strlen bad))))
+  (define (count-after-failure operation)
+    (define failed? (fails? (operation)))
+    (list failed? (disable-count)))
+  (for ([n (in-range 3)])
+    (define results
+      (dynamic-wind
+       (lambda () (for ([i (in-range n)]) (disable)))
+       (lambda () (map count-after-failure operations))
+       (lambda () (for ([i (in-range n)]) (enable)))))
+    (test (map (lambda (o) (list #t n)) operations) `(disabled ,n) results))
+  (test 0 disable-count)
+
+  ;; Same in a callback, where the foreign call can have interrupts disabled
+  (define _compare (_fun #:atomic? #t _pointer _pointer -> _int))
+  (define-syntax-rule (define-qsort id option ...)
+    (define id (get-ffi-obj "qsort" #f (_fun option ... _pointer _size _size _compare -> _void))))
+  (define-qsort qsort)
+  (define-qsort qsort/errno #:save-errno 'posix)
+  (define-qsort qsort/exns #:callback-exns? #t)
+  (define-qsort qsort/errno+exns #:save-errno 'posix #:callback-exns? #t #:lock-name "test-qsort")
+  (define elems (malloc 2 'raw))
+  (for ([qsort (in-list (list qsort qsort/errno qsort/exns qsort/errno+exns))]
+        [name (in-naturals)])
+    (define before #f)
+    (define results #f)
+    (qsort elems 2 1 (lambda (a b)
+                       (set! before (disable-count))
+                       (set! results (map count-after-failure operations))
+                       0))
+    (test (map (lambda (o) (list #t before)) operations) `(callback ,name) results)
+    (test 0 disable-count))
+
+  ;; An escape from a callback or a failure in a `#:callback-exns?` call
+  ;; itself must restore the state from before the call
+  (define-syntax-rule (define-strlen id option ...)
+    (define id (get-ffi-obj "strlen" #f (_fun option ... _pointer -> _size))))
+  (define-strlen strlen/exns #:callback-exns? #t)
+  (define-strlen strlen/errno+exns #:save-errno 'posix #:callback-exns? #t #:lock-name "test-strlen")
+  (define (check-state who)
+    (test #f `(atomic ,who) (in-atomic-mode?))
+    (test 0 `(disabled ,who) (disable-count)))
+  (for ([qsort (in-list (list qsort/exns qsort/errno+exns))])
+    (test 'out 'escape
+          (with-handlers ([symbol? values])
+            (qsort elems 2 1 (lambda (a b) (raise 'out)))))
+    (check-state 'escape)
+    (for ([operation (in-list operations)])
+      (test #t 'escape-failure (fails? (qsort elems 2 1 (lambda (a b) (operation) 0))))
+      (check-state 'escape-failure)))
+  (free elems)
+  (for ([strlen (in-list (list strlen/exns strlen/errno+exns))])
+    (test #t 'call-failure (fails? (strlen bad)))
+    (check-state 'call-failure)
+    (test '(#t #t 1) 'atomic-call-failure
+          (dynamic-wind
+           (lambda () (start-atomic) (disable))
+           (lambda ()
+             (define failed? (fails? (strlen bad)))
+             (list failed? (in-atomic-mode?) (disable-count)))
+           (lambda () (enable) (end-atomic))))
+    (check-state 'atomic-call-failure)
+    ;; hangs if the lock is still held
+    (define result #f)
+    (define t (thread #:pool 'own (lambda () (set! result (strlen #"abc\0")))))
+    (test t sync/timeout 20 t)
+    (test 3 values result)))
+
+;; A foreign call that fails with an invalid memory reference must
+;; release its lock, count its OS thread as active, and unlock its
+;; struct result
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           (memq (system-type) '(unix macosx)))
+  (define bad (cast 4096 _intptr _pointer))
+  (define ok (malloc 64 'raw))
+  (memset ok 0 64)
+  (define (fails? thunk)
+    (with-handlers ([exn:fail? (lambda (x) (regexp-match? #rx"invalid memory reference" (exn-message x)))])
+      (thunk)
+      #f))
+  (define-cstruct _ic7i ([i1 _int] [c7 (_array _byte 7)] [i2 _int]))
+  (define _cb (_fun #:atomic? #t #:async-apply (lambda (thunk) (thunk)) -> _void))
+  (define-syntax-rule (define-variants id (option ...) ...)
+    (define id
+      (append
+       (list (cons '(option ...)
+                   (let ([strlen (get-ffi-obj "strlen" #f (_fun option ... _pointer -> _size))])
+                     (lambda (p) (strlen p))))
+             ...)
+       (list (cons '(struct option ...)
+                   (let ([after (get-ffi-obj 'ic7i_after_callback test-lib
+                                             (_fun option ... _pointer _pointer -> _ic7i))])
+                     (lambda (p) (after p #f))))
+             ...)
+       (list (cons '(nine option ...)
+                   (let ([nine (get-ffi-obj 'exclusive9 test-lib
+                                            (_fun option ... _int _int _int _int _int _int _int _int _pointer
+                                                  -> _int))])
+                     (lambda (p) (nine 0 2 3 4 5 6 7 8 p))))
+             ...))))
+  (define-variants calls
+    (#:lock-name "test-failure")
+    (#:lock-name "test-failure" #:save-errno 'posix)
+    (#:lock-name "test-failure" #:blocking? #t)
+    (#:lock-name "test-failure" #:blocking? #t #:save-errno 'posix)
+    (#:lock-name "test-failure" #:in-original-place? #t)
+    (#:lock-name "test-failure" #:callback-exns? #t)
+    (#:lock-name "test-failure" #:callback-exns? #t #:blocking? #t))
+  (define (check-lock-free who)
+    (define done? #f)
+    (define t (thread #:pool 'own (lambda () ((cdar calls) ok) (set! done? #t))))
+    (sync/timeout 20 t)
+    (test #t `(lock-free ,who) done?))
+  (for ([call (in-list calls)])
+    (define who (car call))
+    (test #t `(call-fails ,who) (fails? (lambda () ((cdr call) bad))))
+    (test #f `(atomic ,who) (in-atomic-mode?))
+    (check-lock-free who)
+    (define r #f)
+    (define t (thread #:pool 'own (lambda () (set! r (fails? (lambda () ((cdr call) bad)))))))
+    (sync/timeout 20 t)
+    (test #t `(call-fails ,who parallel) r)
+    (check-lock-free `(,who parallel)))
+
+  ;; a failure in a callback that the callback catches leaves the lock
+  ;; and the result of the call alone
+  (let ()
+    (define-syntax-rule (define-after id option ...)
+      (define id (get-ffi-obj 'ic7i_after_callback test-lib
+                              (_fun option ... _pointer (_fun -> _void) -> _ic7i))))
+    (define-after after/lock #:lock-name "test-failure")
+    (define-after after/lock+errno #:lock-name "test-failure" #:save-errno 'posix)
+    (define-after after/plain)
+    (for ([after (in-list (list after/lock after/lock+errno after/plain))]
+          [name (in-naturals)])
+      (define caught #f)
+      (define s (after ok (lambda () (set! caught (fails? (lambda () (memmove ok bad 8)))))))
+      (test '(#t 0) `(callback-failure ,name) (list caught (ic7i-i1 s)))
+      (test #f `(callback-failure-atomic ,name) (in-atomic-mode?))
+      (check-lock-free `(callback-failure ,name))
+      ;; the lock is released once, not twice
+      (test 0 `(callback-failure-again ,name) (ic7i-i1 (after ok void)))
+      (check-lock-free `(callback-failure-again ,name))))
+
+  ;; a break or kill must not leave the lock held, either
+  (define blocking (cdr (caddr calls)))
+  (for ([stop (in-list (list break-thread kill-thread))]
+        [name (in-list '(break kill))])
+    (for ([i (in-range 50)])
+      (define t (thread (lambda ()
+                          (with-handlers ([exn:break? void])
+                            (let loop () (blocking ok) (loop))))))
+      (sleep 0.001)
+      (stop t)
+      (thread-wait t))
+    (check-lock-free name))
+
+  ;; the lock applies for any number of arguments
+  (define nine (get-ffi-obj 'exclusive9 test-lib
+                            (_fun #:lock-name "test-nine"
+                                  _int _int _int _int _int _int _int _int _pointer -> _int)))
+  (for-each thread-wait
+            (for/list ([i 4])
+              (thread #:pool 'own
+                      (lambda ()
+                        (for ([i (in-range 2000)])
+                          (nine 20000 2 3 4 5 6 7 8 ok))))))
+  (test 0 nine 0 2 3 4 5 6 7 8 ok)
+
+  ;; memory for a struct result can be reclaimed
+  (let ()
+    (define-cstruct _bytes4000 ([c (_array _byte 4000)]))
+    (define read-bytes4000 (get-ffi-obj 'read_bytes4000 test-lib (_fun _pointer -> _bytes4000)))
+    (define (run) (for ([i (in-range 2000)]) (fails? (lambda () (read-bytes4000 bad)))))
+    (run)
+    (collect-garbage)
+    (define before (current-memory-use))
+    (run)
+    (collect-garbage)
+    (test #t 'struct-result-memory (< (- (current-memory-use) before) 4000000)))
+
+  ;; collections while parallel threads are in calls that call back to
+  ;; the original place's OS thread or that fail; a defect here tends to
+  ;; show as a deadlock or crash
+  (let ()
+    (define-syntax-rule (after option ...)
+      (get-ffi-obj 'ic7i_after_callback test-lib (_fun option ... _pointer _cb -> _ic7i)))
+    (define-syntax-rule (sum option ...)
+      (get-ffi-obj 'sum_after_callback test-lib (_fun option ... _pointer _int _cb -> _int)))
+    (define (with-one f) (lambda (p cb) (f p 1 cb)))
+    (for ([call (in-list (list (with-one (sum #:save-errno 'posix))
+                               (with-one (sum #:blocking? #t))
+                               (with-one (sum #:blocking? #t #:save-errno 'posix))
+                               (after)
+                               (after #:blocking? #t)))]
+          [name (in-naturals)])
+      (define n 1000)
+      (define results (make-vector 3 #f))
+      (define ts
+        (for/list ([i (in-range (vector-length results))])
+          (thread #:pool 'own
+                  (lambda ()
+                    (define count 0)
+                    (define (cb) (set! count (add1 count)))
+                    (define failures
+                      (for/sum ([j (in-range n)])
+                        (if (fails? (lambda () (call (if (even? j) ok bad) cb))) 1 0)))
+                    (vector-set! results i (list count failures))))))
+      (define collector
+        (thread (lambda ()
+                  (let loop ()
+                    (collect-garbage 'minor)
+                    (sleep 0.001)
+                    (loop)))))
+      (sync/timeout 60 (thread (lambda () (for-each thread-wait ts))))
+      (kill-thread collector)
+      (test (make-vector (vector-length results) (list n (quotient n 2)))
+            `(collect-during-call ,name) results)))
+
+  ;; a collection can happen during a callback in the main thread from
+  ;; a call that saves errno or returns a struct, as for other calls
+  (let ()
+    (define _plain-cb (_fun -> _void))
+    (define sum (get-ffi-obj 'sum_after_callback test-lib
+                             (_fun #:save-errno 'posix _pointer _int _plain-cb -> _int)))
+    (define after (get-ffi-obj 'ic7i_after_callback test-lib
+                               (_fun _pointer _plain-cb -> _ic7i)))
+    (for ([call (in-list (list (lambda (cb) (sum ok 1 cb))
+                               (lambda (cb) (after ok cb))))]
+          [name (in-list '(errno struct))])
+      (collect-garbage)
+      (define before (current-memory-use))
+      (define peak 0)
+      (define keep #f)
+      (call (lambda ()
+              (for ([i (in-range 100000)])
+                (set! keep (make-bytes 1000))
+                (when (zero? (modulo i 1000))
+                  (set! peak (max peak (current-memory-use)))))))
+      (test #t `(collect-during-callback ,name) (< (- peak before) 50000000))))
+
+  ;; errno from a call in the original place is saved for the caller
+  (let ()
+    (define-syntax-rule (close option ...)
+      (get-ffi-obj "close" #f (_fun #:save-errno 'posix option ... _int -> _int)))
+    (define close/orig (close #:in-original-place? #t))
+    (define close/orig+lock (close #:in-original-place? #t #:lock-name "test-failure"))
+    (define EBADF (begin (close/orig -1) (saved-errno)))
+    (test #t 'errno-EBADF (positive? EBADF))
+    (for ([call (in-list (list close/orig close/orig+lock))]
+          [name (in-naturals)])
+      (saved-errno 0)
+      (define r #f)
+      (sync/timeout 20 (thread #:pool 'own
+                               (lambda ()
+                                 (saved-errno 0)
+                                 (call -1)
+                                 (set! r (saved-errno)))))
+      (test EBADF `(errno-in-original-place ,name) r)
+      (test 0 `(errno-in-original-place-other-thread ,name) (saved-errno))))
+
+  ;; The check that callbacks during a blocking call have `#:async-apply`
+  ;; applies only while the blocking call is the innermost one: not after
+  ;; the call fails, and not for a callback from a call nested in a
+  ;; callback. The check writes to the host's output, so run it in a
+  ;; subprocess. Only the last of the three cases should be reported.
+  (let ()
+    (define prog
+      '(let ()
+         (define (two) (let ([a (malloc 16 'raw)]) (ptr-set! a _int 0 2) (ptr-set! a _int 1 1) a))
+         (define (cmp a b) (- (ptr-ref a _int) (ptr-ref b _int)))
+         (define (misuse a b) (cmp a b))
+         (define _cmp (_fun _pointer _pointer -> _int))
+         (define _async-cmp (_fun #:async-apply (lambda (t) (t)) _pointer _pointer -> _int))
+         (define qsort (get-ffi-obj "qsort" #f (_fun _pointer _size _size _cmp -> _void)))
+         (define qsort/b (get-ffi-obj "qsort" #f (_fun #:blocking? #t _pointer _size _size _async-cmp -> _void)))
+         (define qsort/b-misuse (get-ffi-obj "qsort" #f (_fun #:blocking? #t _pointer _size _size _cmp -> _void)))
+         (define strlen/b (get-ffi-obj "strlen" #f (_fun #:blocking? #t _pointer -> _size)))
+         (with-handlers ([exn:fail? void]) (strlen/b (cast 4096 _intptr _pointer)))
+         (qsort (two) 2 4 cmp)
+         (qsort/b (two) 2 4 (lambda (a b) (qsort (two) 2 4 cmp) (cmp a b)))
+         (qsort (two) 2 4 cmp)
+         ;; a collection must not start in the misused callback, where the
+         ;; OS thread counts as inactive; it allocates much less than a
+         ;; collection after a full one needs
+         (collect-garbage)
+         (qsort/b-misuse (two) 2 4 misuse)
+         (flush-output)))
+    (define-values (p out in err)
+      (subprocess #f #f 'stdout
+                  ((dynamic-require 'compiler/find-exe 'find-exe))
+                  "-n" "-l" "racket/base" "-l" "ffi/unsafe"
+                  "-e" (format "~s" prog)))
+    (close-output-port in)
+    (define lines (for/list ([l (in-lines out)]
+                             #:when (regexp-match? #rx"non-async" l))
+                    l))
+    (close-input-port out)
+    (subprocess-wait p)
+    (test 0 'blocking-check-status (subprocess-status p))
+    (test #t 'blocking-check-lines (and (= 1 (length lines))
+                                        (regexp-match? #rx"misuse" (car lines))))
+    (unless (= 1 (length lines))
+      (printf "blocking check reported: ~s\n" lines)))
+  (free ok))
+
+;; `cast` of a struct, array, or union to a pointer: `cast` gets a
+;; pointer to the struct, and the result is an address in the struct
+(let ()
+  (define-cstruct _one ([p _pointer]))
+  (define-cstruct _two ([a _int32] [b _int32]))
+  (define block (malloc 4096 'atomic-interior))
+  (memset block 65 4096)
+  (ptr-set! block _byte 16 7)
+  (define u (cast (malloc _pointer 'atomic) _pointer (_gcable (_cpointer 'u))))
+  (ptr-set! u _pointer (ptr-add block 16))
+  (define qs (list (cast (make-one (ptr-add block 16)) _one _pointer)
+                   (cast (ptr-ref u (_array _pointer 1)) (_array _pointer 1) _pointer)
+                   (cast (ptr-ref u (_union _pointer _intptr)) (_union _pointer _intptr) _pointer)))
+  (define r (malloc 16 'raw))
+  (define q (cast (make-one r) _one _pointer))
+  (define q2 (and (= 8 (ctype-sizeof _pointer))
+                  (cast (make-two 1 2) _two _pointer)))
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (test #f ormap cpointer-gcable? qs)
+    (test #f cpointer-gcable? q))
+  (collect-garbage 'minor)
+  (collect-garbage)
+  (for ([q (in-list qs)])
+    (test 7 ptr-ref q _byte)
+    (test #t ptr-equal? q (ptr-add block 16)))
+  (test #t ptr-equal? q r)
+  (void/reference-sink block q2)
+  (free r)
+  ;; a string type is not like that:
+  (test #t cpointer-gcable? (cast #"abc\0" _bytes _pointer)))
+
+;; Negative offsets
+(let ()
+  (define p (malloc 32 'nonatomic))
+  (test -8 ptr-offset (ptr-add p -8))
+  (test -8 ptr-offset (ptr-add (ptr-add p 8) -16))
+  (for ([p (in-list (list p #"0123456789ABCDEF"))])
+    (define o (ptr-add p -8))
+    (test 8 ptr-offset (ptr-add o 16))
+    (test #t ptr-equal? (ptr-add o 8) p)
+    (ptr-add! o -8)
+    (test -16 ptr-offset o)
+    (ptr-add! o 24)
+    (test 8 ptr-offset o)
+    (test #t ptr-equal? o (ptr-add p 8))
+    (set-ptr-offset! o -8)
+    (test -8 ptr-offset o)
+    (set-ptr-offset! o 2)
+    (test 2 ptr-offset o))
+  (let ([v (bytes-append #"ab" #"c\0")])
+    (ptr-set! (ptr-add p -8) _pointer (if (= 8 (ctype-sizeof _pointer)) 2 3) v)
+    (test #"abc" ptr-ref (ptr-add p 8) _bytes)
+    (void/reference-sink v)))
+
+;; `prop:cpointer` with a field that holds a byte string or a pointer
+;; as the property value
+(let ()
+  (struct field (v) #:property prop:cpointer 0)
+  (define bstr (bytes 1 2 3 4 5 6 7 8))
+  (test 1 ptr-ref (field bstr) _byte)
+  (test 3 ptr-ref (ptr-add (field bstr) 2) _byte)
+  (test 3 ptr-ref (ptr-add (field (field bstr)) 2) _byte)
+  (test 2 ptr-offset (ptr-add (field bstr) 2))
+  (test #f cpointer-tag (field bstr))
+  (test #f cpointer-tag (field #f))
+  (test 5 cast (ptr-add (field #f) 5) _pointer _intptr)
+  (err/rt-test (set-cpointer-tag! (field bstr) 'tag))
+
+  (define p (malloc 8 'atomic-interior))
+  (memcpy p bstr 8)
+  (set-cpointer-tag! p 'foo)
+  (struct constant () #:property prop:cpointer p)
+  (test 'foo cpointer-tag (constant))
+  (test 'foo cpointer-tag (ptr-add (constant) 1))
+  (test 3 ptr-ref (ptr-add (constant) 2) _byte)
+  (set-cpointer-tag! (constant) 'bar)
+  (test 'bar cpointer-tag p)
+  (test #f offset-ptr? (constant))
+
+  (struct constant+offset () #:property prop:cpointer (ptr-add p 4))
+  (test 4 ptr-offset (constant+offset))
+  (test 6 ptr-ref (ptr-add (constant+offset) 1) _byte)
+  (test #t offset-ptr? (constant+offset))
+  (test #t offset-ptr? (field (ptr-add bstr 1)))
+  (test #f offset-ptr? 5)
+  (let ([o (constant+offset)])
+    (ptr-add! o 1)
+    (test 6 ptr-ref o _byte)
+    (set-ptr-offset! o 1)
+    (test 2 ptr-ref o _byte)
+    (set-ptr-offset! o 1 _int32)
+    (test 5 ptr-ref o _byte))
+
+  (err/rt-test (ptr-ref (field 5) _byte))
+  (err/rt-test (ptr-add (field 5) 1))
+  (err/rt-test (cpointer-gcable? (field 5))))
+
+;; Range checks and evaluation order of a direct `ptr-set!`
+(let ()
+  (define p (malloc 16 'raw))
+  (define bstr (make-bytes 16 0))
+  (for ([d (in-list (list p bstr))])
+    (ptr-set! d _uint32 0 (sub1 (expt 2 32)))
+    (test (sub1 (expt 2 32)) ptr-ref d _uint32 0)
+    (err/rt-test (ptr-set! d _uint32 0 (expt 2 32)) exn:fail:contract?)
+    (ptr-set! d _uint64 0 (sub1 (expt 2 64)))
+    (test (sub1 (expt 2 64)) ptr-ref d _uint64 0)
+    (err/rt-test (ptr-set! d _uint64 0 (expt 2 64)) exn:fail:contract?)
+    (define n 0)
+    (ptr-set! d _int16 'abs (begin (set! n (add1 n)) (* 2 n)) 5)
+    (test 1 values n)
+    (test 5 ptr-ref d _int16 1))
+  (free p)
+  (err/rt-test (ptr-set! bstr _int32 'x 5) exn:fail:contract? #rx"^ptr-set!: ")
+  (err/rt-test (ptr-set! 'x _int32 0 5) exn:fail:contract? #rx"^ptr-set!: "))
+
+;; `cast` of a GCable pointer with an offset
+(let ()
+  (define (encode str width)
+    (apply bytes-append
+           (append (for/list ([c (in-string str)])
+                     (define n (char->integer c))
+                     (if (= width 2) (integer->integer-bytes n 2 #f) (integer->integer-bytes n 4 #f)))
+                   (list (make-bytes width 0) (make-bytes 32 66)))))
+  ;; adjacent characters can have enough adjacent 0 bytes for a
+  ;; terminator that is not aligned
+  (for ([str (in-list '("xa\u100bc" "x1\u4E00\u4E8C" "x"))])
+    (define result (substring str 1))
+    (test result cast (ptr-add (share-protect (encode str 2)) 2) _pointer _string/utf-16)
+    (test result cast (ptr-add (share-protect (encode str 4)) 4) _pointer _string/ucs-4))
+
+  ;; the conversion of the target type gets the pointer with its offset
+  (define p (malloc 16 'atomic-interior))
+  (for ([i 4]) (ptr-set! p _int32 i (* 11 (add1 i))))
+  (define _deref (make-ctype _pointer #f (lambda (p) (ptr-ref p _int32))))
+  (test 11 cast p _pointer _deref)
+  (test 33 cast (ptr-add p 8) _pointer _deref)
+  (define-cstruct _pair ([a _int32] [b _int32])
+    #:property prop:procedure (lambda (self) (pair-b self)))
+  (test 44 (cast (ptr-add p 8) _pointer _pair-pointer)) ; calls the result
+  (test 8 ptr-offset (cast (ptr-add p 8) _pointer _pair-pointer))
+  (define _tagged (_cpointer 'tagged))
+  (test 'tagged cpointer-tag (cast (ptr-add p 8) _pointer _tagged))
+  (test #f cpointer-tag (cast (cast (ptr-add p 8) _pointer _tagged) _tagged _pointer))
+  (test #t ptr-equal? (cast (ptr-add p 8) _pointer _fpointer) (ptr-add p 8)))
+
+;; `cast` when the conversion of the source type adds an offset. The
+;; result must refer to the original object and not to a bogus object in
+;; the middle, which would corrupt memory in a collection.
+(let ()
+  (define _skip16 (make-ctype _pointer (lambda (p) (ptr-add p 16)) #f))
+  (define bstr (make-bytes 4096 65))
+  (bytes-set! bstr 16 7)
+  (bytes-set! bstr 20 0)
+  (for ([to (in-list (list _pointer _gcpointer))])
+    (define q (cast bstr _skip16 to))
+    (define q2 (cast (ptr-add bstr 1) _skip16 to))
+    (test #t cpointer-gcable? q)
+    (collect-garbage 'minor)
+    (collect-garbage)
+    (test 7 ptr-ref q _byte)
+    (test 65 ptr-ref q2 _byte)
+    (test #t ptr-equal? q (ptr-add bstr 16))
+    (test #t ptr-equal? q2 (ptr-add bstr 17)))
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (test #"\aAAA" cast bstr _skip16 _bytes))
+  (for ([i 100])
+    (cast bstr _skip16 _fpointer)
+    (when (zero? (modulo i 10)) (collect-garbage 'minor)))
+  (test 7 bytes-ref bstr 16))
+
+;; Read a string through an address that is in the middle of an
+;; immobile object and stored in memory that is not traced. The string
+;; is large so that a collection is likely during the conversion.
+(let ()
+  (define len 400000)
+  (define p (malloc (+ len 64) 'atomic-interior))
+  (memset p 65 (+ len 64))
+  (memset p (+ len 32) 0 8)
+  (define cell (malloc _pointer 'atomic))
+  (ptr-set! cell _pointer (ptr-add p 32))
+  (define gc? #t)
+  (define t (thread (lambda ()
+                      (let loop ()
+                        (when gc?
+                          (collect-garbage 'minor)
+                          (sleep)
+                          (loop))))))
+  (define (check type size expect)
+    (test #t `(interior ,type)
+          (for/and ([i 30])
+            (define v (ptr-ref cell type))
+            (and (= size (if (bytes? v) (bytes-length v) (string-length v)))
+                 (equal? v expect)))))
+  (define bstr (make-bytes len 65))
+  (check _bytes len bstr)
+  (check _string/utf-8 len (bytes->string/utf-8 bstr))
+  (check _string/utf-16 (quotient len 2) (make-string (quotient len 2) (integer->char #x4141)))
+  (when (eq? 'chez-scheme (system-type 'vm))
+    ;; on BC, `_symbol` does not convert from a character array
+    (test #t 'interior-symbol
+          (let ([sym (string->symbol (make-string len #\A))])
+            (for/and ([i 30])
+              (eq? sym (ptr-ref cell _symbol))))))
+  (set! gc? #f)
+  (thread-wait t)
+  (void/reference-sink p))
+
+;; 6-argument form of the primitive under `function-ptr`
+(test #t cpointer? ((dynamic-require ''#%foreign 'ffi-callback) add1 (list _int) _int #f #f #f))
+
 ;; check async:
 (when test-async?
   (define (check async like)

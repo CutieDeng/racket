@@ -458,6 +458,7 @@ extern void S_handle_overflood(void);
 extern void S_handle_apply_overflood(void);
 extern void S_overflow(ptr tc, iptr frame_request);
 extern NORETURN void S_error_reset(const char *s);
+extern NORETURN void S_invalid_memory_reference(void);
 extern NORETURN void S_error_abort(const char *s);
 extern NORETURN void S_abnormal_exit(void);
 extern NORETURN void S_error(const char *who, const char *s);

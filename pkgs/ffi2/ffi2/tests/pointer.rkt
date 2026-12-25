@@ -1,5 +1,9 @@
 #lang racket/base
 (require ffi2
+         (only-in ffi/unsafe
+                  ptr-ref ptr-add ptr-offset set-ptr-offset!
+                  cast cpointer-gcable?
+                  _byte _pointer _fpointer)
          rackunit)
 
 (define-ffi2-type ours_t* void_t*)
@@ -109,3 +113,25 @@
   (ffi2-free p)
   (check-true (ffi2-is-a? (ffi2-malloc int_t*) (array_t (gcable_t (array_t int_t *)) *)))
   (void))
+
+;; Conversion of a pointer into the middle of an object to a cpointer,
+;; where the cpointer may not report the offset
+(let ()
+  (define bstr (apply bytes (for/list ([i 64]) i)))
+  (define p (ptr_t->cpointer (ffi2-add (cpointer->ptr_t bstr) byte_t 16)))
+  (check-equal? (ptr-ref p _byte) 16)
+  (define q (cast p _pointer _pointer))
+  (check-true (cpointer-gcable? q))
+  (define base (ptr-offset p))
+  (define o (ptr-add p 2))
+  (check-equal? (ptr-offset o) (+ base 2))
+  (check-equal? (ptr-ref (cast o _pointer _pointer) _byte) 18)
+  (set-ptr-offset! o (+ base 4))
+  (check-equal? (ptr-offset o) (+ base 4))
+  (for ([i 100])
+    (cast p _pointer _fpointer)
+    (when (zero? (modulo i 10)) (collect-garbage 'minor)))
+  (collect-garbage)
+  (check-equal? (ptr-ref q _byte) 16)
+  (check-equal? (ptr-ref o _byte) 20)
+  (check-equal? (bytes-ref bstr 16) 16))

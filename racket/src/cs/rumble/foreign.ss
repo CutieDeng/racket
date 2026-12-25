@@ -19,6 +19,21 @@
   (parent cpointer)
   (fields base-fptr))
 
+;; Like `ftype-scheme-object-pointer-offset`, but with the right result
+;; for a negative offset, which the primitive can return as an unsigned
+;; number
+(define-syntax-rule (fptr-object-offset m-expr)
+  (let ([offset (ftype-scheme-object-pointer-offset m-expr)])
+    (if (fixnum? offset)
+        offset
+        (large-offset->signed offset))))
+
+(define (large-offset->signed offset)
+  (let ([range (expt 2 (* 8 (foreign-sizeof 'ptr)))])
+    (if (< offset (quotient range 2))
+        offset
+        (- offset range))))
+
 (define-values (prop:cpointer has-cpointer-property? cpointer-property-ref)
   (make-struct-type-property 'cpointer
                              (lambda (v info)
@@ -59,53 +74,44 @@
   (cond
    [(not p) null-fptr]
    [(bytes? p) (make-ftype-scheme-object-pointer p)]
-   [else (let ([v (cpointer-property-ref p none)])
-           (cond
-             [(eq? v none)
-              (raise-argument-error who "cpointer?" p)]
-             [(exact-nonnegative-integer? v)
-              (let ([v (unsafe-struct-ref p v)])
-                (if (cpointer? v)
-                    (cptr->fptr who v)
-                    #f))]
-             [(procedure? v)
-              (let ([p2 (v p)])
-                (unless (cpointer? p2)
-                  (raise-result-error 'prop:cpointer-accessor
-                                      "cpointer?"
-                                      p2))
-                (cptr->fptr who p2))]
-             [else
-              (cptr->fptr who v)]))]))
+   [(not (has-cpointer-property? p))
+    (raise-argument-error who "cpointer?" p)]
+   [else (let* ([v (cpointer-property-ref p #f)]
+                [p2 (cond
+                      [(exact-nonnegative-integer? v) (unsafe-struct-ref p v)]
+                      [(procedure? v) (v p)]
+                      [else v])])
+           (unless (cpointer? p2)
+             (raise-result-error 'prop:cpointer-accessor
+                                 "cpointer?"
+                                 p2))
+           (cptr->fptr who p2))]))
 
-;; Never fails, even if a `prop:cpointer` result is broken
-(define (extract-authentic-cpointer p)
-  (let ([v (cpointer-property-ref p #f)])
-    (cond
-      [(exact-nonnegative-integer? v)
-       (let ([v (unsafe-struct-ref p v)])
-         (if (authentic-cpointer? v)
-             v
-             (extract-authentic-cpointer v)))]
-      [(procedure? v)
-       (let ([p2 (v p)])
-         (if (authentic-cpointer? p2)
-             p2
-             (extract-authentic-cpointer p2)))]
-      [else #f])))
+;; Follows `prop:cpointer` properties to reach an authentic cpointer
+;; or a byte string. The result is #f for a NULL pointer. Never fails:
+;; if `p` is not a cpointer or a `prop:cpointer` result is broken, the
+;; result is also #f
+(define (extract-cpointer p)
+  (cond
+    [(or (authentic-cpointer? p) (bytes? p)) p]
+    [(has-cpointer-property? p)
+     (let ([v (cpointer-property-ref p #f)])
+       (extract-cpointer (cond
+                           [(exact-nonnegative-integer? v) (unsafe-struct-ref p v)]
+                           [(procedure? v) (v p)]
+                           [else v])))]
+    [else #f]))
 
 (define (offset-ptr? p)
-  (unless (cpointer? p)
-    (raise-argument-error 'offset-ptr? "cpointer?" p))
-  (cpointer+offset? p))
+  (cpointer+offset? (extract-cpointer p)))
 
 (define/who (set-cpointer-tag! p t)
   (if (authentic-cpointer? p)
       (cpointer-tags-set! p t)
       (if (cpointer? p)
-          (let ([q (extract-authentic-cpointer p)])
-            (if q
-                (set-cpointer-tag! q t)
+          (let ([q (extract-cpointer p)])
+            (if (authentic-cpointer? q)
+                (cpointer-tags-set! q t)
                 (raise-arguments-error who
                                        "cannot set tag on given cpointer"
                                        "given" p
@@ -116,9 +122,9 @@
   (if (authentic-cpointer? p)
       (cpointer-tags p)
       (if (cpointer? p)
-          (let ([q (extract-authentic-cpointer p)])
-            (if q
-                (cpointer-tag q)
+          (let ([q (extract-cpointer p)])
+            (if (authentic-cpointer? q)
+                (cpointer-tags q)
                 #f))
           (raise-argument-error who "cpointer?" p))))
 
@@ -145,31 +151,47 @@
      (let ([m (cpointer-fptr p)]
            [m2 (cpointer+offset-base-fptr p)])
        (cond
-         [(ftype-scheme-object-pointer? m) (- (ftype-scheme-object-pointer-offset m)
-                                              (ftype-scheme-object-pointer-offset m2))]
+         [(ftype-scheme-object-pointer? m) (- (fptr-object-offset m)
+                                              (fptr-object-offset m2))]
          [else (- (ftype-pointer-address m)
                   (ftype-pointer-address m2))]))]
     [(cpointer? p)
-     (let ([p (extract-authentic-cpointer p)])
+     (let ([p (extract-cpointer p)])
        (if (cpointer+offset? p)
            (ptr-offset p)
            0))]
     [else
      (raise-argument-error who "cpointer?" p)]))
 
-(define/who (set-ptr-offset! p n)
-  (unless (cpointer+offset? p)
-    (raise-argument-error who "(and/c cpointer? ptr-offset?)" p))
-  (unless (exact-integer? n)
-    (raise-argument-error who "exact-integer?" n))
-  (cpointer-fptr-set! p (let ([m (cpointer+offset-base-fptr p)])
-                          (cond
-                            [(ftype-scheme-object-pointer? m)
-                             (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object m)
-                                                               n)]
-                            [else
-                             (make-ftype-pointer integer-8
-                                                 (+ (ftype-pointer-address m) n))]))))
+(define set-ptr-offset!
+  (case-lambda
+   [(p n)
+    (if (and (cpointer+offset? p) (exact-integer? n))
+        (let-fptr-add ([m (cpointer+offset-base-fptr p) n])
+          (cpointer-fptr-set! p m)
+          (set-ptr-offset!/general p n))
+        (set-ptr-offset!/general p n))]
+   [(p n type) (set-ptr-offset!/general p n type)]))
+
+(define set-ptr-offset!/general
+  (case-lambda
+   [(p n type)
+    (let ([q (extract-cpointer p)])
+      (unless (cpointer+offset? q)
+        (raise-argument-error 'set-ptr-offset! "(and/c cpointer? offset-ptr?)" p))
+      (unless (exact-integer? n)
+        (raise-argument-error 'set-ptr-offset! "exact-integer?" n))
+      (unless (ctype? type)
+        (raise-argument-error 'set-ptr-offset! "ctype?" type))
+      (cpointer-fptr-set! q (fptr-add (cpointer+offset-base-fptr q) (* n (ctype-sizeof type)))))]
+   [(p n)
+    (let ([q (extract-cpointer p)])
+      (unless (cpointer+offset? q)
+        (raise-argument-error 'set-ptr-offset! "(and/c cpointer? offset-ptr?)" p))
+      (unless (exact-integer? n)
+        (raise-argument-error 'set-ptr-offset! "exact-integer?" n))
+      ;; the base fptr can have its own offset within an object
+      (cpointer-fptr-set! q (fptr-add (cpointer+offset-base-fptr q) n)))]))
 
 (define ptr-add
   (case-lambda
@@ -192,12 +214,40 @@
   (cond
     [(ftype-scheme-object-pointer? m)
      (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object m)
-                                       (+ (ftype-scheme-object-pointer-offset m) n))]
+                                       (+ (fptr-object-offset m) n))]
     [else
      (make-ftype-pointer integer-8
                          (+ (ftype-pointer-address m) n))]))
 
+;; An inlined `fptr-add` for the common case, where the result is bound
+;; to `id` in `e`; otherwise, the result is from a tail call `slow-e`
+(define-syntax-rule (let-fptr-add ([id m-expr n]) e slow-e)
+  (let ([m m-expr])
+    (cond
+      [(ftype-scheme-object-pointer? m)
+       (let ([offset (ftype-scheme-object-pointer-offset m)])
+         (if (fixnum? offset)
+             (let ([id (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object m)
+                                                         (+ offset n))])
+               e)
+             slow-e))]
+      [else
+       (let ([id (make-ftype-pointer integer-8
+                                     (+ (ftype-pointer-address m) n))])
+         e)])))
+
 (define (do-ptr-add p n save-tags?)
+  (if (authentic-cpointer? p)
+      (let-fptr-add ([m (cpointer-fptr p) n])
+        (make-cpointer+offset m
+                              (and save-tags? (cpointer-tags p))
+                              (if (cpointer+offset? p)
+                                  (cpointer+offset-base-fptr p)
+                                  (cpointer-fptr p)))
+        (do-ptr-add/general p n save-tags?))
+      (do-ptr-add/general p n save-tags?)))
+
+(define (do-ptr-add/general p n save-tags?)
   (cond
     [(cpointer+offset? p)
      (make-cpointer+offset (fptr-add (cpointer-fptr p) n)
@@ -208,7 +258,10 @@
                            (and save-tags? (cpointer-tags p))
                            (cpointer-fptr p))]
     [(has-cpointer-property? p)
-     (do-ptr-add (extract-authentic-cpointer p) n save-tags?)]
+     (let ([q (extract-cpointer p)])
+       ;; #f means either NULL or a broken property; complain about the latter
+       (unless q (cptr->fptr 'ptr-add p))
+       (do-ptr-add q n save-tags?))]
     [(bytes? p)
      (make-cpointer+offset (make-ftype-scheme-object-pointer p n)
                            #f
@@ -220,20 +273,32 @@
 
 (define ptr-add!
   (case-lambda
-   [(p n type)
-    (unless (cpointer+offset? p)
-      (raise-argument-error 'ptr-add! "(and/c cpointer? offset-ptr?)" p))
-    (unless (exact-integer? n)
-      (raise-argument-error 'ptr-add! "exact-integer?" n))
-    (unless (ctype? type)
-      (raise-argument-error 'ptr-add! "ctype?" type))
-    (cpointer-fptr-set! p (fptr-add (cpointer-fptr p) (* n (ctype-sizeof type))))]
    [(p n)
-    (unless (cpointer+offset? p)
-      (raise-argument-error 'ptr-add! "(and/c cpointer? offset-ptr?)" p))
-    (unless (exact-integer? n)
-      (raise-argument-error 'ptr-add! "exact-integer?" n))
-    (cpointer-fptr-set! p (fptr-add (cpointer-fptr p) n))]))
+    (if (and (cpointer+offset? p) (exact-integer? n))
+        (let-fptr-add ([m (cpointer-fptr p) n])
+          (cpointer-fptr-set! p m)
+          (ptr-add!/general p n))
+        (ptr-add!/general p n))]
+   [(p n type) (ptr-add!/general p n type)]))
+
+(define ptr-add!/general
+  (case-lambda
+   [(p n type)
+    (let ([q (extract-cpointer p)])
+      (unless (cpointer+offset? q)
+        (raise-argument-error 'ptr-add! "(and/c cpointer? offset-ptr?)" p))
+      (unless (exact-integer? n)
+        (raise-argument-error 'ptr-add! "exact-integer?" n))
+      (unless (ctype? type)
+        (raise-argument-error 'ptr-add! "ctype?" type))
+      (cpointer-fptr-set! q (fptr-add (cpointer-fptr q) (* n (ctype-sizeof type)))))]
+   [(p n)
+    (let ([q (extract-cpointer p)])
+      (unless (cpointer+offset? q)
+        (raise-argument-error 'ptr-add! "(and/c cpointer? offset-ptr?)" p))
+      (unless (exact-integer? n)
+        (raise-argument-error 'ptr-add! "exact-integer?" n))
+      (cpointer-fptr-set! q (fptr-add (cpointer-fptr q) n)))]))
 
 ;; ----------------------------------------
 
@@ -395,7 +460,7 @@
                     (if (and (ftype-scheme-object-pointer? m)
                              (reference-bytevector? (ftype-scheme-object-pointer-object m)))
                         ;; use `bytevector-reference-set!` to get write barrier
-                        (let ([offset (+ offset (ftype-scheme-object-pointer-offset m))])
+                        (let ([offset (+ offset (fptr-object-offset m))])
                           (bytevector-reference-set! (ftype-scheme-object-pointer-object m) offset s))
                         ;; only sensible if `s` is immobile
                         (ftype-any-set! ftype-scheme-object-pointer () (cptr->fptr for-whom dest-c) offset
@@ -421,7 +486,7 @@
              (ftype-scheme-object-pointer? v)
              (reference-bytevector? (ftype-scheme-object-pointer-object m))
              (eqv? (ftype-scheme-object-pointer-offset v) 0))
-        (let ([offset (+ offset (ftype-scheme-object-pointer-offset m))])
+        (let ([offset (+ offset (fptr-object-offset m))])
           (bytevector-reference-set! (ftype-scheme-object-pointer-object m) offset (ftype-scheme-object-pointer-object v)))
         ;; maybe the caller knows that `v` is immobile
         (ftype-any-set! ftype-pointer () m offset v))))
@@ -430,22 +495,40 @@
 ;; a GCable object (a byte string or a fresh copy)
 (define-syntax define-ctype/promote-pointer
   (syntax-rules (*)
-    [(_ id basetype c->s s->c/whom)
+    ;; `fptr->bstr` takes an fptr and a function to allocate its result,
+    ;; which is a copy of the pointer's content or #f for NULL
+    [(_ id basetype fptr->bstr bstr->s s->c/whom)
      (define/who id (create-ctype 'ftype-pointer 'ftype-pointer basetype basetype
                                   identity-c->scheme
                                   identity-scheme->c
-                                  c->s
+                                  (lambda (m) (bstr->s (fptr->bstr m make-bytes)))
                                   s->c/whom
-                                  (lambda (c offset) (let ([m (cptr->fptr who c)])
-                                                       (c->s
-                                                        ;; auto-promote to GCable when reading from nonatomic
-                                                        (if (ftype-scheme-object-pointer? m)
-                                                            (ftype-any-ref ftype-scheme-object-pointer () m offset)
-                                                            (ftype-any-ref ftype-pointer () m offset)))))
+                                  (lambda (c offset) (bstr->s (fptr-pointer-content (cptr->fptr who c) offset fptr->bstr)))
                                   (lambda (for-whom dest-c offset s)
                                     (fptr-pointer-set! for-whom dest-c offset (s->c/whom for-whom s)))))]))
 
-(define (fptr->bytevector/nul m)
+;; Reads the pointer at `offset` in `m` and applies `fptr->bstr` to it
+(define (fptr-pointer-content m offset fptr->bstr)
+  (cond
+    [(not (ftype-scheme-object-pointer? m))
+     (fptr->bstr (ftype-any-ref ftype-pointer () m offset) make-bytes)]
+    [(reference-bytevector? (ftype-scheme-object-pointer-object m))
+     ;; Auto-promote to GCable when reading from nonatomic
+     (fptr->bstr (ftype-any-ref ftype-scheme-object-pointer () m offset) make-bytes)]
+    [else
+     ;; Other GCable memory is not traced. An address there can be in the
+     ;; middle of an immobile object, so it must not be treated as a
+     ;; reference to an object. It can also refer to an object that moves
+     ;; in the next collection, so don't allow a collection until the
+     ;; content is copied.
+     (let ([bstr (with-interrupts-disabled*
+                  (fptr->bstr (ftype-any-ref ftype-pointer () m offset) #2%make-bytevector))])
+       (when (and bstr (fx>= (bytevector-length bstr) 4096))
+         ;; the check that `make-bytes` performs, which can raise an exception
+         (guard-large-allocation 'make-bytes "byte string" (bytevector-length bstr) 1))
+       bstr)]))
+
+(define (fptr->bytevector/nul m make-bytes)
   (cond
     [(ftype-pointer-null? m) #f]
     [else
@@ -459,13 +542,14 @@
 ;; Unlike Racket BC, copies when converting from C:
 (define-ctype/promote-pointer _bytes 'bytes
   fptr->bytevector/nul
+  (lambda (bstr) bstr)
   (lambda (for-whom x)
     (cond
       [(not x) null-fptr]
       [(bytes? x) (make-ftype-scheme-object-pointer x)]
       [else (bad-ctype-value who for-whom x)])))
 
-(define (fptr->bytevector/two-nuls m)
+(define (fptr->bytevector/two-nuls m make-bytes)
   (cond
     [(ftype-pointer-null? m) #f]
     [else
@@ -477,7 +561,8 @@
            (loop (+ i 2))))]))
 
 (define-ctype/promote-pointer _short_bytes 'bytes
-  (lambda (x) (fptr->bytevector/two-nuls x))
+  fptr->bytevector/two-nuls
+  (lambda (bstr) bstr)
   (lambda (for-whom x)
     (cond
       [(not x) null-fptr]
@@ -485,11 +570,9 @@
       [else (bad-ctype-value who for-whom x)])))
 
 (define-ctype/promote-pointer _string/utf-16 'string/utf-16
-  (lambda (m)
-    (cond
-      [(ftype-pointer-null? m) #f]
-      [else (utf16->string (fptr->bytevector/two-nuls m)
-                           (if (system-big-endian?) 'big 'little))]))
+  fptr->bytevector/two-nuls
+  (lambda (bstr)
+    (and bstr (utf16->string bstr (if (system-big-endian?) 'big 'little))))
   (lambda (for-whom x)
     (cptr->fptr
      who
@@ -498,7 +581,7 @@
        [(string? x) (string->utf16 (string-append x "\x0;") (if (system-big-endian?) 'big 'little))]
        [else (bad-ctype-value who for-whom x)]))))
 
-(define (fptr->bytevector/four-nuls m)
+(define (fptr->bytevector/four-nuls m make-bytes)
   (cond
     [(ftype-pointer-null? m) #f]
     [else
@@ -510,11 +593,9 @@
            (loop (+ i 4))))]))
 
 (define-ctype/promote-pointer _string/ucs-4 'string/ucs-4
-  (lambda (m)
-    (cond
-      [(ftype-pointer-null? m) #f]
-      [else (utf32->string (fptr->bytevector/four-nuls m)
-                           (if (system-big-endian?) 'big 'little))]))
+  fptr->bytevector/four-nuls
+  (lambda (bstr)
+    (and bstr (utf32->string bstr (if (system-big-endian?) 'big 'little))))
   (lambda (for-whom x)
     (cptr->fptr
      who
@@ -536,7 +617,8 @@
 ;; The conversion to C is a fresh GCable copy, so `ptr-set!` and
 ;; `ptr-ref` need the same treatment as `_bytes`
 (define-ctype/promote-pointer _symbol 'string
-  (lambda (m) (string->symbol (utf8->string (fptr->bytevector/nul m))))
+  fptr->bytevector/nul
+  (lambda (bstr) (string->symbol (utf8->string bstr)))
   (lambda (for-whom x) (if (symbol? x)
                            (cptr->fptr who (string->utf8 (string-append (#%symbol->string x) (string #\nul))))
                            (bad-ctype-value for-whom who x))))
@@ -546,42 +628,54 @@
   (lambda (for-whom x) (bad-ctype-value for-whom who x)))
 
 (define pointer-set!
-  ;; used for both `_pointer` or `_gcpointer`; this has the effect of
+  ;; used for `_pointer`, `_fpointer`, and `_gcpointer`; this has the effect of
   ;; fixing up some uses of `_pointer` with GCable pointers by triggering
   ;; a write barrier as suitable for a nonatomic destination
   (lambda (for-whom dest-c offset s)
     (fptr-pointer-set! for-whom dest-c offset (cptr->fptr for-whom s))))
 
 ;; Used by `cast` in "ffi/unsafe.rkt": converts a GCable pointer `p`
-;; that refers to the start of its object to a value of `type`, the
-;; same as storing `p` as a `_gcpointer` into nonatomic memory and
-;; reading it back with `type`, but without the memory round trip.
-;; That equivalence holds only when the primitive base of `type`
-;; reads a stored GCable pointer as an object fptr, so for other
-;; cases, the result is `fail` and the caller uses memory.
+;; to a value of `type` without storing its address in memory. A round
+;; trip through memory works only for a pointer to the start of an
+;; object: in nonatomic memory, the collector would treat an interior
+;; address as a reference to an object, and in atomic memory, the
+;; address goes stale if the object moves.
+;;
+;; When the primitive base of `type` is `_gcpointer`, a string type, or
+;; similar, the conversion starts with an fptr for the object and the
+;; offset of `p`. For `_pointer` and `_fpointer`, it starts with a plain
+;; address, as a read from memory does. The result is `fail` if `p` is
+;; not GCable or `type` is something else, and then the caller uses
+;; memory.
 (define/who (gcable-cpointer-convert p type fail)
+  (check who cpointer? p)
   (check who ctype? type)
-  (let ([m (cond
-             [(authentic-cpointer? p) (cpointer-fptr p)]
-             [(bytes? p) (make-ftype-scheme-object-pointer p)]
-             [else #f])])
-    (if (and m
-             (ftype-scheme-object-pointer? m)
-             (eqv? (ftype-scheme-object-pointer-offset m) 0)
+  (let ([m (cptr->fptr who p)])
+    (if (and (ftype-scheme-object-pointer? m)
              ;; memory would hold NULL for #f
-             (ftype-scheme-object-pointer-object m)
-             (let loop ([t type])
-               (let ([b (ctype-basetype t)])
-                 (if (ctype? b)
-                     (loop b)
-                     (or (eq? t _bytes)
-                         (eq? t _short_bytes)
-                         (eq? t _string/utf-16)
-                         (eq? t _string/ucs-4)
-                         (eq? t _symbol)
-                         (eq? t _gcpointer))))))
-        ;; a fresh fptr, as a read from memory would produce
-        ((ctype-c->s type) (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object m)))
+             (ftype-scheme-object-pointer-object m))
+        (let ([base (let loop ([t type])
+                      (let ([b (ctype-basetype t)])
+                        (if (ctype? b)
+                            (loop b)
+                            t)))])
+          (cond
+            [(or (eq? base _gcpointer)
+                 (eq? base _bytes)
+                 (eq? base _short_bytes)
+                 (eq? base _string/utf-16)
+                 (eq? base _string/ucs-4)
+                 (eq? base _symbol))
+             ;; a fresh fptr, as a read from memory would produce
+             ((ctype-c->s type) (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object m)
+                                                                  (fptr-object-offset m)))]
+            [(or (eq? base _pointer)
+                 (eq? base _fpointer))
+             ((ctype-c->s type) (make-ftype-pointer integer-8 (ftype-pointer-address m)))]
+            [(and (eq? base _scheme)
+                  (eqv? (ftype-scheme-object-pointer-offset m) 0))
+             ((ctype-c->s type) (ftype-scheme-object-pointer-object m))]
+            [else fail]))
         fail)))
 
 (define/who _pointer
@@ -618,8 +712,7 @@
                       ;; to keep its name
                       c
                       (fptr->cptr (ftype-any-ref ftype-pointer () (cptr->fptr who c) offset))))
-                (lambda (for-whom dest-c offset s)
-                  (ftype-any-set! ftype-pointer () (cptr->fptr for-whom dest-c) offset (cptr->fptr for-whom s)))))
+                pointer-set!))
 
 (define/who _gcpointer
   (create-ctype 'ftype-scheme-object-pointer 'ftype-scheme-object-pointer 'pointer 'pointer
@@ -1055,19 +1148,19 @@
              (unless (fixnum? o) (bad-ptr-set!-offset o))
              (unless (ok-v? v) (bad-ptr-set!-val '_type v))
              (begin-unsafe
-              (if (and (bytes? x) (fx= 0 (fxand offset (fx- (fxsll 1 type-bits) 1))))
+              (if (and (bytes? x) (fx= 0 (fxand o (fx- (fxsll 1 type-bits) 1))))
                   (bytes-set x o v)
-                  (ftype-any-set! ftype () (cptr->fptr 'ptr-ref x) o v))))]
+                  (ftype-any-set! ftype () (cptr->fptr 'ptr-set! x) o v))))]
         [(_ p offset val #f)
          #'(let ([x p]
                  [o offset]
                  [v val])
-             (unless (fixnum? o) (bad-ptr-ref-offset o))
+             (unless (fixnum? o) (bad-ptr-set!-offset o))
              (unless (ok-v? v) (bad-ptr-set!-val '_type v))
              (begin-unsafe
               (if (bytes? x)
                   (bytes-set x (fxsll o type-bits) v)
-                  (ftype-any-set! ftype () (cptr->fptr 'ptr-ref x) (fxsll o type-bits) v))))]
+                  (ftype-any-set! ftype () (cptr->fptr 'ptr-set! x) (fxsll o type-bits) v))))]
         [(_ arg (... ...)) #'(noninline-set arg (... ...))]
         [_ #'noninline-set]))
     (define noninline-ref
@@ -1092,37 +1185,102 @@
 (define-fast-ptr-ops ptr-ref/int16 ptr-set!/int16 _int16 (fixnum-in-range? -32768 32767) bytevector-s16-native-ref bytevector-s16-native-set! integer-16 1)
 (define-fast-ptr-ops ptr-ref/uint16 ptr-set!/uint16 _uint16 (fixnum-in-range? 0 65535) bytevector-u16-native-ref bytevector-u16-native-set! unsigned-16 1)
 (define-fast-ptr-ops ptr-ref/int32 ptr-set!/int32 _int32 (in-range? -2147483648 2147483647) bytevector-s32-native-ref bytevector-s32-native-set! integer-32 2)
-(define-fast-ptr-ops ptr-ref/uint32 ptr-set!/uint32 _uint32 (in-range? 0 4294967296) bytevector-u32-native-ref bytevector-u32-native-set! unsigned-32 2)
+(define-fast-ptr-ops ptr-ref/uint32 ptr-set!/uint32 _uint32 (in-range? 0 4294967295) bytevector-u32-native-ref bytevector-u32-native-set! unsigned-32 2)
 (define-fast-ptr-ops ptr-ref/int64 ptr-set!/int64 _int64 (in-range? -9223372036854775808 9223372036854775807) bytevector-s64-native-ref bytevector-s64-native-set! integer-64 3)
-(define-fast-ptr-ops ptr-ref/uint64 ptr-set!/uint64 _uint64 (in-range? 0 18446744073709551616) bytevector-u64-native-ref bytevector-u64-native-set! unsigned-64 3)
+(define-fast-ptr-ops ptr-ref/uint64 ptr-set!/uint64 _uint64 (in-range? 0 18446744073709551615) bytevector-u64-native-ref bytevector-u64-native-set! unsigned-64 3)
 (define-fast-ptr-ops ptr-ref/double ptr-set!/double _double flonum? bytevector-ieee-double-native-ref bytevector-ieee-double-native-set! double 3)
 (define-fast-ptr-ops ptr-ref/float ptr-set!/float _float flonum? bytevector-ieee-single-native-ref bytevector-ieee-single-native-set! float 2)
 
 (define byte-copy (foreign-procedure __atomic "(cs)byte-copy" (ftype-pointer iptr ftype-pointer iptr iptr) void))
 (define byte-copy/addr (foreign-procedure __atomic "(cs)byte-copy" (uptr iptr uptr iptr iptr) void))
 
+;; Copies between reference bytevectors, where the difference of the
+;; offsets is a multiple of the pointer size. Each aligned word is
+;; copied with `bytevector-reference-set!` to get the write barrier.
+(define (reference-copy! dest to-offset src from-offset len)
+  (define-syntax-rule (ptr-size) (foreign-sizeof 'ptr))
+  (define-syntax-rule (copy-word! i)
+    (let ([v (bytevector-reference-ref src (fx+ from-offset i))])
+      (cond
+        [v (bytevector-reference-set! dest (fx+ to-offset i) v)]
+        ;; the word is NULL or the one other value that reads as #f
+        [(eqv? (ptr-size) 8)
+         (bytevector-u64-native-set! dest (fx+ to-offset i)
+                                     (bytevector-u64-native-ref src (fx+ from-offset i)))]
+        [else
+         (bytevector-u32-native-set! dest (fx+ to-offset i)
+                                     (bytevector-u32-native-ref src (fx+ from-offset i)))])))
+  ;; for less than a word, so the source and destination do not overlap:
+  (define-syntax-rule (copy-bytes! start end)
+    (let loop ([i start])
+      (when (fx< i end)
+        (bytevector-u8-set! dest (fx+ to-offset i) (bytevector-u8-ref src (fx+ from-offset i)))
+        (loop (fx+ i 1)))))
+  (begin-unsafe
+   (let* ([words-start (fxmin len (fxand (fx- to-offset) (fx- (ptr-size) 1)))]
+          [words-end (fx+ words-start (fxand (fx- len words-start) (fx- (ptr-size))))])
+     (cond
+       [(and (eq? dest src) (fx> to-offset from-offset))
+        ;; copy from the end, in case the source and destination overlap
+        (copy-bytes! words-end len)
+        (let loop ([i words-end])
+          (when (fx> i words-start)
+            (let ([i (fx- i (ptr-size))])
+              (copy-word! i)
+              (loop i))))
+        (copy-bytes! 0 words-start)]
+       [else
+        (copy-bytes! 0 words-start)
+        (let loop ([i words-start])
+          (when (fx< i words-end)
+            (copy-word! i)
+            (loop (fx+ i (ptr-size)))))
+        (copy-bytes! words-end len)]))))
+
+;; After bytes are copied to a reference bytevector from memory that
+;; is not traced, applies the write barrier to each word that was
+;; copied as a whole, in case it refers to an object. Until then, a
+;; collection may not update the word, but that's the same as for a
+;; collection just before the copy, since the source is not updated.
+(define (reference-copied! dest offset len)
+  (define-syntax-rule (ptr-size) (foreign-sizeof 'ptr))
+  (begin-unsafe
+   (let ([end (fx- (fx+ offset len) (ptr-size))])
+     (let loop ([i (fxand (fx+ offset (fx- (ptr-size) 1)) (fx- (ptr-size)))])
+       (when (fx<= i end)
+         (let ([v (bytevector-reference-ref dest i)])
+           ;; as in `reference-copy!`, storing #f could change the word
+           (when v (bytevector-reference-set! dest i v)))
+         (loop (fx+ i (ptr-size))))))))
+
 (define (memcpy* to to-offset from from-offset len move?)
+  (define-syntax-rule (copy-bytes!)
+    (if move?
+        (with-interrupts-disabled*
+         (let ([to-addr (ftype-pointer-address to)])
+           (byte-copy/addr to-addr (+ from-offset (- (ftype-pointer-address from) to-addr)) to-addr to-offset len)))
+        (byte-copy from from-offset to to-offset len)))
   (cond
     [(and (ftype-scheme-object-pointer? to)
-          (reference-bytevector? (ftype-scheme-object-pointer-object to))
-          (ftype-scheme-object-pointer? from)
-          (reference-bytevector? (ftype-scheme-object-pointer-object from))
-          (eqv? 0 (bitwise-and len (sub1 (foreign-sizeof 'ptr)))))
-     ;; use `bytevector-reference-set!` to get write barrier
+          (reference-bytevector? (ftype-scheme-object-pointer-object to)))
      (let ([dest (ftype-scheme-object-pointer-object to)]
-           [src (ftype-scheme-object-pointer-object from)]
-           [to-offset (+ to-offset (ftype-scheme-object-pointer-offset to))]
-           [from-offset (+ to-offset (ftype-scheme-object-pointer-offset to))])
-       (let loop ([i 0])
-         (unless (eqv? i len)
-           (bytevector-reference-set! dest (+ to-offset i) (bytevector-reference-ref src (+ from-offset i)))
-           (loop (+ i (foreign-sizeof 'ptr))))))]
-    [else
-     (if move?
-         (with-interrupts-disabled*
-          (let ([to-addr (ftype-pointer-address to)])
-            (byte-copy/addr to-addr (+ from-offset (- (ftype-pointer-address from) to-addr)) to-addr to-offset len)))
-         (byte-copy from from-offset to to-offset len))]))
+           [dest-offset (+ to-offset (fptr-object-offset to))])
+       (cond
+         [(and (ftype-scheme-object-pointer? from)
+               (reference-bytevector? (ftype-scheme-object-pointer-object from))
+               ;; otherwise, no aligned word is copied to an aligned word
+               (eqv? 0 (bitwise-and (- dest-offset
+                                       (+ from-offset (fptr-object-offset from)))
+                                    (sub1 (foreign-sizeof 'ptr)))))
+          (reference-copy! dest
+                           dest-offset
+                           (ftype-scheme-object-pointer-object from)
+                           (+ from-offset (fptr-object-offset from))
+                           len)]
+         [else
+          (copy-bytes!)
+          (reference-copied! dest dest-offset len)]))]
+    [else (copy-bytes!)]))
 
 (define memcpy/memmove
   (case-lambda
@@ -1145,7 +1303,7 @@
         ;; use y of x/y/z
         (check who exact-integer? src-cptr/offset/count)
         (check who exact-nonnegative-integer? count/count/type)
-        (memcpy* (cptr->fptr who cptr) 0 (cptr->fptr who offset/src-cptr/src-cptr) src-cptr/offset/count src-cptr/offset/count (eq? who 'memmove))])]
+        (memcpy* (cptr->fptr who cptr) 0 (cptr->fptr who offset/src-cptr/src-cptr) src-cptr/offset/count count/count/type (eq? who 'memmove))])]
      [else
       ;; use x of x/y/z
       (check who exact-integer? offset/src-cptr/src-cptr)
@@ -1154,16 +1312,22 @@
       (memcpy* (cptr->fptr who cptr) offset/src-cptr/src-cptr (cptr->fptr who src-cptr/offset/count) 0 count/count/type (eq? who 'memmove))])]
    [(who cptr offset src-cptr src-offset/count count/type)
     (check who cpointer? cptr)
-    (check who exact-integer? offset)
-    (check who cpointer? src-cptr)
     (cond
+     [(and (not (fixnum? offset)) (cpointer? offset))
+      ;; no destination offset, so the remaining arguments are
+      ;; the source, its offset, the count, and the type
+      (memcpy/memmove who cptr 0 offset src-cptr src-offset/count count/type)]
      [(ctype? count/type)
       ;; use y of x/y
+      (check who exact-integer? offset)
+      (check who cpointer? src-cptr)
       (check who exact-nonnegative-integer? src-offset/count)
       (let ([sz (ctype-sizeof count/type)])
         (memcpy* (cptr->fptr who cptr) (* sz offset) (cptr->fptr who src-cptr) 0 (* src-offset/count sz) (eq? who 'memmove)))]
      [else
       ;; use x of x/y
+      (check who exact-integer? offset)
+      (check who cpointer? src-cptr)
       (check who exact-integer? src-offset/count)
       (check who exact-nonnegative-integer? count/type)
       (memcpy* (cptr->fptr who cptr) offset (cptr->fptr who src-cptr) src-offset/count count/type (eq? who 'memmove))])]
@@ -1172,6 +1336,7 @@
     (check who exact-integer? offset)
     (check who cpointer? src-cptr)
     (check who exact-integer? src-offset)
+    (check who exact-nonnegative-integer? count)
     (check who ctype? type)
     (let ([sz (ctype-sizeof type)])
       (memcpy* (cptr->fptr who cptr) (* offset sz) (cptr->fptr who src-cptr) (* src-offset sz) (* count sz) (eq? who 'memmove)))]))
@@ -1523,6 +1688,58 @@
 
 (define call-locks (make-eq-hashtable))
 
+;; A lock for `#:lock-name` belongs to an OS thread. Stay in
+;; uninterruptible mode while holding it, because a Racket thread or
+;; future that is stopped, killed, or broken by an exception in between
+;; would leave the lock held.
+(define-syntax-rule (acquire-call-lock lock)
+  (begin
+    (scheduler-start-uninterruptible)
+    (mutex-acquire lock)))
+(define-syntax-rule (release-call-lock lock)
+  (begin
+    (mutex-release lock)
+    (scheduler-end-uninterruptible)))
+
+;; An invalid memory reference (or other failure where Chez Scheme
+;; resets the stack) in a foreign call raises an exception, but it loses
+;; the frame that would have released `lock` and unlocked `ret-ptr`,
+;; where each can be #f. Continuation marks are not lost, so keep a mark
+;; around the call for `clean-up-foreign-after-reset`. The mark includes
+;; the chain of active callbacks to recognize that a failure is in the
+;; call itself instead of a callback from the call. The `e` expression
+;; must be just the foreign call, not in tail position, and with a
+;; single result.
+(define-syntax-rule (with-reset-clean-up lock ret-ptr e)
+  (with-continuation-mark* push-authentic foreign-reset-key (vector (callback-chain) lock ret-ptr)
+    e))
+
+(define foreign-reset-key '#{foreign-reset k2v8r0fqz5w1n3b7x9d4j6m-0})
+
+(define-syntax-rule (callback-chain)
+  (#%$tc-field 'cchain (#%$tc)))
+
+;; Called to handle an exception that is raised after the stack is reset
+(define (clean-up-foreign-after-reset)
+  (let* ([marks (current-mark-stack)]
+         [v (and (pair? marks)
+                 (extract-mark-from-frame (car marks) foreign-reset-key #f))]
+         [failed-call (and v
+                           (eq? (vector-ref v 0) (callback-chain))
+                           v)])
+    ;; Racket code now runs, so no blocking call is the innermost one
+    (begin-foreign-checking
+     (current-lock-status #f))
+    (when failed-call
+      (vector-set! failed-call 0 #f) ; clean up only once
+      (when (vector-ref failed-call 1) (mutex-release (vector-ref failed-call 1)))
+      (when (vector-ref failed-call 2) (unlock-cpointer (vector-ref failed-call 2))))
+    (enable-interrupts-after-reset)
+    ;; these can let another thread run, so they're last
+    (when (and failed-call (vector-ref failed-call 1))
+      (scheduler-end-uninterruptible))
+    (end-foreign-after-reset)))
+
 (define (ffi-call/callable call? in-types out-type abi varargs-after
                            save-errno lock-name blocking? orig-place? atomic? exns?
                            async-apply
@@ -1655,11 +1872,13 @@
                                                         (let ([id ((ctype-s->c type) name orig)] ...)
                                                           (let ([r (with-foreign-mark
                                                                     (begin
-                                                                      (when #,lock (mutex-acquire #,lock))
+                                                                      (when #,lock (acquire-call-lock #,lock))
                                                                       (let ([r (retain
                                                                                 orig ...
-                                                                                (proc id ...))])
-                                                                        (when #,lock (mutex-release #,lock))
+                                                                                #,(if (syntax->datum lock)
+                                                                                      #`(with-reset-clean-up #,lock #f (proc id ...))
+                                                                                      #'(proc id ...)))])
+                                                                        (when #,lock (release-call-lock #,lock))
                                                                         r)))])
                                                             ((ctype-c->s out-type) r)))))])
                                              #`(let*-values ([(type in-types) (values (car in-types) (cdr in-types))]
@@ -1681,20 +1900,31 @@
                        (lambda orig-args
                          (let ([args (map (lambda (a t) ((ctype-s->c t) name a)) orig-args in-types)])
                            ((ctype-c->s out-type) (with-foreign-mark
-                                                   (retain
-                                                    orig-args
-                                                    (#%apply proc args))))))]))]
+                                                   (cond
+                                                     [lock
+                                                      (acquire-call-lock lock)
+                                                      (let ([r (retain
+                                                                orig-args
+                                                                (with-reset-clean-up lock #f (#%apply proc args)))])
+                                                        (release-call-lock lock)
+                                                        r)]
+                                                     [else
+                                                      (retain
+                                                       orig-args
+                                                       (#%apply proc args))])))))]))]
                  [else
                   (lambda orig-args
                     (let ([args (map (lambda (a t) ((ctype-s->c t) name a)) orig-args in-types)])
                       (let ([r (with-foreign-mark
                                 (begin
-                                  (when lock (mutex-acquire lock))
+                                  (when lock (acquire-call-lock lock))
                                   (let ([r (retain
                                             orig-args
-                                            (#%apply (gen-proc (ftype-pointer-address proc-p))
-                                                     args))])
-                                    (when lock (mutex-release lock))
+                                            (let ([proc (gen-proc (ftype-pointer-address proc-p))])
+                                              (if lock
+                                                  (with-reset-clean-up lock #f (#%apply proc args))
+                                                  (#%apply proc args))))])
+                                    (when lock (release-call-lock lock))
                                     r)))])
                         ((ctype-c->s out-type) r))))])
                arity-mask
@@ -1714,53 +1944,81 @@
                                              (cptr->fptr
                                               'ret
                                               (normalized-malloc ret-size ret-malloc-mode)))])
-                           (let ([go (lambda ()
-                                       (when lock (mutex-acquire lock))
-                                       (when (or save-errno ret-ptr) (disable-interrupts))
-                                       (begin-foreign-checking
-                                        (when blocking? (current-lock-status #t)))
-                                       (retain
-                                        orig-args
-                                        (let ([r (let ([args (append
-                                                              (if ret-ptr
-                                                                  (begin
-                                                                    (lock-cpointer ret-ptr)
-                                                                    (list ret-ptr))
-                                                                  '())
-                                                              args)]
-                                                       [proc (gen-proc (ftype-pointer-address proc-p))])
-                                                   (cond
-                                                     [(not exns?)
-                                                      (if save-errno
-                                                          (let-values ([(r errno) (#%apply proc args)])
-                                                            (cons r errno))
-                                                          (#%apply proc args))]
-                                                     [else
-                                                      (call-guarding-foreign-escape
-                                                       (lambda () (if save-errno
-                                                                      (let-values ([(r errno) (#%apply proc args)])
-                                                                        (cons r errno))
-                                                                      (#%apply proc args)))
-                                                       (lambda ()
-                                                         (when lock (mutex-release lock))
-                                                         (begin-foreign-checking
-                                                          (when blocking? (current-lock-status #f)))
-                                                         (when (or save-errno ret-ptr) (enable-interrupts))))]))])
-                                          (when lock (mutex-release lock))
-                                          (begin-foreign-checking
-                                           (when blocking? (current-lock-status #f)))
-                                          (when save-errno
-                                            (thread-cell-set! errno-cell (cdr r)))
-                                          (cond
-                                            [ret-ptr (unlock-cpointer ret-ptr) (enable-interrupts) ret-ptr]
-                                            [save-errno (enable-interrupts) (car r)]
-                                            [else r]))))])
+                           ;; Separate code for a call without a lock, struct result,
+                           ;; or exception support keeps that path as short as before
+                           (let-syntax ([make-go
+                                         (syntax-rules ()
+                                           [(_ lock ret-ptr exns?)
+                                            ;; `errno-box` is #f to save errno for the current thread
+                                            (lambda (errno-box)
+                                              (when exns? (scheduler-start-uninterruptible))
+                                              (when lock (acquire-call-lock lock))
+                                              (when (or save-errno ret-ptr) (disable-interrupts/reset))
+                                              (begin-foreign-checking
+                                               (when blocking? (current-lock-status #t)))
+                                              (retain
+                                               orig-args
+                                               (let ([r (let ([args (append
+                                                                     (if ret-ptr
+                                                                         (begin
+                                                                           (lock-cpointer ret-ptr)
+                                                                           (list ret-ptr))
+                                                                         '())
+                                                                     args)]
+                                                              [proc (gen-proc (ftype-pointer-address proc-p))])
+                                                          (let-syntax ([call (syntax-rules ()
+                                                                               [(_)
+                                                                                (if save-errno
+                                                                                    (let-values ([(r errno) (#%apply proc args)])
+                                                                                      (cons r errno))
+                                                                                    (#%apply proc args))])])
+                                                            (cond
+                                                              [(not exns?)
+                                                               (if (or lock ret-ptr)
+                                                                   (with-reset-clean-up lock ret-ptr (call))
+                                                                   (call))]
+                                                              [else
+                                                               (call-guarding-foreign-escape
+                                                                (lambda () (call))
+                                                                (lambda ()
+                                                                  (when lock (release-call-lock lock))
+                                                                  (begin-foreign-checking
+                                                                   (when blocking? (current-lock-status #f)))
+                                                                  (when ret-ptr (unlock-cpointer ret-ptr))
+                                                                  (when (or save-errno ret-ptr) (enable-interrupts/reset))
+                                                                  (scheduler-end-uninterruptible)))])))])
+                                                 (begin-foreign-checking
+                                                  (when blocking? (current-lock-status #f)))
+                                                 (when save-errno
+                                                   (if errno-box
+                                                       (set-box! errno-box (cdr r))
+                                                       (thread-cell-set! errno-cell (cdr r))))
+                                                 (let ([r (cond
+                                                            [ret-ptr (unlock-cpointer ret-ptr) (enable-interrupts/reset) ret-ptr]
+                                                            [save-errno (enable-interrupts/reset) (car r)]
+                                                            [else r])])
+                                                   (when lock (release-call-lock lock))
+                                                   (when exns? (scheduler-end-uninterruptible))
+                                                   r))))])])
+                           (let ([go (if (or lock ret-ptr exns?)
+                                         (make-go lock ret-ptr exns?)
+                                         (make-go #f #f #f))])
                              (when exns? (future-barricade-for-foreign-escape))
-                             (with-foreign-mark
-                              (if (and orig-place?
-                                       (not (eqv? 0 (get-thread-id))))
-                                  (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda () (go)) #f #t #t #t)
-                                  (go)))))])
+                             (cond
+                               [(and orig-place?
+                                     (not (eqv? 0 (get-thread-id))))
+                                (cond
+                                  [save-errno
+                                   ;; `go` runs in the original place's main thread, but
+                                   ;; errno belongs to the current thread
+                                   (let* ([errno-box (box 0)]
+                                          [r (call-in-original-place (lambda () (go errno-box)))])
+                                     (thread-cell-set! errno-cell (unbox errno-box))
+                                     r)]
+                                  [else
+                                   (call-in-original-place (lambda () (go #f)))])]
+                               [else
+                                (with-foreign-mark (go #f))]))))])
                  ((ctype-c->s out-type) r)))
              (fxsll 1 (length in-types))
              name
@@ -1770,23 +2028,31 @@
         (gen-proc (lambda args ; if ret-size, includes an extra initial argument to receive the result
                     (let ([v (call-as-atomic-callback
                               (lambda ()
-                                (begin-foreign-checking
-                                 (unless async-apply
-                                   ;; Sanity check; if the check fails, things can go bad from here on,
-                                   ;; but we try to continue, anyway
-                                   (when (current-lock-status)
-                                     (#%printf "non-async in callback during blocking: ~s\n" to-wrap))))
-                                ((ctype-s->c out-type)
-                                 'callback
-                                 (apply to-wrap
-                                        (let loop ([args (if ret-size (cdr args) args)] [in-types in-types])
-                                          (cond
-                                           [(null? args) '()]
-                                           [else
-                                            (let* ([arg (car args)]
-                                                   [type (car in-types)]
-                                                   [arg ((ctype-c->s type) arg)])
-                                              (cons arg (loop (cdr args) (cdr in-types))))])))))
+                                ;; `current-lock-status` is #t only while a blocking call is the
+                                ;; innermost foreign call of this OS thread, which is not the case
+                                ;; for the callback's own code or for a call that it makes
+                                (let ([blocking? (meta-if-foreign-checking (current-lock-status) #f)])
+                                  (begin-foreign-checking
+                                   (unless async-apply
+                                     ;; Sanity check; if the check fails, things can go bad from here on,
+                                     ;; but we try to continue, anyway
+                                     (when blocking?
+                                       (#%printf "non-async in callback during blocking: ~s\n" to-wrap)))
+                                   (current-lock-status #f))
+                                  (let ([v ((ctype-s->c out-type)
+                                            'callback
+                                            (apply to-wrap
+                                                   (let loop ([args (if ret-size (cdr args) args)] [in-types in-types])
+                                                     (cond
+                                                      [(null? args) '()]
+                                                      [else
+                                                       (let* ([arg (car args)]
+                                                              [type (car in-types)]
+                                                              [arg ((ctype-c->s type) arg)])
+                                                         (cons arg (loop (cdr args) (cdr in-types))))]))))])
+                                    (begin-foreign-checking
+                                     (current-lock-status blocking?))
+                                    v)))
                               (or #t atomic?) ; force all callbacks to be atomic
                               async-apply
                               async-callback-queue)])
@@ -1917,7 +2183,17 @@
 ;; Can be called in any Scheme thread
 (define (call-as-atomic-callback thunk atomic? async-apply async-callback-queue)
   ;; Interrupts are diabled at this point, because `__disable_interrupts` is
-  ;; always used with `foreign-callable`.
+  ;; always used with `foreign-callable`. The foreign call itself may have
+  ;; disabled interrupts, too, but that must not apply while the callback
+  ;; runs, so that a collection can happen, or while this thread waits for
+  ;; a callback in another thread, so that this thread counts as inactive
+  ;; for a collection there
+  (let* ([resets (suspend-interrupt-resets!)]
+         [v (call-as-atomic-callback/suspended thunk atomic? async-apply async-callback-queue)])
+    (resume-interrupt-resets! resets)
+    v))
+
+(define (call-as-atomic-callback/suspended thunk atomic? async-apply async-callback-queue)
   (cond
    [(eqv? (place-thread-category) PLACE-MAIN-THREAD)
     ;; In the main thread of a place
@@ -1935,7 +2211,7 @@
       (enable-interrupts)
       ;; See also `call-guarding-foreign-escape`, which will need to take
       ;; appropriate steps if `(thunk)` escapes, which currently means ending
-      ;; the scheduler's atomic mode
+      ;; the scheduler's atomic mode and restoring the interrupt-disable count
       (let ([v (thunk)])
         (disable-interrupts)
         (scheduler-end-atomic/counter-only)
@@ -1962,27 +2238,45 @@
                                  #f))]))
 
 (define (call-enabling-ffi-callbacks proc)
-  (disable-interrupts)
-  (let ([v (proc)])
-    (enable-interrupts)
-    v))
+  (with-interrupts-disabled* (proc)))
+
+;; The scheduler's counter that the callbacks below adjust; ending a
+;; mode by changing the counter directly would skip end-atomic callbacks
+(define-syntax (current-atomic-depth stx)
+  (syntax-case stx ()
+    [(_) (with-syntax ([pos current-atomic-virtual-register])
+           #'(virtual-register pos))]
+    [(_ v) (with-syntax ([pos current-atomic-virtual-register])
+             #'(set-virtual-register! pos v))]))
 
 (define scheduler-start-atomic/counter-only void) ; don't check for a future barrier
 (define scheduler-end-atomic/counter-only void)   ; doesn't run end-atomic callbacks, which means that breaks may be delayed
 (define scheduler-start-atomic void)
 (define scheduler-end-atomic void)
-(define (set-scheduler-atomicity-callbacks! start-atomic end-atomic start-atomic/counter-only end-atomic/counter-only)
+(define scheduler-end-uninterruptible void) ; runs end-atomic callbacks, but never moves a future or parallel thread
+(define-syntax-rule (scheduler-start-uninterruptible)
+  (current-atomic-depth (fx+ (current-atomic-depth) 1)))
+(define (set-scheduler-atomicity-callbacks! start-atomic end-atomic start-atomic/counter-only end-atomic/counter-only
+                                            end-uninterruptible)
   (set! scheduler-start-atomic start-atomic)
   (set! scheduler-end-atomic end-atomic)
   (set! scheduler-start-atomic/counter-only start-atomic/counter-only)
-  (set! scheduler-end-atomic/counter-only end-atomic/counter-only))
+  (set! scheduler-end-atomic/counter-only end-atomic/counter-only)
+  (set! scheduler-end-uninterruptible end-uninterruptible))
 
 ;; ----------------------------------------
 
 ;; Call `thunk` to enter a foreign call while wrapping it with a way
 ;; to escape with an exception from a foreign callback during the
-;; call:
+;; call. The exception can also be from the call itself, such as for
+;; an invalid memory reference, and then there's no callback to end.
+;; Must be called in uninterruptible mode, because the C frames that
+;; `call-with-c-return` pushes must be popped in the reverse order, so
+;; another Racket thread cannot run in between. In case of an exception,
+;; `clean-up` must end that mode.
 (define (call-guarding-foreign-escape thunk clean-up)
+  (define atomic-depth (current-atomic-depth))
+  (define disable-count (interrupt-disable-count))
   ((call-with-c-return
     (lambda ()
       (call-with-current-continuation
@@ -1992,7 +2286,10 @@
             ;; Deliver an exception re-raise after returning back
             ;; from `call-with-c-return`:
             (|#%app| esc (lambda ()
-                           (scheduler-end-atomic) ; error in callback means during atomic mode
+                           ;; `clean-up` expects the state at the start of the call,
+                           ;; but an error in a callback means during atomic mode
+                           (restore-interrupt-disable-count! disable-count)
+                           (current-atomic-depth atomic-depth)
                            (clean-up)
                            (raise x))))
           (lambda ()
@@ -2002,6 +2299,34 @@
               (case-lambda
                [(v) (lambda () v)]
                [args (lambda () (#%apply values args))]))))))))))
+
+;; Make a foreign call through `go` in the original place's main
+;; thread and deliver its result or exception in the current thread.
+;; The exception is raised only after `with-foreign-mark` has ended,
+;; because a future cannot be suspended before then.
+(define (call-in-original-place go)
+  ((with-foreign-mark
+    (async-callback-queue-call orig-place-async-callback-queue
+                               (lambda (th) (th))
+                               (lambda () (call-delaying-foreign-failure go))
+                               #f #t #t #t))))
+
+;; Call `go`, which makes a foreign call on behalf of another OS
+;; thread, and return a thunk that delivers the result or exception of
+;; the call in the other thread. An exception in a callback from the
+;; call is left alone, since there are C frames to preserve.
+(define (call-delaying-foreign-failure go)
+  (let ([chain (callback-chain)])
+    (call-with-current-continuation
+     (lambda (esc)
+       (call-with-exception-handler
+        (lambda (x)
+          (if (eq? chain (callback-chain))
+              (|#%app| esc (lambda () (raise x)))
+              x))
+        (lambda ()
+          (let ([r (go)])
+            (lambda () r))))))))
 
 ;; Use before `call-guarding-foreign-escape`, because capturing a
 ;; continuation blocks a future, and that's too late when the
@@ -2040,7 +2365,7 @@
    [(proc in-types out-type abi atomic?)
     (ffi-callback proc in-types out-type abi atomic? #f #f)]
    [(proc in-types out-type abi atomic? async-apply)
-    (ffi-callback proc in-types out-type abi atomic? #f)]
+    (ffi-callback proc in-types out-type abi atomic? async-apply #f)]
    [(proc in-types out-type abi atomic? async-apply varargs-after)
     (check who procedure? proc)
     (check-ffi-callback who in-types out-type abi varargs-after async-apply)
@@ -2353,40 +2678,55 @@
                                      [(and-id . _) (eq? '& (datum and-id)) #'(out-type in-type ...)]
                                      [_ #'(in-type ...)]))]
                        [(result ...) (if errno? #'(r errno) #'(r))])
-           #'(let ()
+           #`(let ()
                decl
                ...
                (lambda (ptr)
                  (let ([proc (wrap (foreign-procedure conv ... (ftype-pointer-address ptr) (in-type ...) out-type))])
                    (lambda (arg ...)
                      prep ...
-                     (let ([mark (start-foreign)])
-                       (let-values ([(result ...) (proc arg ...)])
-                         (end-foreign mark)
-                         (values result ...))))))))))]))
+                     #,(if (and (memq '__original_place convs)
+                                (not (memq '__callback_exns convs)))
+                           ;; the wrapper uses `start-foreign` and `end-foreign` itself
+                           #'(proc arg ...)
+                           #'(let ([mark (start-foreign)])
+                               (let-values ([(result ...) (proc arg ...)])
+                                 (end-foreign mark)
+                                 (values result ...)))))))))))]))
 
 (define (make-call-guarding-foreign-escape proc)
   (lambda args
-    (call-guarding-foreign-escape
-     (lambda () (#%apply proc args))
-     (lambda () (void)))))
+    (scheduler-start-uninterruptible)
+    (call-with-values
+     (lambda ()
+       (call-guarding-foreign-escape
+        (lambda () (#%apply proc args))
+        (lambda () (scheduler-end-uninterruptible))))
+     (case-lambda
+      [(v)
+       (scheduler-end-uninterruptible)
+       v]
+      [vs
+       (scheduler-end-uninterruptible)
+       (#%apply values vs)]))))
 
 (define (make-call-in-original-place proc)
   (lambda args
     (if (not (eqv? 0 (get-thread-id)))
-        (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda () (#%apply proc args))
-                                   #f #t #t #t)
-        (#%apply proc args))))
+        (call-in-original-place (lambda () (#%apply proc args)))
+        (with-foreign-mark (#%apply proc args)))))
 
 (define (make-call-in-original-place/errno proc)
   (lambda args
     (if (not (eqv? 0 (get-thread-id)))
-        (let ([p (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda ()
-                                                                                                 (let-values ([(r e) (#%apply proc args)])
-                                                                                                   (cons r e)))
-                                            #f #t #t #t)])
+        (let ([p (call-in-original-place (lambda ()
+                                           (let-values ([(r e) (#%apply proc args)])
+                                             (cons r e))))])
           (values (car p) (cdr p)))
-        (#%apply proc args))))
+        (let ([mark (start-foreign)])
+          (let-values ([(r e) (#%apply proc args)])
+            (end-foreign mark)
+            (values r e))))))
 
 (define-syntax (ffi2-callback-maker stx)
   (syntax-case stx (quote)
@@ -2444,7 +2784,7 @@
                               (ftype-scheme-object-pointer? val)
                               (eqv? (ftype-scheme-object-pointer-offset val) 0))
                          ;; use `bytevector-reference-set!` to get write barrier
-                         (let ([offset (+ offset (ftype-scheme-object-pointer-offset ptr))])
+                         (let ([offset (+ offset (fptr-object-offset ptr))])
                            (bytevector-reference-set! (ftype-scheme-object-pointer-object ptr) offset (ftype-scheme-object-pointer-object val)))
                          ;; if `ptr` or `val` is a scheme-object pointer, this can make sense
                          ;; in the case that `val` is immobile and retained elsewhere
@@ -2484,7 +2824,7 @@
            ...
            (lambda (ptr offset)
              (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object ptr)
-                                               (+ (ftype-scheme-object-pointer-offset ptr) offset)
+                                               (+ (fptr-object-offset ptr) offset)
                                                out-type/gcable))))]
     [(_  out-type out-type/gcable)
      (with-syntax ([((decl ...) () (out-type out-type/gcable)) (convert-types '() (list #'out-type #'out-type/gcable) #f 0)])
@@ -2494,7 +2834,7 @@
            (lambda (ptr offset)
              (if (ftype-scheme-object-pointer? ptr)
                  (make-ftype-scheme-object-pointer (ftype-scheme-object-pointer-object ptr)
-                                                   (+ (ftype-scheme-object-pointer-offset ptr) offset)
+                                                   (+ (fptr-object-offset ptr) offset)
                                                    out-type/gcable)
                  (make-ftype-pointer out-type (+ (ftype-pointer-address ptr) offset))))))]))
 
@@ -2602,7 +2942,7 @@
                             (let ([m (cpointer-fptr a)])
                               (if (ftype-scheme-object-pointer? m)
                                   (+ (eq-hash-code (ftype-scheme-object-pointer-object m))
-                                     (ftype-scheme-object-pointer-offset m))
+                                     (fptr-object-offset m))
                                   (ftype-pointer-address m)))))
   (inherit-equal+hash! (record-type-descriptor cpointer+offset)
                        (record-type-descriptor cpointer)))
