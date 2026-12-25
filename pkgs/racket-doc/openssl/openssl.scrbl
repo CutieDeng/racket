@@ -766,8 +766,8 @@ the client or server. Like @racket[ssl-load-certificate-chain!], this
 procedure is usually used with server contexts or listeners, seldom
 with client contexts.
 
-Keys may be RSA, EC on P-256, P-384 or P-521, or Ed25519, in PKCS#1,
-SEC1 or PKCS#8 form, PEM by default or DER when @racket[asn1?] is true
+Keys may be RSA (1024 to 16384 bits), EC on P-256, P-384 or P-521, or
+Ed25519, in PKCS#1, SEC1 or PKCS#8 form, PEM by default or DER when @racket[asn1?] is true
 (PKCS#8 may be PBES2-encrypted, see @racket[#:password]); the
 certificate's key type decides the signature scheme offered to peers.
 The @racket[rsa?] argument is accepted for compatibility and ignored.

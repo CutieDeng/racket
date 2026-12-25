@@ -61,12 +61,12 @@ static void trim_int(const unsigned char **p, intptr_t *len){
 void bn_mont_setup(uint64_t*,BN*,const BN*);
 
 /* Fills a verify-only key from a modulus and a public exponent as they stand in a
-   certificate (leading zeros removed). The modulus is 1024 to 4096 bits and odd, the
+   certificate (leading zeros removed). The modulus is 1024 to 16384 bits and odd, the
    exponent fits 64 bits and is odd and at least 3: the sizes that the signature buffers
    and the Montgomery code are made for. Returns 1 on success. */
 static int rsa_verify_key(rsa_key *k,const unsigned char *np,intptr_t nlen,const unsigned char *ep,intptr_t elen){
   uint64_t ev=0; intptr_t i; unsigned char eb[16]; int j;
-  if(nlen<128||nlen>512||np[0]==0||!(np[nlen-1]&1)) return 0;
+  if(nlen<128||nlen>RKTCRYPTO_RSA_MAX_BYTES||np[0]==0||!(np[nlen-1]&1)) return 0;
   if(elen<1||elen>8) return 0;
   for(i=0;i<elen;i++) ev=(ev<<8)|ep[i];
   if(ev<3||!(ev&1)) return 0;

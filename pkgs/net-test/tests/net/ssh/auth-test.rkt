@@ -12,7 +12,7 @@
 (define-runtime-path keys "keys")
 (define c (make-rktcrypto-ssh-crypto))
 (define (signer n) (read-key-signer c (build-path keys n)))
-(define ed (signer "ed25519")) (define rsa (signer "rsa")) (define ec (signer "ecdsa256")) (define small (signer "rsa1024"))
+(define ed (signer "ed25519")) (define rsa (signer "rsa")) (define ec (signer "ecdsa256")) (define small (signer "rsa1024")) (define large (signer "rsa8192"))
 (define (is? s) (lambda (pub) (equal? (ssh-public-blob pub) (ssh-public-blob (ssh-signer-public s)))))
 (define SID (make-bytes 32 7))
 
@@ -64,7 +64,7 @@
                 (ok "alice" "publickey" 'yes #:signature plain-signature)))
 
 (test-case "publickey"
-  (for ([s (list ed rsa ec)]) (check-equal? (result (list (key-credential s)) any-key) (ok "alice" "publickey" 'yes #:signature plain-signature)))
+  (for ([s (list ed rsa large ec)]) (check-equal? (result (list (key-credential s)) any-key) (ok "alice" "publickey" 'yes #:signature plain-signature)))
   (define only-ec (make-auth-policy #:key (lambda (user pub) (and (equal? user "alice") ((is? ec) pub) (list 'info user)))))
   (check-equal? (result (map key-credential (list ed rsa ec)) only-ec) (ok "alice" "publickey" '(info "alice") #:signature plain-signature))
   (check-true (failed? (result (map key-credential (list ed rsa)) only-ec)))

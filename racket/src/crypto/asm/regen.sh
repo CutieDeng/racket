@@ -558,6 +558,8 @@ case "$cmd" in
     # 发射器静态成本回归门禁 (纯模型确定值, 无测量噪声; F3)——全内核 check 时附带
     if [ -z "$want" ]; then
       RKTASM="$RKTASM" "$RACKET" asm/gen/sched-cost.rkt --check || fail=1
+      # 软件 AES 的 S 盒电路（C 头文件，不经 rktasm）
+      "$RACKET" asm/gen/aes-sbox.rkt check rktcrypto_aes_sbox.h || fail=1
     fi
     exit $fail ;;
   gate|gate-sched)

@@ -57,8 +57,9 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_random_bytes(unsigned char *buf, intptr_t s
    generator seeded from the OS: much faster for frequent small
    requests, forward-secret (each request re-keys), and reseeded after
    fork() so a parent and child never share state. This is the default
-   source for `crypto-random-bytes`. Returns 1 on success, 0 on a
-   seeding failure. */
+   source for `crypto-random-bytes`. On Windows it is the same as
+   rktcrypto_system_random, whose generator already runs in the process.
+   Returns 1 on success, 0 on a seeding failure. */
 
 /*************************************************/
 /* Constant-time utilities                       */
@@ -561,7 +562,10 @@ RKTCRYPTO_EXTERN_NOERR int rktcrypto_p521_ecdsa_verify_h(const unsigned char *si
 /* pss = 0 for RSASSA-PKCS1-v1_5, 1 for RSASSA-PSS (MGF1 over the same
    digest). alg is RKTCRYPTO_SHA256/384/512. The message is hashed
    internally. Public keys are raw big-endian (n, e); private keys are
-   PKCS#1 RSAPrivateKey DER. Up to RSA-4096. */
+   PKCS#1 RSAPrivateKey DER. The modulus has 1024 to 16384 bits
+   (RKTCRYPTO_RSA_MAX_BYTES bytes), other sizes are refused; above 4096
+   bits a public exponent has at most 64 bits. */
+#define RKTCRYPTO_RSA_MAX_BYTES 2048
 
 RKTCRYPTO_EXTERN_NOERR int rktcrypto_rsa_oaep_encrypt_pub(const unsigned char *n, intptr_t nlen,
                                                           const unsigned char *e, intptr_t elen,
@@ -581,7 +585,10 @@ RKTCRYPTO_EXTERN_NOERR intptr_t rktcrypto_rsa_sign_msg(int pss, int alg,
                                                        const unsigned char *msg, intptr_t msglen,
                                                        unsigned char *sig);
 /* Signs `msg`; writes modulus-size signature to `sig` and returns its
-   length, or 0 on failure. PSS uses a fresh hLen salt. */
+   length, or 0 on failure. `sig` must have room for the modulus, which is
+   up to RKTCRYPTO_RSA_MAX_BYTES. PSS uses a fresh hLen salt. The private
+   operation is constant-time and blinded with rktcrypto_random_bytes (no
+   randomness: failure), and its result is checked before it is written. */
 
 /*************************************************/
 /* SipHash keyed PRF                             */

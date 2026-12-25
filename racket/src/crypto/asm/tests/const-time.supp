@@ -1,0 +1,158 @@
+# Branches on secrets that asm/tests/test_const_time.c accepts, with the reason. They are
+# conditions only: a table index or a system call that depends on a secret always fails.
+
+# The special cases of the point formulas (identity, P = Q, P = -Q). The scalars are
+# recoded so that a secret one meets them only with negligible probability; the outcome
+# of the test is the same for all of them.
+{
+   jac_double
+   Memcheck:Cond
+   fun:jac_double
+}
+{
+   mixed_add
+   Memcheck:Cond
+   fun:mixed_add
+}
+{
+   mixed_add_hw
+   Memcheck:Cond
+   fun:mixed_add_hw
+}
+{
+   p521_point_double
+   Memcheck:Cond
+   fun:p521_point_double
+}
+{
+   p521_point_add
+   Memcheck:Cond
+   fun:p521_point_add*
+}
+{
+   jac_double_portable
+   Memcheck:Cond
+   fun:jac_double_portable
+}
+{
+   mixed_add_portable
+   Memcheck:Cond
+   fun:mixed_add_portable
+}
+
+# The result of a scalar multiplication is not the identity.
+{
+   p521_to_affine
+   Memcheck:Cond
+   fun:p521_to_affine
+}
+{
+   jac_to_affine
+   Memcheck:Cond
+   fun:jac_to_affine
+}
+
+# Is the private scalar, or the random nonce, between 1 and n - 1 (one branch, on the
+# answer)? Are r and s, which are the signature, 0?
+{
+   ecc_ecdh
+   Memcheck:Cond
+   fun:ecc_ecdh
+}
+{
+   ecc_pubkey
+   Memcheck:Cond
+   fun:ecc_pubkey
+}
+{
+   ecc_sign
+   Memcheck:Cond
+   fun:ecc_sign
+}
+{
+   rktcrypto_p256_ecdsa_sign
+   Memcheck:Cond
+   fun:rktcrypto_p256_ecdsa_sign
+}
+{
+   bn_iszero
+   Memcheck:Cond
+   fun:bn_iszero
+   fun:ecc_sign
+}
+{
+   fp_iszero
+   Memcheck:Cond
+   fun:fp_iszero
+   fun:rktcrypto_p256_ecdsa_sign
+}
+
+# The inverse for the blinding factor: its input is multiplied by a random number first,
+# so the time depends on numbers that are used nowhere else.
+{
+   bnc_inverse_vartime
+   Memcheck:Cond
+   fun:bnc_inverse_vartime
+}
+{
+   run_steps
+   Memcheck:Cond
+   fun:run_steps
+   fun:bnc_inverse_vartime
+}
+
+# The length in bits of an RSA prime is public.
+{
+   bnc_mod_init
+   Memcheck:Cond
+   fun:bnc_mod_init
+}
+{
+   bn_bits
+   Memcheck:Cond
+   fun:bn_bits
+   fun:bnc_mod_init
+}
+
+# Does the signature verify? If not, none is returned.
+{
+   rsa_private_crt
+   Memcheck:Cond
+   fun:rsa_private_crt
+}
+
+# DH: the top 64-bit words of the exponent and of the shared secret that are 0 are dropped
+# (probability 2^-64 each), and a degenerate shared secret (0, 1, p - 1) is refused.
+{
+   bn_norm
+   Memcheck:Cond
+   fun:bn_norm
+   fun:bn_from_be
+}
+{
+   bn_modexp_secret
+   Memcheck:Cond
+   fun:bn_modexp_secret
+}
+{
+   bn_cmp
+   Memcheck:Cond
+   fun:bn_cmp
+   fun:rktcrypto_ffdhe_derive
+}
+{
+   bn_cmp
+   Memcheck:Cond
+   fun:bn_cmp
+   fun:rktcrypto_dh_derive
+}
+{
+   rktcrypto_ffdhe_derive
+   Memcheck:Cond
+   fun:rktcrypto_ffdhe_derive
+}
+{
+   rktcrypto_dh_derive
+   Memcheck:Cond
+   fun:rktcrypto_dh_derive
+}

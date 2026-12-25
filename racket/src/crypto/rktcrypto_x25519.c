@@ -241,6 +241,7 @@ static void fe64_tobytes(unsigned char *s, const fe64 hh)
   for (i = 1; i < 4; i++) { c += h[i]; h[i] = (uint64_t)c; c >>= 64; }
   h[3] &= 0x7fffffffffffffffULL;
   for (i = 0; i < 4; i++) store64_le(s + 8 * i, h[i]);
+  RKTCRYPTO_WIPE(h); RKTCRYPTO_WIPE(t);
 }
 static void fe64_invert(fe64 out, const fe64 z)
 {
@@ -296,6 +297,7 @@ static int x25519_fe64(unsigned char out[32], const unsigned char scalar[32], co
   fe64_invert(z2, z2);
   fe64_mul_x86(x2, x2, z2);
   fe64_tobytes(out, x2);
+  RKTCRYPTO_WIPE(e); RKTCRYPTO_WIPE(st);
   { unsigned char acc = 0; for (i = 0; i < 32; i++) acc |= out[i]; return acc != 0; }
 }
 #endif
@@ -355,6 +357,7 @@ int rktcrypto_x25519(unsigned char out[32], const unsigned char scalar[32],
   fe_invert(z2, z2);
   fe_mul(x2, x2, z2);
   fe_tobytes(out, x2);
+  RKTCRYPTO_WIPE(e); RKTCRYPTO_WIPE(x2); RKTCRYPTO_WIPE(z2); RKTCRYPTO_WIPE(x3); RKTCRYPTO_WIPE(z3);
 
   /* Reject an all-zero output (a low-order input point). */
   {

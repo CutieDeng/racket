@@ -104,6 +104,7 @@
 
 ;; ---- signature schemes ----
 (define rsa-key (pem->private-key (fixture "server_key.pem")))
+(define rsa8192-key (pem->private-key (fixture "server_rsa8192_key.pem")))
 (define p256-key (pem->private-key (fixture "server_ec_key.pem")))
 (define p384-key (pem->private-key (fixture "server_p384_key.pem")))
 (define p521-key (pem->private-key (fixture "server_p521_key.pem")))
@@ -128,8 +129,8 @@
 
 ;; ---- signing and verification ----
 (define content (make-bytes 130 #x20))
-(for ([key (list rsa-key p256-key p384-key p521-key ed-key)]
-      [cert (list "server_crt.pem" "server_ec_crt.pem" "server_p384_crt.pem" "server_p521_crt.pem" "server_ed25519_crt.pem")])
+(for ([key (list rsa-key rsa8192-key p256-key p384-key p521-key ed-key)]
+      [cert (list "server_crt.pem" "server_rsa8192_crt.pem" "server_ec_crt.pem" "server_p384_crt.pem" "server_p521_crt.pem" "server_ed25519_crt.pem")])
   (define pub (certificate-public-key (car (pem->der-list (fixture cert)))))
   (for ([scheme (in-list (key-sig-schemes key 'tls12))])
     (define sig (sign key scheme content))

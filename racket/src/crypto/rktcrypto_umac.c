@@ -12,11 +12,12 @@
    Every conversion between bytes and integers is big-endian (§2.3), except that NH reads the message
    after ENDIAN-SWAP, which is the same as reading each of its 4-byte words little-endian.
 
-   Nothing branches on the message's own bytes: the polynomial's rare-word case (§5.3.2) is computed
-   both ways and selected, which is what §6.6 asks for, since the word it tests is a hash of the
-   message. How many chunks there are, and which polynomial runs, follow the length, which is public. */
+   Nothing branches on the message's own bytes or on the keys: the polynomial's rare-word case (§5.3.2)
+   is computed both ways and selected by a mask, which is what §6.6 asks for, since the word it tests is
+   a hash of the message, and every reduction does the same number of steps. How many chunks there are,
+   and which polynomial runs, follow the length, which is public. */
 
-#include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include "rktcrypto_cipher.h"
 #include <string.h>
 #include <stdint.h>
@@ -49,7 +50,10 @@ static void put_be32(unsigned char *p, uint32_t v) {
   int i;
   for (i = 0; i < 4; i++) p[i] = (unsigned char)(v >> (24 - 8 * i));
 }
-static void wipe(void *p, size_t n) { rktcrypto_secure_clear((unsigned char *)p, 0, (intptr_t)n); }
+static void wipe(void *p, size_t n) { rktcrypto_wipe(p, n); }
+/* all ones when c is 1, 0 when it is 0 */
+static uint64_t mask64(int c) { return rktcrypto_ct_barrier((uint64_t)0 - (uint64_t)c); }
+static u128 mask128(int c) { uint64_t m = mask64(c); return ((u128)m << 64) | m; }
 
 /* ================================ the key derivation function (§3.2.1) */
 
@@ -92,27 +96,27 @@ static uint64_t nh(const unsigned char *key, const unsigned char *msg, size_t le
 
 /* ================================ arithmetic modulo 2^64-59 and 2^128-159
 
-   Both primes are 2^bits - offset, so a product reduces by folding its upper half with offset. */
+   Both primes are 2^bits - offset, so a product reduces by folding its upper half with offset. The
+   polynomial keys have their top 7 bits clear (poly_init), which bounds the upper halves; the other
+   operand is a residue. */
 
 static uint64_t p64(void) { return (uint64_t)0 - P64_OFFSET; }
 static u128 p128(void) { return (u128)0 - P128_OFFSET; }
 
-static uint64_t mulmod64(uint64_t a, uint64_t b) {
-  u128 z = (u128)a * b;
-  uint64_t lo = (uint64_t)z, hi = (uint64_t)(z >> 64);
-  while (hi) {                                  /* 2^64 == 59 (mod p) */
-    u128 t = (u128)hi * P64_OFFSET + lo;
-    lo = (uint64_t)t;
-    hi = (uint64_t)(t >> 64);
-  }
-  while (lo >= p64()) lo -= p64();
-  return lo;
+/* r < 2^64 < 2p, reduced */
+static uint64_t final64(uint64_t r) { return r - (p64() & mask64(r >= p64())); }
+static u128 final128(u128 r) { return r - (p128() & mask128(r >= p128())); }
+
+/* k < 2^57 */
+static uint64_t mulmod64(uint64_t k, uint64_t y) {
+  u128 z = (u128)k * y;
+  z = (z >> 64) * P64_OFFSET + (uint64_t)z;     /* 2^64 == 59 (mod p); under 2^63 + 2^64 */
+  return final64((uint64_t)(z >> 64) * P64_OFFSET + (uint64_t)z);   /* no carry: after one, z's lower half is under 2^63 */
 }
+/* a < p, b any word */
 static uint64_t addmod64(uint64_t a, uint64_t b) {
   uint64_t r = a + b;
-  if (r < a) r += P64_OFFSET;                   /* it went past 2^64, which is 59 mod p */
-  while (r >= p64()) r -= p64();
-  return r;
+  return final64(r + (P64_OFFSET & mask64(r < a)));   /* a sum past 2^64 lost 2^64, which is 59 mod p */
 }
 
 /* lo + hi * 159, as a 128-bit value and the carry above it */
@@ -129,9 +133,10 @@ static u128 fold128(u128 lo, u128 hi, u128 *carry_out) {
   *carry_out = carry;
   return acc2;
 }
-static u128 mulmod128(u128 a, u128 b) {
-  uint64_t a0 = (uint64_t)a, a1 = (uint64_t)(a >> 64);
-  uint64_t b0 = (uint64_t)b, b1 = (uint64_t)(b >> 64);
+/* k < 2^121 */
+static u128 mulmod128(u128 k, u128 y) {
+  uint64_t a0 = (uint64_t)k, a1 = (uint64_t)(k >> 64);
+  uint64_t b0 = (uint64_t)y, b1 = (uint64_t)(y >> 64);
   u128 p00 = (u128)a0 * b0, p01 = (u128)a0 * b1, p10 = (u128)a1 * b0, p11 = (u128)a1 * b1;
   uint64_t z[4];
   u128 t, lo, hi;
@@ -144,15 +149,14 @@ static u128 mulmod128(u128 a, u128 b) {
   z[3] = (uint64_t)((t >> 64) + (p11 >> 64));
   lo = ((u128)z[1] << 64) | z[0];
   hi = ((u128)z[3] << 64) | z[2];
-  while (hi) lo = fold128(lo, hi, &hi);          /* 2^128 == 159 (mod p) */
-  while (lo >= p128()) lo -= p128();
-  return lo;
+  lo = fold128(lo, hi, &hi);                     /* 2^128 == 159 (mod p); the carry is at most 2 */
+  t = lo + (uint64_t)hi * P128_OFFSET;
+  t += P128_OFFSET & mask128(t < lo);            /* the second fold can carry once more */
+  return final128(t);
 }
 static u128 addmod128(u128 a, u128 b) {
   u128 r = a + b;
-  if (r < a) r += P128_OFFSET;
-  while (r >= p128()) r -= p128();
-  return r;
+  return final128(r + (P128_OFFSET & mask128(r < a)));
 }
 
 /* ================================ L2-HASH, over the stream of NH results (§5.3.1)
@@ -188,21 +192,21 @@ static void poly_init(struct poly_state *s, const unsigned char key[24]) {
 
 static void poly64_step(struct poly_state *s, uint64_t m) {
   const uint64_t maxwordrange = ~(uint64_t)0 - ((uint64_t)1 << 32) + 1;   /* 2^64 - 2^32 */
-  int rare = (m >= maxwordrange);
-  uint64_t first = rare ? (p64() - 1) : m;       /* the marker is p-1 */
+  uint64_t rare = mask64(m >= maxwordrange);
+  uint64_t first = ((p64() - 1) & rare) | (m & ~rare);   /* the marker is p-1 */
   uint64_t y2;
   s->y64 = addmod64(mulmod64(s->k64, s->y64), first);
   y2 = addmod64(mulmod64(s->k64, s->y64), m - P64_OFFSET);
-  if (rare) s->y64 = y2;                         /* the rare word takes the second step as well */
+  s->y64 = (y2 & rare) | (s->y64 & ~rare);       /* the rare word takes the second step as well */
 }
 static void poly128_step(struct poly_state *s, u128 m) {
   const u128 maxwordrange = ~(u128)0 - ((u128)1 << 96) + 1;               /* 2^128 - 2^96 */
-  int rare = (m >= maxwordrange);
-  u128 first = rare ? (p128() - 1) : m;
+  u128 rare = mask128(m >= maxwordrange);
+  u128 first = ((p128() - 1) & rare) | (m & ~rare);
   u128 y2;
   s->y128 = addmod128(mulmod128(s->k128, s->y128), first);
   y2 = addmod128(mulmod128(s->k128, s->y128), m - P128_OFFSET);
-  if (rare) s->y128 = y2;
+  s->y128 = (y2 & rare) | (s->y128 & ~rare);
 }
 
 static void poly_wide_bytes(struct poly_state *s, const unsigned char *b, size_t n) {
@@ -253,14 +257,22 @@ static void poly_final(struct poly_state *s, unsigned char out[16]) {
 
 /* ================================ L3-HASH (§5.4.1) */
 
+/* v mod 2^36-5: 2^36 == 5, so the bits above the 36th fold with 5 */
+static uint64_t mod36(uint64_t v) {
+  const uint64_t low = ((uint64_t)1 << 36) - 1;
+  v = (v & low) + (v >> 36) * 5;                 /* under 2^36 + 2^31 */
+  v = (v & low) + (v >> 36) * 5;                 /* under 2^36 */
+  return v - (P36 & mask64(v >= P36));
+}
+
 static void l3_hash(const unsigned char key1[64], const unsigned char key2[4],
                     const unsigned char m[16], unsigned char out[4]) {
   uint64_t y = 0;
   int i;
   for (i = 0; i < 8; i++) {
-    uint64_t k = be64(key1 + 8 * i) % P36;
+    uint64_t k = mod36(be64(key1 + 8 * i));
     uint64_t w = ((uint64_t)m[2 * i] << 8) | m[2 * i + 1];
-    y = (y + k * w) % P36;
+    y = mod36(y + k * w);
   }
   put_be32(out, (uint32_t)y);
   for (i = 0; i < 4; i++) out[i] ^= key2[i];

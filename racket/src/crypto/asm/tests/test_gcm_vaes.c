@@ -2,9 +2,7 @@
    against the two-pass path with the VAES and VPCLMULQDQ feature bits cleared (the AES-NI +
    PCLMUL intrinsics, themselves checked against the portable cipher by test_aes_x86.c).
    Build (from racket/src/crypto, on VAES + VPCLMULQDQ + AVX-512 hardware):
-     gcc -O2 -I. -o /tmp/test_gcm_vaes asm/tests/test_gcm_vaes.c rktcrypto_gcm_vaes.S rktcrypto_aes_ctr_vaes.S \
-         rktcrypto_ghash_vpclmul.S rktcrypto_sha256_x86.S rktcrypto_x86.c rktcrypto_cpu.c rktcrypto_gcm.c \
-         rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c */
+     gcc -O2 -I. -o /tmp/test_gcm_vaes asm/tests/test_gcm_vaes.c rktcrypto_*.S rktcrypto_*.c */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

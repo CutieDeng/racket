@@ -5,6 +5,7 @@
    (no data-dependent branches or table lookups). SIMD acceleration
    may be added later behind dispatch. */
 
+#include "rktcrypto_private.h"
 #include "rktcrypto_cipher.h"
 #include <string.h>
 #if defined(RKTCRYPTO_X86_KERNELS)
@@ -77,6 +78,7 @@ void rktcrypto_chacha20_block(const unsigned char key[32],
   uint32_t state[16];
   chacha20_setup(state, key, nonce, counter);
   chacha20_core(state, out);
+  RKTCRYPTO_WIPE(state);
 }
 
 void rktcrypto_hchacha20(const unsigned char key[32],
@@ -284,7 +286,9 @@ intptr_t rktcrypto_chacha20poly1305_fused(const unsigned char key[32], const uns
 {
   uint32_t st[16];
   chacha20_setup(st, key, nonce, 1);
-  return chacha20poly1305_fused_units(st, in, out, encrypt ? out : in, len, poly);
+  len = chacha20poly1305_fused_units(st, in, out, encrypt ? out : in, len, poly);
+  RKTCRYPTO_WIPE(st);
+  return len;
 }
 #endif
 
@@ -330,6 +334,7 @@ intptr_t rktcrypto_chacha20poly1305_fused(const unsigned char key[32], const uns
       rktcrypto_poly1305_update(poly, in, units * 1024);
       chacha20_units_avx512(st, in, out, units);
     }
+    RKTCRYPTO_WIPE(st);
     return units * 1024;
   }
   rktcrypto_poly1305_export64(poly, hr);
@@ -356,6 +361,7 @@ intptr_t rktcrypto_chacha20poly1305_fused(const unsigned char key[32], const uns
     else rktcrypto_chacha20poly1305_units_ssse3(st, in, out, units, in, hr);
     rktcrypto_poly1305_import64(poly, hr);
   }
+  RKTCRYPTO_WIPE(st); RKTCRYPTO_WIPE(hr);
   return units * usz;
 }
 #endif
@@ -414,5 +420,7 @@ void rktcrypto_chacha20_xor(const unsigned char key[32],
     out += n;
     len -= n;
     state[12]++;   /* next block counter (wraps at 2^32 per spec) */
+    if (len <= 0) RKTCRYPTO_WIPE(block);
   }
+  RKTCRYPTO_WIPE(state);
 }

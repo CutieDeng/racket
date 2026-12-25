@@ -8,7 +8,7 @@
    void mont_cios_asm(u64 *r, const u64 *a, const u64 *b, const u64 *m,
                       u64 n0, intptr_t nl, u64 *t);  t = caller scratch, nl+2 words.
    Source: asm/mont_cios.asm
-   rktasm 5eb2aab5b9: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
+   rktasm 062b94c2a8: cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes
    Regenerate: asm/regen.sh regen mont_cios   (gates: asm/tests/ diff + BASELINE.md ±2%)
    AArch64 dual-branch: __APPLE__ = Apple/Mach-O body (--gnu-input --apple --elim --default-abi aapcs64 --keep-comments --allow-sp-writes),
    else = ELF/GNU body (same instructions, ELF symbol syntax). */
@@ -105,15 +105,16 @@ Lmont_cios_asm$sub1:
     ldr x7, [x6, x5, LSL #3]
     cmp x7, #0
     csel x2, xzr, x2, NE    ; t[nl]!=0 -> bor=0 (keep tmp); else keep bor
-    cbz x2, Lmont_cios_asm$done
     mov x12, #0
-Lmont_cios_asm$cpy:
+Lmont_cios_asm$sel:
     ldr x7, [x6, x12, LSL #3]
-    str x7, [x0, x12, LSL #3]
+    ldr x1, [x0, x12, LSL #3]
+    cmp x2, #0
+    csel x1, x1, x7, EQ
+    str x1, [x0, x12, LSL #3]
     add x12, x12, #1
     cmp x12, x5
-    b.lt Lmont_cios_asm$cpy
-Lmont_cios_asm$done:
+    b.lt Lmont_cios_asm$sel
     ldp x29, x30, [sp], #16
     ret
 
@@ -218,15 +219,16 @@ mont_cios_asm:
     ldr x7, [x6, x5, LSL #3]
     cmp x7, #0
     csel x2, xzr, x2, NE    // t[nl]!=0 -> bor=0 (keep tmp); else keep bor
-    cbz x2, .Lmont_cios_asm$done
     mov x12, #0
-.Lmont_cios_asm$cpy:
+.Lmont_cios_asm$sel:
     ldr x7, [x6, x12, LSL #3]
-    str x7, [x0, x12, LSL #3]
+    ldr x1, [x0, x12, LSL #3]
+    cmp x2, #0
+    csel x1, x1, x7, EQ
+    str x1, [x0, x12, LSL #3]
     add x12, x12, #1
     cmp x12, x5
-    b.lt .Lmont_cios_asm$cpy
-.Lmont_cios_asm$done:
+    b.lt .Lmont_cios_asm$sel
     ldp x29, x30, [sp], #16
     ret
 # if defined(__ELF__)

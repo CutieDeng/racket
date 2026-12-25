@@ -8,7 +8,7 @@
    decompose/hint/eta-sampling routines are selected below with #if on the
    parameter values. From scratch, no external code. */
 
-#include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include "rktcrypto_digest.h"
 #include <string.h>
 #include <stdint.h>
@@ -182,6 +182,7 @@ static void shake128(unsigned char *out,size_t outlen,const unsigned char *in,si
 static void shake256(unsigned char *out,size_t outlen,const unsigned char *in,size_t inlen){
   rktcrypto_keccak_ctx_t c; rktcrypto_keccak_core_init(&c,136,0x1f);
   rktcrypto_keccak_core_update(&c,in,(intptr_t)inlen); rktcrypto_keccak_core_final(&c,out,(intptr_t)outlen);
+  RKTCRYPTO_WIPE(c);   /* the permutation can be run backwards */
 }
 
 static unsigned int rej_uniform(int32_t *a,unsigned int len,const unsigned char *buf,unsigned int buflen){
@@ -223,12 +224,14 @@ static void poly_uniform_eta(poly *a,const unsigned char seed[DIL_CRHBYTES],uint
   unsigned char in[DIL_CRHBYTES+2]; unsigned char buf[136*3];
   memcpy(in,seed,DIL_CRHBYTES); in[DIL_CRHBYTES]=(unsigned char)(nonce&0xFF); in[DIL_CRHBYTES+1]=(unsigned char)(nonce>>8);
   shake256(buf,sizeof(buf),in,DIL_CRHBYTES+2); rej_eta(a->coeffs,DIL_N,buf,sizeof(buf));
+  RKTCRYPTO_WIPE(in); RKTCRYPTO_WIPE(buf);
 }
 static void polyz_unpack(poly *r,const unsigned char *a);
 static void poly_uniform_gamma1(poly *a,const unsigned char seed[DIL_CRHBYTES],uint16_t nonce){
   unsigned char in[DIL_CRHBYTES+2]; unsigned char buf[DIL_POLYZ_PACKEDBYTES];
   memcpy(in,seed,DIL_CRHBYTES); in[DIL_CRHBYTES]=(unsigned char)(nonce&0xFF); in[DIL_CRHBYTES+1]=(unsigned char)(nonce>>8);
   shake256(buf,sizeof(buf),in,DIL_CRHBYTES+2); polyz_unpack(a,buf);
+  RKTCRYPTO_WIPE(in); RKTCRYPTO_WIPE(buf);
 }
 static void poly_challenge(poly *c,const unsigned char seed[DIL_CTILDEBYTES]){
   unsigned int i,b,pos; uint64_t signs; unsigned char buf[136*5];
@@ -398,6 +401,7 @@ static int polyvecl_chknorm(const polyvecl *v,int32_t B){ int i; for(i=0;i<DIL_L
 static void polyvecl_pointwise_acc_montgomery(poly *w,const polyvecl *u,const polyvecl *v){
   int i; poly t; poly_pointwise_montgomery(w,&u->vec[0],&v->vec[0]);
   for(i=1;i<DIL_L;i++){ poly_pointwise_montgomery(&t,&u->vec[i],&v->vec[i]); poly_add(w,w,&t); }
+  RKTCRYPTO_WIPE(t);
 }
 static void polyvec_matrix_pointwise_montgomery(polyveck *t,const polyvecl mat[DIL_K],const polyvecl *v){
   int i; for(i=0;i<DIL_K;i++) polyvecl_pointwise_acc_montgomery(&t->vec[i],&mat[i],v);
@@ -487,6 +491,8 @@ int MLD_NAME(keypair_derand)(unsigned char *pk,unsigned char *sk,const unsigned 
   pack_pk(pk,rho,&t1);
   shake256(tr,DIL_TRBYTES,pk,DIL_PUBLICKEYBYTES);
   pack_sk(sk,rho,tr,key,&t0,&s1,&s2);
+  RKTCRYPTO_WIPE(seedbuf); RKTCRYPTO_WIPE(inbuf); RKTCRYPTO_WIPE(s1); RKTCRYPTO_WIPE(s1hat);
+  RKTCRYPTO_WIPE(s2); RKTCRYPTO_WIPE(t0); RKTCRYPTO_WIPE(t);
   return 1;
 }
 static int mld_sign_internal(unsigned char *sig,const unsigned char *m,size_t mlen,
@@ -527,12 +533,17 @@ static int mld_sign_internal(unsigned char *sig,const unsigned char *m,size_t ml
     if(polyveck_chknorm(&h,DIL_GAMMA2)) continue;
     polyveck_add(&w0,&w0,&h);
     if(polyveck_make_hint(&h,&w0,&w1)>DIL_OMEGA) continue;
-    pack_sig(sig,ctilde,&z,&h); return 1;
+    pack_sig(sig,ctilde,&z,&h); break;
   }
+  /* y or w0 and the published z give s1 or s2; z, h and w1 also held rejected values */
+  RKTCRYPTO_WIPE(key); RKTCRYPTO_WIPE(rhoprime); RKTCRYPTO_WIPE(keymu); RKTCRYPTO_WIPE(kc); RKTCRYPTO_WIPE(w1packed);
+  RKTCRYPTO_WIPE(s1); RKTCRYPTO_WIPE(s2); RKTCRYPTO_WIPE(t0); RKTCRYPTO_WIPE(y); RKTCRYPTO_WIPE(z);
+  RKTCRYPTO_WIPE(w1); RKTCRYPTO_WIPE(w0); RKTCRYPTO_WIPE(h);
+  return 1;
 }
 int MLD_NAME(sign)(unsigned char *sig,const unsigned char *m,intptr_t mlen,const unsigned char *sk){
   unsigned char rnd[DIL_RNDBYTES]; if(!rktcrypto_random_bytes(rnd,0,DIL_RNDBYTES)) return 0;
-  return mld_sign_internal(sig,m,(size_t)mlen,NULL,0,sk,rnd);
+  { int ok=mld_sign_internal(sig,m,(size_t)mlen,NULL,0,sk,rnd); RKTCRYPTO_WIPE(rnd); return ok; }
 }
 int MLD_NAME(sign_derand)(unsigned char *sig,const unsigned char *m,intptr_t mlen,const unsigned char *sk){
   unsigned char rnd[DIL_RNDBYTES]; memset(rnd,0,sizeof(rnd));
@@ -543,7 +554,7 @@ int MLD_NAME(sign_ctx)(unsigned char *sig,const unsigned char *m,intptr_t mlen,
   unsigned char rnd[DIL_RNDBYTES];
   if(ctxlen<0 || ctxlen>255) return 0;
   if(!rktcrypto_random_bytes(rnd,0,DIL_RNDBYTES)) return 0;
-  return mld_sign_internal(sig,m,(size_t)mlen,ctx,(size_t)ctxlen,sk,rnd);
+  { int ok=mld_sign_internal(sig,m,(size_t)mlen,ctx,(size_t)ctxlen,sk,rnd); RKTCRYPTO_WIPE(rnd); return ok; }
 }
 static int mld_verify_internal(const unsigned char *sig,const unsigned char *m,size_t mlen,
                                const unsigned char *ctx,size_t ctxlen,const unsigned char *pk){
@@ -582,5 +593,5 @@ int MLD_NAME(verify_ctx)(const unsigned char *sig,const unsigned char *m,intptr_
 }
 int MLD_NAME(keypair)(unsigned char *pk,unsigned char *sk){
   unsigned char seed[DIL_SEEDBYTES]; if(!rktcrypto_random_bytes(seed,0,DIL_SEEDBYTES)) return 0;
-  return MLD_NAME(keypair_derand)(pk,sk,seed);
+  { int ok=MLD_NAME(keypair_derand)(pk,sk,seed); RKTCRYPTO_WIPE(seed); return ok; }
 }

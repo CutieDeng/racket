@@ -6,7 +6,8 @@
    / 275 / 325 bits), matching OpenSSL's defaults for the same groups.
    TLS 1.3 uses ECDHE instead; this exists for TLS 1.2 FFDHE
    interoperability and protocol completeness. From scratch, no external
-   code. */
+   code. The exponentiations are constant-time: the length of the private
+   exponent in bytes is the only thing about it that the time shows. */
 
 #include "rktcrypto_private.h"
 #include "rktcrypto_ffc.h"
@@ -115,7 +116,7 @@ int rktcrypto_ffdhe_keygen(int group, unsigned char *priv_out, intptr_t *privlen
   BN P, X, G, Y;
   intptr_t nb = (privbits + 7) / 8;
   unsigned char buf[64];
-  int tries;
+  int tries, ok;
   if (!pb) return 0;
   for (tries = 0; ; tries++) {
     if (tries == 100) return 0;
@@ -126,11 +127,15 @@ int rktcrypto_ffdhe_keygen(int group, unsigned char *priv_out, intptr_t *privlen
   }
   bn_from_be(&P, pb, (int)plen);
   bn_set_u64(&G, 2);
-  bn_modexp(&Y, &G, &X, &P);
-  memcpy(priv_out, buf, nb);
-  *privlen = nb;
-  bn_to_be(pub_out, (int)plen, &Y);
-  return 1;
+  ok = bn_modexp_secret(&Y, &G, &X, privbits, &P);
+  if (ok) {
+    memcpy(priv_out, buf, nb);
+    *privlen = nb;
+    bn_to_be(pub_out, (int)plen, &Y);
+  }
+  RKTCRYPTO_WIPE(X);
+  RKTCRYPTO_WIPE(buf);
+  return ok;
 }
 
 int rktcrypto_ffdhe_derive(int group, const unsigned char *priv, intptr_t privlen,
@@ -140,7 +145,8 @@ int rktcrypto_ffdhe_derive(int group, const unsigned char *priv, intptr_t privle
   intptr_t plen; int privbits;
   const unsigned char *pb = ffdhe_p(group, &plen, &privbits);
   BN P, X, T, S, Pm1, One;
-  if (!pb) return 0;
+  int ok;
+  if (!pb || peerlen <= 0 || peerlen > plen || privlen <= 0 || privlen > 64) return 0;
   bn_from_be(&P, pb, (int)plen);
   bn_from_be(&T, peer, (int)peerlen);
   bn_set_u64(&One, 1);
@@ -150,12 +156,14 @@ int rktcrypto_ffdhe_derive(int group, const unsigned char *priv, intptr_t privle
   if (bn_cmp(&T, &One) <= 0) return 0;
   if (bn_cmp(&T, &Pm1) >= 0) return 0;
   bn_from_be(&X, priv, (int)privlen);
-  if (bn_is_zero(&X)) return 0;
-  bn_modexp(&S, &T, &X, &P);
-  /* reject degenerate shared secrets */
-  if (bn_is_zero(&S) || bn_cmp(&S, &One) == 0 || bn_cmp(&S, &Pm1) == 0) return 0;
-  bn_to_be(out, (int)plen, &S);
-  return 1;
+  ok = !bn_is_zero(&X)
+       && bn_modexp_secret(&S, &T, &X, 8 * (int)privlen, &P)
+       /* reject degenerate shared secrets */
+       && !bn_is_zero(&S) && bn_cmp(&S, &One) != 0 && bn_cmp(&S, &Pm1) != 0;
+  if (ok) bn_to_be(out, (int)plen, &S);
+  RKTCRYPTO_WIPE(X);
+  RKTCRYPTO_WIPE(S);
+  return ok;
 }
 
 /* ---- caller-supplied group (see rktcrypto_ffc.h) ---- */
@@ -174,7 +182,7 @@ int rktcrypto_dh_keygen(const unsigned char *p, intptr_t plen,
   BN P, G, X, Y, One, Pm1;
   intptr_t nb = (privbits + 7) / 8;
   unsigned char buf[64];
-  int tries;
+  int tries, ok;
   if (plen <= 0 || plen > DH_MAX_BYTES || glen <= 0 || glen > plen) return 0;
   if (privbits < 1 || nb > (intptr_t)sizeof(buf)) return 0;
   bn_from_be(&P, p, (int)plen);
@@ -190,11 +198,15 @@ int rktcrypto_dh_keygen(const unsigned char *p, intptr_t plen,
     bn_from_be(&X, buf, (int)nb);
     if (!bn_is_zero(&X)) break;
   }
-  bn_modexp(&Y, &G, &X, &P);
-  memcpy(priv_out, buf, nb);
-  *privlen = nb;
-  bn_to_be(pub_out, (int)plen, &Y);
-  return 1;
+  ok = bn_modexp_secret(&Y, &G, &X, privbits, &P);
+  if (ok) {
+    memcpy(priv_out, buf, nb);
+    *privlen = nb;
+    bn_to_be(pub_out, (int)plen, &Y);
+  }
+  RKTCRYPTO_WIPE(X);
+  RKTCRYPTO_WIPE(buf);
+  return ok;
 }
 
 int rktcrypto_dh_derive(const unsigned char *p, intptr_t plen,
@@ -203,6 +215,7 @@ int rktcrypto_dh_derive(const unsigned char *p, intptr_t plen,
                         unsigned char *out)
 {
   BN P, X, T, S, Pm1, One;
+  int ok;
   if (plen <= 0 || plen > DH_MAX_BYTES || peerlen <= 0 || peerlen > plen) return 0;
   if (privlen <= 0 || privlen > 64) return 0;
   bn_from_be(&P, p, (int)plen);
@@ -214,10 +227,12 @@ int rktcrypto_dh_derive(const unsigned char *p, intptr_t plen,
   if (bn_cmp(&T, &One) <= 0) return 0;
   if (bn_cmp(&T, &Pm1) >= 0) return 0;
   bn_from_be(&X, priv, (int)privlen);
-  if (bn_is_zero(&X)) return 0;
-  bn_modexp(&S, &T, &X, &P);
-  /* reject degenerate shared secrets */
-  if (bn_is_zero(&S) || bn_cmp(&S, &One) == 0 || bn_cmp(&S, &Pm1) == 0) return 0;
-  bn_to_be(out, (int)plen, &S);
-  return 1;
+  ok = !bn_is_zero(&X)
+       && bn_modexp_secret(&S, &T, &X, 8 * (int)privlen, &P)
+       /* reject degenerate shared secrets */
+       && !bn_is_zero(&S) && bn_cmp(&S, &One) != 0 && bn_cmp(&S, &Pm1) != 0;
+  if (ok) bn_to_be(out, (int)plen, &S);
+  RKTCRYPTO_WIPE(X);
+  RKTCRYPTO_WIPE(S);
+  return ok;
 }

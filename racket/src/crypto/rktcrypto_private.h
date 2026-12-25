@@ -2,6 +2,7 @@
 #define __RKTCRYPTO_PRIVATE_H__
 
 #include "rktcrypto.h"
+#include <string.h>
 
 #if defined(_WIN32) || defined(_WIN64)
 # define RKTCRYPTO_OS_WINDOWS 1
@@ -21,6 +22,32 @@
 #if defined(__x86_64__) && (defined(__ELF__) || defined(_WIN32))
 # define RKTCRYPTO_X86_KERNELS 1
 #endif
+
+/* Hides a mask from the optimizer, which could otherwise turn a selection by mask
+   back into a branch. */
+#if defined(__GNUC__) || defined(__clang__)
+static inline uint64_t rktcrypto_ct_barrier(uint64_t x) { __asm__("" : "+r"(x)); return x; }
+#else
+static __inline uint64_t rktcrypto_ct_barrier(uint64_t x) { volatile uint64_t v = x; return v; }
+#endif
+
+/* Clears a local that held a secret, just before the function returns. The empty asm
+   counts as a reader of the memory, so the store stays; unlike a call of
+   rktcrypto_secure_clear a short clear is a few inline instructions. */
+#if defined(__GNUC__) || defined(__clang__)
+static inline void rktcrypto_wipe(void *p, size_t n)
+{
+# if !defined(__clang__)
+  __asm__("" : "+r"(n));      /* GCC would write a clear of a known size as rep stos, slower than memset */
+# endif
+  memset(p, 0, n);
+  __asm__("" : : "r"(p) : "memory");
+}
+#else
+static __inline void rktcrypto_wipe(void *p, size_t n) { rktcrypto_secure_clear((unsigned char *)p, 0, (intptr_t)n); }
+#endif
+/* a local variable or array (not a pointer) */
+#define RKTCRYPTO_WIPE(a) rktcrypto_wipe(&(a), sizeof(a))
 
 /* One-time setup of a static table. Any function of the library may run in several
    threads at once, and the first uses of a table can coincide: `rktcrypto_once` runs

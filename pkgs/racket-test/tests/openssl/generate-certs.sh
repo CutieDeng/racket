@@ -99,7 +99,7 @@ make_server "server_ultimate_key.pem" "server_ultimate_crt.pem" \
             "ca_key.pem" "cacert.pem"
 
 # A P-256 (ECDSA) server identity for the ECDHE-ECDSA cipher suites, and
-# P-384 / P-521 / Ed25519 identities for the key-type tests
+# P-384 / P-521 / Ed25519 / RSA-8192 identities for the key-type tests
 if [ ! -f "server_ec_key.pem" ] ; then
     openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "server_ec_key.pem"
 fi
@@ -110,7 +110,8 @@ make_server "server_ec_key.pem" "server_ec_crt.pem" \
 [ -f "server_p384_key.pem" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "server_p384_key.pem"
 [ -f "server_p521_key.pem" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-521 -out "server_p521_key.pem"
 [ -f "server_ed25519_key.pem" ] || openssl genpkey -algorithm ED25519 -out "server_ed25519_key.pem"
-for kt in p384 p521 ed25519 ; do
+[ -f "server_rsa8192_key.pem" ] || openssl genrsa -out "server_rsa8192_key.pem" 8192
+for kt in p384 p521 ed25519 rsa8192 ; do
     make_server "server_${kt}_key.pem" "server_${kt}_crt.pem" \
                 "$NAME_PREFIX2/CN=server.example.com/emailAddress=server@example.com" \
                 "DNS.1=server.example.com" \

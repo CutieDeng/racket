@@ -9,7 +9,6 @@
    CSPRNG. SHA-256 comes from the existing digest core. No external
    code. */
 
-#include "rktcrypto.h"
 #include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
@@ -87,8 +86,8 @@ mont_mul_portable(u64 r[4],const u64 a[4],const u64 b[4],const mont_ctx *ctx){
   { u64 out[4]; int k; for(k=0;k<4;k++)out[k]=t[k];
     /* if t>=m (including the overflow limb t[4]) subtract m */
     u64 borrow; u64 tmp[4]; borrow=bn_sub(tmp,out,m);
-    u64 ge=(t[4]!=0)|(borrow==0);
-    for(k=0;k<4;k++)r[k]=ge?tmp[k]:out[k]; }
+    u64 keep=rktcrypto_ct_barrier((u64)0-(borrow&(t[4]^1)));   /* t[4] is 0 or 1 */
+    for(k=0;k<4;k++)r[k]=(out[k]&keep)|(tmp[k]&~keep); }
 }
 
 /* Route every field/scalar multiply to the fastest available backend.
@@ -165,8 +164,8 @@ static void mont_add(u64 r[4],const u64 a[4],const u64 b[4],const u64 m[4]){
   t2=p256_addc(a[2],b[2],c,&c);  t3=p256_addc(a[3],b[3],c,&c);
   s0=p256_subb(t0,m[0],0,&br);   s1=p256_subb(t1,m[1],br,&br);
   s2=p256_subb(t2,m[2],br,&br);  s3=p256_subb(t3,m[3],br,&br);
-  ge = c | (br^1);                       /* carry-out OR (t >= m) */
-  r[0]=ge?s0:t0; r[1]=ge?s1:t1; r[2]=ge?s2:t2; r[3]=ge?s3:t3;
+  ge = rktcrypto_ct_barrier(0-(uint64_t)(c | (br^1)));   /* carry-out OR (t >= m), as a mask */
+  r[0]=t0^((s0^t0)&ge); r[1]=t1^((s1^t1)&ge); r[2]=t2^((s2^t2)&ge); r[3]=t3^((s3^t3)&ge);
 }
 static void mont_sub(u64 r[4],const u64 a[4],const u64 b[4],const u64 m[4]){
   unsigned long long br,c,t0,t1,t2,t3,mask;
@@ -544,10 +543,13 @@ static void batch_affine(jac *pts,int n){
    plus one constant-time-selected masked add. Bit-exact with jac_scalarmult.
    The point P is public in every caller (peer key / signature term); only
    the per-window digit is secret, so it is handled constant-time (cmov scan
-   over the table + mask of the zero digit), mirroring the comb. */
+   over the table + mask of the zero digit), mirroring the comb.
+   The digits are those of k + n or k + 2n, whichever has 257 bits, so the first one is
+   2 to 4 and the sum starts from its table entry: with leading zero digits it would
+   stay at the identity for some steps, and the time would tell how many. */
 static void jac_scalarmult_win(jac *r,const u64 k[4],const jac *p){
   jac T[17], acc, sel, tmp; int i,j,d;
-  unsigned char p_str[33]; u64 negY[4], zero[4]={0,0,0,0};
+  unsigned char p_str[33]; u64 negY[4], zero[4]={0,0,0,0}, e[4];
   /* signed width-5 window: table of |digit| multiples 1P..16P, affine. P is
      affine (Z=mont1) in every caller, so build with mixed_add. */
   for(i=0;i<4;i++){T[0].X[i]=0;T[0].Y[i]=0;T[0].Z[i]=0;} T[0].X[0]=1;T[0].Y[0]=1; /* O */
@@ -555,11 +557,17 @@ static void jac_scalarmult_win(jac *r,const u64 k[4],const jac *p){
   jac_double(&T[2],p);
   for(i=3;i<=16;i++) mixed_add(&T[i],&T[i-1],p);
   batch_affine(&T[1],16);                          /* T[1..16] -> affine */
-  /* scalar -> 33 little-endian bytes (top zero, for the Booth overlap) */
-  for(i=0;i<4;i++){ u64 wv=k[i]; for(j=0;j<8;j++) p_str[i*8+j]=(unsigned char)(wv>>(8*j)); }
-  p_str[32]=0;
-  for(i=0;i<4;i++){acc.X[i]=0;acc.Y[i]=0;acc.Z[i]=0;} acc.X[0]=1;acc.Y[0]=1; /* identity */
-  for(j=51;j>=0;j--){                              /* 52 signed width-5 windows, MSB first */
+  /* scalar -> 33 little-endian bytes (top one 1, for the Booth overlap) */
+  { u64 f[4],g[4],m; u128 c=0;
+    for(i=0;i<4;i++){ c+=(u128)k[i]+N[i]; f[i]=(u64)c; c>>=64; }
+    m=rktcrypto_ct_barrier(0-(u64)c); c=0;         /* k + n has 257 bits */
+    for(i=0;i<4;i++){ c+=(u128)f[i]+N[i]; g[i]=(u64)c; c>>=64; }
+    for(i=0;i<4;i++) e[i]=g[i]^((g[i]^f[i])&m); }
+  for(i=0;i<4;i++){ u64 wv=e[i]; for(j=0;j<8;j++) p_str[i*8+j]=(unsigned char)(wv>>(8*j)); }
+  p_str[32]=1;
+  { unsigned digit=booth_recode_w5(((e[3]>>62)|4)&0x3F)>>1; acc=T[1];
+    for(d=2;d<=16;d++){ u64 m=(d==(int)digit); fp_cmov(acc.X,T[d].X,m);fp_cmov(acc.Y,T[d].Y,m); } }
+  for(j=50;j>=0;j--){                              /* 51 more signed width-5 windows, MSB first */
     unsigned wv,digit,sign; int lo=5*j-1;
     jac_double(&acc,&acc); jac_double(&acc,&acc); jac_double(&acc,&acc);
     jac_double(&acc,&acc); jac_double(&acc,&acc);
@@ -573,6 +581,7 @@ static void jac_scalarmult_win(jac *r,const u64 k[4],const jac *p){
     { u64 m=(digit!=0); fp_cmov(acc.X,tmp.X,m);fp_cmov(acc.Y,tmp.Y,m);fp_cmov(acc.Z,tmp.Z,m); }
   }
   *r=acc;
+  RKTCRYPTO_WIPE(p_str); RKTCRYPTO_WIPE(e); RKTCRYPTO_WIPE(acc); RKTCRYPTO_WIPE(tmp); RKTCRYPTO_WIPE(sel);
 }
 
 /* Convert Jacobian to affine bytes (x,y). Returns 0 if point at infinity. */
@@ -623,20 +632,27 @@ static void comb_init(void){ rktcrypto_once(&comb_inited,comb_init_tables); }
 
 /* Fixed-base k*G via a signed width-7 comb (OpenSSL scheme). The scalar is
    Booth-recoded into 37 signed digits d_i in [-64,64]: k = sum_i d_i*2^(7i), so
-   k*G = sum_i sign(d_i)*comb7[i][|d_i|] -- 37 constant-time additions, no
-   doublings. Constant-time throughout: the table scan cmov's over all 64 entries
+   k*G = sum_i sign(d_i)*comb7[i][|d_i|] -- 36 constant-time additions, no
+   doublings. An even k is replaced by n - k and the result negated: d_0 is odd then, and
+   the sum starts from its point instead of the identity. Constant-time throughout: the table scan cmov's over all 64 entries
    (no secret-dependent access), the sign is applied by a masked Y-negation, and
    the digit-zero add is masked out. */
 static void jac_scalarmult_base(jac *r,const u64 k[4]){
   jac acc, sel, tmp; int i, d, j;
   unsigned char p_str[33];
-  u64 montone[4], negY[4], zero[4]={0,0,0,0};
+  u64 montone[4], negY[4], zero[4]={0,0,0,0}, e[4], even;
   comb_init();
   { u64 one[4]={1,0,0,0}; to_mont(montone,one,&FP); }
+  { u64 t[4],b=bn_sub(t,k,N);                       /* a caller's k may be n or more */
+    b=rktcrypto_ct_barrier(0-b);
+    for(i=0;i<4;i++) e[i]=t[i]^((t[i]^k[i])&b);
+    even=rktcrypto_ct_barrier((e[0]&1)-1);
+    bn_sub(t,N,e);
+    for(i=0;i<4;i++) e[i]^=(e[i]^t[i])&even;
+    RKTCRYPTO_WIPE(t); }
   /* scalar -> 33 little-endian bytes (top byte zero, for the Booth overlap) */
-  for(i=0;i<4;i++){ u64 w=k[i]; for(j=0;j<8;j++) p_str[i*8+j]=(unsigned char)(w>>(8*j)); }
+  for(i=0;i<4;i++){ u64 w=e[i]; for(j=0;j<8;j++) p_str[i*8+j]=(unsigned char)(w>>(8*j)); }
   p_str[32]=0;
-  for(i=0;i<4;i++){acc.X[i]=0;acc.Y[i]=0;acc.Z[i]=0;} acc.X[0]=1;acc.Y[0]=1; /* identity */
   for(i=0;i<37;i++){
     unsigned wv, digit, sign;
     if(i==0) wv = (unsigned)(p_str[0] << 1) & 0xFF;
@@ -649,10 +665,13 @@ static void jac_scalarmult_base(jac *r,const u64 k[4]){
     for(j=0;j<4;j++) sel.Z[j]=montone[j];
     /* conditional negate Y for a negative digit */
     mont_sub(negY,zero,sel.Y,FP.m); fp_cmov(sel.Y,negY,(u64)sign);
+    if(i==0){ acc=sel; continue; }
     mixed_add(&tmp,&acc,&sel);
     { u64 m=(digit!=0); fp_cmov(acc.X,tmp.X,m);fp_cmov(acc.Y,tmp.Y,m);fp_cmov(acc.Z,tmp.Z,m); }
   }
+  mont_sub(negY,zero,acc.Y,FP.m); fp_cmov(acc.Y,negY,even&1);
   *r=acc;
+  RKTCRYPTO_WIPE(p_str); RKTCRYPTO_WIPE(e); RKTCRYPTO_WIPE(acc); RKTCRYPTO_WIPE(tmp); RKTCRYPTO_WIPE(sel);
 }
 
 /* ---- public API ---- */
@@ -662,7 +681,6 @@ int rktcrypto_p256_ecdh(unsigned char out[32],const unsigned char scalar[32],con
   jac P_,R; u64 k[4],px[4],py[4]; unsigned char xa[32],ya[32];
   p256_init();
   if(point65[0]!=4) return 0;
-  bytes_to_bn(k,scalar);
   bytes_to_bn(px,point65+1); bytes_to_bn(py,point65+33);
   /* coordinates below p, and the point on the curve (y^2 = x^3 - 3x + b):
      scalar multiplication on a point off the curve runs on a weaker twist
@@ -676,10 +694,12 @@ int rktcrypto_p256_ecdh(unsigned char out[32],const unsigned char scalar[32],con
     mont_add(r,r,CURVE_B,P);
     if(memcmp(l,r,sizeof l)!=0) return 0; }
   { u64 one[4]={1,0,0,0}; to_mont(P_.Z,one,&FP); }
+  bytes_to_bn(k,scalar);
   jac_scalarmult_win(&R,k,&P_);
-  if(!jac_to_affine(xa,ya,&R)) return 0;
-  memcpy(out,xa,32);
-  return 1;
+  { int ok=jac_to_affine(xa,ya,&R);
+    if(ok) memcpy(out,xa,32);
+    RKTCRYPTO_WIPE(k); RKTCRYPTO_WIPE(R); RKTCRYPTO_WIPE(xa); RKTCRYPTO_WIPE(ya);
+    return ok; }
 }
 
 /* Public key (65-byte uncompressed) from a 32-byte private scalar. */
@@ -688,6 +708,7 @@ int rktcrypto_p256_pubkey(unsigned char out65[65],const unsigned char priv[32]){
   p256_init();
   bytes_to_bn(k,priv);
   jac_scalarmult_base(&R,k);
+  RKTCRYPTO_WIPE(k);
   if(!jac_to_affine(xa,ya,&R)) return 0;
   out65[0]=4; memcpy(out65+1,xa,32); memcpy(out65+33,ya,32);
   return 1;
@@ -709,13 +730,13 @@ int rktcrypto_p256_ecdsa_sign(unsigned char sig[64],const unsigned char *msg,int
   for(tries=0;tries<256;tries++){
     unsigned char kb[32]; u64 kmont[4],dmont[4],zmont[4],rmont[4],kinv[4];
     unsigned char xa[32],ya[32]; u64 rx[4];
-    if(!rktcrypto_random_bytes(kb,0,32)) return 0;
+    if(!rktcrypto_random_bytes(kb,0,32)){ RKTCRYPTO_WIPE(d); return 0; }
     bytes_to_bn(knum,kb);
-    if(fp_iszero(knum)||bn_geq(knum,N)) continue;
+    { u64 t[4]; if(!bn_sub(t,knum,N)||fp_iszero(knum)) continue; }
     jac_scalarmult_base(&R,knum);
     if(!jac_to_affine(xa,ya,&R)) continue;
     bytes_to_bn(rx,xa);
-    if(bn_geq(rx,N)) bn_sub(rx,rx,N);
+    { u64 t[4],b=bn_sub(t,rx,N); fp_cmov(rx,t,b^1); }
     if(fp_iszero(rx)) continue;
     for(int i=0;i<4;i++)r_[i]=rx[i];
     /* s = k^-1 (z + r*d) mod n */
@@ -727,6 +748,7 @@ int rktcrypto_p256_ecdsa_sign(unsigned char sig[64],const unsigned char *msg,int
     from_mont(s_,s_,&FN);
     if(fp_iszero(s_)) continue;
     bn_to_bytes(sig,r_); bn_to_bytes(sig+32,s_);
+    RKTCRYPTO_WIPE(d); RKTCRYPTO_WIPE(dmont); RKTCRYPTO_WIPE(kb); RKTCRYPTO_WIPE(knum); RKTCRYPTO_WIPE(kmont); RKTCRYPTO_WIPE(kinv); RKTCRYPTO_WIPE(tmp); RKTCRYPTO_WIPE(R);
     return 1;
   }
   return 0;

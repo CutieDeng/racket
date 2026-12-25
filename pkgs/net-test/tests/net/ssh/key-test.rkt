@@ -28,8 +28,8 @@
          (not (verify-signature c verify-with alg #"date" sig)))))
 
 (test-case "private keys in every format"
-  (for ([f '("ed25519" "ecdsa256" "ecdsa384" "ecdsa521" "rsa" "rsa-pkcs1" "rsa-pkcs8" "ecdsa384-sec1" "ed25519-enc" "ed25519-gcm" "rsa-enc" "ecdsa521-pkcs8-enc")]
-        [p '("ed25519" "ecdsa256" "ecdsa384" "ecdsa521" "rsa" "rsa" "rsa" "ecdsa384" "ed25519-enc" "ed25519-gcm" "rsa-enc" "ecdsa521")])
+  (for ([f '("ed25519" "ecdsa256" "ecdsa384" "ecdsa521" "rsa" "rsa8192" "rsa-pkcs1" "rsa-pkcs8" "ecdsa384-sec1" "ed25519-enc" "ed25519-gcm" "rsa-enc" "ecdsa521-pkcs8-enc")]
+        [p '("ed25519" "ecdsa256" "ecdsa384" "ecdsa521" "rsa" "rsa8192" "rsa" "rsa" "ecdsa384" "ed25519-enc" "ed25519-gcm" "rsa-enc" "ecdsa521")])
     (define k (read-private-key-file c (file f) (lambda () pass)))
     (define public (pub (string-append p ".pub")))
     (check-equal? (ssh-public-blob (ssh-private-public k)) (ssh-public-blob public) f)

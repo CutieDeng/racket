@@ -24,19 +24,32 @@ extern void ccm_bulk_open_asm(const unsigned char *rk, intptr_t Nr, unsigned cha
 static void ccm_bulk_portable(const unsigned char *rk, int Nr, unsigned char X[16],
                               unsigned char ctr[16], const unsigned char *in,
                               unsigned char *out, intptr_t nblocks, int mac_out) {
+  /* The keystream block and the MAC block are independent of each other, so they go to the
+     cipher together: the software cipher (rktcrypto_aes.c) takes as long for two as for one.
+     When opening, the MAC of a block needs its keystream, so it is paired with the next one. */
+  unsigned char S[16];
   intptr_t b;
+  int i;
+  if (nblocks <= 0) return;
+  if (mac_out) rktcrypto_aes_enc_block(rk, Nr, ctr, S);
   for (b = 0; b < nblocks; b++) {
-    unsigned char S[16]; const unsigned char *ib = in + 16*b, *macp;
-    unsigned char *ob = out + 16*b; uint64_t c; int i;
-    rktcrypto_aes_enc_block(rk, Nr, ctr, S);
+    const unsigned char *ib = in + 16*b;
+    unsigned char *ob = out + 16*b, next[16]; uint64_t c;
+    memcpy(next, ctr, 16);
+    c = 0; for (i = 0; i < 8; i++) c = (c << 8) | ctr[8 + i];
+    c++; for (i = 0; i < 8; i++) next[15 - i] = (unsigned char)(c >> (8 * i));
     /* sealing MACs the plaintext block before the ciphertext overwrites it (in-place callers pass
        out == in); opening MACs the plaintext it has just written */
-    if (!mac_out) { for (i = 0; i < 16; i++) X[i] ^= ib[i]; rktcrypto_aes_enc_block(rk, Nr, X, X); }
-    for (i = 0; i < 16; i++) ob[i] = (unsigned char)(ib[i] ^ S[i]);
-    c = 0; for (i = 0; i < 8; i++) c = (c << 8) | ctr[8 + i];
-    c++; for (i = 0; i < 8; i++) ctr[15 - i] = (unsigned char)(c >> (8 * i));
-    macp = ob;
-    if (mac_out) { for (i = 0; i < 16; i++) X[i] ^= macp[i]; rktcrypto_aes_enc_block(rk, Nr, X, X); }
+    if (!mac_out) {
+      for (i = 0; i < 16; i++) X[i] ^= ib[i];
+      rktcrypto_aes_enc_block2(rk, Nr, ctr, X, S, X);
+      for (i = 0; i < 16; i++) ob[i] = (unsigned char)(ib[i] ^ S[i]);
+    } else {
+      for (i = 0; i < 16; i++) { ob[i] = (unsigned char)(ib[i] ^ S[i]); X[i] ^= ob[i]; }
+      if (b + 1 < nblocks) rktcrypto_aes_enc_block2(rk, Nr, X, next, X, S);
+      else rktcrypto_aes_enc_block(rk, Nr, X, X);
+    }
+    memcpy(ctr, next, 16);
   }
 }
 
@@ -132,7 +145,9 @@ static int ccm_seal_core(const unsigned char *key, intptr_t keylen, const unsign
                          const unsigned char *pt, intptr_t pt_start, intptr_t pt_end,
                          unsigned char *out, intptr_t out_start) {
   unsigned char rk[240]; int Nr = rktcrypto_aes_expand_key(key, keylen, rk);
-  return ccm_seal_rk(rk, Nr, nonce, aad, aad_start, aad_end, pt, pt_start, pt_end, out, out_start);
+  int ok = ccm_seal_rk(rk, Nr, nonce, aad, aad_start, aad_end, pt, pt_start, pt_end, out, out_start);
+  RKTCRYPTO_WIPE(rk);
+  return ok;
 }
 
 static int ccm_open_rk(const unsigned char rk[240], int Nr, const unsigned char *nonce,
@@ -170,7 +185,9 @@ static int ccm_open_core(const unsigned char *key, intptr_t keylen, const unsign
                          const unsigned char *ct, intptr_t ct_start, intptr_t ct_end,
                          unsigned char *out, intptr_t out_start) {
   unsigned char rk[240]; int Nr = rktcrypto_aes_expand_key(key, keylen, rk);
-  return ccm_open_rk(rk, Nr, nonce, aad, aad_start, aad_end, ct, ct_start, ct_end, out, out_start);
+  int ok = ccm_open_rk(rk, Nr, nonce, aad, aad_start, aad_end, ct, ct_start, ct_end, out, out_start);
+  RKTCRYPTO_WIPE(rk);
+  return ok;
 }
 
 /* ---- expanded keys: the schedule only ---- */

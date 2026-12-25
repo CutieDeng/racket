@@ -530,7 +530,8 @@ unless you specifically need to control the nonce.
 A contract for the AEAD algorithm symbols @racket['chacha20-poly1305],
 @racket['xchacha20-poly1305], and @racket['aes-256-gcm]. On hardware
 without AES acceleration, prefer a ChaCha20-Poly1305 variant: the
-portable AES here is constant-time but not fast.}
+portable AES here is constant-time but not fast. The AES instructions of
+x86-64 and AArch64 processors are used when the processor has them.}
 
 @defproc[(aead-encrypt [alg aead-algorithm/c] [key bytes?] [nonce bytes?]
                        [plaintext bytes?] [#:aad aad bytes? #""])

@@ -9,52 +9,51 @@
 
    Racket's green threads within a place run on one OS thread and enter
    this code under an atomic FFI call, so the thread-local state needs
-   no additional locking. */
+   no additional locking.
+
+   On Windows there is no generator here: BCryptGenRandom already is one, in
+   this process, and this file must not use implicit thread-local storage
+   there. A DLL that `raco exe --embed-dlls` puts into an executable is
+   instantiated by our own loader (start/MemoryModule.c), which allocates no
+   TLS index, so a __declspec(thread) variable of the DLL would lie in the
+   thread-local storage of another module. */
 
 #include "rktcrypto.h"
 #include "rktcrypto_cipher.h"
 #include "rktcrypto_private.h"
 #include <string.h>
 
-#if defined(_MSC_VER)
-# define RKT_THREAD_LOCAL __declspec(thread)
-#else
-# define RKT_THREAD_LOCAL __thread
-#endif
+#ifdef RKTCRYPTO_OS_WINDOWS
 
-#ifndef RKTCRYPTO_OS_WINDOWS
-# include <unistd.h>
-# include <sys/types.h>
-#endif
+int rktcrypto_random_bytes(unsigned char *out, intptr_t start, intptr_t end)
+{
+  return rktcrypto_system_random(out, start, end);
+}
+
+#else /* !RKTCRYPTO_OS_WINDOWS */
+
+#include <unistd.h>
+#include <sys/types.h>
 
 typedef struct {
   unsigned char key[32];
   int seeded;
-#ifndef RKTCRYPTO_OS_WINDOWS
   pid_t pid;
-#endif
 } drbg_state_t;
 
-static RKT_THREAD_LOCAL drbg_state_t g_drbg;
+static __thread drbg_state_t g_drbg;
 
 static const unsigned char ZERO_NONCE[12] = {0};
 
 /* Returns 1 if the generator is seeded and current for this process. */
 static int ensure_seeded(void)
 {
-#ifndef RKTCRYPTO_OS_WINDOWS
   pid_t cur = getpid();
   if (!g_drbg.seeded || g_drbg.pid != cur) {
     if (!rktcrypto_system_random(g_drbg.key, 0, 32)) return 0;
     g_drbg.pid = cur;
     g_drbg.seeded = 1;
   }
-#else
-  if (!g_drbg.seeded) {
-    if (!rktcrypto_system_random(g_drbg.key, 0, 32)) return 0;
-    g_drbg.seeded = 1;
-  }
-#endif
   return 1;
 }
 
@@ -81,3 +80,5 @@ int rktcrypto_random_bytes(unsigned char *out, intptr_t start, intptr_t end)
 
   return 1;
 }
+
+#endif /* !RKTCRYPTO_OS_WINDOWS */
