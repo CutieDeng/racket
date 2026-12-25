@@ -45,6 +45,7 @@
          future-block
          future-start-foreign
          future-end-foreign
+         future-end-foreign-after-reset
          mutex-acquire/shutdown-continues
          current-future-prompt
          currently-running-future
@@ -1388,7 +1389,8 @@
 ;; Called around a foreign call or a similar wait, during which the
 ;; current pthread runs no Racket code; `future-start-foreign` returns
 ;; #f or a value to pass to `future-end-foreign`; nothing in between can
-;; suspend the future or raise an exception. The call may be in
+;; suspend the future or raise an exception, except for a failure that is
+;; followed by `future-end-foreign-after-reset`. The call may be in
 ;; uninterruptible mode already. A shutdown doesn't wait for the call in
 ;; that case, either, and the future checks in at the end of the mode.
 ;; There is no status for a parallel thread, because no shutdown would
@@ -1412,6 +1414,17 @@
   (unless (worker-foreign-cas! w FOREIGN #f)
     (future-end-foreign/slow w void))
   (end-uninterruptible))
+
+;; Called before raising an exception when a failure such as an invalid
+;; memory reference may have skipped `future-end-foreign`
+(define (future-end-foreign-after-reset)
+  (define f (current-future))
+  (when (and (future*? f) (not (future*-parallel f)) (in-future-thread?))
+    (define w (future*-worker f))
+    ;; no Racket code runs in the pthread during a foreign call, so
+    ;; the call must have failed if there's still a mark for it
+    (when (worker-foreign w)
+      (future-end-foreign w))))
 
 ;; `before-exit` is called if the worker must exit
 (define (future-end-foreign/slow w before-exit)

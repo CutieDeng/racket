@@ -1237,7 +1237,7 @@
      ;; This message suffix is the only sign of a stack reset:
      (when (and (format-condition? v)
                 (string-prefix? "~?.  Some debugging context lost" (condition-message v)))
-       (enable-interrupts-after-reset))
+       (clean-up-foreign-after-reset))
      #;(#%printf "~s\n" (parameterize () (exn->string v)))
      #;(#%printf "~s\n" (continuation-mark-set-traces (current-continuation-marks)))
      (cond

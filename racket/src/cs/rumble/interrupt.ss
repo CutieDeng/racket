@@ -11,7 +11,7 @@
 ;; Scheme's disable count in addition to the 1 for
 ;; `disable-interrupts`, so the count's high part is the number of times
 ;; that interrupts must be enabled after a reset. A callback from a
-;; foreign call must hide the high part while Racket code runs, because
+;; foreign call must remove those uses while Racket code runs, because
 ;; a reset there does not affect the foreign call.
 
 (define-syntax-rule (reset-unit) (fxsll 1 20))
@@ -31,16 +31,20 @@
     (interrupt-disable-count (fx- (interrupt-disable-count) (reset-unit)))
     (enable-interrupts)))
 
-;; Returns a count to pass to `restore-interrupt-resets!`. Call only
-;; with interrupts disabled.
-(define (hide-interrupt-resets!)
+;; Undoes each `disable-interrupts/reset` completely, including its
+;; `disable-interrupts` part, so that a callback runs or a thread waits
+;; as if the foreign call had not disabled interrupts. Returns a value
+;; for `resume-interrupt-resets!`. Call both only with interrupts
+;; otherwise disabled.
+(define (suspend-interrupt-resets!)
   (let* ([n (interrupt-disable-count)]
-         [resets (fxand n (fx- (reset-unit)))])
-    (interrupt-disable-count (fx- n resets))
+         [resets (fxquotient n (reset-unit))])
+    (interrupt-disable-count (fx- n (fx* resets (fx+ (reset-unit) 1))))
     resets))
 
-(define (restore-interrupt-resets! resets)
-  (interrupt-disable-count (fx+ (interrupt-disable-count) resets)))
+(define (resume-interrupt-resets! resets)
+  (interrupt-disable-count (fx+ (interrupt-disable-count)
+                                (fx* resets (fx+ (reset-unit) 1)))))
 
 (define (restore-interrupt-disable-count! n)
   (unless (fx= n (interrupt-disable-count))

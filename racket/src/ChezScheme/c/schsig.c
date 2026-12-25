@@ -327,6 +327,13 @@ void S_abnormal_exit() {
   abort();
 }
 
+/* A failure in a `__collect_safe` foreign call finds the thread
+ * deactivated, and a collection may be in progress. Scheme code is
+ * about to run, so wait and count the thread as active again. */
+static void reactivate_after_failure(ptr tc) {
+    reactivate_thread(tc)
+}
+
 static void reset_scheme(ptr tc) {
     alloc_mutex_acquire();
    /* eap should always be up-to-date now that we write-through to the tc
@@ -345,8 +352,22 @@ static void reset_scheme(ptr tc) {
 
 void S_error_reset(const char *s) {
     ptr tc = get_thread_context();
-    if (!S_errors_to_console && (tc != (ptr)0)) reset_scheme(tc);
+    if (tc != (ptr)0) {
+      reactivate_after_failure(tc);
+      if (!S_errors_to_console) reset_scheme(tc);
+    }
     do_error(ERROR_RESET, "", s, Snil);
+}
+
+void S_invalid_memory_reference(void) {
+    ptr tc = get_thread_context();
+   /* before checking `during_alloc`, since a collection uses the
+      allocation state of an inactive thread */
+    if (tc != (ptr)0) reactivate_after_failure(tc);
+    if ((tc == (ptr)0) || THREAD_GC(tc)->during_alloc)
+      S_error_abort("nonrecoverable invalid memory reference");
+    else
+      S_error_reset("invalid memory reference");
 }
 
 void S_error(const char *who, const char *s) {
@@ -651,10 +672,7 @@ static LONG WINAPI fault_handler(LPEXCEPTION_POINTERS e) {
     ptr tc = get_thread_context();
     if (tc == (ptr)0) /* not a Scheme thread */
       return EXCEPTION_CONTINUE_SEARCH;
-    if (THREAD_GC(tc)->during_alloc)
-      S_error_abort("nonrecoverable invalid memory reference");
-    else
-      S_error_reset("invalid memory reference");
+    S_invalid_memory_reference();
   }
   return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -818,15 +836,10 @@ static void handle_signal(INT sig, UNUSED siginfo_t *si, UNUSED void *data) {
 #ifdef SIGBUS
         case SIGBUS:
 #endif /* SIGBUS */
-        case SIGSEGV: {
-            ptr tc = get_thread_context();
+        case SIGSEGV:
             RESET_SIGNAL
-            if ((tc == (ptr)0) || THREAD_GC(tc)->during_alloc)
-                S_error_abort("nonrecoverable invalid memory reference");
-            else
-                S_error_reset("invalid memory reference");
-            break;
-        }
+            S_invalid_memory_reference();
+	    break;	/* Pacify compilers treating fallthrough warnings as errors */
         default:
             RESET_SIGNAL
             S_error_reset("unexpected signal");

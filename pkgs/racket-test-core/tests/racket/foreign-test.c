@@ -381,6 +381,25 @@ X int sum_after_callback(int *a, int n, void (*cb)()) {
   return s;
 }
 
+X struct int_char7_int ic7i_after_callback(struct int_char7_int *p, void (*cb)()) {
+  if (cb) cb();
+  return *p;
+}
+
+struct bytes4000 { char c[4000]; };
+X struct bytes4000 read_bytes4000(struct bytes4000 *p) { return *p; }
+
+/* returns the number of calls so far that overlapped another one */
+static volatile int in_exclusive, exclusive_overlaps;
+X int exclusive9(int spin, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int *p) {
+  volatile int i;
+  if (in_exclusive) exclusive_overlaps++;
+  in_exclusive = 1;
+  for (i = 0; i < spin; i++) { }
+  in_exclusive = 0;
+  return exclusive_overlaps + *p;
+}
+
 typedef int (*varargs_callback)(int, int, ...);
 
 X long varargs_check(int init, int n, ...) {

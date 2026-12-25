@@ -325,7 +325,9 @@
                                       (lambda ()
                                         (current-atomic (fx+ (current-atomic) 1)))
                                       (lambda ()
-                                        (current-atomic (fx- (current-atomic) 1))))
+                                        (current-atomic (fx- (current-atomic) 1)))
+                                      (lambda ()
+                                        (end-uninterruptible)))
 
   (set-future-callbacks! future-block future-unblock current-future-prompt
-                         future-start-foreign future-end-foreign))
+                         future-start-foreign future-end-foreign future-end-foreign-after-reset))

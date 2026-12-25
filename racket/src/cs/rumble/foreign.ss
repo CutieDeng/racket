@@ -1688,6 +1688,58 @@
 
 (define call-locks (make-eq-hashtable))
 
+;; A lock for `#:lock-name` belongs to an OS thread. Stay in
+;; uninterruptible mode while holding it, because a Racket thread or
+;; future that is stopped, killed, or broken by an exception in between
+;; would leave the lock held.
+(define-syntax-rule (acquire-call-lock lock)
+  (begin
+    (scheduler-start-uninterruptible)
+    (mutex-acquire lock)))
+(define-syntax-rule (release-call-lock lock)
+  (begin
+    (mutex-release lock)
+    (scheduler-end-uninterruptible)))
+
+;; An invalid memory reference (or other failure where Chez Scheme
+;; resets the stack) in a foreign call raises an exception, but it loses
+;; the frame that would have released `lock` and unlocked `ret-ptr`,
+;; where each can be #f. Continuation marks are not lost, so keep a mark
+;; around the call for `clean-up-foreign-after-reset`. The mark includes
+;; the chain of active callbacks to recognize that a failure is in the
+;; call itself instead of a callback from the call. The `e` expression
+;; must be just the foreign call, not in tail position, and with a
+;; single result.
+(define-syntax-rule (with-reset-clean-up lock ret-ptr e)
+  (with-continuation-mark* push-authentic foreign-reset-key (vector (callback-chain) lock ret-ptr)
+    e))
+
+(define foreign-reset-key '#{foreign-reset k2v8r0fqz5w1n3b7x9d4j6m-0})
+
+(define-syntax-rule (callback-chain)
+  (#%$tc-field 'cchain (#%$tc)))
+
+;; Called to handle an exception that is raised after the stack is reset
+(define (clean-up-foreign-after-reset)
+  (let* ([marks (current-mark-stack)]
+         [v (and (pair? marks)
+                 (extract-mark-from-frame (car marks) foreign-reset-key #f))]
+         [failed-call (and v
+                           (eq? (vector-ref v 0) (callback-chain))
+                           v)])
+    ;; Racket code now runs, so no blocking call is the innermost one
+    (begin-foreign-checking
+     (current-lock-status #f))
+    (when failed-call
+      (vector-set! failed-call 0 #f) ; clean up only once
+      (when (vector-ref failed-call 1) (mutex-release (vector-ref failed-call 1)))
+      (when (vector-ref failed-call 2) (unlock-cpointer (vector-ref failed-call 2))))
+    (enable-interrupts-after-reset)
+    ;; these can let another thread run, so they're last
+    (when (and failed-call (vector-ref failed-call 1))
+      (scheduler-end-uninterruptible))
+    (end-foreign-after-reset)))
+
 (define (ffi-call/callable call? in-types out-type abi varargs-after
                            save-errno lock-name blocking? orig-place? atomic? exns?
                            async-apply
@@ -1820,11 +1872,13 @@
                                                         (let ([id ((ctype-s->c type) name orig)] ...)
                                                           (let ([r (with-foreign-mark
                                                                     (begin
-                                                                      (when #,lock (mutex-acquire #,lock))
+                                                                      (when #,lock (acquire-call-lock #,lock))
                                                                       (let ([r (retain
                                                                                 orig ...
-                                                                                (proc id ...))])
-                                                                        (when #,lock (mutex-release #,lock))
+                                                                                #,(if (syntax->datum lock)
+                                                                                      #`(with-reset-clean-up #,lock #f (proc id ...))
+                                                                                      #'(proc id ...)))])
+                                                                        (when #,lock (release-call-lock #,lock))
                                                                         r)))])
                                                             ((ctype-c->s out-type) r)))))])
                                              #`(let*-values ([(type in-types) (values (car in-types) (cdr in-types))]
@@ -1846,20 +1900,31 @@
                        (lambda orig-args
                          (let ([args (map (lambda (a t) ((ctype-s->c t) name a)) orig-args in-types)])
                            ((ctype-c->s out-type) (with-foreign-mark
-                                                   (retain
-                                                    orig-args
-                                                    (#%apply proc args))))))]))]
+                                                   (cond
+                                                     [lock
+                                                      (acquire-call-lock lock)
+                                                      (let ([r (retain
+                                                                orig-args
+                                                                (with-reset-clean-up lock #f (#%apply proc args)))])
+                                                        (release-call-lock lock)
+                                                        r)]
+                                                     [else
+                                                      (retain
+                                                       orig-args
+                                                       (#%apply proc args))])))))]))]
                  [else
                   (lambda orig-args
                     (let ([args (map (lambda (a t) ((ctype-s->c t) name a)) orig-args in-types)])
                       (let ([r (with-foreign-mark
                                 (begin
-                                  (when lock (mutex-acquire lock))
+                                  (when lock (acquire-call-lock lock))
                                   (let ([r (retain
                                             orig-args
-                                            (#%apply (gen-proc (ftype-pointer-address proc-p))
-                                                     args))])
-                                    (when lock (mutex-release lock))
+                                            (let ([proc (gen-proc (ftype-pointer-address proc-p))])
+                                              (if lock
+                                                  (with-reset-clean-up lock #f (#%apply proc args))
+                                                  (#%apply proc args))))])
+                                    (when lock (release-call-lock lock))
                                     r)))])
                         ((ctype-c->s out-type) r))))])
                arity-mask
@@ -1879,54 +1944,81 @@
                                              (cptr->fptr
                                               'ret
                                               (normalized-malloc ret-size ret-malloc-mode)))])
-                           (let ([go (lambda ()
-                                       (when lock (mutex-acquire lock))
-                                       (when (or save-errno ret-ptr) (disable-interrupts/reset))
-                                       (begin-foreign-checking
-                                        (when blocking? (current-lock-status #t)))
-                                       (retain
-                                        orig-args
-                                        (let ([r (let ([args (append
-                                                              (if ret-ptr
-                                                                  (begin
-                                                                    (lock-cpointer ret-ptr)
-                                                                    (list ret-ptr))
-                                                                  '())
-                                                              args)]
-                                                       [proc (gen-proc (ftype-pointer-address proc-p))])
-                                                   (cond
-                                                     [(not exns?)
-                                                      (if save-errno
-                                                          (let-values ([(r errno) (#%apply proc args)])
-                                                            (cons r errno))
-                                                          (#%apply proc args))]
-                                                     [else
-                                                      (call-guarding-foreign-escape
-                                                       (lambda () (if save-errno
-                                                                      (let-values ([(r errno) (#%apply proc args)])
-                                                                        (cons r errno))
-                                                                      (#%apply proc args)))
-                                                       (lambda ()
-                                                         (when lock (mutex-release lock))
-                                                         (begin-foreign-checking
-                                                          (when blocking? (current-lock-status #f)))
-                                                         (when ret-ptr (unlock-cpointer ret-ptr))
-                                                         (when (or save-errno ret-ptr) (enable-interrupts/reset))))]))])
-                                          (when lock (mutex-release lock))
-                                          (begin-foreign-checking
-                                           (when blocking? (current-lock-status #f)))
-                                          (when save-errno
-                                            (thread-cell-set! errno-cell (cdr r)))
-                                          (cond
-                                            [ret-ptr (unlock-cpointer ret-ptr) (enable-interrupts/reset) ret-ptr]
-                                            [save-errno (enable-interrupts/reset) (car r)]
-                                            [else r]))))])
+                           ;; Separate code for a call without a lock, struct result,
+                           ;; or exception support keeps that path as short as before
+                           (let-syntax ([make-go
+                                         (syntax-rules ()
+                                           [(_ lock ret-ptr exns?)
+                                            ;; `errno-box` is #f to save errno for the current thread
+                                            (lambda (errno-box)
+                                              (when exns? (scheduler-start-uninterruptible))
+                                              (when lock (acquire-call-lock lock))
+                                              (when (or save-errno ret-ptr) (disable-interrupts/reset))
+                                              (begin-foreign-checking
+                                               (when blocking? (current-lock-status #t)))
+                                              (retain
+                                               orig-args
+                                               (let ([r (let ([args (append
+                                                                     (if ret-ptr
+                                                                         (begin
+                                                                           (lock-cpointer ret-ptr)
+                                                                           (list ret-ptr))
+                                                                         '())
+                                                                     args)]
+                                                              [proc (gen-proc (ftype-pointer-address proc-p))])
+                                                          (let-syntax ([call (syntax-rules ()
+                                                                               [(_)
+                                                                                (if save-errno
+                                                                                    (let-values ([(r errno) (#%apply proc args)])
+                                                                                      (cons r errno))
+                                                                                    (#%apply proc args))])])
+                                                            (cond
+                                                              [(not exns?)
+                                                               (if (or lock ret-ptr)
+                                                                   (with-reset-clean-up lock ret-ptr (call))
+                                                                   (call))]
+                                                              [else
+                                                               (call-guarding-foreign-escape
+                                                                (lambda () (call))
+                                                                (lambda ()
+                                                                  (when lock (release-call-lock lock))
+                                                                  (begin-foreign-checking
+                                                                   (when blocking? (current-lock-status #f)))
+                                                                  (when ret-ptr (unlock-cpointer ret-ptr))
+                                                                  (when (or save-errno ret-ptr) (enable-interrupts/reset))
+                                                                  (scheduler-end-uninterruptible)))])))])
+                                                 (begin-foreign-checking
+                                                  (when blocking? (current-lock-status #f)))
+                                                 (when save-errno
+                                                   (if errno-box
+                                                       (set-box! errno-box (cdr r))
+                                                       (thread-cell-set! errno-cell (cdr r))))
+                                                 (let ([r (cond
+                                                            [ret-ptr (unlock-cpointer ret-ptr) (enable-interrupts/reset) ret-ptr]
+                                                            [save-errno (enable-interrupts/reset) (car r)]
+                                                            [else r])])
+                                                   (when lock (release-call-lock lock))
+                                                   (when exns? (scheduler-end-uninterruptible))
+                                                   r))))])])
+                           (let ([go (if (or lock ret-ptr exns?)
+                                         (make-go lock ret-ptr exns?)
+                                         (make-go #f #f #f))])
                              (when exns? (future-barricade-for-foreign-escape))
-                             (with-foreign-mark
-                              (if (and orig-place?
-                                       (not (eqv? 0 (get-thread-id))))
-                                  (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda () (go)) #f #t #t #t)
-                                  (go)))))])
+                             (cond
+                               [(and orig-place?
+                                     (not (eqv? 0 (get-thread-id))))
+                                (cond
+                                  [save-errno
+                                   ;; `go` runs in the original place's main thread, but
+                                   ;; errno belongs to the current thread
+                                   (let* ([errno-box (box 0)]
+                                          [r (call-in-original-place (lambda () (go errno-box)))])
+                                     (thread-cell-set! errno-cell (unbox errno-box))
+                                     r)]
+                                  [else
+                                   (call-in-original-place (lambda () (go #f)))])]
+                               [else
+                                (with-foreign-mark (go #f))]))))])
                  ((ctype-c->s out-type) r)))
              (fxsll 1 (length in-types))
              name
@@ -1936,23 +2028,31 @@
         (gen-proc (lambda args ; if ret-size, includes an extra initial argument to receive the result
                     (let ([v (call-as-atomic-callback
                               (lambda ()
-                                (begin-foreign-checking
-                                 (unless async-apply
-                                   ;; Sanity check; if the check fails, things can go bad from here on,
-                                   ;; but we try to continue, anyway
-                                   (when (current-lock-status)
-                                     (#%printf "non-async in callback during blocking: ~s\n" to-wrap))))
-                                ((ctype-s->c out-type)
-                                 'callback
-                                 (apply to-wrap
-                                        (let loop ([args (if ret-size (cdr args) args)] [in-types in-types])
-                                          (cond
-                                           [(null? args) '()]
-                                           [else
-                                            (let* ([arg (car args)]
-                                                   [type (car in-types)]
-                                                   [arg ((ctype-c->s type) arg)])
-                                              (cons arg (loop (cdr args) (cdr in-types))))])))))
+                                ;; `current-lock-status` is #t only while a blocking call is the
+                                ;; innermost foreign call of this OS thread, which is not the case
+                                ;; for the callback's own code or for a call that it makes
+                                (let ([blocking? (meta-if-foreign-checking (current-lock-status) #f)])
+                                  (begin-foreign-checking
+                                   (unless async-apply
+                                     ;; Sanity check; if the check fails, things can go bad from here on,
+                                     ;; but we try to continue, anyway
+                                     (when blocking?
+                                       (#%printf "non-async in callback during blocking: ~s\n" to-wrap)))
+                                   (current-lock-status #f))
+                                  (let ([v ((ctype-s->c out-type)
+                                            'callback
+                                            (apply to-wrap
+                                                   (let loop ([args (if ret-size (cdr args) args)] [in-types in-types])
+                                                     (cond
+                                                      [(null? args) '()]
+                                                      [else
+                                                       (let* ([arg (car args)]
+                                                              [type (car in-types)]
+                                                              [arg ((ctype-c->s type) arg)])
+                                                         (cons arg (loop (cdr args) (cdr in-types))))]))))])
+                                    (begin-foreign-checking
+                                     (current-lock-status blocking?))
+                                    v)))
                               (or #t atomic?) ; force all callbacks to be atomic
                               async-apply
                               async-callback-queue)])
@@ -2083,32 +2183,39 @@
 ;; Can be called in any Scheme thread
 (define (call-as-atomic-callback thunk atomic? async-apply async-callback-queue)
   ;; Interrupts are diabled at this point, because `__disable_interrupts` is
-  ;; always used with `foreign-callable`.
+  ;; always used with `foreign-callable`. The foreign call itself may have
+  ;; disabled interrupts, too, but that must not apply while the callback
+  ;; runs, so that a collection can happen, or while this thread waits for
+  ;; a callback in another thread, so that this thread counts as inactive
+  ;; for a collection there
+  (let* ([resets (suspend-interrupt-resets!)]
+         [v (call-as-atomic-callback/suspended thunk atomic? async-apply async-callback-queue)])
+    (resume-interrupt-resets! resets)
+    v))
+
+(define (call-as-atomic-callback/suspended thunk atomic? async-apply async-callback-queue)
   (cond
    [(eqv? (place-thread-category) PLACE-MAIN-THREAD)
     ;; In the main thread of a place
-    (let* ([resets (hide-interrupt-resets!)]
-           [v (cond
-               [(not atomic?)
-                ;; reenable interrupts
-                (enable-interrupts)
-                (let ([v (thunk)])
-                  (disable-interrupts)
-                  v)]
-               [else
-                ;; Inform the scheduler that it's in atomic mode
-                (scheduler-start-atomic/counter-only)
-                ;; Now that the schedule is in atomic mode, reenable interrupts (for GC)
-                (enable-interrupts)
-                ;; See also `call-guarding-foreign-escape`, which will need to take
-                ;; appropriate steps if `(thunk)` escapes, which currently means ending
-                ;; the scheduler's atomic mode and restoring the interrupt-disable count
-                (let ([v (thunk)])
-                  (disable-interrupts)
-                  (scheduler-end-atomic/counter-only)
-                  v)])])
-      (restore-interrupt-resets! resets)
-      v)]
+    (cond
+     [(not atomic?)
+      ;; reenable interrupts
+      (enable-interrupts)
+      (let ([v (thunk)])
+        (disable-interrupts)
+        v)]
+     [else
+      ;; Inform the scheduler that it's in atomic mode
+      (scheduler-start-atomic/counter-only)
+      ;; Now that the schedule is in atomic mode, reenable interrupts (for GC)
+      (enable-interrupts)
+      ;; See also `call-guarding-foreign-escape`, which will need to take
+      ;; appropriate steps if `(thunk)` escapes, which currently means ending
+      ;; the scheduler's atomic mode and restoring the interrupt-disable count
+      (let ([v (thunk)])
+        (disable-interrupts)
+        (scheduler-end-atomic/counter-only)
+        v)])]
    [(box? async-apply)
     ;; Not in a place's main thread; return the box's content
     (unbox async-apply)]
@@ -2133,21 +2240,29 @@
 (define (call-enabling-ffi-callbacks proc)
   (with-interrupts-disabled* (proc)))
 
-;; The scheduler's counter that the callbacks below adjust
+;; The scheduler's counter that the callbacks below adjust; ending a
+;; mode by changing the counter directly would skip end-atomic callbacks
 (define-syntax (current-atomic-depth stx)
   (syntax-case stx ()
     [(_) (with-syntax ([pos current-atomic-virtual-register])
-           #'(virtual-register pos))]))
+           #'(virtual-register pos))]
+    [(_ v) (with-syntax ([pos current-atomic-virtual-register])
+             #'(set-virtual-register! pos v))]))
 
 (define scheduler-start-atomic/counter-only void) ; don't check for a future barrier
 (define scheduler-end-atomic/counter-only void)   ; doesn't run end-atomic callbacks, which means that breaks may be delayed
 (define scheduler-start-atomic void)
 (define scheduler-end-atomic void)
-(define (set-scheduler-atomicity-callbacks! start-atomic end-atomic start-atomic/counter-only end-atomic/counter-only)
+(define scheduler-end-uninterruptible void) ; runs end-atomic callbacks, but never moves a future or parallel thread
+(define-syntax-rule (scheduler-start-uninterruptible)
+  (current-atomic-depth (fx+ (current-atomic-depth) 1)))
+(define (set-scheduler-atomicity-callbacks! start-atomic end-atomic start-atomic/counter-only end-atomic/counter-only
+                                            end-uninterruptible)
   (set! scheduler-start-atomic start-atomic)
   (set! scheduler-end-atomic end-atomic)
   (set! scheduler-start-atomic/counter-only start-atomic/counter-only)
-  (set! scheduler-end-atomic/counter-only end-atomic/counter-only))
+  (set! scheduler-end-atomic/counter-only end-atomic/counter-only)
+  (set! scheduler-end-uninterruptible end-uninterruptible))
 
 ;; ----------------------------------------
 
@@ -2155,6 +2270,10 @@
 ;; to escape with an exception from a foreign callback during the
 ;; call. The exception can also be from the call itself, such as for
 ;; an invalid memory reference, and then there's no callback to end.
+;; Must be called in uninterruptible mode, because the C frames that
+;; `call-with-c-return` pushes must be popped in the reverse order, so
+;; another Racket thread cannot run in between. In case of an exception,
+;; `clean-up` must end that mode.
 (define (call-guarding-foreign-escape thunk clean-up)
   (define atomic-depth (current-atomic-depth))
   (define disable-count (interrupt-disable-count))
@@ -2167,14 +2286,11 @@
             ;; Deliver an exception re-raise after returning back
             ;; from `call-with-c-return`:
             (|#%app| esc (lambda ()
-                           ;; `clean-up` expects the state at the start of the call
+                           ;; `clean-up` expects the state at the start of the call,
+                           ;; but an error in a callback means during atomic mode
                            (restore-interrupt-disable-count! disable-count)
+                           (current-atomic-depth atomic-depth)
                            (clean-up)
-                           ;; error in callback means during atomic mode
-                           (let loop ()
-                             (when (fx> (current-atomic-depth) atomic-depth)
-                               (scheduler-end-atomic)
-                               (loop)))
                            (raise x))))
           (lambda ()
             (call-with-values thunk
@@ -2183,6 +2299,34 @@
               (case-lambda
                [(v) (lambda () v)]
                [args (lambda () (#%apply values args))]))))))))))
+
+;; Make a foreign call through `go` in the original place's main
+;; thread and deliver its result or exception in the current thread.
+;; The exception is raised only after `with-foreign-mark` has ended,
+;; because a future cannot be suspended before then.
+(define (call-in-original-place go)
+  ((with-foreign-mark
+    (async-callback-queue-call orig-place-async-callback-queue
+                               (lambda (th) (th))
+                               (lambda () (call-delaying-foreign-failure go))
+                               #f #t #t #t))))
+
+;; Call `go`, which makes a foreign call on behalf of another OS
+;; thread, and return a thunk that delivers the result or exception of
+;; the call in the other thread. An exception in a callback from the
+;; call is left alone, since there are C frames to preserve.
+(define (call-delaying-foreign-failure go)
+  (let ([chain (callback-chain)])
+    (call-with-current-continuation
+     (lambda (esc)
+       (call-with-exception-handler
+        (lambda (x)
+          (if (eq? chain (callback-chain))
+              (|#%app| esc (lambda () (raise x)))
+              x))
+        (lambda ()
+          (let ([r (go)])
+            (lambda () r))))))))
 
 ;; Use before `call-guarding-foreign-escape`, because capturing a
 ;; continuation blocks a future, and that's too late when the
@@ -2534,40 +2678,55 @@
                                      [(and-id . _) (eq? '& (datum and-id)) #'(out-type in-type ...)]
                                      [_ #'(in-type ...)]))]
                        [(result ...) (if errno? #'(r errno) #'(r))])
-           #'(let ()
+           #`(let ()
                decl
                ...
                (lambda (ptr)
                  (let ([proc (wrap (foreign-procedure conv ... (ftype-pointer-address ptr) (in-type ...) out-type))])
                    (lambda (arg ...)
                      prep ...
-                     (let ([mark (start-foreign)])
-                       (let-values ([(result ...) (proc arg ...)])
-                         (end-foreign mark)
-                         (values result ...))))))))))]))
+                     #,(if (and (memq '__original_place convs)
+                                (not (memq '__callback_exns convs)))
+                           ;; the wrapper uses `start-foreign` and `end-foreign` itself
+                           #'(proc arg ...)
+                           #'(let ([mark (start-foreign)])
+                               (let-values ([(result ...) (proc arg ...)])
+                                 (end-foreign mark)
+                                 (values result ...)))))))))))]))
 
 (define (make-call-guarding-foreign-escape proc)
   (lambda args
-    (call-guarding-foreign-escape
-     (lambda () (#%apply proc args))
-     (lambda () (void)))))
+    (scheduler-start-uninterruptible)
+    (call-with-values
+     (lambda ()
+       (call-guarding-foreign-escape
+        (lambda () (#%apply proc args))
+        (lambda () (scheduler-end-uninterruptible))))
+     (case-lambda
+      [(v)
+       (scheduler-end-uninterruptible)
+       v]
+      [vs
+       (scheduler-end-uninterruptible)
+       (#%apply values vs)]))))
 
 (define (make-call-in-original-place proc)
   (lambda args
     (if (not (eqv? 0 (get-thread-id)))
-        (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda () (#%apply proc args))
-                                   #f #t #t #t)
-        (#%apply proc args))))
+        (call-in-original-place (lambda () (#%apply proc args)))
+        (with-foreign-mark (#%apply proc args)))))
 
 (define (make-call-in-original-place/errno proc)
   (lambda args
     (if (not (eqv? 0 (get-thread-id)))
-        (let ([p (async-callback-queue-call orig-place-async-callback-queue (lambda (th) (th)) (lambda ()
-                                                                                                 (let-values ([(r e) (#%apply proc args)])
-                                                                                                   (cons r e)))
-                                            #f #t #t #t)])
+        (let ([p (call-in-original-place (lambda ()
+                                           (let-values ([(r e) (#%apply proc args)])
+                                             (cons r e))))])
           (values (car p) (cdr p)))
-        (#%apply proc args))))
+        (let ([mark (start-foreign)])
+          (let-values ([(r e) (#%apply proc args)])
+            (end-foreign mark)
+            (values r e))))))
 
 (define-syntax (ffi2-callback-maker stx)
   (syntax-case stx (quote)

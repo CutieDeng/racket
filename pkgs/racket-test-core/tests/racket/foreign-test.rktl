@@ -1231,6 +1231,244 @@
     (test t sync/timeout 20 t)
     (test 3 values result)))
 
+;; A foreign call that fails with an invalid memory reference must
+;; release its lock, count its OS thread as active, and unlock its
+;; struct result
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           (memq (system-type) '(unix macosx)))
+  (define bad (cast 4096 _intptr _pointer))
+  (define ok (malloc 64 'raw))
+  (memset ok 0 64)
+  (define (fails? thunk)
+    (with-handlers ([exn:fail? (lambda (x) (regexp-match? #rx"invalid memory reference" (exn-message x)))])
+      (thunk)
+      #f))
+  (define-cstruct _ic7i ([i1 _int] [c7 (_array _byte 7)] [i2 _int]))
+  (define _cb (_fun #:atomic? #t #:async-apply (lambda (thunk) (thunk)) -> _void))
+  (define-syntax-rule (define-variants id (option ...) ...)
+    (define id
+      (append
+       (list (cons '(option ...)
+                   (let ([strlen (get-ffi-obj "strlen" #f (_fun option ... _pointer -> _size))])
+                     (lambda (p) (strlen p))))
+             ...)
+       (list (cons '(struct option ...)
+                   (let ([after (get-ffi-obj 'ic7i_after_callback test-lib
+                                             (_fun option ... _pointer _pointer -> _ic7i))])
+                     (lambda (p) (after p #f))))
+             ...)
+       (list (cons '(nine option ...)
+                   (let ([nine (get-ffi-obj 'exclusive9 test-lib
+                                            (_fun option ... _int _int _int _int _int _int _int _int _pointer
+                                                  -> _int))])
+                     (lambda (p) (nine 0 2 3 4 5 6 7 8 p))))
+             ...))))
+  (define-variants calls
+    (#:lock-name "test-failure")
+    (#:lock-name "test-failure" #:save-errno 'posix)
+    (#:lock-name "test-failure" #:blocking? #t)
+    (#:lock-name "test-failure" #:blocking? #t #:save-errno 'posix)
+    (#:lock-name "test-failure" #:in-original-place? #t)
+    (#:lock-name "test-failure" #:callback-exns? #t)
+    (#:lock-name "test-failure" #:callback-exns? #t #:blocking? #t))
+  (define (check-lock-free who)
+    (define done? #f)
+    (define t (thread #:pool 'own (lambda () ((cdar calls) ok) (set! done? #t))))
+    (sync/timeout 20 t)
+    (test #t `(lock-free ,who) done?))
+  (for ([call (in-list calls)])
+    (define who (car call))
+    (test #t `(call-fails ,who) (fails? (lambda () ((cdr call) bad))))
+    (test #f `(atomic ,who) (in-atomic-mode?))
+    (check-lock-free who)
+    (define r #f)
+    (define t (thread #:pool 'own (lambda () (set! r (fails? (lambda () ((cdr call) bad)))))))
+    (sync/timeout 20 t)
+    (test #t `(call-fails ,who parallel) r)
+    (check-lock-free `(,who parallel)))
+
+  ;; a failure in a callback that the callback catches leaves the lock
+  ;; and the result of the call alone
+  (let ()
+    (define-syntax-rule (define-after id option ...)
+      (define id (get-ffi-obj 'ic7i_after_callback test-lib
+                              (_fun option ... _pointer (_fun -> _void) -> _ic7i))))
+    (define-after after/lock #:lock-name "test-failure")
+    (define-after after/lock+errno #:lock-name "test-failure" #:save-errno 'posix)
+    (define-after after/plain)
+    (for ([after (in-list (list after/lock after/lock+errno after/plain))]
+          [name (in-naturals)])
+      (define caught #f)
+      (define s (after ok (lambda () (set! caught (fails? (lambda () (memmove ok bad 8)))))))
+      (test '(#t 0) `(callback-failure ,name) (list caught (ic7i-i1 s)))
+      (test #f `(callback-failure-atomic ,name) (in-atomic-mode?))
+      (check-lock-free `(callback-failure ,name))
+      ;; the lock is released once, not twice
+      (test 0 `(callback-failure-again ,name) (ic7i-i1 (after ok void)))
+      (check-lock-free `(callback-failure-again ,name))))
+
+  ;; a break or kill must not leave the lock held, either
+  (define blocking (cdr (caddr calls)))
+  (for ([stop (in-list (list break-thread kill-thread))]
+        [name (in-list '(break kill))])
+    (for ([i (in-range 50)])
+      (define t (thread (lambda ()
+                          (with-handlers ([exn:break? void])
+                            (let loop () (blocking ok) (loop))))))
+      (sleep 0.001)
+      (stop t)
+      (thread-wait t))
+    (check-lock-free name))
+
+  ;; the lock applies for any number of arguments
+  (define nine (get-ffi-obj 'exclusive9 test-lib
+                            (_fun #:lock-name "test-nine"
+                                  _int _int _int _int _int _int _int _int _pointer -> _int)))
+  (for-each thread-wait
+            (for/list ([i 4])
+              (thread #:pool 'own
+                      (lambda ()
+                        (for ([i (in-range 2000)])
+                          (nine 20000 2 3 4 5 6 7 8 ok))))))
+  (test 0 nine 0 2 3 4 5 6 7 8 ok)
+
+  ;; memory for a struct result can be reclaimed
+  (let ()
+    (define-cstruct _bytes4000 ([c (_array _byte 4000)]))
+    (define read-bytes4000 (get-ffi-obj 'read_bytes4000 test-lib (_fun _pointer -> _bytes4000)))
+    (define (run) (for ([i (in-range 2000)]) (fails? (lambda () (read-bytes4000 bad)))))
+    (run)
+    (collect-garbage)
+    (define before (current-memory-use))
+    (run)
+    (collect-garbage)
+    (test #t 'struct-result-memory (< (- (current-memory-use) before) 4000000)))
+
+  ;; collections while parallel threads are in calls that call back to
+  ;; the original place's OS thread or that fail; a defect here tends to
+  ;; show as a deadlock or crash
+  (let ()
+    (define-syntax-rule (after option ...)
+      (get-ffi-obj 'ic7i_after_callback test-lib (_fun option ... _pointer _cb -> _ic7i)))
+    (define-syntax-rule (sum option ...)
+      (get-ffi-obj 'sum_after_callback test-lib (_fun option ... _pointer _int _cb -> _int)))
+    (define (with-one f) (lambda (p cb) (f p 1 cb)))
+    (for ([call (in-list (list (with-one (sum #:save-errno 'posix))
+                               (with-one (sum #:blocking? #t))
+                               (with-one (sum #:blocking? #t #:save-errno 'posix))
+                               (after)
+                               (after #:blocking? #t)))]
+          [name (in-naturals)])
+      (define n 1000)
+      (define results (make-vector 3 #f))
+      (define ts
+        (for/list ([i (in-range (vector-length results))])
+          (thread #:pool 'own
+                  (lambda ()
+                    (define count 0)
+                    (define (cb) (set! count (add1 count)))
+                    (define failures
+                      (for/sum ([j (in-range n)])
+                        (if (fails? (lambda () (call (if (even? j) ok bad) cb))) 1 0)))
+                    (vector-set! results i (list count failures))))))
+      (define collector
+        (thread (lambda ()
+                  (let loop ()
+                    (collect-garbage 'minor)
+                    (sleep 0.001)
+                    (loop)))))
+      (sync/timeout 60 (thread (lambda () (for-each thread-wait ts))))
+      (kill-thread collector)
+      (test (make-vector (vector-length results) (list n (quotient n 2)))
+            `(collect-during-call ,name) results)))
+
+  ;; a collection can happen during a callback in the main thread from
+  ;; a call that saves errno or returns a struct, as for other calls
+  (let ()
+    (define _plain-cb (_fun -> _void))
+    (define sum (get-ffi-obj 'sum_after_callback test-lib
+                             (_fun #:save-errno 'posix _pointer _int _plain-cb -> _int)))
+    (define after (get-ffi-obj 'ic7i_after_callback test-lib
+                               (_fun _pointer _plain-cb -> _ic7i)))
+    (for ([call (in-list (list (lambda (cb) (sum ok 1 cb))
+                               (lambda (cb) (after ok cb))))]
+          [name (in-list '(errno struct))])
+      (collect-garbage)
+      (define before (current-memory-use))
+      (define peak 0)
+      (define keep #f)
+      (call (lambda ()
+              (for ([i (in-range 100000)])
+                (set! keep (make-bytes 1000))
+                (when (zero? (modulo i 1000))
+                  (set! peak (max peak (current-memory-use)))))))
+      (test #t `(collect-during-callback ,name) (< (- peak before) 50000000))))
+
+  ;; errno from a call in the original place is saved for the caller
+  (let ()
+    (define-syntax-rule (close option ...)
+      (get-ffi-obj "close" #f (_fun #:save-errno 'posix option ... _int -> _int)))
+    (define close/orig (close #:in-original-place? #t))
+    (define close/orig+lock (close #:in-original-place? #t #:lock-name "test-failure"))
+    (define EBADF (begin (close/orig -1) (saved-errno)))
+    (test #t 'errno-EBADF (positive? EBADF))
+    (for ([call (in-list (list close/orig close/orig+lock))]
+          [name (in-naturals)])
+      (saved-errno 0)
+      (define r #f)
+      (sync/timeout 20 (thread #:pool 'own
+                               (lambda ()
+                                 (saved-errno 0)
+                                 (call -1)
+                                 (set! r (saved-errno)))))
+      (test EBADF `(errno-in-original-place ,name) r)
+      (test 0 `(errno-in-original-place-other-thread ,name) (saved-errno))))
+
+  ;; The check that callbacks during a blocking call have `#:async-apply`
+  ;; applies only while the blocking call is the innermost one: not after
+  ;; the call fails, and not for a callback from a call nested in a
+  ;; callback. The check writes to the host's output, so run it in a
+  ;; subprocess. Only the last of the three cases should be reported.
+  (let ()
+    (define prog
+      '(let ()
+         (define (two) (let ([a (malloc 16 'raw)]) (ptr-set! a _int 0 2) (ptr-set! a _int 1 1) a))
+         (define (cmp a b) (- (ptr-ref a _int) (ptr-ref b _int)))
+         (define (misuse a b) (cmp a b))
+         (define _cmp (_fun _pointer _pointer -> _int))
+         (define _async-cmp (_fun #:async-apply (lambda (t) (t)) _pointer _pointer -> _int))
+         (define qsort (get-ffi-obj "qsort" #f (_fun _pointer _size _size _cmp -> _void)))
+         (define qsort/b (get-ffi-obj "qsort" #f (_fun #:blocking? #t _pointer _size _size _async-cmp -> _void)))
+         (define qsort/b-misuse (get-ffi-obj "qsort" #f (_fun #:blocking? #t _pointer _size _size _cmp -> _void)))
+         (define strlen/b (get-ffi-obj "strlen" #f (_fun #:blocking? #t _pointer -> _size)))
+         (with-handlers ([exn:fail? void]) (strlen/b (cast 4096 _intptr _pointer)))
+         (qsort (two) 2 4 cmp)
+         (qsort/b (two) 2 4 (lambda (a b) (qsort (two) 2 4 cmp) (cmp a b)))
+         (qsort (two) 2 4 cmp)
+         ;; a collection must not start in the misused callback, where the
+         ;; OS thread counts as inactive; it allocates much less than a
+         ;; collection after a full one needs
+         (collect-garbage)
+         (qsort/b-misuse (two) 2 4 misuse)
+         (flush-output)))
+    (define-values (p out in err)
+      (subprocess #f #f 'stdout
+                  ((dynamic-require 'compiler/find-exe 'find-exe))
+                  "-n" "-l" "racket/base" "-l" "ffi/unsafe"
+                  "-e" (format "~s" prog)))
+    (close-output-port in)
+    (define lines (for/list ([l (in-lines out)]
+                             #:when (regexp-match? #rx"non-async" l))
+                    l))
+    (close-input-port out)
+    (subprocess-wait p)
+    (test 0 'blocking-check-status (subprocess-status p))
+    (test #t 'blocking-check-lines (and (= 1 (length lines))
+                                        (regexp-match? #rx"misuse" (car lines))))
+    (unless (= 1 (length lines))
+      (printf "blocking check reported: ~s\n" lines)))
+  (free ok))
+
 ;; `cast` of a struct, array, or union to a pointer: `cast` gets a
 ;; pointer to the struct, and the result is an address in the struct
 (let ()
