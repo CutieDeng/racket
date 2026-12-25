@@ -198,3 +198,340 @@ crypto 内核、deflate 与 zstd 库共 69 个源文件的输出（带与不带 
 - **语句会不会写内存**（`semantic/util/memory-effects.rkt`，保守）：编码的访存类别是 store/both；`svc`/`hvc`/`smc`、`dc`/`sys`/`sysp`；没有编码匹配的；`.save`；调用按被调方摘要。
 - **被调方摘要**（同一模块的 `memory-write-summaries`，驱动对构建里的函数求最小不动点，放进 `call-contracts` 的 `memory-writes`）：函数里没有写内存的语句、调用与尾调用的函数也都不写时为 `'none`，否则 `'any`；外部符号、间接调用一律 `'any`。这只是最粗的一层（不区分写到哪里），以后的 IPA 在同一接口上细化。
 - **依赖检查**：前向数据流，状态为"还没经过装载 / 装载之后没写过 / 写过"，循环里重新经过装载回到"没写过"；任一使用点之前可能写过，该值不拆。
+
+## 9. 上下文寄存器集：仍被静默接受的输入（2026-12-26）
+
+一批针对上下文寄存器集（`.context`、字段绑定、导入与透传）的修复做了三轮复审，每轮查出的仍是同一族缺陷
+（**静默错码**），计数 6 → 9 → 4，不收敛；第四轮独立复审又在同一族里构造出 5 种。处置：
+**跨函数的字段流动分析整件去掉**（`pipeline/util/regalloc/context-flow.rkt` 与
+`assembler/util/stages.rkt` 的 `regalloc-stage-of` 里对它的调用），按 9.3 的根因重做，不再逐项打补丁。
+批次的其余部分（契约、符号、绑定、输出四组检查）保留，它们修掉的 8 个输入见批次报告。
+
+本节列的是**这棵树**仍然接受的输入：读字段的位置一律不查值是谁写的，所以下面九类都没有任何诊断、
+照常发射错误代码、退出码 0。每一类都给了可以直接跑的输入。
+
+复现（在 `racket/src/rktasm` 下，`$P` 是写下探针的目录）：
+
+```
+racket cli/as.rkt --gnu-input --apple --elim --default-abi aapcs64 --allow-sp-writes -o $P/p.s $P/p.asm
+clang -O1 $P/p.s $P/main.c -o $P/p && $P/p
+```
+
+`--allow-sp-writes` 只关掉"手写 sp"那条与本节无关的警告；不加它，带手写帧记录的几类会多出那条警告，
+字段本身仍然无诊断。两个 C 驱动：
+
+```c
+/* one100.c  —— f(1) 应为 100 */
+#include <stdio.h>
+long f(long);
+int main(){long r=f(1); printf("f(1)=%ld\n",r); return r!=100;}
+
+/* x19main.c —— 返回时 C 调用方的 x19 应仍为 11 */
+#include <stdio.h>
+long f(long);
+int main(){register long s asm("x19")=11; asm volatile("":"+r"(s));
+  long r=f(1); asm volatile("":"+r"(s));
+  printf("f(1)=%ld x19=%ld\n",r,s); return s!=11;}
+```
+
+下面写 `CTX` 的地方代入 `.context c (scope library) a=x0 r=x9 k=x19`。
+
+### 9.1 四类旧的（三轮复审列过，批次的其余部分不负责）
+
+- **写 callee-saved 字段的族内函数用 `.save all`**：字段在返回前被恢复成入口值，调用方读到的是入口值。
+  驱动用 `one100.c`，把期望值换成 1001；实测 `f(1)=11`。
+
+```
+CTX
+.function w (context c)
+entry:
+  .save all
+  add x.k, x.a, #1000
+  .restore all
+  ret
+.end
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  bl w
+  mov x.a, x.k
+  .restore x.k, fp, lr
+  ret
+.end
+```
+
+- **没有 import 上下文的函数里，虚拟寄存器分到字段的寄存器**：调用方写进字段的值被盖掉。
+  w 的签名是 `(inout: x.v)`，函数体里同时活跃 14 个虚拟寄存器，分配器用到 x9（=字段 r）。
+  实测 `f(1)=119`，应为 182。`<N>` 处代入 0 到 13：
+
+```
+CTX
+.function w (inout: x.v)
+entry:
+  add x.t<N>, x.v, #<N>      ; 14 条, N = 0 .. 13
+  mov x.v, #0
+  add x.v, x.v, x.t<N>       ; 14 条, N = 0 .. 13
+  ret
+.end
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  mov x.r, #77
+  bl w
+  add x.a, x.a, x.r
+  .restore x.k, fp, lr
+  ret
+.end
+```
+
+- **没有 import 上下文的导出裸函数调用写 callee-saved 字段的族内函数**：调用链上没有任何一层保存 x19，
+  C 调用方的 x19 被改。实测 `x19=1001`，应为 11（驱动 `x19main.c`）。
+
+```
+CTX
+.function w (context c)
+entry:
+  add x.k, x.a, #1000
+  mov x.a, x.k
+  ret
+.end
+.asmp.function f export
+f:
+  .save fp, lr
+  bl w
+  .restore fp, lr
+  ret
+.asmp.end_function
+```
+
+- **x16/x17 上的字段只是经过本函数**：本函数没写过这个字段、调用之后它在本函数里不活跃、被调方是文件之外的，
+  这三条同时成立时 `contract-check.rkt` 的 `veneer-field-violations` 查不到。下面 m 调用外部的 `ext`
+  （`void ext(void){}`，另编成动态库链进去），链接器为 `bl ext` 插的 stub 改写 x16，u 读到被改写的值。
+  实测 `f(1)` 是个地址值（本次 4377625360），应为 1001。
+
+```
+.asmp.extern ext
+.context c (scope library) a=x0 r=x16
+.function u (context c)
+entry:
+  mov x.a, x.r
+  ret
+.end
+.function m (context c)
+entry:
+  .save fp, lr
+  bl ext
+  .restore fp, lr
+  ret
+.end
+.function f export (context c)
+entry:
+  .save fp, lr
+  add x.r, x.a, #1000
+  bl m
+  bl u
+  .restore fp, lr
+  ret
+.end
+```
+
+### 9.2 五类新的（第四轮独立复审构造，F1–F5）
+
+- **F1 函数内子程序**：`bl` 到本函数的标号，而标号所在的块从函数入口不可达（写在 `ret` 之后）。
+  子程序里的写、读、调用全都不在任何分析里。三个形态都实测过：
+
+  F1a 导出的裸函数在子程序里调用写库字段的族内函数 → C 调用方的 x19 变成 14，应为 11（`x19main.c`）：
+
+```
+.context c (scope library) k=x19
+.function w (context c)
+entry:
+  add x.k, x.k, #3
+  ret
+.end
+.asmp.function f export
+f:
+  stp x29, x30, [sp, #-16]!
+  bl helper
+  ldp x29, x30, [sp], #16
+  ret
+helper:
+  mov x12, x30
+  bl w
+  ret x12
+.asmp.end_function
+```
+
+  F1b 子程序里按物理名字写字段的寄存器，盖掉调用方的字段 → `f(1)=42`，应为 100（`one100.c`）：
+
+```
+CTX
+.asmp.function g
+g:
+  stp x29, x30, [sp, #-16]!
+  bl aside
+  ldp x29, x30, [sp], #16
+  ret
+aside:
+  mov x9, #42
+  ret
+.asmp.end_function
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  mov x.r, #100
+  bl g
+  add x.a, x.r, #0
+  .restore x.k, fp, lr
+  ret
+.end
+```
+
+  F1c 子程序里**读**字段，而字段在此之前已被手写的 x9 改写 → `f(1)=42`，应为 100：
+
+```
+CTX
+.asmp.function h
+h:
+  mov x9, #42
+  ret
+.asmp.end_function
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  mov x.r, #100
+  bl h
+  bl aside
+  .restore x.k, fp, lr
+  ret
+aside:
+  add x.a, x.r, #0
+  ret
+.end
+```
+
+- **F2 32 位自复制当成空操作**：`mov w9, w9` 在取 use/def 之前就被当作无效果，而它清掉 x9 的高 32 位。
+  `f(1)=98`，应为 100：
+
+```
+CTX
+.asmp.function g
+g:
+  mov w9, w9
+  ret
+.asmp.end_function
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  mov x.r, #7
+  movk x.r, #2, lsl #32
+  bl g
+  lsr x.a, x.r, #32
+  add x.a, x.a, #98
+  .restore x.k, fp, lr
+  ret
+.end
+```
+
+- **F3 经帧读字段**：被调方把字段存进帧再装载出来，这条读不算"读到入口值的字段"，所以调用方那边
+  查不到字段已被更早的手写 x9 改写。`f(1)=42`，应为 100：
+
+```
+CTX
+.asmp.function h
+h:
+  mov x9, #42
+  ret
+.asmp.end_function
+.function g2 (context c)
+entry:
+  sub sp, sp, #16
+  str x.r, [sp, #8]
+  ldr x.a, [sp, #8]
+  add sp, sp, #16
+  ret
+.end
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  mov x.r, #100
+  bl h
+  bl g2
+  .restore x.k, fp, lr
+  ret
+.end
+```
+
+- **F4 字段绑在返回槽的寄存器上**：上下文写 `a=x1 r=x0`；没有签名的 `.asmp.function g` 里 `mov x0, #5`
+  落在返回槽上，被当成返回值而不是写字段。`f(1)=7`，应为 100：
+
+```
+.context c (scope library) a=x1 r=x0 k=x19
+.asmp.function g
+g:
+  mov x0, #7
+  ret
+.asmp.end_function
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  mov x.r, #100
+  bl g
+  add x.a, x.r, #0
+  add x.r, x.a, #0
+  .restore x.k, fp, lr
+  ret
+.end
+```
+
+- **F5 存一个槽、装载另一个槽**：只记"这条路径上存过这个寄存器"，不记存在哪个槽、之后槽有没有被改。
+  `f(1)=0`，应为 100：
+
+```
+CTX
+.asmp.function g
+g:
+  sub sp, sp, #32
+  str x9, [sp, #8]
+  str xzr, [sp, #0]
+  ldr x9, [sp, #0]
+  add sp, sp, #32
+  ret
+.asmp.end_function
+.function f export (context c)
+entry:
+  .save x.k, fp, lr
+  mov x.r, #100
+  bl g
+  add x.a, x.r, #0
+  .restore x.k, fp, lr
+  ret
+.end
+```
+
+### 9.3 重做的三个根因
+
+去掉的分析与前三轮的 19 条处置归到三个根因，三个是同一条结构性错误：分析的格是"可能的来源集合"，
+判定是"读到的来源里有没有已知的坏种类"，即按坏名单放行，名单以外默认通过。重做要把判定翻成
+"来源是否已被证明是好的"，每条都有正面证据才通过：
+
+- **A 未建模即无影响**：转移函数、调用图、报告三处，凡是没有被列举到的语句、块、来源一律当作"不改变字段、
+  不需要报"。F1、F2、F4 与 19 条里的 10 条属于这一类。重做时转移函数要对函数体里的**每一种**语句、
+  **每一个**块给出效果；入口不可达的块以全未知为入态；函数内子程序的 `bl` 按调用边建模或置全未知；
+  读到未知就是错误，报告里不设 `else` 分支。
+- **B 内存事实按操作数形状判**：指令是否带 sp/x29 基址的内存操作数就决定"存过"与"恢复了"，不跟踪槽与值。
+  F3、F5 与 `contract-check.rkt` 的 `hand-restored` 属于这一类。重做时"恢复"只认两种正面证明：
+  rktasm 自己展开的 `.save`/`.restore` 配对；帧 IR 能证明是同一个入口相对偏移的槽、其间没有对该槽的写、
+  sp 深度已知。其余从内存装载进字段寄存器一律是未知，把字段存进帧算读。
+- **C 指令来历靠旁挂标注，缺标注时取最宽松的类**：`.call` 生成的搬移、内联进来的指令靠挂在位置上的记录
+  （`semantic/util/origin-loc.rkt`）辨认，没有记录的写一律算"本函数按字段写的"。19 条里的 7 条属于这一类。
+  重做时"按字段写"的正面证据取自 `apply-contexts.rkt` 做字段名替换的那一刻（操作数原来写的是 `x.r`），
+  缺标注时落到未知。
+
+重做的范围与验收输入：只改重写后的流动分析一个文件，加 `apply-contexts.rkt` 里打正面标记的一处，
+不动 `contract-check.rkt`；验收输入固定为三轮的 19 条探针、本节的九类、树内 113 个源文件 × 4 种模式
+（apple/elf × 调度/不调度）零诊断、`.call`/`.inline` 与上下文两套随机差分。另有一件要先定：没有 import
+上下文、按物理名字读写字段寄存器的手写函数，是一律拒绝（要求 import 或显式 `.save`/`.restore`），
+还是保留一个显式声明的豁免。
+
+**限制**：本节九类都只在 Apple AArch64 上复现过；Linux/ELF 分支、x86-64 前端的对应路径没有查，状态未知。

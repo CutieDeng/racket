@@ -842,7 +842,7 @@
                                (cons id (reg-ref-kind ref)))))])
       (format-field-name-shadow f (car r) (cdr r))))
 
-  ;; 绑在 x29 的字段: 可疑而不一定错 (context-flow.rkt 不查 x29)
+  ;; 绑在 x29 的字段: 可疑而不一定错 (帧指针, 由 .frame/.save 与手写帧记录改写)
   (define frame-pointer-field-warnings
     (for*/list ([(_name f) (in-hash pre-inline-fns)]
                 [p (in-list (fn-get-info f 'context-fields '()))]
