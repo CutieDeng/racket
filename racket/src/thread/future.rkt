@@ -86,7 +86,7 @@
                                   [(if (future-evt-wait-done? fe)
                                        (not (eq? s 'done))
                                        (or (eq? s 'running)
-                                           (eq? s 'fsema)))
+                                           (fsemaphore-waiter? s)))
                                    (values #f fe)]
                                   [else (values '(#t) #f)]))))
 
@@ -151,7 +151,8 @@
                     #:was-blocked? [was-blocked? #f]
                     #:as-unblock? [as-unblock? #f])
   (assert (or (not (future*-state f))
-              (and (eq? (future*-state f) 'blocked)
+              (and (or (eq? (future*-state f) 'blocked)
+                       (future? (future*-state f)))
                    (in-racket-thread?))))
   (assert (not (future-scheduled? f)))
   (set-future*-state! f (if as-unblock?
@@ -186,7 +187,7 @@
     (lock-release (future*-lock f))
     ;; stay in uninterrupted mode here, because we need to make sure
     ;; that dependents get rescheduled
-    (future-notify-dependents deps)
+    (future-notify-dependents deps f)
     (wakeup-racket-thread f)
     (end-uninterruptible)
     (log-future 'complete (future*-id f)))
@@ -321,7 +322,12 @@
           (define cref (custodian-register-pool cust pool (lambda (pool c)
                                                             (do-parallel-thread-pool-close pool))))
           (set-parallel-thread-pool-custodian-reference! pool cref)
-          (and cref pool)]))
+          (cond
+            [cref pool]
+            [else
+             ;; custodian is shut down, so don't leave the workers behind
+             (do-parallel-thread-pool-close pool)
+             #f])]))
       (raise-custodian-is-shut-down who cust)))
 
 (define/who (parallel-thread-pool-close pool)
@@ -392,7 +398,36 @@
           (default-continuation-prompt-tag)
           no-results-on-abort-handler)))
      (define me-f (create-future thunk-in-prompt #f #f))
-     (define-values (th cells)
+     (define pool-closed? #f)
+     ;; The thread is accessible through its custodian as soon as it is
+     ;; registered, and another thread (or an asynchronous callback) can
+     ;; shut down or suspend the custodian right after that. So, the
+     ;; thread, its future, and the future's place in the pool become
+     ;; visible in one step.
+     (define (connect-to-future! th cells) ; in atomic mode
+       (set-future*-parallel! me-f (parallel* pool th #t cells))
+       (cond
+         [(enter-pool! pool)
+          (define departure-box (box pool))
+          (thread-init-kill-callback! th (lambda ()
+                                           (future-external-stop me-f)
+                                           (set-box! departure-box #f)
+                                           (thread-pool-departure pool -1)))
+          (thread-push-suspend+resume-callbacks! (lambda () (future-external-stop me-f))
+                                                 (lambda () (future-external-resume me-f))
+                                                 th)
+          ;; if the thread becomes unreachable, need an explicit termination
+          ;; to exit the pool (which will maybe cause the pool to be shut down)
+          (host:will-register parallel-thread-will-executor departure-box parallel-thread-unreachable)
+          ;; start, unless the custodian is suspended, in which case
+          ;; resuming the thread starts it
+          (thread-update-custodian-pause! th)
+          (unless (thread-suspended? th)
+            (future-external-resume me-f))]
+         [else
+          (set! pool-closed? #t)
+          (do-kill-thread th)]))
+     (define th
        ;; an own pool is closed if its thread cannot be created (for
        ;; example, because the custodian is shut down)
        (with-handlers* ([(lambda (e) (eq? pool-in 'own))
@@ -405,7 +440,7 @@
                        #:custodian cust
                        #:schedule? #f
                        #:keep-result? keep-result?
-                       #:return-cells? #t
+                       #:when-registered connect-to-future!
                        (lambda ()
                          (let loop ()
                            (call-with-continuation-prompt
@@ -413,36 +448,8 @@
                             future-start-prompt-tag
                             (lambda args
                               (loop))))))))
-     (set-future*-parallel! me-f (parallel* pool th #f cells #f))
-     (define departure-box (box pool))
-     (thread-init-kill-callback! th (lambda ()
-                                      (future-external-stop me-f)
-                                      (unless (eq? (future*-state me-f) 'failed)
-                                        (set-box! departure-box #f)
-                                        (thread-pool-departure pool -1))))
-     (thread-push-suspend+resume-callbacks! (lambda () (future-external-stop me-f))
-                                            (lambda () (future-external-resume me-f))
-                                            th)
-     ;; if the thread becomes unreachable, need an explicit termination
-     ;; to exit the pool (which will maybe cause the pool to be shut down)
-     (host:will-register parallel-thread-will-executor departure-box parallel-thread-unreachable)
-     ;; this is the step that commits the thread to running (raising if
-     ;; the pool is closed); the future is not runnable yet
-     (commit-future-to-pool! me-f)
-     ;; Make it runnable unless the thread is suspended, for example
-     ;; because it was created under a suspended custodian, in which case
-     ;; resuming the thread schedules it; a suspend and resume before the
-     ;; commit did not schedule it, since it was not committed. Doing this
-     ;; in one atomic step keeps the future from being scheduled twice.
-     (atomically
-      (define p (future*-parallel me-f))
-      (thread-update-custodian-pause! th)
-      (set-parallel*-committed?! p #t)
-      (cond
-        [(thread-suspended? th)
-         (set-parallel*-stop?! p #t)]
-        [else
-         (schedule-future! me-f)]))
+     (when pool-closed?
+       (raise-arguments-error who "the parallel thread pool has been closed"))
      th]))
 
 ;; called in scheduler thread
@@ -463,7 +470,7 @@
               (let ([pool (create-parallel-thread-pool 'call-in-future 1 +inf.0 #f #f)])
                 (set! fsemaphore-wait-poll pool)
                 pool))))
-       (set-future*-parallel! me-f (parallel* pool #f #f #f #t))
+       (set-future*-parallel! me-f (parallel* pool #f #t #f))
        ;; the current thread waits for the future to be done
        (set-future*-dependents! me-f (hash-set (future*-dependents me-f) 'place #t))
        me-f]
@@ -473,10 +480,11 @@
       (atomically
        (thread-push-kill-callback! (lambda () (future-external-stop me-f)))
        (thread-push-suspend+resume-callbacks! (lambda () (future-external-stop me-f))
-                                              (lambda () (future-external-resume me-f)))))
+                                              (lambda () (future-external-resume me-f)))
+       ;; in the same atomic step, since the callbacks could otherwise
+       ;; stop or start the future, too
+       (future-external-resume me-f)))
     (lambda ()
-      (when (futures-enabled?)
-        (schedule-future! me-f))
       (sync (future-evt me-f #t)))
     (lambda ()
       (atomically
@@ -571,11 +579,7 @@
         (dependent-on-future f)]
        [else
         ;; Have to wait until it's not running anywhere
-        (set-future*-dependents! f (hash-set (future*-dependents f) 'place #t))
-        (lock-release (future*-lock f))
-        (log-future 'touch-pause (future*-id f))
-        (sync (future-evt f #f))
-        (log-future 'touch-resume (future*-id f))
+        (wait-while-in-progress f)
         (touch f)])]
     [(future? s)
      (cond
@@ -583,11 +587,28 @@
         ;; Waiting on `s` on, so give up on the current future for now
         (dependent-on-future f)]
        [else
-        ;; Maybe we can start running `s` to get `f` moving...
         (lock-release (future*-lock f))
-        (touch s)
-        (touch f)])]
-    [(or (box? s) (eq? s 'fsema)) ; => dependent on fsemaphore
+        (define in-progress-f (find-in-progress s))
+        (cond
+          [in-progress-f
+           ;; `f` may be able to continue in a future pthread later
+           (wait-while-in-progress in-progress-f)
+           (touch f)]
+          [else
+           (lock-acquire (future*-lock f))
+           (cond
+             [(eq? (future*-state f) s)
+              ;; A Racket thread is needed, so continue `f` here. It
+              ;; starts by touching `s` again, which gets `s` moving, and
+              ;; an exception from `s` is then raised in the continuation
+              ;; of `f`. When `s` completes, it finds that `f` is no
+              ;; longer waiting on it.
+              (run-future f)
+              (apply values (future*-results f))]
+             [else
+              (lock-release (future*-lock f))
+              (touch f)])])])]
+    [(fsemaphore-waiter? s) ; => dependent on fsemaphore
      (cond
        [(current-future-in-future-thread)
         ;; Lots to wait on, so give up on the current future for now
@@ -596,15 +617,38 @@
         ;; Wait until fsemaphore post succeeds for the future, then try again;
         ;; a future pthread may start running the future again before this
         ;; thread notices the post, so completion must wake up the place, too
-        (set-future*-dependents! f (hash-set (future*-dependents f) 'place #t))
-        (lock-release (future*-lock f))
-        (log-future 'touch-pause (future*-id f))
-        (sync (future-evt f #f))
-        (log-future 'touch-resume (future*-id f))
+        (wait-while-in-progress f)
         (touch f)])]
     [else
      (lock-release (future*-lock f))
      (internal-error "unrecognized future state")]))
+
+;; called in a Racket thread with the lock held on `f`, which is running
+;; in a future pthread or waiting for an fsemaphore; releases the lock
+(define (wait-while-in-progress f)
+  (set-future*-dependents! f (hash-set (future*-dependents f) 'place #t))
+  (lock-release (future*-lock f))
+  (log-future 'touch-pause (future*-id f))
+  (sync (future-evt f #f))
+  (log-future 'touch-resume (future*-id f)))
+
+;; called in a Racket thread without locks; looks for the future that a
+;; chain of waiting futures starting with `f` ultimately waits on, and
+;; returns it with its lock held if it makes progress without the help of
+;; a Racket thread, or returns #f if not (or if the chain is a cycle)
+(define (find-in-progress f)
+  (let loop ([f f] [seen (list f)])
+    (lock-acquire (future*-lock f))
+    (define s (future*-state f))
+    (cond
+      [(or (eq? s 'running)
+           (fsemaphore-waiter? s))
+       f]
+      [else
+       (lock-release (future*-lock f))
+       (and (future? s)
+            (not (memq s seen))
+            (loop s (cons s seen)))])))
 
 ;; called in a Racket thread for a parallel thread to start running `f`,
 ;; which has gotten blocked in its future pthread
@@ -673,13 +717,23 @@
 (define (future-unblock)
   (when (not-atomic-mode?)
     (define me-f (current-parallel-future-in-racket-thread))
-    (when me-f
+    (when (and me-f
+               ;; if the thread is being suspended or killed, then it's
+               ;; about to be swapped out, and it can continue here (if
+               ;; at all) after that
+               (not (future-stop? me-f)))
       (assert (continuation-prompt-available? future-start-prompt-tag))
       (lock-acquire (future*-lock me-f))
       (assert (eq? (future*-state me-f) #f))
+      ;; Breaks are disabled for the rest of the move, so the Racket thread
+      ;; cannot raise a break after the future is in the queue. The future
+      ;; continues with this cell in place, so a break check before it
+      ;; continues must use the cell that applies after `future-unblock`.
+      (define break-cell (current-break-enabled-cell))
       (with-continuation-mark
           break-enabled-key parallel-break-disabled-cell
           (future-suspend #:reschedule? #t
+                          #:break-enabled-cell break-cell
                           #:reschedule (lambda ()
                                          (current-future #f)
                                          ;; back to start, which will suspend and then
@@ -690,28 +744,49 @@
 ;; that `(current-atomic)` has been incremented, too
 (define (future-suspend [touching-f #f]
                         #:reschedule? [reschedule? #f]
-                        #:reschedule [reschedule #f])
+                        #:reschedule [reschedule #f]
+                        #:break-enabled-cell [break-cell #f])
   (define me-f (current-future))
+  (define th (let ([p (future*-parallel me-f)])
+               (and p (parallel*-thread p))))
+  (define pending-break (and th (thread-pending-break th)))
   (unsafe-call-with-composable-continuation/no-wind
    (lambda (k)
      (cond
        [(eqv? (current-atomic) 1)
-        (set-future*-thunk! me-f (if (and (future*-parallel me-f)
-                                          (in-future-thread?))
-                                     (lambda ()
-                                       ;; check for break on apply in Racket thread,
-                                       ;; since `no-wind` won't check automatically
-                                       (call-in-continuation k check-for-break))
-                                     (lambda ()
-                                       (k (void)))))]
+        (set-future*-thunk! me-f (cond
+                                   [(not th)
+                                    (lambda ()
+                                      (k (void)))]
+                                   [(in-future-thread?)
+                                    (lambda ()
+                                      ;; check for break on apply in Racket thread,
+                                      ;; since `no-wind` won't check automatically
+                                      (call-in-continuation k check-for-break))]
+                                   [else
+                                    (lambda ()
+                                      ;; Check for a break that was sent while the future
+                                      ;; was in the queue, because the future might wait
+                                      ;; before it checks otherwise. An earlier break is
+                                      ;; one that the Racket thread has not delivered, so
+                                      ;; checking again would just move back there.
+                                      (if (eq? pending-break (thread-pending-break th))
+                                          (k (void))
+                                          (call-in-continuation
+                                           k
+                                           (lambda ()
+                                             (if break-cell
+                                                 (with-continuation-mark
+                                                     break-enabled-key break-cell
+                                                     (check-for-break))
+                                                 (check-for-break))))))]))]
        [else
         ;; extra atomicity is from `start-uninterrupted`s
         (internal-error "attempting to suspend a future in uninterruptible mode")])
      ;; no future-scheduler swap out from here on:
      (unless (in-racket-thread?)
-       (define p (future*-parallel me-f))
-       (when p         
-         (set-scheduler-round-robin! (parallel-thread-pool-scheduler (parallel*-pool p)) 'pause)))         
+       (when (future*-parallel me-f)
+         (current-swapping-out-future me-f)))
      (define timestamp (and (not (future*-kind me-f))
                             (current-inexact-milliseconds)))
      (when timestamp
@@ -744,13 +819,21 @@
         (unsafe-abort-current-continuation/no-wind future-scheduler-prompt-tag (void))]))
    future-start-prompt-tag))
 
+;; Set in a future pthread while it swaps out its current future, and
+;; cleared when the pthread's run of that future ends. Each pthread has
+;; its own, so another pthread of the same pool that swaps out its own
+;; future does not suppress break checks or check-ins here.
+(define current-swapping-out-future (make-pthread-parameter #f))
+
 (define (future-swapping-out? f)
-  (eq? (scheduler-round-robin (parallel-thread-pool-scheduler (parallel*-pool (future*-parallel f)))) 'pause))
+  (eq? (current-swapping-out-future) f))
 
 ;; in future's own pthread and in uninterrupted mode
 (define (wakeup-racket-thread me-f)
   (define p (future*-parallel me-f))
   (when p
+    ;; if the future is stopped, then `future-external-resume` takes
+    ;; care of the thread
     (unless (parallel*-stop? p)
       (define th (parallel*-thread p))
       (when th
@@ -777,7 +860,8 @@
               (void)])))))))
 
 ;; in atomic mode in Racket thread when an unblocking thread is killed or suspended;
-;; the future can be in any state on entry; it ends up descheduled and not running
+;; the future can be in any state on entry; it ends up descheduled, not running, and
+;; not waiting for an fsemaphore; see `parallel*` in "future-object.rkt"
 (define (future-external-stop f)
   (cond
     [(futures-enabled?)
@@ -789,15 +873,23 @@
        [else
         (set-parallel*-stop?! (future*-parallel f) #t)
         (let loop ()
-          (define done? (not (eq? (future*-state f) 'running)))
-          (lock-release (future*-lock f))
-          (unless done?
-            (drain-async-callbacks)
-            ;; relying on the fact that an asychornous callback post
-            ;; will also wake up the place
-            (sleep-this-place #f)
-            (lock-acquire (future*-lock f))
-            (loop)))])]
+          (define s (future*-state f))
+          (cond
+            [(eq? s 'running)
+             (lock-release (future*-lock f))
+             (drain-async-callbacks)
+             ;; relying on the fact that an asychornous callback post
+             ;; will also wake up the place
+             (sleep-this-place #f)
+             (lock-acquire (future*-lock f))
+             (loop)]
+            [(fsemaphore-waiter? s)
+             ;; If the future continues later, it will wait again
+             (set-future*-state! f #f)
+             (lock-release (future*-lock f))
+             ((fsemaphore-waiter-remove! s) s)]
+            [else
+             (lock-release (future*-lock f))]))])]
     [else
      ;; used by `call-in-future` on a would-be future
      (when (eq? (future*-state f) 'running)
@@ -811,27 +903,27 @@
              (eq? (future*-state f) 'running))
     (wakeup-this-place)))
 
-;; in atomic mode in Racket thread when an unblocking thread is resumed
+;; in atomic mode in Racket thread when an unblocking thread is resumed or started;
+;; does nothing if the future is not stopped
 (define (future-external-resume f)
   (cond
     [(futures-enabled?)
+     (define p (future*-parallel f))
      (lock-acquire (future*-lock f))
-     (set-parallel*-stop?! (future*-parallel f) #f)
-     (define th (parallel*-thread (future*-parallel f)))
-     (when (or (not th)
-               (eq? 'future (thread-interrupt-callback th)))
-       (case (future*-state f)
-         [(#f)
-          ;; not before the future is committed to its pool, which
-          ;; schedules it then (see `thread/parallel`)
-          (when (parallel*-committed? (future*-parallel f))
+     (when (parallel*-stop? p)
+       (set-parallel*-stop?! p #f)
+       (cond
+         [(not (future*-state f))
+          ;; without a thunk, the Racket thread is running the future
+          (when (future*-thunk f)
             (schedule-future! f))]
-         [(blocked done)
-          ;; the future may have queued a reschedule already, or maybe it
-          ;; skipped the reschedule due to `paralle*-stop?` being set,
-          ;; including when it finished while stopped; clear the interrupt
-          ;; callback so the thread can be rescheduled
-          (when th
+         [else
+          ;; Blocked or done. The future may have queued a reschedule
+          ;; already, or maybe it skipped the reschedule due to
+          ;; `parallel*-stop?` being set; clear the interrupt callback so
+          ;; the thread can be rescheduled
+          (define th (parallel*-thread p))
+          (when (and th (eq? 'future (thread-interrupt-callback th)))
             (set-thread-interrupt-callback! th #f))]))
      (lock-release (future*-lock f))]
     [else
@@ -852,7 +944,7 @@
                    [futures-tail #:mutable]
                    mutex   ; guards futures chain; see "future-lock.rkt" for discipline
                    cond    ; signaled when chain goes from empty to non-empty
-                   [round-robin #:mutable] ; #f, 'round, 'pause
+                   round-robin ; #f or 'round
                    [capacity #:mutable])
   #:authentic)
 
@@ -970,54 +1062,33 @@
        (and (not (future*-kind f))
             (eq? f (scheduler-futures-head (future-scheduler f))))))
 
-;; in a Racket thread, before a parallel thread's future is first
-;; scheduled: takes its place in the pool, or raises if the pool is closed
-(define (commit-future-to-pool! f)
-  (start-uninterruptible)
-  (define s (future-scheduler f))
-  (define pool (parallel*-pool (future*-parallel f)))
+;; in atomic mode; takes a place in the pool for a new parallel thread,
+;; or returns #f if the pool is closed
+(define (enter-pool! pool)
+  (define s (parallel-thread-pool-scheduler pool))
   (host:mutex-acquire (scheduler-mutex s))
   (define capacity (sub1 (parallel-thread-pool-capacity pool)))
-  (cond
-    [(capacity . >= . 0)
-     (set-parallel-thread-pool-capacity! pool capacity)
-     (set-parallel-thread-pool-swimmers! pool (add1 (parallel-thread-pool-swimmers pool)))
-     (host:mutex-release (scheduler-mutex s))
-     (end-uninterruptible)]
-    [else
-     (set-future*-state! f 'failed)
-     (host:mutex-release (scheduler-mutex s))
-     (end-uninterruptible)
-     (raise-arguments-error 'thread "the parallel thread pool has been closed")]))
+  (define ok? (capacity . >= . 0))
+  (when ok?
+    (set-parallel-thread-pool-capacity! pool capacity)
+    (set-parallel-thread-pool-swimmers! pool (add1 (parallel-thread-pool-swimmers pool))))
+  (host:mutex-release (scheduler-mutex s))
+  ok?)
 
 ;; called in any pthread
 ;; holding the lock for f or a unique reference to f
 ;; (see "future-lock.rkt" for more on lock discipline)
 (define (schedule-future! f
-                          #:front? [front? #f]
-                          #:check-pool-open? [check-pool-open? #f])
+                          #:front? [front? #f])
   (start-uninterruptible)
   (assert (not (future-scheduled? f)))
   (assert (future*-thunk f))
   (assert (not (future*-state f)))
-  (assert (let ([p (future*-parallel f)])
-            (or (not p) (let ([th (parallel*-thread p)])
-                          (or (not th) (not (thread-suspended? th)))))))
+  (assert (not (future-stop? f)))
   (when (future*-parallel f)
     (increment-place-parallel-count! 1))
   (define s (future-scheduler f))
   (host:mutex-acquire (scheduler-mutex s))
-  (when check-pool-open?
-    (define pool (parallel*-pool (future*-parallel f)))
-    (define capacity (sub1 (parallel-thread-pool-capacity pool)))
-    (unless (capacity . >= . 0)
-      (set-future*-state! f 'failed)
-      (increment-place-parallel-count! -1)
-      (host:mutex-release (scheduler-mutex s))
-      (end-uninterruptible)
-      (raise-arguments-error 'thread "the parallel thread pool has been closed"))
-    (set-parallel-thread-pool-capacity! pool capacity)
-    (set-parallel-thread-pool-swimmers! pool (add1 (parallel-thread-pool-swimmers pool))))
   (define old (if front?
                   (scheduler-futures-head s)
                   (scheduler-futures-tail s)))
@@ -1037,8 +1108,11 @@
   (host:mutex-release (scheduler-mutex s))
   (end-uninterruptible))
 
-;; called with lock on f held, but not the queue lock
-(define (try-deschedule-future? f #:decrement-count? [decrement-count? #t])
+;; called with lock on f held, but not the queue lock; with `to-run?`,
+;; a worker takes the future to run it, so the place's parallel count
+;; doesn't change, and the scheduler's capacity changes in the same step
+;; (since other workers change it, too)
+(define (try-deschedule-future? f #:to-run? [to-run? #f])
   (define s (future-scheduler f))
   (host:mutex-acquire (scheduler-mutex s))
   (define ok?
@@ -1060,46 +1134,48 @@
        #t]
       [else
        #f]))
+  (when (and ok? to-run?)
+    (set-scheduler-capacity! s (- (scheduler-capacity s) 1)))
   (host:mutex-release (scheduler-mutex s))
-  (when (and ok? decrement-count? (future*-parallel f))
+  (when (and ok? (not to-run?) (future*-parallel f))
     (when (increment-place-parallel-count! -1)
       (wakeup-this-place)))
   ok?)
 
 ;; called in any pthread
 ;; called maybe holding an fsemaphore lock, but nothing else
-(define (future-notify-dependents deps)
+(define (future-notify-dependents deps done-f)
   (for ([f (in-hash-keys deps)])
     (cond
       [(eq? f 'place) (wakeup-this-place)]
-      [else (future-notify-dependent f)])))
+      [else (future-notify-dependent f done-f)])))
 
 ;; called in any pthread
-;; called maybe holding an fsemaphore lock, but nothing else
-(define (future-notify-dependent f)
+;; called maybe holding an fsemaphore lock, but nothing else;
+;; `waiting-on` is the future that is done or the `fsemaphore-waiter` that
+;; is posted; returns #f without changing the future if it is not (or no
+;; longer) waiting on `waiting-on`
+(define (future-notify-dependent f waiting-on)
+  (lock-acquire (future*-lock f))
   (cond
-    [(futures-enabled?)
-     (lock-acquire (future*-lock f))
-     (define p (future*-parallel f))
-     (cond
-       [(and p (parallel*-stop? p))
-        (lock-release (future*-lock f))
-        #f]
-       [else
-        (set-future*-state! f #f)
-        (unless (future*-kind f)
-          (schedule-future! f #:front? #t))
-        ;; a Racket thread that is waiting in `touch` can run the future
-        ;; now, which matters if all future pthreads are busy
-        (define touched? (hash-ref (future*-dependents f) 'place #f))
-        (lock-release (future*-lock f))
-        (on-transition-to-unfinished)
-        (when (or touched? (future*-kind f))
-          (wakeup-this-place))
-        #t])]
+    [(or (not (eq? (future*-state f) waiting-on))
+         (future-stop? f))
+     (lock-release (future*-lock f))
+     #f]
     [else
-     ;; relevant to `call-in-future` on a would-be future
-     (not (eq? (future*-state f) 'stop))]))
+     (when (fsemaphore-waiter? waiting-on)
+       (set-fsemaphore-waiter-granted?! waiting-on #t))
+     (set-future*-state! f #f)
+     (unless (future*-kind f)
+       (schedule-future! f #:front? #t))
+     ;; a Racket thread that is waiting in `touch` can run the future
+     ;; now, which matters if all future pthreads are busy
+     (define touched? (hash-ref (future*-dependents f) 'place #f))
+     (lock-release (future*-lock f))
+     (on-transition-to-unfinished)
+     (when (or touched? (future*-kind f))
+       (wakeup-this-place))
+     #t]))
 
 ;; called in atomic mode in Racket thread or scheduling thread;
 ;; close a schduler when its thread pool will never have new work
@@ -1147,8 +1223,7 @@
                  (host:mutex-release (scheduler-mutex s))
                  (lock-acquire (future*-lock f))
                  (cond
-                   [(try-deschedule-future? f #:decrement-count? #f)
-                    (set-scheduler-capacity! s (- (scheduler-capacity s) 1))
+                   [(try-deschedule-future? f #:to-run? #t)
                     ;; run the future
                     (maybe-run-future-in-worker f w s)
                     (set-box! (worker-current-future-box w) #f)
@@ -1225,7 +1300,8 @@
             (cond
               [(not-atomic-mode?)
                ;; not on the way out of `finish!` or `future-suspend`
-               (when (eq? (future*-state f) 'running)
+               (when (and (eq? (future*-state f) 'running)
+                          (not (future-swapping-out? f)))
                  (check-in-running-future f w s))]
               [else
                ;; Expired in an uninterruptible region: check when the
@@ -1246,8 +1322,7 @@
     (host:set-allocation-region! 0))
   (log-future 'end-work (future*-id f))
   (current-future 'worker)
-  (when (scheduler-round-robin s)
-    (set-scheduler-round-robin! s 'round)))
+  (current-swapping-out-future #f))
 
 ;; A parallel thread's future has no custodian; its thread has the region
 (define (future-memory-region f)
@@ -1287,7 +1362,7 @@
     (set-future*-state! f #f)
     (on-transition-to-unfinished)
     (future-suspend))
-  (when (eq? (scheduler-round-robin s) 'round)
+  (when (scheduler-round-robin s)
     (check-for-break)
     (host:mutex-acquire (scheduler-mutex s))
     (define others? (and (scheduler-futures-head s)

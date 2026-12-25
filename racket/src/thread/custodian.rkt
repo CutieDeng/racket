@@ -290,9 +290,12 @@
   ;; should be swapped out
   (post-shutdown-action))
 
+;; Does not leave atomic mode, because the process is about to exit; if
+;; another thread could run, it would find that everything is shut down,
+;; and it might even exit with a different status
 (define (custodian-shutdown-root-at-exit)
-  (atomically
-   (do-custodian-shutdown-all root-custodian #t 'parent)))
+  (start-atomic)
+  (do-custodian-shutdown-all root-custodian #t 'parent))
 
 ;; A memory limit that has triggered, waiting for the scheduler to
 ;; act on it: `limit` belongs to `limit-cust`, `stop` is the custodian
@@ -331,9 +334,12 @@
      (host:mutex-acquire memory-limit-lock)
      (define queued queued-triggers)
      (set! queued-triggers
-           ;; Keep only triggers for custodians owned by other places
+           ;; Keep only triggers for custodians owned by other places, and
+           ;; not when the place has ended, since it will never act on
+           ;; the trigger (which would keep the place reachable)
            (for/list ([tr (in-list queued)]
-                      #:unless (custodian-this-place? (limit-trigger-stop tr)))
+                      #:unless (custodian-this-place? (limit-trigger-stop tr))
+                      #:unless (place-result (custodian-place (limit-trigger-stop tr))))
              (unless (limit-trigger-sent-wakeup? tr)
                ;; Make sure custodian's place is polling for triggers:
                (set-limit-trigger-sent-wakeup?! tr #t)
@@ -509,11 +515,15 @@
     (or (custodian-shutdown-sema c)
         (let ([sema (make-semaphore)])
           (set-custodian-shutdown-sema! c sema)
-          (when (custodian-shut-down? c)
-            (semaphore-post-all sema))
           sema)))
+  (define shut-down? (custodian-shut-down? c))
   (unlock-custodians)
-  sema)  
+  ;; Not with the lock held, since posting needs atomic mode, which a
+  ;; parallel thread cannot enter from uninterruptible mode; it's ok if
+  ;; the shutdown posts, too
+  (when shut-down?
+    (semaphore-post-all sema))
+  sema)
 
 (define/who (unsafe-add-post-custodian-shutdown proc [custodian #f])
   (check who (procedure-arity-includes/c 0) proc)

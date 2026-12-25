@@ -349,6 +349,219 @@
                  (lambda () (with-handlers ([symbol? (lambda (x) (list 'inside x))])
                               (raise 'oops)))))
       (test '(inside oops) touch f)
-      (test '(inside oops) touch f))))
+      (test '(inside oops) touch f))
+
+    ;; An exception in a future is raised in the context of a `touch` by
+    ;; another future, even if that future is waiting already
+    (define (spin ms)
+      (define end (+ ms (current-inexact-milliseconds)))
+      (let loop ()
+        (when ((current-inexact-milliseconds) . < . end)
+          (loop))))
+    (for ([wait '(0 0.02 0.1)])
+      (define s (future (lambda ()
+                          (spin 50)
+                          (current-thread) ; blocks
+                          (raise 'from-s))))
+      (define f (future (lambda ()
+                          ;; `with-handlers` would block before the `touch`
+                          (let/ec k
+                            (call-with-exception-handler
+                             (lambda (x) (k (list 'f x)))
+                             (lambda () (touch s)))))))
+      (define g (future (lambda () (list 'g (touch f)))))
+      (sleep wait)
+      (test '(g (f from-s)) 'raise-to-waiting-future (thread-result (lambda () (touch g))))
+      (test '(f from-s) touch f))
+
+    ;; ----------------------------------------
+    ;; fsemaphores and stopped threads
+
+    (for ([pool '(#f own)])
+      ;; a post while the thread is suspended
+      (let ()
+        (define fs (make-fsemaphore 0))
+        (define t (thread #:pool pool #:keep 'results (lambda () (fsemaphore-wait fs) 'got)))
+        (sleep 0.02)
+        (thread-suspend t)
+        (fsemaphore-post fs)
+        (test 1 'fsemaphore-count-suspended (fsemaphore-count fs))
+        (thread-resume t)
+        (test 'got (list 'fsemaphore-suspend pool)
+              (thread-result (lambda () (thread-wait t))))
+        (test 0 fsemaphore-count fs))
+      ;; suspend and resume first
+      (let ()
+        (define fs (make-fsemaphore 0))
+        (define t (thread #:pool pool #:keep 'results (lambda () (fsemaphore-wait fs) 'got)))
+        (sleep 0.02)
+        (thread-suspend t)
+        (thread-resume t)
+        (sleep 0.02)
+        (fsemaphore-post fs)
+        (test 'got (list 'fsemaphore-suspend+resume pool)
+              (thread-result (lambda () (thread-wait t)))))
+      ;; a break, and then a killed thread; neither one uses up a post
+      (let ()
+        (define fs (make-fsemaphore 0))
+        (define t (thread #:pool pool #:keep 'results
+                          (lambda ()
+                            (with-handlers ([exn:break? (lambda (x) 'break)])
+                              (fsemaphore-wait fs)
+                              'got))))
+        (sleep 0.02)
+        (break-thread t)
+        (test 'break (list 'fsemaphore-break pool)
+              (thread-result (lambda () (thread-wait t))))
+        (define t2 (thread #:pool pool (lambda () (fsemaphore-wait fs))))
+        (sleep 0.02)
+        (kill-thread t2)
+        (fsemaphore-post fs)
+        (test 1 (list 'fsemaphore-count-break+kill pool) (fsemaphore-count fs)))
+      ;; an ignored break
+      (let ()
+        (define fs (make-fsemaphore 0))
+        (define t (thread #:pool pool #:keep 'results
+                          (lambda ()
+                            (with-handlers ([exn:break? (lambda (x) 'late-break)])
+                              (parameterize-break #f
+                                (fsemaphore-wait fs)
+                                (fsemaphore-wait fs))
+                              (sleep)
+                              'got))))
+        (sleep 0.02)
+        (break-thread t)
+        (sleep 0.02)
+        (fsemaphore-post fs)
+        (fsemaphore-post fs)
+        (test 'late-break (list 'fsemaphore-ignored-break pool)
+              (thread-result (lambda () (thread-wait t))))
+        (test 0 fsemaphore-count fs)))
+
+    ;; a break that arrives while the thread waits for a pool worker after
+    ;; it moved back from its Racket thread, just before `fsemaphore-wait`;
+    ;; the pool's only worker is kept busy, so the thread waits in the queue
+    (let ()
+      (define pool (make-parallel-thread-pool 1))
+      (define stop? #f)
+      (define spinner (thread #:pool pool (lambda () (let loop () (unless stop? (loop))))))
+      (test #f 'fsemaphore-break-while-queued
+            (for/or ([i (in-range 20)])
+              (define fs (make-fsemaphore 0))
+              (define ready (make-semaphore))
+              (define t (parameterize-break #f
+                          (thread #:pool pool #:keep 'results
+                                  (lambda ()
+                                    (with-handlers ([exn:break? (lambda (x) 'break)])
+                                      (parameterize-break #t
+                                        (sleep 0)
+                                        (semaphore-post ready)
+                                        (fsemaphore-wait fs)
+                                        'got))))))
+              (sync/timeout WAIT ready)
+              (break-thread t)
+              (define r (and (sync/timeout WAIT t) (thread-wait t)))
+              (kill-thread t)
+              (and (not (eq? r 'break)) (list i r))))
+      (set! stop? #t)
+      (thread-wait spinner)
+      (parallel-thread-pool-close pool))
+
+    ;; a break to a thread in `fsemaphore-wait` is delivered while other
+    ;; threads of the same pool keep moving to and from their Racket threads
+    (let ()
+      (define pool (make-parallel-thread-pool 3))
+      (define stop? #f)
+      (define churn-s (make-semaphore))
+      (define churners
+        (for/list ([i (in-range 2)])
+          (thread #:pool pool (lambda ()
+                                (let loop ()
+                                  (unless stop?
+                                    (semaphore-post churn-s)
+                                    (loop)))))))
+      (define fs (make-fsemaphore 0))
+      (define ready (make-semaphore))
+      (define caught (make-semaphore))
+      (define t (parameterize-break #f
+                  (thread #:pool pool
+                          (lambda ()
+                            (let loop ()
+                              (with-handlers* ([exn:break? (lambda (x) (semaphore-post caught))])
+                                (parameterize-break #t
+                                  (semaphore-post ready)
+                                  (let wait-loop ()
+                                    (fsemaphore-wait fs)
+                                    (wait-loop))))
+                              (loop))))))
+      (test #f 'fsemaphore-break-with-busy-pool
+            (for/or ([i (in-range 300)])
+              (sync/timeout WAIT ready)
+              (sleep (* 0.0001 (random 10)))
+              (break-thread t)
+              (and (not (sync/timeout WAIT caught)) i)))
+      (kill-thread t)
+      (set! stop? #t)
+      (for-each thread-wait churners)
+      (parallel-thread-pool-close pool))
+
+    ;; every post is received by a thread, even if threads are stopped
+    ;; and started at the same time
+    (let ()
+      (define N 4)
+      (define POSTS 2000)
+      (define fs (make-fsemaphore 0))
+      (define done (make-semaphore))
+      (define ts (for/list ([i (in-range N)])
+                   (thread #:pool 'own
+                           (lambda ()
+                             (let loop ()
+                               (fsemaphore-wait fs)
+                               (semaphore-post done)
+                               (loop))))))
+      (define stopper
+        (thread (lambda ()
+                  (let loop ()
+                    (for ([t (in-list ts)])
+                      (thread-suspend t)
+                      (sleep)
+                      (thread-resume t))
+                    (loop)))))
+      (define poster
+        (thread #:pool 'own
+                (lambda ()
+                  (for ([i (in-range POSTS)])
+                    (fsemaphore-post fs)
+                    (spin 0.01)))))
+      (test POSTS 'fsemaphore-posts-received
+            (for/sum ([i (in-range POSTS)])
+              #:break (not (sync/timeout WAIT done))
+              1))
+      (kill-thread stopper)
+      (for-each kill-thread ts)
+      (test 0 fsemaphore-count fs))
+
+    ;; ----------------------------------------
+    ;; After many threads have gone through a pool, all threads in the
+    ;; pool still share its OS threads; use several pools, because a lost
+    ;; update of a pool's count of idle OS threads does not always happen
+
+    (test #t 'pool-shared
+          (for/and ([round 5])
+            (define pool (make-parallel-thread-pool 2))
+            (for-each thread-wait
+                      (for/list ([k (in-range 4)])
+                        (thread #:pool pool (lambda () (for ([i (in-range 3000)]) (sleep 0))))))
+            (define counts (for/list ([i (in-range 4)]) (box 0)))
+            (define ts (for/list ([b (in-list counts)])
+                         (thread #:pool pool
+                                 (lambda ()
+                                   (let loop ([n 1])
+                                     (set-box! b n)
+                                     (loop (add1 n)))))))
+            (begin0
+              (wait-until (lambda () (for/and ([b (in-list counts)]) (positive? (unbox b)))))
+              (for-each kill-thread ts)
+              (parallel-thread-pool-close pool))))))
 
 (report-errs)

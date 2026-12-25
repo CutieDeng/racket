@@ -156,6 +156,28 @@ precisely when a parallel future is available to continue the work of
 the current coroutine thread, and it kicks the continuation back over
 to the parallel thread's future if so.
 
+The scheduler stops a parallel thread with `future-external-stop`,
+which is called when the thread is killed, suspended, or sent a break,
+and which returns after the future is not running, not in a queue, and
+not waiting for an fsemaphore. Then, `future-external-resume` puts the
+future back in its pool's queue if a future pthread is the one to
+continue it. A thread that is sent a break is stopped and immediately
+resumed, and it checks for the break when it continues. That check uses
+the break state of the code that continues; breaks are disabled while
+the Racket thread moves the future back to a future pthread, but that
+does not apply to the check. A future pthread skips break checks only
+while it swaps out its own current future; that state belongs to the
+pthread, not to the pool. A new parallel thread starts out stopped
+and is started by `future-external-resume`, in the same atomic step
+that registers the thread with its custodian.
+See `parallel*` in "future-object.rkt" for the rules that relate the
+state of a future to being stopped or in a queue.
+
+When something that a future waits for happens (another future is done
+or an fsemaphore is posted), then it has an effect only if the future's
+state still refers to that wait. The future may have been stopped or
+continued by a Racket thread in the meantime.
+
 Locks
 -----
 

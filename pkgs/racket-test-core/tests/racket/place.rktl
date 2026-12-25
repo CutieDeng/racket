@@ -239,6 +239,69 @@
   (test 'done place-channel-get (dynamic-place fn 'main))
   (delete-file fn))
 
+
+;; ----------------------------------------
+;; Ways for a place to end
+
+(when (place-enabled?)
+  (define fn (make-temporary-file "place~a.rkt"))
+  (call-with-output-file fn #:exists 'truncate
+    (lambda (out)
+      (displayln "#lang racket/base" out)
+      (for ([e '((require racket/place ffi/unsafe/atomic)
+                 (provide main-killed over-limit)
+                 ;; The place's main thread is killed by a thread that then ends
+                 (define (main-killed pch)
+                   (define main (current-thread))
+                   (thread (lambda () (kill-thread main)))
+                   (sync never-evt))
+                 ;; A garbage collection finds that a custodian is over its
+                 ;; limit, but the place ends before it can react
+                 (define (over-limit pch)
+                   (define sh (place-channel-get pch))
+                   (define c (make-custodian))
+                   (custodian-limit-memory c (* 1024 1024))
+                   (parameterize ([current-custodian c])
+                     (thread (lambda ()
+                               (define l (for/list ([i 4]) (make-bytes 1000000 1)))
+                               (start-atomic)
+                               (collect-garbage)
+                               (bytes-set! sh 0 1)
+                               (let loop ()
+                                 (when (zero? (bytes-ref sh 1))
+                                   (loop)))
+                               (end-atomic)
+                               (bytes-ref (car l) 0))))
+                   (sync never-evt)))])
+        (writeln e out))))
+
+  (let ([p (dynamic-place fn 'main-killed)])
+    (test #t 'place-main-thread-killed (and (sync/timeout 20 (place-dead-evt p)) #t))
+    (place-kill p))
+
+  ;; Only on CS: elsewhere, `place-kill` waits in atomic mode until the
+  ;; place ends, so this place could not let the killed one continue
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (define ended
+      (for/list ([i 3])
+        (define sh (make-shared-bytes 2 0))
+        (define p (dynamic-place fn 'over-limit))
+        (place-channel-put p sh)
+        (let loop ()
+          (when (zero? (bytes-ref sh 0))
+            (sleep 0.002)
+            (loop)))
+        (define k (thread (lambda () (place-kill p))))
+        (sleep 0.02)
+        (bytes-set! sh 1 1)
+        (sync k)
+        (make-weak-box p)))
+    (for ([i 3]) (collect-garbage))
+    ;; the last one may still be referenced from the stack
+    (test #t 'ended-places-released
+          (for/or ([wb (in-list ended)]) (not (weak-box-value wb)))))
+  (delete-file fn))
+
 ;; ----------------------------------------
 
 (report-errs)
