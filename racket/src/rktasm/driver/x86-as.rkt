@@ -3,7 +3,7 @@
 ;; rktasm/x86 driver: parse -> validate against the XED-derived spec -> emit GAS Intel .S
 ;;   racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] [--abi NAME] [--format NAME]
 ;;                            [--also ABI:FORMAT]... [--suspicious CATEGORY=ACTION]... [--suspicious-in ABI:CATEGORY=ACTION]...
-;;                            [--suspicious-default ACTION] in.asm
+;;                            [--suspicious-default ACTION] [--sched] [--sched-only NAME,...] [--sched-model NAME] in.asm
 ;; The output holds one variant of the module per (calling convention, object format) pair:
 ;; --abi and --format give the first (default sysv and elf), each --also one more. The two are
 ;; independent choices (config/x86-abi.rktd, config/x86-object-formats.rktd); every variant is
@@ -16,6 +16,10 @@
 ;; --roundtrip assembles every variant with clang for the target of its object format (no
 ;; execution) and checks that the disassembler reads back the mnemonic sequence the emitter wrote.
 (require racket/cmdline racket/string racket/list racket/match racket/port racket/system racket/file racket/path
+         (only-in "wiring-x86.rkt" default-x86-schedule x86-schedule-from-environment
+                  x86-schedule-selection-from-environment install-x86-system!)
+         (only-in "../system/util/config.rkt" exn:fail:rktasm:config? x86-schedule-config-model-setting)
+         (only-in "../x86/util/schedule.rkt" x86-schedule-function x86-schedule-model)
          "../x86/component/parse.rkt" "../x86/component/spec.rkt" "../x86/component/abi.rkt" "../x86/component/object-format.rkt" "../x86/component/diag.rkt" "../x86/util/diag-policy.rkt" racket/runtime-path "../x86/util/emit.rkt" "../x86/util/regalloc.rkt" "../x86/util/operand-check.rkt")
 
 (define out-path (make-parameter #f))
@@ -27,6 +31,12 @@
 (define more-variants (make-parameter '()))   ; (abi-name . format-name), in command-line order
 ;; the data the conventions and the default actions are read from
 (define-runtime-path x86-config-dir "../config")
+;; the operation scheduler (x86/util/schedule.rkt): off unless a function says `.sched on`,
+;; --sched (every function) or --sched-only names it. --sched-model picks the microarchitecture
+;; model, data/latency-znver5.rktd by default.
+(define scheduler-all? (make-parameter #f))
+(define scheduler-only (make-parameter '()))
+(define sched-model-name (make-parameter #f))
 (define suspicious-default (make-parameter #f))   ; #f: each category's default from the data file
 (define suspicious-overrides (make-parameter '()))
 (define suspicious-overrides-in (make-parameter '()))   ; (abi-name category . action)
@@ -39,9 +49,15 @@
    [("--dump-alloc") "print the virtual -> physical register mapping of every function" (dump-alloc? #t)]
    [("--abi") name "calling convention of the functions and of what they call (default: sysv)" (abi-choice (string->symbol name))]
    [("--format") name "object-file format of the output (default: elf)" (format-name (string->symbol name))]
+   [("--sched") "schedule every function, not only the ones with .sched on" (scheduler-all? #t)]
+   [("--sched-model") name "microarchitecture model of the scheduler, a name under data/ or a path (default: znver5)"
+                      (sched-model-name name)]
    [("--suspicious-default") action "one action for every suspicious category (ignore, report or error) in place of the defaults of config/x86-diagnostics.rktd"
                              (suspicious-default (string->symbol action))]
    #:multi
+   [("--sched-only") names "schedule these functions (comma-separated), whatever --sched says"
+                     ;; the names are checked with the ones of ASMP_SCHED_ONLY, by the same rule
+                     (scheduler-only (append (scheduler-only) (list names)))]
    [("--also") abi:format "one more variant of the module in the same output, e.g. win64:coff"
                (let ([m (regexp-match #rx"^([^:]+):([^:]+)$" abi:format)])
                  (unless m (eprintf "--also: expected ABI:FORMAT, got ~a\n" abi:format) (exit 1))
@@ -56,6 +72,31 @@
                        (unless m (eprintf "--suspicious: expected CATEGORY=ACTION, got ~a\n" category=action) (exit 1))
                        (suspicious-overrides (append (suspicious-overrides) (list (cons (string->symbol (cadr m)) (string->symbol (caddr m)))))))]
    #:args (input) input))
+
+;; ---- the scheduler's section config and the system that holds it
+;; (the system is assembled once, here, so that the XED table is read once; the model file is
+;; read by the scheduler component, and only when a function is actually scheduled)
+(define (config-guarded thunk)
+  (with-handlers ([exn:fail:rktasm:config? (lambda (e) (eprintf "~a\n" (exn-message e)) (exit 1))])
+    (thunk)))
+(define schedule-selection
+  (config-guarded (lambda () (x86-schedule-selection-from-environment (scheduler-all?) (scheduler-only)))))
+(define schedule-all? (car schedule-selection))
+(define schedule-named (cdr schedule-selection))
+(define schedule-config
+  (config-guarded
+   (lambda ()
+     (x86-schedule-from-environment
+      (default-x86-schedule (sched-model-name) (and (sched-model-name) "--sched-model"))))))
+(install-x86-system! schedule-config)
+;; A model named by hand - by --sched-model or by ASMP_SCHED_MODEL, which is why the test is on
+;; the setting and not on the flag - is read now, whether or not anything is scheduled: the run
+;; asked for that model, so a name that does not resolve is a mistake of this invocation, not of
+;; the input. (The AArch64 side loads the model ASMP_SCHED_MODEL names at configuration time too,
+;; driver/wiring.rkt.) The default model is left to the component's first use, so a run that does
+;; not schedule reads no model file; x86/README.md says both halves of this.
+(unless (equal? (x86-schedule-config-model-setting schedule-config) "x86-schedule.model")
+  (void (config-guarded (lambda () (x86-schedule-model)))))
 
 ;; the variants asked for: (abi . object-format), the first from --abi and --format
 (define the-variants
@@ -97,7 +138,7 @@
 ;; (the system's message for a file error has several lines)
 (define (one-line s) (regexp-replace* #px"\\s*\n\\s*" s "; "))
 ;; an input that cannot be read is a mistake of the command line, not a defect of this program
-(define parsed-items
+(define parsed-items    ; the scheduling pass below replaces the functions it reorders
   (guarded "parsing"
            (lambda ()
              (with-handlers ([exn:fail:filesystem?
@@ -134,6 +175,32 @@
           (printf "~a: ~a | isa ~a | uses ~a defs ~a flags-r ~a flags-w ~a\n" (instr-line x) (instr->text x) (form-isa-set f)
                   (map operand->text u) (map operand->text d) fr fw)])])))
 (when (> errors 0) (eprintf "~a error(s)\n" errors) (exit 1))
+
+;; ---- scheduling: reorders the instructions inside each region of a function, before
+;; allocation and once for every variant (x86/util/schedule.rkt). A function is scheduled when
+;; it says `.sched on`, or when --sched / --sched-only (ASMP_SCHED / ASMP_SCHED_ONLY) names it
+;; and it does not say `.sched off`. Nothing is scheduled by default, so regenerated .S files
+;; of kernels that do not ask for it stay byte-identical.
+(for ([n schedule-named]
+      #:unless (for/or ([it parsed-items]) (and (fn? it) (eq? (fn-name it) n))))
+  (eprintf "~a: error: --sched-only ~a: this file has no function ~a\n" in-path n n)
+  (set! errors (add1 errors)))
+(when (> errors 0) (eprintf "~a error(s)\n" errors) (exit 1))
+(define (schedule-function? f)
+  (case (fn-schedule-request f)
+    [(on) #t]
+    [(off) #f]
+    [else (or schedule-all? (and (memq (fn-name f) schedule-named) #t))]))
+;; The model file is read here, before the pass runs: a missing or malformed model file is a
+;; configuration error of this run (a file that did not get installed, a merge left over), not a
+;; defect of rktasm, and inside `guarded` below it would be reported as one.
+(when (for/or ([it parsed-items]) (and (fn? it) (schedule-function? it)))
+  (void (config-guarded (lambda () (x86-schedule-model)))))
+(set! parsed-items
+      (for/list ([it parsed-items])
+        (if (and (fn? it) (schedule-function? it))
+            (guarded (format "scheduling ~a" (fn-name it)) (lambda () (x86-schedule-function it)))
+            it)))
 
 ;; ---- register allocation (virtual -> physical); functions without vregs pass through unchanged
 (define (allocate-items the-abi)

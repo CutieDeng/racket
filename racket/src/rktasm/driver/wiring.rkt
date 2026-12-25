@@ -112,41 +112,14 @@
 ;;   ASMP_SCHED_MODEL                    模型名或路径 (装载成功)
 ;;   ASMP_SCHED_ONLY                     逗号分隔的函数名, 不含空名
 
-;; 读变量的小工具: 未设时取 default; 值不合法时记一条问题 (problem!) 并取 default
-(define (make-env-reader problem!)
-  ;; choices: (("值" . 结果) ...)
-  (define (choice name choices default
-                  [reason (format "可选: ~a" (string-join (map car choices) ", "))])
-    (define text (getenv name))
-    (cond
-      [(not text) default]
-      [(assoc text choices) => cdr]
-      [else (problem! name text reason) default]))
-  ;; ok?: 数的条件, expected: 说明
-  (define (number name ok? expected default)
-    (define text (getenv name))
-    (define n (and text (string->number text 10)))
-    (cond
-      [(not text) default]
-      [(and n (ok? n)) n]
-      [else (problem! name text (format "应为~a" expected)) default]))
-  (values choice number))
-
-(define switch-reason "开关只取 1 (不设即关)")
-
-(define (collect-problems proc)
-  (define problems '())
-  (define (problem! name text reason)
-    (set! problems (cons (config-problem name text reason) problems)))
-  (define result (proc problem!))
-  (unless (null? problems)
-    (raise-config-error (reverse problems)))
-  result)
+;; (读设置的小工具 make-env-reader、switch-reason 与 collect-problems 在 system/util/config.rkt:
+;; driver/wiring-x86.rkt 读自己那几个变量时也要它们, 而它不装载 AArch64 的组件。getenv 由这里
+;; 传进去 —— util 层不读环境变量, docs/system-design.md §3 规则 1)
 
 (define (config-from-environment cfg)
   (collect-problems
    (lambda (problem!)
-     (define-values (choice number) (make-env-reader problem!))
+     (define-values (choice number) (make-env-reader problem! getenv))
      (define (mode name default) (choice name '(("mrs" . mrs) ("legacy" . legacy) ("compare" . compare)) default))
      ;; 开关: 设为 1 时取 on, 不设取 default
      (define (switch name on default) (choice name `(("1" . ,on)) default switch-reason))
@@ -204,7 +177,7 @@
 (define (options-from-environment opts)
   (collect-problems
    (lambda (problem!)
-     (define-values (choice _number) (make-env-reader problem!))
+     (define-values (choice _number) (make-env-reader problem! getenv))
      (define only
        (let ([text (getenv "ASMP_SCHED_ONLY")])
          (cond

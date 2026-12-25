@@ -80,7 +80,7 @@
 | `ASMP_SCHED_PORTS` | 同上 | → `pipeline-schedule-config-ports?` | `0`（关）、`1` |
 | `ASMP_SCHED_MAXDIST` | 同上 | → `pipeline-schedule-config-max-distance` | 非负整数 |
 | `ASMP_SCHED_PRIO` | 同上 | → `pipeline-schedule-config-priority` | `cp`、`pmin`、`blend` |
-| `ASMP_SCHED_DEBUG`（2 处） | 同上 | → `pipeline-schedule-config-debug?` | 开关 `1` |
+| `ASMP_SCHED_DEBUG`（AArch64 侧 2 处；x86 侧另有一处，见下节） | 同上 | → `pipeline-schedule-config-debug?` | 开关 `1` |
 | `ASMP_SCHED_PRESSURE` | 同上 | → `pipeline-schedule-config-pressure-report?` | 开关 `1` |
 | `ASMP_SCHED_PLIMIT` | `pipeline/util/schedule.rkt` | → `pipeline-schedule-config-pressure-limit` | 非负整数 |
 | `ASMP_SCHED_NOMEMDIS` | `pipeline/util/schedule.rkt` | → `pipeline-schedule-config-mem-disambiguation?` | 开关 `1` |
@@ -89,6 +89,32 @@
 | `ASMP_SCHED_ONLY` | 同上 | → `as-options-scheduler-only`（与 `--sched-only` 取并集） | 逗号分隔的函数名，不含空名 |
 
 `ASMP_SCHED_MODEL` 基线里已在 `driver/as.rkt` 读，合入时归 `config-from-environment`。
+
+### x86 侧的同名变量（X1-3，2026-12-25）
+
+上表的「现在」一栏说的是 AArch64 管线（`driver/as.rkt`、`cli/as.rkt`）。x86 入口
+（`driver/x86-as.rkt`、`driver/x86-disasm.rkt`）有自己的调度节 `x86-schedule-config`，在
+`driver/wiring-x86.rkt` 的 `x86-schedule-from-environment` / `x86-schedule-selection-from-environment`
+里读**同名的**变量。**同一个变量名在两条管线下落到两个不同的结构、两套不同的默认值**：
+
+| 变量 | x86 的去处（`driver/wiring-x86.rkt`） | 与 AArch64 的差别 |
+|---|---|---|
+| `ASMP_SCHED_IDENTITY` | `x86-schedule-config-identity?` | 同义 |
+| `ASMP_SCHED_ISSUE` | `x86-schedule-config-issue-width` | 不设时取模型的 8（AArch64 取 apple-m 的 3） |
+| `ASMP_SCHED_PORTS` | `x86-schedule-config-ports?` | 同义 |
+| `ASMP_SCHED_MAXDIST` | `x86-schedule-config-max-distance` | 同义；限制的是挑选距离，不限制建图的内存 |
+| `ASMP_SCHED_PRIO` | `x86-schedule-config-priority` | `blend` 在 x86 侧与 `cp` 同义（x86 不分这两档） |
+| `ASMP_SCHED_DEBUG` | `x86-schedule-config-debug?` | 打的是 `[sched] <函数>: region n=… moved=…`，外加每条屏障一行 `[sched] <函数>: barrier <指令>: <理由>`（AArch64 打 `n/max-live/plimit`，没有屏障那一行） |
+| `ASMP_SCHED_NOMEMDIS` | `x86-schedule-config-mem-disambiguation?` | 同义 |
+| `ASMP_SCHED_PLIMIT` | `x86-schedule-config-pressure-limits` | **AArch64 是单个值；x86 是 `((gpr . 13) (vec . 14) (k . 5))` 三类，这个变量给的是 GPR 的上限，向量与掩码按与默认值的差额整体平移** |
+| `ASMP_SCHED_MODEL` | `x86-schedule-config-model`（只记名字，文件由 `x86/component/schedule.rkt` 读） | 默认 `latency-znver5`（AArch64 内置 apple-m）。**设了这个变量（或给了 `--sched-model`）的运行在读完旗标之后立刻读那个文件，哪怕一个函数也不调度**——名字是这次运行自己给的，解析不了是这次调用的错（`driver/x86-as.rkt` 的那一处 `unless`；AArch64 侧同样在配置期装载）。只有**默认**的那个模型是「第一次要调度时才读」 |
+| `ASMP_SCHED` | `x86-schedule-selection-from-environment` 的 `all?`（与 `--sched` 等价） | 同义 |
+| `ASMP_SCHED_ONLY` | 同上的函数名表（与 `--sched-only` 取并集） | 同义；两边都不许空名 |
+| `ASMP_SCHED_PRESSURE` | **没有**（x86 不做跨调用压力报告） | — |
+
+x86 的旗标：`--sched`、`--sched-only NAME,…`、`--sched-model NAME`（`driver/x86-as.rkt`），外加源码里的
+`.sched on|off`，优先于旗标与变量。配置错误在 x86 入口以 **1** 退出（AArch64 的 `driver/as.rkt` 用 2：x86 入口
+只有 0 成功 / 1 失败两档）。
 
 与基线（v9.3-dev 9a48587076）的差别：
 - 基线在热路径上逐次读环境变量，现在在建配置时读一次；进程内改环境变量（`putenv`）不再影响已建的系统（`test/schedule-test.rkt` 原用 `putenv "ASMP_SCHED_PORTS"`，改为换节配置）。

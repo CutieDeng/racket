@@ -52,7 +52,7 @@ x86-64 模块需要的部件（对应 ARM 侧的层，但独立实现）：
    - **固定寄存器**：`mul/imul(1-op)/div` 用 RDX:RAX，`mulx` 隐式 RDX 源，移位计数 `cl`，`rep` 串指令用 rsi/rdi/rcx——预着色 + 活跃区间分裂。
    - **内存操作数**：ALU 指令可带一个内存源/目的（load-op 微融合），分配器把它当 use/def，不占寄存器。
    - **寄存器少**：16 GPR（AArch64 31）→ 溢出与 remat 更频繁；P-256/Keccak 这类"压力感知调度"的收益更大，也更难。
-6. 调度模型 `data/latency-znver5.rktd`：由 58455 的 xlsx 转换；x86 特有规则：`cmp/test`+`jcc` 宏融合、load-op 微融合、循环头 32B 对齐（Zen 5 op-cache 行为按 SOG）、`vzeroupper`（AVX→SSE 过渡惩罚）、Zen 5 的 AVX-512 全宽无降频（**推断**，按公开微架构资料，实测确认）。
+6. 调度模型 `data/latency-znver5.rktd`：**改为自己在 lan-11 实测**（原计划由 58455 的 xlsx 转换，其条款待核实；见下方 X1-3 的落地记录）；x86 特有规则：`cmp/test`+`jcc` 宏融合（**已验证**）、load-op 微融合（**已验证**）、循环头 32B 对齐（**已验证**无可测差别）、`vzeroupper`（AVX→SSE 过渡惩罚）、Zen 5 的 AVX-512 全宽无降频（原为**推断**，本轮单线程**已验证**，多线程未测）。
 7. emit：Intel 语法（`.intel_syntax noprefix`）、ELF 符号与 `.type/.size`、`.p2align`、`.save all` → 按需 push/pop callee-saved、`.frame/.alloca` → `sub rsp`，CFI 可选。`.S` 用 `#if defined(__x86_64__)` 守卫（x86 汇编器不按 `-march` 拒指令，无需 ARM 侧的 `.arch_extension` 自声明）。
 8. 运行时 dispatch（`crypto/rktcrypto_cpu.c` x86 分支，现仅查 leaf1/7 的 AES-NI/PCLMUL/SHA-NI/AVX2，**已验证**）：加 **XGETBV**（OS 启用 YMM/ZMM/opmask 状态，否则 AVX 指令 SIGILL）、leaf 7 的 ADX/BMI2/AVX512F/BW/VL/IFMA/VBMI/VAES/VPCLMULQDQ/GFNI、subleaf 1 的 AVX-VNNI/AVX-IFMA/SHA512；分级 x86-64-v2/v3/v4 + crypto 位。
 
@@ -107,6 +107,65 @@ x86-64 模块需要的部件（对应 ARM 侧的层，但独立实现）：
 harness asm 2666 MB/s（物理版 2665），integration 77/77，基准 sha256 2678 MB/s。主机端
 `tests/alloc-tests.rkt` 7 组断言（预着色/视图、隐式 xmm0 干涉与复用、拷贝合并删除、压力点报错、
 循环活跃性、视图宽度选形）。
+
+**X1-3 已落地（2026-12-25，已验证）**——Zen 5 调度模型与 x86 的操作级列表调度器。
+- 模型 `data/latency-znver5.rktd`：格式与 `data/latency.rktd` 相同，**每个延迟与端口容量都是 lan-11 实测**
+  （手写 .s 探针、gcc 装配、`taskset` 固定核、`perf stat -e cycles:u`，N 与 2N 两次运行相减去掉启动开销，
+  三轮取最小/最大）。没有用 58455 的 xlsx、也没有用 uops.info（§1 把两者的条款记作 **待核实**，本轮改为
+  自己量，树里不进第三方表）。量法、全部原始数字与 未知 项见 `reviews/rktasm-2026-12-25/reports/znver5.md`。
+- §2.6 列的四件 x86 特有规则，本轮逐条实测（都用 `de_dis_ops_from_decoder.any_integer_dispatch` 计发射的
+  宏操作数，不靠周期数推断）：`cmp`/`test`/`add`/`dec` + 紧随的 jcc **融合**（两条指令 1.04 个整数操作，
+  中间插一条指令则 3.06 个，**已验证**）；load-op **微融合**（`add r, [m]` 1.02 个操作，拆成 `mov`+`add`
+  为 2.04 个，**已验证**）；循环头 32 字节对齐在 64 条与 128 条指令的循环体上**无可测差别**（0/2/4/8/16/30/
+  32/34/62 字节偏移全是 0.250 周期/指令，**已验证的负结果**）；AVX-512 全宽**不降频**（密集 512 位
+  `vpmadd52luq`/`vpaddd`/`vaesenc`/`vpclmulqdq` 与标量循环同为 5.41 GHz，单线程实测；多线程未测）。
+- 调度器 `x86/util/schedule.rkt` + 组件 + `.sched on|off` + `--sched` / `--sched-only` / `--sched-model`，
+  **默认关闭**，故 `regen-x86.sh check` 25/25 逐字节不变；25 个内核全部开调度后 lan-11 `regen-x86.sh gate`
+  25/25 PASS、合计 **4518758 例差分 0 mismatch**（最大的几行都在 `p256_mul_x86` 这一行 harness：4189948 例，
+  其中 `mont_sqr_p256_x86` 1220737、`jac_double_x86` 1048808、`mixed_add_x86` 1098895；`chacha20poly1305_x86`
+  那一行是 12000 例），win64 变体 `regen-x86.sh gate-win64` 25 个内核 + thunk 共 26/26 PASS、0 FAIL、0 SKIP、
+  25 行全是 "WIN64 registers kept: all"（最多的一行 60524018 次调用）。两个门禁在第三轮（默认拒绝）的产物上
+  **已重跑**，结果同上。
+  标志按位且按活跃性建模（adcx 的 CF 链与 adox 的 OF 链可交错），见 `x86/README.md`「调度」一节。
+- §2.6 的 `vzeroupper` 一条：调度器把 `vzeroall`/`vzeroupper` 当**屏障**。判据不是助记符名单，而是表自己
+  说的两件事：form 带 `xmm_state_w` 属性（它清的向量寄存器在表里没有操作数），以及它的表项一条效果也没列。
+  发射器按函数宽度在出口插 `vzeroupper`，那是调度之后的事。
+- 独立复审（2026-12-25）查出 16 条，逐条处置见 `reviews/rktasm-2026-12-25/reports/znver5.md` §7。
+  属实并已在成因处修掉的：push/pop 与隐式访存指令不是屏障（会静默对调两条 push）、`lea` 被当成读内存
+  （延迟与端口都错）、`vzeroupper` 不是屏障（逼出整批 32 字节溢出）、四条树内分层规则被破坏
+  （`test/structure-test.rkt` 由 0 失败变 4）、模型文件缺失被报成 internal error、`ASMP_SCHED_DEBUG`
+  在 x86 侧没实现、`--sched-only` 不查空名、文档三处未同步与本段原先的差分例数张冠李戴。
+- **复查又查出同一族的第三条**（`mfence`/`lfence`/`sfence` 既不是屏障也不带任何依赖，访存被移到栅栏另一侧），
+  而前两条的修法都是往手写名单里加名字。按用户定的规则（静默错码要按默认拒绝解决，不靠不断加特例；逐项
+  拦截不收敛就把默认改成拒绝），**屏障判定改为按构造默认拒绝**：`x86/util/spec.rkt` 的
+  `form-effects-beyond-model` 只读表（category 白名单 + form 的 attribute + 操作数角色/动作/suppressed 标志
+  + FLAGS 行），一条指令只有在表说它做的每件事都落在模型的三个字段（有分配键的寄存器、表里的标志、访存）
+  里时才可以移动；问不出答案也判屏障。由此**不写名字**就拒绝了三条栅栏、`push`/`pop`、串指令、
+  带锁与原子的读改写、`vzeroupper`、端口 I/O、gather/scatter、`rdtsc`/`stmxcsr`。剩下的例外六条，每条写了
+  理由（`cpuid`、`clflush`、`ud0`/`ud1`、`bt` 一族带寄存器位偏移的访存形式；反方向的 `nop` 与 rsp/rip 的读）。
+  **代价为零（已验证）**：25 个内核 40222 条指令里屏障条数**前后都是 185**、可调度区段数一条不变，25 个内核
+  开调度后生成的 `.S` 两个调用约定各 24 个文件**逐字节相同**。细节见 `x86/README.md`「调度」一节与
+  `reviews/rktasm-2026-12-25/reports/znver5.md` §9。
+- **第四条同族的（2026-12-26，已修）**：`cli`/`sti` 写 `if`、`cld`/`std` 写 `df`，而标志边是把写排到**读**
+  之前，这些标志在模型之内没有任何 form 去测，于是有字段却建不出边，指令照样乱动——实测一条 `imul` 被吊进
+  `cli`…`sti` 之间、一条 load 被从 `sti` 之后提到 `cli` 之前。修法仍不是加名字：`orderable-flags` 改成
+  **允许名单**，只列被普通指令大量测到的六个条件码 `cf of sf zf af pf`，写其余任何标志一律屏障；哪些标志
+  可排序由扫表（FLAGS 行的 `<标志>-tst`）得出。独立重写的审计脚本同步后，1933 个 instruction class 里
+  全拒的由 516 增至 **520**（新增 `CLD`/`CLI`/`STD`/`STI`），**25 个内核屏障数仍为 185 → 185、`.S` 仍逐字节
+  相同**（内核里本就没有这四条）。见报告 §10。
+- 收益（lan-11 实测周期/单位，base 链已提交 `.S`、sched 链全开调度，`taskset` + `perf`，差分法与取最小法两套互证）：
+  sha256 1.0000（SHA-NI 串行链无自由度）、p256 `mont_mul` **0.9699**、keccak f1600 **0.9814**，
+  而 `mont_sqr` 1.0080、poly1305 1.0120、chacha20-avx512 1.0061 **变慢**。即在这些手工排好的内核上
+  自动调度基本没有收益，故默认关、由内核用 `.sched on` 逐个要求（本轮没有内核打开）。
+  **这六个比值已于 2026-12-26 在空闲的 lan-11 上重测，对的是当前（修复后）的产物**，数字为
+  sha256 1.0000、`mont_mul` **0.9699**、keccak f1600 **0.9814**、`mont_sqr` 1.0080、poly1305 1.0120、
+  chacha20-avx512 1.0061（`kbench/run2.sh`，7 轮取最小，base/sched 同轮交替；`uptime` 测前
+  `load average: 0.05, 0.84, 0.86`、测后 `0.42, 0.85, 0.87`，1 分钟负载全程 < 1）。差分法 3 轮互证，
+  只有 chacha 在差分法下散（**0.993–1.033**：三轮 base 33.546/33.606/33.638 对 sched 34.229/34.728/33.410，
+  逐轮比值 1.0204/1.0334/0.9932，其中一轮开调度反而快）。被测 `.S` 经 `rsync -c` 核对与本树当前生成器的输出
+  逐字节相同。
+  第二轮改过 `lea` 的延迟与端口、第四轮把写「排不了序的标志」也判成屏障，两者都未改变这六个内核的产物
+  （25 个内核屏障数 185 → 185，逐字节相同，已验证）。量法与原始数字见报告 §5 与 §10。
 
 **X3-1a 已落地（2026-10-21，已验证）**——`crypto/asm/x86/aes_ctr_vaes.asm`（VAES+AVX-512：4 个 zmm 装 16 个
 计数器块，每轮一次 `vbroadcasti32x4` 供 4 条 `vaesenc`；计数器按字节反转的 128 位整数存放，inc32 用
