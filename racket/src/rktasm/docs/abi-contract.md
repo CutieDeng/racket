@@ -186,3 +186,27 @@ crypto 内核、deflate 与 zstd 库共 69 个源文件的输出（带与不带 
 - **语句会不会写内存**（`semantic/util/memory-effects.rkt`，保守）：编码的访存类别是 store/both；`svc`/`hvc`/`smc`、`dc`/`sys`/`sysp`；没有编码匹配的；`.save`；调用按被调方摘要。
 - **被调方摘要**（同一模块的 `memory-write-summaries`，驱动对构建里的函数求最小不动点，放进 `call-contracts` 的 `memory-writes`）：函数里没有写内存的语句、调用与尾调用的函数也都不写时为 `'none`，否则 `'any`；外部符号、间接调用一律 `'any`。这只是最粗的一层（不区分写到哪里），以后的 IPA 在同一接口上细化。
 - **依赖检查**：前向数据流，状态为"还没经过装载 / 装载之后没写过 / 写过"，循环里重新经过装载回到"没写过"；任一使用点之前可能写过，该值不拆。
+
+## 9. 上下文寄存器集的未修缺陷（2026-12-25，批次未合入）
+
+一批针对上下文寄存器集（`.context`、字段绑定、导入与透传）的修复做了三轮复审，每轮查出的仍是同一族缺陷
+（**静默错码**，没有诊断），计数 6 → 9 → 4，不收敛。按"逐项拦截不收敛则把默认改成拒绝"这条规矩，**该批次不
+合入**，下面四项仍然存在于本文件描述的实现里。谁要再动这块，先读这四项。
+
+- **从帧装载被当成复原入口值**（`pipeline/util/regalloc/context-flow.rkt:327`）：没有任何语句把某寄存器存出
+  去，仅仅从帧里装载它，就被当成"把入口值复原了"。复现：字段 `r=x9`（上下文 c）；g 是
+  `.asmp.function g`，函数体 `ldr x9, [sp]; ret`（g 把自己的栈参数装进它的临时寄存器 x9）；f 导入 c 并执行
+  `mov x.r,#100; bl g; add x.a, x.r, #0`。g 换成 `.function t ()` 再由 `bl t` 或 `.inline t ()` 调用同样成立。
+  导出的裸 f 形态：`str x9(=7),[sp,#16]; bl w`（w 写库字段 `k=x19`）；`ldr x19,[sp,#16]; ret`。
+- **导出函数手写被调方保存寄存器而该寄存器是别处的库字段**（`pipeline/util/regalloc/contract-check.rkt:278`）：
+  没有任何诊断。复现：文件里有 `.context c (scope library) k=x19` 与族函数 w；f 是
+  `.asmp.function f export`，函数体 `mov x19, #5; ret`，且 f 不导入 c。C 调用方的 x19 被改。
+- **内联函数导入绑在同一寄存器上的另一个上下文**（`pipeline/util/regalloc/context-flow.rkt:126`）：写了调用方的
+  字段而没有诊断，由 `bl` 调用时同样。复现：`.context c ... r=x9` 与 `.context c2 ... q=x9`；t 是
+  `.function t (context c2)`，函数体 `mov x.q,#5; ret`；f 导入 c 并执行
+  `mov x.r,#100; .inline t (); add x.a, x.r, #0`。
+- **汇编一致地比父提交慢**（`assembler/util/stages.rkt:955`）：`bn_fips32` 约 +5.5%，而该批次的报告称"没有可测
+  量的变化"。量法：在再生模式（apple、elim、keep-comments）下交替汇编 `crypto/asm/bn_fips32.asm`、
+  `p256_hand.asm`、`bn_sqr.asm`。
+
+**限制**：以上四项都只在 AArch64 上复现过，x86-64 前端的对应路径没有查。
