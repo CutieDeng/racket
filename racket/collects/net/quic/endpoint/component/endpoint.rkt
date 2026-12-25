@@ -12,6 +12,11 @@
 ;; for the lock takes it over instead of waiting forever. The dead thread may have left the engine
 ;; of the connection it worked on half-updated, so that connection is closed with INTERNAL_ERROR
 ;; (taken-over!). Breaks are disabled while the lock is held, so a break cannot do the same.
+;;
+;; The endpoint thread belongs to the custodian under which the endpoint was made, and threads of
+;; other custodians may use its connections. When it dies without quic-endpoint-close, whoever waits
+;; for something it brings is woken (change-evt), and the next thread that takes the lock closes
+;; the connections with INTERNAL_ERROR (end-if-dead!).
 
 (require racket/list
          ffi/unsafe/atomic
@@ -256,7 +261,10 @@
 (define (call-locked ep payload thunk)
   (parameterize-break #f
     (call-with-kill-safe-lock (endpoint-lock ep) payload (lambda (dead) (taken-over! ep dead))
-                              (lambda () (set-endpoint-working-on! ep #f) (thunk)))))
+                              (lambda ()
+                                (set-endpoint-working-on! ep #f)
+                                (end-if-dead! ep)
+                                (thunk)))))
 
 ;; runs thunk with the lock held and breaks disabled, then wakes the endpoint thread. A thunk that
 ;; changes one connection's engine names it with #:connection: if the thread is killed in the
@@ -291,6 +299,41 @@
     [(eq? dead 'read-only) (void)]
     [else
      (log-quic-error "a thread was killed while it held the endpoint lock (~a)" dead)]))
+
+;; Called with the lock held. An endpoint whose thread has died cannot go on: nobody receives, sends or
+;; runs timers. It is closed, and so are its connections, with the reason; the peers get no packet
+;; (the sockets went with the thread's custodian) and find out as after quic-endpoint-abandon.
+(define DEAD-REASON "the endpoint's thread was killed")
+(define (end-if-dead! ep)
+  (when (and (not (endpoint-closed? ep)) (dead? ep))
+    (log-quic-error "~a; closing its connections" DEAD-REASON)
+    (for ([qc (in-list (endpoint-conns ep))] #:unless (connection-forgotten? qc))
+      (guarded ep qc (void)
+               (lambda () (conn-close! (connection-conn qc) INTERNAL_ERROR DEAD-REASON (now) #:app? #f)))
+      (forget! ep qc))
+    (end! ep)))
+
+(define (dead? ep)
+  (define t (endpoint-thread ep))      ; #f: the thread itself is quicker than make-quic-endpoint
+  (and t (thread-dead? t)))
+
+;; ready once the endpoint's thread is dead, also after quic-endpoint-close
+(define (dead-evt ep) (thread-dead-evt (endpoint-thread ep)))
+
+;; what waits for a change that the signal s tells; with the lock held, as signal-evt
+(define (change-evt qc s) (choice-evt (signal-evt s) (dead-evt (connection-ep qc))))
+
+;; with the lock held and all connections forgotten: nothing of the endpoint can be used any more
+(define (end! ep)
+  (set-endpoint-conns! ep '())
+  (accept-queue-clear! (endpoint-backlog ep))
+  (set-endpoint-closed?! ep #t)
+  ((udp-socket-close (endpoint-socket ep)))
+  (for ([i+sock (in-list (endpoint-extra-sockets ep))]) ((udp-socket-close (cdr i+sock)))))
+
+(define (check-endpoint-open who ep)
+  (when (endpoint-closed? ep)
+    (raise (exn:fail:network (format "~a: the endpoint is closed" who) (current-continuation-marks)))))
 
 ;; (thunk), engine code for qc run with the lock held; qc is working-on meanwhile. An error (a bug:
 ;; the engine turns what a peer does wrong into a close) is reported and costs this connection
@@ -721,12 +764,8 @@
                   (conn-close! (connection-conn qc) 0 "endpoint closed" (now))
                   (send-all! ep qc)))
        (forget! ep qc))
-     (set-endpoint-conns! ep '())
-     (accept-queue-clear! (endpoint-backlog ep))
-     (set-endpoint-closed?! ep #t)))
-  (semaphore-post (endpoint-wake ep))
-  ((udp-socket-close (endpoint-socket ep)))
-  (for ([i+sock (in-list (endpoint-extra-sockets ep))]) ((udp-socket-close (cdr i+sock)))))
+     (end! ep)))
+  (semaphore-post (endpoint-wake ep)))
 
 ;; Stops at once without telling the peers (as when the process dies): no CONNECTION_CLOSE; the
 ;; peers find out by their idle timeout, or a stateless reset from whoever gets the port next.
@@ -735,38 +774,41 @@
    ep 'quic-endpoint-abandon
    (lambda ()
      (for ([qc (in-list (endpoint-conns ep))]) (forget! ep qc))
-     (set-endpoint-conns! ep '())
-     (accept-queue-clear! (endpoint-backlog ep))
-     (set-endpoint-closed?! ep #t)))
-  (semaphore-post (endpoint-wake ep))
-  ((udp-socket-close (endpoint-socket ep)))
-  (for ([i+sock (in-list (endpoint-extra-sockets ep))]) ((udp-socket-close (cdr i+sock)))))
+     (end! ep)))
+  (semaphore-post (endpoint-wake ep)))
 
 ;; A client connection; waits for the handshake (or, with wait? #f, returns at once: with 0-RTT in
 ;; the config and a ticket, streams can be used before it completes). host: a name or an address
 ;; literal. The connection belongs to the endpoint: it stays open when the caller's custodian is
-;; shut down, until it is closed or its idle timeout.
+;; shut down, until it is closed or its idle timeout. When this is left by an error or a break, nobody
+;; has the connection, and it is closed.
 (define (quic-connect ep host port #:server-name [server-name host] #:timeout [timeout 10] #:wait? [wait? #t])
   (define addr ((quic-udp-resolve (endpoint-udp ep)) host port #:family (endpoint-family ep)))
   (define server (cons server-name addr))
-  (define qc
-    (quic-endpoint-call
-     ep
-     (lambda ()
-       (in-custodian
-        ep
-        (lambda ()
-          (new-connection ep (make-client-conn #:config (endpoint-config ep) #:crypto (endpoint-crypto ep)
-                                               #:tls (endpoint-tls ep) #:server-name server-name
-                                               #:address (path 0 addr) #:now (now)
-                                               #:token (take-token! ep server))
-                          #:server server))))))
-  (when wait?
-    (unless (sync/timeout timeout (connection-handshake qc))
-      (quic-connection-close qc 0 "handshake timeout")
-      (raise (exn:fail:network "quic-connect: handshake timed out" (current-continuation-marks))))
-    (check-not-failed 'quic-connect qc))
-  qc)
+  (define breaks? (break-enabled))
+  ;; a break is taken only while waiting, where the handler closes the connection
+  (parameterize-break #f
+    (define qc
+      (quic-endpoint-call
+       ep
+       (lambda ()
+         (check-endpoint-open 'quic-connect ep)
+         (in-custodian
+          ep
+          (lambda ()
+            (new-connection ep (make-client-conn #:config (endpoint-config ep) #:crypto (endpoint-crypto ep)
+                                                 #:tls (endpoint-tls ep) #:server-name server-name
+                                                 #:address (path 0 addr) #:now (now)
+                                                 #:token (take-token! ep server))
+                            #:server server))))))
+    (when wait?
+      (define done (choice-evt (connection-handshake qc) (dead-evt ep)))
+      (unless (with-handlers ([(lambda (e) #t) (lambda (e) (quic-connection-close qc 0 "connect given up") (raise e))])
+                (if breaks? (sync/timeout/enable-break timeout done) (sync/timeout timeout done)))
+        (quic-connection-close qc 0 "handshake timeout")
+        (raise (exn:fail:network "quic-connect: handshake timed out" (current-continuation-marks))))
+      (with-conn qc #:read-only? #t (lambda () (check-not-failed 'quic-connect qc))))
+    qc))
 
 (define (check-not-failed who qc)
   (unless (open? qc)
@@ -791,7 +833,7 @@
     (define id (with-conn qc (lambda ()
                                (check-not-failed 'quic-connection-open-stream qc)
                                (or (conn-open-stream! (connection-conn qc) #:bidi? bidi?)
-                                   (signal-evt (connection-stream-wait qc))))))
+                                   (change-evt qc (connection-stream-wait qc))))))
     (cond
       [(evt? id) (sync id) (loop)]
       [else (apply values (stream-ports qc id))])))
@@ -822,7 +864,9 @@
 
 ;; waits until the connection is closed (closing and draining periods over)
 (define (quic-connection-wait qc) (sync (quic-connection-closed-evt qc)) (void))
-(define (quic-connection-closed-evt qc) (semaphore-peek-evt (connection-closed qc)))
+;; (when the endpoint's thread is dead, so is every connection; see end-if-dead!)
+(define (quic-connection-closed-evt qc)
+  (choice-evt (semaphore-peek-evt (connection-closed qc)) (dead-evt (connection-ep qc))))
 
 (define (quic-connection-error qc) (with-conn qc #:read-only? #t (lambda () (conn-error (connection-conn qc)))))
 (define (quic-connection-peer qc)
@@ -835,14 +879,18 @@
 (define (quic-connection-migrate qc)
   (define ep (connection-ep qc))
   (when (endpoint-server? ep) (raise-arguments-error 'quic-connection-migrate "a client connection"))
-  (define ip (udp-address-ip ((udp-socket-local-address (endpoint-socket ep)))))
-  (define sock (in-custodian ep (lambda () ((quic-udp-open (endpoint-udp ep)) #:family (endpoint-family ep) #:ip ip))))
-  (with-conn qc (lambda ()
-                  (define i (add1 (length (endpoint-extra-sockets ep))))
-                  (set-endpoint-extra-sockets! ep (append (endpoint-extra-sockets ep) (list (cons i sock))))
-                  (define c (connection-conn qc))
-                  (conn-migrate! c (path i (path-peer (conn-peer-address c))) (now))))
-  ((udp-socket-local-address sock)))
+  ;; no break between the opening of the socket and its entry in the endpoint, which closes it
+  (parameterize-break #f
+    (define ip (udp-address-ip ((udp-socket-local-address (endpoint-socket ep)))))
+    (define sock (in-custodian ep (lambda () ((quic-udp-open (endpoint-udp ep)) #:family (endpoint-family ep) #:ip ip))))
+    (with-conn qc (lambda ()
+                    (unless (open? qc) ((udp-socket-close sock)))
+                    (check-not-failed 'quic-connection-migrate qc)
+                    (define i (add1 (length (endpoint-extra-sockets ep))))
+                    (set-endpoint-extra-sockets! ep (append (endpoint-extra-sockets ep) (list (cons i sock))))
+                    (define c (connection-conn qc))
+                    (conn-migrate! c (path i (path-peer (conn-peer-address c))) (now))))
+    ((udp-socket-local-address sock))))
 
 ;; ---- streams as ports
 
@@ -878,7 +926,7 @@
        (cond
          [(or (eq? st 'fin) (pair? st)) (set-stream-state-in-end! s st) (values d st)]
          [(positive? (bytes-length d)) (values d 'open)]
-         [(open? qc) (values d (signal-evt (stream-state-readable s)))]
+         [(open? qc) (values d (change-evt qc (stream-state-readable s)))]
          [else (values d 'gone)])]))
   (make-input-port
    (format "quic-stream-~a" id)
@@ -923,7 +971,7 @@
                                (define n (min (- end start) (- WRITE-LIMIT (conn-send-buffered c id))))
                                (cond
                                  [(positive? n) (conn-write! c id (subbytes bs start (+ start n))) n]
-                                 [else (signal-evt (stream-state-writable s))])])))))
+                                 [else (change-evt qc (stream-state-writable s))])])))))
         (cond
           [(eq? r 'closed) (stream-error 'write qc "stream ~a closed" id)]
           [(eq? r 'gone) (stream-error 'write qc "connection closed: ~s" (with-conn qc #:read-only? #t (lambda () (conn-error c))))]

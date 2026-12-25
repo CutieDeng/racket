@@ -93,7 +93,11 @@
 
 `quic-accept-evt` 是事件：只要有连接未被取走就是就绪的，与端点线程此刻在做什么无关，`(sync/timeout 0 (quic-accept-evt ep))` 可用来逐个取空；先完成握手的先交出；没有选中这个事件的线程（被杀、被 break、选中了别的事件）不会取走连接。
 
-连接属于端点：`quic-connect` 建的 TLS 会话和 `quic-connection-migrate` 开的套接字登记在建端点时的 custodian 下，不在调用者的 custodian 下。调用者的 custodian 关闭后连接仍可用，直到被关闭或空闲超时。
+连接属于端点：`quic-connect` 建的 TLS 会话和 `quic-connection-migrate` 开的套接字登记在建端点时的 custodian 下，不在调用者的 custodian 下。调用者的 custodian 关闭后连接仍可用，直到被关闭或空闲超时。`quic-connect` 因错误或 break 中止时，连接已被关闭。
+
+端点的锁（`openssl/private/kill-safe-lock.rkt` 的可接管锁）：一个线程连续持锁时，等锁满 `current-kill-safe-lock-hand-over-ms` 毫秒（建端点时的值，默认 1；0 = 每次释放都交给最早的等待者）的线程在下一次释放时直接得到锁。
+
+端点线程也属于建端点时的 custodian。这个 custodian 被关闭后，其他 custodian 的线程在读、写、`quic-connect`、`quic-connection-open-stream`、`quic-connection-accept-stream`、`quic-connection-wait` 中的等待都会结束，得到连接已关闭的错误，`quic-connection-error` 给出 INTERNAL_ERROR 和原因；对端收不到 CONNECTION_CLOSE，与 `quic-endpoint-abandon` 相同。在已关闭的端点上 `quic-connect` 立即报错；`quic-accept` 一直等待，与 `quic-endpoint-close` 之后相同。
 
 流的输出端口最多缓存 1 MB 未发出的数据；满时 `write-bytes`、`write-bytes-avail`（`copy-port` 用它）等到有空位，不占处理器；`write-bytes-avail*` 立即返回 0。
 

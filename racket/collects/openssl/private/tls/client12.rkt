@@ -25,9 +25,10 @@
          client12-renegotiate)
 
 ;; what the ServerHello settled, carried through the 1.2 states; reneg: the
-;; open connection's conn12 when this handshake is a renegotiation, else #f
-(struct hs12c (suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg
-               peer-ders ske cert-sigalgs                 ; collected during the server flight
+;; open connection's conn12 when this handshake is a renegotiation, else #f;
+;; status?: we asked for the certificate's status and the server took it up
+(struct hs12c (suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg status?
+               peer-ders staple ske cert-sigalgs          ; collected during the server flight
                group server-pub kx                        ; from the ServerKeyExchange
                master keys first-finished verified?)      ; after the client flight; verified? = the caller's verdict
   #:transparent)
@@ -75,6 +76,9 @@
      (when (and ri (positive? (bytes-length ri)))
        (tls-fail ALERT-HANDSHAKE-FAILURE "non-empty renegotiation_info in the initial ServerHello"))])
   (define secure-reneg? (and ri #t))
+  ;; RFC 6066 §8: with status_request in its ServerHello the server may send
+  ;; CertificateStatus. Our renegotiation ClientHello does not ask for it.
+  (define status? (and (not reneg) (tls-config-ocsp-request? cfg) (has-ext? exts EXT-STATUS-REQUEST)))
   (define offered (tls-config-session cfg))
   (define resuming?
     (and (tls-session12? offered)
@@ -85,8 +89,8 @@
   (define m1 (struct-copy machine (add-transcript (struct-copy machine m [version 'tls12] [transcript (transcript-with-alg (machine-transcript m) (suite12-prf suite))]) raw)
                           [reader (reader-with-mode (machine-reader m) 'tls12)]))
   (define server-random (server-hello-random sh))
-  (define hs (hs12c suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg
-                    '() #f #f #f #f #f #f #f #f #f))
+  (define hs (hs12c suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg status?
+                    '() #f #f #f #f #f #f #f #f #f #f))
   (cond
     [resuming?
      (unless (= (suite12-id suite) (tls-session12-suite offered))
@@ -111,7 +115,8 @@
 ;; =====================================================================
 ;; full handshake: the server flight
 ;; =====================================================================
-;; One state per message, in the order of RFC 5246 §7.3: Certificate,
+;; One state per message, in the order of RFC 5246 §7.3 and RFC 6066 §8:
+;; Certificate, an optional CertificateStatus (when both sides agreed on it),
 ;; ServerKeyExchange, an optional CertificateRequest, ServerHelloDone. No
 ;; message can come twice, so what is kept of the flight before the server is
 ;; authenticated is bounded by the handshake limit on each message.
@@ -121,9 +126,22 @@
     [(= type HS-CERTIFICATE)
      (define certs (certificate12-ders (decode-certificate12 (handshake-body raw))))
      (when (null? certs) (tls-fail ALERT-HANDSHAKE-FAILURE "server sent no certificate"))
-     (transition (server-flight-add m raw (struct-copy hs12c (machine-hs m) [peer-ders certs]))
-                 'wait-server-key-exchange on-server-key-exchange)]
+     (define hs (machine-hs m))
+     (define m1 (server-flight-add m raw (struct-copy hs12c hs [peer-ders certs])))
+     (if (hs12c-status? hs)
+         (transition m1 'wait-certificate-status-or-key-exchange on-certificate-status-or-key-exchange)
+         (transition m1 'wait-server-key-exchange on-server-key-exchange))]
     [else (other-than m type "Certificate")]))
+
+;; the server may leave CertificateStatus out although it agreed to it
+(define (on-certificate-status-or-key-exchange m raw)
+  (define type (handshake-type raw))
+  (cond
+    [(= type HS-CERTIFICATE-STATUS)
+     (define staple (certificate-status-ocsp (decode-certificate-status (handshake-body raw))))
+     (transition (server-flight-add m raw (struct-copy hs12c (machine-hs m) [staple staple]))
+                 'wait-server-key-exchange on-server-key-exchange)]
+    [else (on-server-key-exchange m raw)]))
 
 (define (on-server-key-exchange m raw)
   (define type (handshake-type raw))
@@ -194,7 +212,7 @@
     (tls-fail ALERT-DECRYPT-ERROR "ServerKeyExchange signature invalid"))
   (define m1 (struct-copy machine m [hs (struct-copy hs12c hs [group group] [server-pub server-pub] [kx kx])]))
   (await-decision m1
-                  (tls-peer-identity 'client 'tls12 (hs12c-peer-ders hs) #f (tls-config-server-name cfg) #f (hs12c-when hs))
+                  (tls-peer-identity 'client 'tls12 (hs12c-peer-ders hs) #f (tls-config-server-name cfg) (hs12c-staple hs) (hs12c-when hs))
                   on-decision-full))
 
 ;; =====================================================================

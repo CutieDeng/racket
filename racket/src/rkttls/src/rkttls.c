@@ -908,7 +908,7 @@ static int cache_lookup(rkttls *t, tcache_t *out) {
 static int build_client_hello(rkttls *t, int share_mask) {
     buf_t m = { 0 }; tcache_t tk; int use_psk = 0;
     // ClientHello2 repeats the first (RFC 8446 §4.1.2), so it offers the ticket of the first, not a newer one: the
-    // order of the suites and psk_key_exchange_modes depend on it
+    // order of the suites depends on it
     if (t->hrr) { if (t->ch1_ticket) { tk = *t->ch1_ticket; use_psk = 1; } }
     else if (t->ctx->tickets && cache_lookup(t, &tk)) {
         if (!(t->ch1_ticket = RK_MALLOC(sizeof tk))) { rktcrypto_secure_clear(tk.psk, 0, (intptr_t)sizeof tk.psk); return nomem(t); }
@@ -940,12 +940,13 @@ static int build_client_hello(rkttls *t, int share_mask) {
       if (share_mask & SH_X25519) { put16(&m, GROUP_X25519); put16(&m, 32); if (!gen_share(t, GROUP_X25519, &m)) { free(m.p); return fatal(t, A_INTERNAL_ERROR, "random source failed"); } }
       if (share_mask & SH_P256) { put16(&m, GROUP_P256); put16(&m, 65); if (!gen_share(t, GROUP_P256, &m)) { free(m.p); return fatal(t, A_INTERNAL_ERROR, "random source failed"); } }
       patch16(&m, ll); patch16(&m, x); }
+    // psk_dhe_ke, also without a ticket: a server sends none to a client that names no mode (RFC 8446 §4.2.9)
+    { size_t x = ext_begin(&m, EXT_PSK_MODES); put8(&m, 1); put8(&m, 1); patch16(&m, x); }
     size_t binders_at = 0; intptr_t bhl = 0;
     // QUIC 0-RTT (RFC 9001 4.6.1): only in the first ClientHello, with a ticket that allows it
     int early = use_psk && t->quic && t->q_early && tk.early && !t->hrr;
     if (use_psk) {
         bhl = rktcrypto_digest_size(tk.hash);
-        { size_t x = ext_begin(&m, EXT_PSK_MODES); put8(&m, 1); put8(&m, 1); patch16(&m, x); }
         if (early) { size_t x = ext_begin(&m, EXT_EARLY_DATA); patch16(&m, x); }
         uint32_t obf = (uint32_t)((now_s() - tk.recv_time) * 1000.0) + tk.age_add;
         size_t x = ext_begin(&m, EXT_PSK); size_t il = m.n; put16(&m, 0); put16(&m, (unsigned)tk.tlen); buf_put(&m, tk.ticket, tk.tlen); put32(&m, obf); patch16(&m, il);
