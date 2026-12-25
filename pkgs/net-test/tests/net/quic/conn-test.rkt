@@ -44,7 +44,8 @@
              routes-c->s routes-s->c    ; paths: client's path label -> address the server sees, and back
              [mtu #:mutable]            ; larger datagrams are dropped
              [ecn-mode #:mutable]       ; 'pass, 'bleach (marks cleared), or a probability of ECT(0) -> CE
-             [drop-large #:mutable]))   ; the next this many datagrams over 1200 bytes are lost
+             [drop-large #:mutable]     ; the next this many datagrams over 1200 bytes are lost
+             [lose? #:mutable]))        ; (who) -> whether the datagram 'client or 'server sends now is lost
 
 (define (make-sim #:client-config [cc default-quic-config] #:server-config [sc default-quic-config]
                   #:client-tls [ctls (client-tls)] #:server-tls [stls server-tls]
@@ -53,7 +54,7 @@
                               #:address 'server #:now 0))
   (sim 0 c #f '() delay loss dup reorder sc stls 0 0 #f #f '() '() #f #f #f #f #f #f
        (make-hash '((server . client))) (make-hash '((client . server)))
-       65535 'pass 0))
+       65535 'pass 0 (lambda (who) #f)))
 
 (define (send-all! s who)
   (define conn (if (eq? who 'client) (sim-client s) (sim-server s)))
@@ -69,7 +70,7 @@
         (define from (hash-ref (if (eq? who 'client) (sim-routes-c->s s) (sim-routes-s->c s)) addr #f))
         (define drop-large? (and (> (bytes-length bs) 1200) (positive? (sim-drop-large s))))
         (when drop-large? (set-sim-drop-large! s (sub1 (sim-drop-large s))))
-        (unless (or drop-large? (< (random) (sim-loss s)) (not from) (> (bytes-length bs) (sim-mtu s))
+        (unless (or drop-large? ((sim-lose? s) who) (< (random) (sim-loss s)) (not from) (> (bytes-length bs) (sim-mtu s))
                     (if (eq? to 'server) (sim-drop-c->s? s) (sim-drop-s->c? s)))
           (define (enqueue! extra)
             (define mark (case (sim-ecn-mode s)
@@ -915,3 +916,325 @@
   (for ([bs packets]) (conn-receive! c bs 40 #:from 'server))
   (define-values (got st) (conn-read! c id 100))
   (check-equal? got #"half a round trip"))
+
+;; ---- 0-RTT rejected under smaller limits (RFC 9000 7.4.1)
+
+;; A client with a ticket opens streams and writes before the handshake; the server rejects 0-RTT and
+;; its transport parameters are `p2`. write!: (client-conn) -> hash id -> bytes expected at the
+;; server (or 'reset). The server reads as data arrives, and must get all of it, with no error on either side.
+(define (rejected-early-data p2 write! #:client-tls [wrap values] #:until [until 20000])
+  (define ctls (client-tls))
+  (define cfg (make-quic-config #:early-data? #t))
+  (ticket! ctls cfg)
+  (define s (make-sim #:client-config cfg #:server-config (make-quic-config #:early-data? #t #:params p2) #:client-tls (wrap ctls)))
+  (define expected (write! (sim-client s)))
+  (define got (make-hasheqv))
+  (define done (make-hasheqv))
+  (define (app s)
+    (define srv (sim-server s))
+    (when srv
+      (for ([ev (sim-server-events s)])
+        (case (car ev)
+          [(readable)
+           (define id (cadr ev))
+           (define-values (bs st) (conn-read! srv id 100000))
+           (hash-update! got id (lambda (b) (bytes-append b bs)) #"")
+           (when (eq? st 'fin)
+             (hash-set! done id #t)
+             (unless (bitwise-bit-set? id 1) (conn-finish! srv id)))]
+          [(reset)
+           (define-values (bs st) (conn-read! srv (cadr ev) 1))
+           (hash-set! got (cadr ev) 'reset)
+           (hash-set! done (cadr ev) #t)
+           (unless (bitwise-bit-set? (cadr ev) 1) (conn-finish! srv (cadr ev)))]))
+      (set-sim-server-events! s '())))
+  (run! s #:until until #:app app
+        #:done? (lambda (s) (or (= (hash-count done) (hash-count expected)) (conn-error (sim-client s)))))
+  (check-equal? (conn-early-state (sim-client s)) 'rejected)
+  (check-false (conn-error (sim-client s)) "the client")
+  (check-false (conn-error (sim-server s)) "the server")
+  (for ([(id bs) (in-hash expected)])
+    (check-true (equal? (hash-ref got id #f) bs) (format "stream ~a: ~a" id (let ([g (hash-ref got id #f)]) (if (bytes? g) (bytes-length g) g))))))
+
+;; ---- 0-RTT data that fills the congestion window, with packets of the handshake lost
+
+;; A client with a ticket writes `size` bytes before the handshake; the server answers with `reply` bytes
+;; when the first of them arrives. lose?: (who i) -> whether the network drops the datagram number i
+;; (from 0) of 'client or 'server; at least 9 datagrams are the 0-RTT data the window allows. The clock when
+;; both have everything, or what went wrong.
+(define (early-data-with-loss size reply lose?)
+  (define ctls (client-tls))
+  (define cfg (make-quic-config #:early-data? #t))
+  (ticket! ctls cfg)
+  (define s (make-sim #:client-config cfg #:server-config cfg #:client-tls ctls))
+  (define counts (make-hasheq))
+  (set-sim-lose?! s (lambda (who)
+                      (define i (hash-ref counts who 0))
+                      (hash-set! counts who (add1 i))
+                      (lose? who i)))
+  (define c (sim-client s))
+  (define id (conn-open-stream! c))
+  (conn-write! c id (make-bytes size 65))
+  (conn-finish! c id)
+  (define got 0)
+  (define back 0)
+  (define-values (server-done? client-done?) (values #f #f))
+  (define (app s)
+    (define srv (sim-server s))
+    (when srv
+      (for ([ev (sim-server-events s)] #:when (eq? (car ev) 'readable))
+        (define-values (bs st) (conn-read! srv id 1000000))
+        (when (and (zero? got) (positive? (bytes-length bs)))
+          (conn-write! srv id (make-bytes reply 66))
+          (conn-finish! srv id))
+        (set! got (+ got (bytes-length bs)))
+        (when (eq? st 'fin) (set! server-done? #t)))
+      (set-sim-server-events! s '()))
+    (unless client-done?
+      (define-values (bs st) (conn-read! c id 1000000))
+      (set! back (+ back (bytes-length bs)))
+      (when (eq? st 'fin) (set! client-done? #t))))
+  (run! s #:until 100000 #:app app #:done? (lambda (s) (or (and server-done? client-done?) (conn-error c))))
+  (if (and server-done? client-done? (= got size) (= back reply))
+      (sim-now s)
+      (list 'server-got got 'client-got back (conn-early-state c) (conn-error c))))
+
+;; Application data has no PTO before the handshake is confirmed, so lost 0-RTT packets stay in the
+;; window; the client's CRYPTO data must get out all the same (RFC 9002 6.2.2.1).
+(test-case "0-RTT data that fills the window, its first datagrams lost: the handshake completes at the first probe"
+  (random-seed 53)
+  (for ([n '(1 2 5 10)])
+    (define at (early-data-with-loss 50000 100 (lambda (who i) (and (eq? who 'client) (< i n)))))
+    ;; the Initial packet's PTO (999 ms), then a few round trips of 40 ms
+    (check-true (and (real? at) (< at 1700)) (format "~a datagrams lost: ~a" n at)))
+  ;; the first probes lost too
+  (for ([n '(11 12 13)])
+    (define at (early-data-with-loss 50000 100 (lambda (who i) (and (eq? who 'client) (< i n)))))
+    (check-true (and (real? at) (< at 8000)) (format "~a datagrams lost: ~a" n at))))
+
+;; Any of the first 14 datagrams each way lost, among them ACKs, so that either side's CRYPTO data can
+;; be declared lost while application data fills its window; nothing is lost after them.
+(for ([reply '(100 60000)])
+  (test-case (format "0-RTT data that fills the window, ~a bytes back, many of the first datagrams lost" reply)
+    (define stuck
+      (for*/list ([seed 60]
+                  [at (in-value (begin (random-seed seed)
+                                       (early-data-with-loss 50000 reply (lambda (who i) (and (< i 14) (< (random) 0.4))))))]
+                  #:unless (real? at))
+        (cons seed at)))
+    (check-equal? stuck '())))
+
+(define early-params (quic-config-params default-quic-config))
+(define (write-streams! n size #:bidi? [bidi? #t])
+  (lambda (c)
+    (for/hasheqv ([i n])
+      (define id (conn-open-stream! c #:bidi? bidi?))
+      (define data (make-bytes size (+ 65 (modulo i 26))))
+      (conn-write! c id data)
+      (conn-finish! c id)
+      (values id data))))
+
+(test-case "0-RTT rejected: a smaller stream window holds for the data sent again"
+  (random-seed 53)
+  (rejected-early-data (struct-copy transport-params early-params [initial-max-stream-data-bidi-remote 1000]) (write-streams! 1 5000)))
+
+(test-case "0-RTT rejected: a smaller connection window"
+  (random-seed 54)
+  (rejected-early-data (struct-copy transport-params early-params [initial-max-data 1500]) (write-streams! 4 2000)))
+
+(test-case "0-RTT rejected: a lower stream limit; the streams beyond it wait for MAX_STREAMS"
+  (random-seed 55)
+  (rejected-early-data (struct-copy transport-params early-params [initial-max-streams-bidi 2] [initial-max-streams-uni 0])
+                       (write-streams! 5 300))
+  (random-seed 56)
+  (rejected-early-data (struct-copy transport-params early-params [initial-max-streams-uni 1])
+                       (write-streams! 4 700 #:bidi? #f)))
+
+(test-case "0-RTT rejected: a stream reset before that has a final size of 0"
+  (random-seed 57)
+  (rejected-early-data
+   (struct-copy transport-params early-params [initial-max-stream-data-bidi-remote 1000] [initial-max-streams-bidi 1])
+   (lambda (c)
+     (define a (conn-open-stream! c))
+     (define b (conn-open-stream! c))
+     (conn-write! c a (make-bytes 3000 65))
+     (conn-write! c b (make-bytes 3000 66))
+     ;; the data goes in 0-RTT packets that never arrive
+     (let loop () (define-values (bs addr ecn) (conn-next-datagram! c 0)) (when bs (loop)))
+     (conn-reset-stream! c a 9)
+     (conn-reset-stream! c b 9)
+     (hasheqv a 'reset b 'reset))))
+
+;; After a HelloRetryRequest the rejection comes before the server's transport parameters. TLS here
+;; does the same by handing that event over at the first Initial data from the server.
+(define (reject-first-tls tls)
+  (quic-tls (quic-tls-role tls)
+            (make-keyword-procedure
+             (lambda (kws kw-args)
+               (define ss (keyword-apply (quic-tls-new-session tls) kws kw-args '()))
+               (define held '())
+               (define said? #f)
+               (struct-copy tls-session ss
+                            [next-event
+                             (lambda ()
+                               (let loop ()
+                                 (define e (if (pair? held) (begin0 (car held) (set! held (cdr held))) ((tls-session-next-event ss))))
+                                 (cond
+                                   [(not e) #f]
+                                   [(eq? (tls-event-kind e) 'early-data-rejected) (loop)]
+                                   [(and (not said?) (eq? (tls-event-kind e) 'read-secret))
+                                    (set! said? #t)
+                                    (set! held (list e))
+                                    (tls-event 'early-data-rejected #f #f #f)]
+                                   [else e])))])))))
+
+(test-case "0-RTT rejected before the server's transport parameters are known"
+  (random-seed 58)
+  (rejected-early-data (struct-copy transport-params early-params [initial-max-stream-data-bidi-remote 1000] [initial-max-streams-bidi 1])
+                       (write-streams! 3 5000) #:client-tls reject-first-tls))
+
+;; ---- rules checked one by one, some with the engine's own fields
+
+(define conn-ns (module->namespace '(lib "net/quic/conn/util/conn.rkt")))
+(define (internal name) (eval name conn-ns))
+
+(test-case "version negotiation is ignored after a Retry (RFC 9000 6.2)"
+  (random-seed 80)
+  (define c (make-client-conn #:crypto crypto #:tls (client-tls) #:server-name "localhost" #:address 'server #:now 0))
+  (define-values (ch a e) (conn-next-datagram! c 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (conn-receive! c (retry-datagram crypto token-key client-address dcid scid (make-bytes 8 #xee) 0) 10)
+  (check-equal? (conn-take-events! c) '((retry)))
+  (conn-receive! c (build-version-negotiation scid (make-bytes 8 #xee) (list #x0a0a0a0a)) 20)
+  (check-equal? (conn-state c) 'handshake)
+  (check-false (conn-error c)))
+
+(test-case "a server refuses a first Initial: the client reads CONNECTION_REFUSED (RFC 9000 5.2.2)"
+  (define refusal-datagram (dynamic-require '(lib "net/quic/conn/util/stateless.rkt") 'refusal-datagram))
+  (define c (make-client-conn #:crypto crypto #:tls (client-tls) #:server-name "localhost" #:address 'server #:now 0))
+  (define-values (ch a e) (conn-next-datagram! c 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (define r (refusal-datagram crypto dcid scid))
+  (check-true (< (bytes-length r) 100))
+  (conn-receive! c r 10)
+  (check-equal? (conn-error c) (list 'transport CONNECTION_REFUSED #"")))
+
+(test-case "the congestion window grows only while it is what limits sending (RFC 9002 7.8)"
+  (random-seed 81)
+  (define s (make-sim #:client-config (make-quic-config #:pmtud? #f) #:server-config (make-quic-config #:pmtud? #f)))
+  (run! s #:done? established?)
+  (define c (sim-client s))
+  (define r (conn-recovery c))
+  (define id (conn-open-stream! c #:bidi? #f))
+  (define w0 (recovery-congestion-window r))
+  ;; a small message each round trip
+  (for ([i 200])
+    (conn-write! c id (make-bytes 100 65))
+    (run! s #:until (+ (sim-now s) 50)))
+  (check-true (<= (recovery-congestion-window r) (+ w0 1200)) (format "~a after 200 small messages, ~a before" (recovery-congestion-window r) w0))
+  ;; as much as the window takes
+  (conn-write! c id (make-bytes 200000 66))
+  (run! s #:until (+ (sim-now s) 300))
+  (check-true (> (recovery-congestion-window r) (* 3 w0)) (format "~a in the middle of a transfer" (recovery-congestion-window r))))
+
+(test-case "stateless reset: only the token of the connection ID in use counts (RFC 9000 10.3.1)"
+  (random-seed 82)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (run! s #:until (+ (sim-now s) 500))
+  (define c (sim-client s))
+  (define seq ((internal 'conn-peer-cid-seq) c))
+  (define cids ((internal 'conn-peer-cids) c))
+  (define (reset-with tok) (bytes-append (bytes #x40) (make-bytes 30 1) tok))
+  (check-true (>= (length cids) 3) "the server issued spare connection IDs")
+  (for ([e cids] #:unless (= seq (vector-ref e 0)))
+    (check-false (conn-stateless-reset! c (reset-with (vector-ref e 2)) (sim-now s)) (format "never used: ~a" (vector-ref e 0))))
+  (check-equal? (conn-state c) 'established)
+  (define used (vector-ref (findf (lambda (e) (= seq (vector-ref e 0))) cids) 2))
+  (check-true (conn-stateless-reset! c (reset-with used) (sim-now s))))
+
+(test-case "a server drops its 0-RTT keys soon after the first 1-RTT packet (RFC 9001 4.9.3)"
+  (random-seed 83)
+  (define ctls (client-tls))
+  (define cfg (make-quic-config #:early-data? #t))
+  (ticket! ctls cfg)
+  (define-values (s id at reply) (early-request! ctls cfg cfg))
+  (check-equal? (conn-early-state (sim-client s)) 'accepted)
+  (define srv (sim-server s))
+  (define keys (internal 'conn-zero-rtt-read))
+  (check-not-false (keys srv) "kept for packets that arrive late")
+  (run! s #:until (+ (sim-now s) 200))
+  (check-equal? (conn-state srv) 'established)
+  (run! s #:until (+ (sim-now s) 1500))
+  (check-false (keys srv)))
+
+(test-case "a closing connection answers fewer and fewer datagrams, and only its peer's (RFC 9000 10.2.1)"
+  (random-seed 84)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (define srv (sim-server s))
+  (define now (sim-now s))
+  (define (sent!) (let loop ([n 0]) (define-values (bs a e) (conn-next-datagram! srv now)) (if bs (loop (add1 n)) n)))
+  (conn-close! srv 0 "bye" now)
+  (check-equal? (sent!) 1)
+  (define n
+    (for/sum ([i 1000])
+      (conn-receive! srv (make-bytes 50 #x41) now #:from 'client)
+      (sent!)))
+  (check-equal? n 10 "for datagrams 1, 2, 4 ... 512")
+  (for ([i 1000]) (conn-receive! srv (make-bytes 50 #x41) now #:from 'elsewhere))
+  (check-equal? (sent!) 0))
+
+;; the TLS interface with a count of sessions closed
+(define (counting-tls tls closed)
+  (quic-tls (quic-tls-role tls)
+            (make-keyword-procedure
+             (lambda (kws kw-args)
+               (define ss (keyword-apply (quic-tls-new-session tls) kws kw-args '()))
+               (struct-copy tls-session ss [close (lambda () (set-box! closed (add1 (unbox closed))) ((tls-session-close ss)))])))))
+
+(test-case "the TLS session is freed when the connection closes; what it agreed on stays readable"
+  (random-seed 85)
+  (define cc (box 0))
+  (define sc (box 0))
+  (define s (make-sim #:client-tls (counting-tls (client-tls) cc) #:server-tls (counting-tls server-tls sc)))
+  (run! s #:done? established?)
+  (check-equal? (list (unbox cc) (unbox sc)) '(0 0))
+  (conn-close! (sim-client s) 0 "done" (sim-now s))
+  (run! s #:until (+ (sim-now s) 100))
+  (check-equal? (list (unbox cc) (unbox sc)) '(1 1))
+  (check-equal? (tls-alpn (sim-client s)) "h3")
+  (check-equal? (tls-alpn (sim-server s)) "h3")
+  (run! s #:until (+ (sim-now s) 10000))
+  (check-equal? (list (unbox cc) (unbox sc)) '(1 1))
+  ;; idle timeout, without a packet from anyone
+  (define ic (box 0))
+  (define s2 (make-sim #:client-tls (counting-tls (client-tls) ic)))
+  (set-sim-drop-c->s?! s2 #t)
+  (run! s2 #:until 100000 #:done? (lambda (s) (eq? 'closed (conn-state (sim-client s)))))
+  (check-equal? (conn-error (sim-client s2)) '(idle))
+  (check-equal? (unbox ic) 1))
+
+(test-case "AEAD limits of a connection (RFC 9001 6.6)"
+  (random-seed 86)
+  (define s (make-sim))
+  (run! s #:done? established?)
+  (define c (sim-client s))
+  (define srv (sim-server s))
+  ;; the keys are updated before the confidentiality limit
+  (define limit (cipher-suite-confidentiality-limit (packet-keys-suite ((internal 'pspace-write-keys) ((internal 'conn-app) c)))))
+  (echo-test s #:streams 1 #:size 1000)
+  (define phase (conn-key-phase c))
+  ((internal 'set-conn-protected-count!) c (- limit (quotient limit 16)))
+  (echo-test s #:streams 1 #:size 1000)
+  (check-not-equal? (conn-key-phase c) phase "updated")
+  (check-false (conn-error c))
+  ;; packets that do not open count against the integrity limit
+  (define integrity (cipher-suite-integrity-limit (packet-keys-suite ((internal 'pspace-read-keys) ((internal 'conn-app) srv)))))
+  ((internal 'set-conn-auth-failures!) srv (- integrity 2))
+  (define junk (bytes-append (bytes #x40) (conn-local-cid srv) (make-bytes 40 0)))
+  (conn-receive! srv junk (sim-now s) #:from 'client)
+  (check-equal? (conn-state srv) 'established)
+  (conn-receive! srv junk (sim-now s) #:from 'client)
+  (check-equal? (conn-state srv) 'closing)
+  (check-equal? (cadr (conn-error srv)) AEAD_LIMIT_REACHED))

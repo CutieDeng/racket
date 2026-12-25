@@ -62,6 +62,9 @@
               ALERT-DECODE-ERROR)
 (let-values ([(m end) (next-handshake-message (bytes-append (u8 11) (u24 HANDSHAKE-MAX-LENGTH)))])
   (check-false m))
+(let-values ([(m end) (next-handshake-message m1 #:limit 3)]) (check-equal? m m1))
+(check-equal? (failure-of (next-handshake-message (subbytes m1 0 4) #:limit 2)) ALERT-DECODE-ERROR)
+(let-values ([(m end) (next-handshake-message (bytes 11 255 255 255) #:limit +inf.0)]) (check-false m))
 
 ;; ---- extensions ----
 (define exts (list (make-ext-supported-versions/client (list VERSION-TLS13 VERSION-TLS12))

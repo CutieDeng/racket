@@ -4,15 +4,13 @@
 ;; private/weak-intern-table.rkt — racket/intset 与 racket/ipmap 共用的弱内插表
 ;; ============================================================
 ;;
-;; 表把 30 位结构 hash h 映射到内插节点。节点只由 weak-box 持有, 死节点由 GC
+;; 表把桶 hash h (0 <= h < 2^30) 映射到内插节点。节点只由 weak-box 持有, 死节点由 GC
 ;; 回收, 死 weak-box 由迁移清除。桶为 #f、一个 weak-box 或 weak-box 列表。
+;; h 由使用者用下面"桶 hash"一节的函数算出。
 ;;
 ;; 存储 (按 VM 选定, 见 vector-store?):
-;;   - CS: 桶向量, 长度 2^b, 下标 = (h * FIB-K mod 2^30) 的高 b 位; 同一桶里可有
-;;     不同 h 的节点 (match 比较完整结构)。不用 h 的低位: intset/ipmap 的 hash 是
-;;     模 2^30 的线性组合, 低 b 位只取决于输入的低 b 位, 键 j*32769 这类族的低 15 位
-;;     全同 (评审实测 32768 个节点落进一两个桶)。乘以奇数后取高位, 每一位都受 h 的
-;;     全部位影响。表满 (放入数达到长度) 时迁移到两倍长的新向量。
+;;   - CS: 桶向量, 长度 2^b, 下标 = h 的高 b 位; 同一桶里可有不同 h 的节点 (match
+;;     比较完整结构)。表满 (放入数达到长度) 时迁移到两倍长的新向量。
 ;;   - BC: hasheqv, 键为 h。表的增长由 C 实现内部完成, 迁移只用于清扫。
 ;;     (BC 解释执行, Racket 写的桶向量每次内插比 C 的 hasheqv 慢约 0.3 µs,
 ;;     intset 构造吞吐降到约 0.55 倍; CS 上相反, hasheqv 比桶向量慢 2–4 倍。)
@@ -30,7 +28,7 @@
 ;; 并发: 每次对表的读写在一个原子区 (unsafe-start-atomic) 内完成。区内不发生线程
 ;; 切换, 不交付 break, 所以持有者不会在区中途被 kill、suspend 或打断。不存在跨原子区、
 ;; 归属某个线程的进行中工作: 迁移进度只是表的状态, 任何线程的下一次表操作都会
-;; 推进它。原子区内只做存储读写、weak-box 读与分配、整数与 eq?/eqv? 比较、结构
+;; 推进它。原子区内只做存储读写、weak-box 读与分配、整数、eqv? 与大小有界的纯数据的比较、结构
 ;; 构造, 不调用用户代码、不阻塞、不抛异常, 所以不套 dynamic-wind。
 ;; 区内工作量: CS 为 O(STEP + 桶长), 新向量较大时在原子区外分配 (见
 ;; request-migration!), 避免区内 O(n) 的清零。BC 为 O(STEP + 桶长), 但 hasheqv
@@ -44,6 +42,12 @@
 ) ; end require
 
 (provide make-weak-intern-table
+         intern-hash-key
+         intern-hash-pair
+         intern-hash-step
+         intern-hash-finish
+         nat-residue
+         intern-next-id!
          with-intern-atomic
          intern-fast
          intern-find
@@ -58,6 +62,266 @@
                            'chez-scheme
                       ) ; end eq?
 ) ; end define
+
+;; ---- 桶 hash: 每个 place 实例随机种子的通用 hash ----
+;;
+;; intset/ipmap 的结构 hash 是公开的线性组合, 相同值的输入可以直接构造。桶只按下面
+;; 几个函数的结果分配: 种子在模块实例化时随机选取, 对任意一组事先选定的不同输入,
+;; 两个输入同值的概率不超过约 L/P (L 是输入的 29 位段数), 桶长的期望因此是常数。
+;;
+;; 这个概率只对一次应用成立。intern-hash-pair 对两个参数是线性的, 逐层套用时不同的
+;; 树可以对所有种子都同值 (((a b) (c d)) 中 b 与 c 的系数同为 LEFT-A * RIGHT-A)。
+;; 因此内部节点的输入不能是子节点的 intern-hash-pair 结果, 而是子节点的编号: 节点
+;; 都已内插, 编号 (intern-next-id!) 与种子无关并且互不相同, 不同的子节点对就是不同
+;; 的输入。intern-hash-key 的结果可以代替叶节点的编号, 因为叶节点不再有下层。
+;;
+;; 结果都在 [0, P)。P 是小于 2^30 的最大素数; 64 位 VM 上所有中间值小于 P^2 < 2^60,
+;; 是 fixnum; 32 位 VM 上可能是 bignum (结果相同, 较慢)。
+
+(define P 1073741789
+) ; end define
+(define LIMB-BITS 29
+) ; end define
+(define LIMB-MASK (sub1 (arithmetic-shift 1 LIMB-BITS
+                        ) ; end arithmetic-shift
+                  ) ; end sub1
+) ; end define
+
+;; 种子取自系统熵; 取不到时 (受限环境) 退到以时钟为种子的独立伪随机数发生器,
+;; 不读写 current-pseudo-random-generator。
+(define (random-seed-bytes n
+        ) ; end random-seed-bytes
+  (or (with-handlers ([exn:fail? (lambda (e
+                                         ) ; end e
+                                         #f
+                                 ) ; end lambda
+                      ] ; end exn:fail?
+                     ) ; end
+        (let ([fill! (dynamic-require ''#%kernel 'crypto-random-bytes! (lambda () #f
+                                                                       ) ; end lambda
+                     ) ; end dynamic-require
+              ] ; end fill!
+              [bs (make-bytes n
+                  ) ; end make-bytes
+              ] ; end bs
+             ) ; end
+          (and fill! (begin (fill! bs 0 n
+                            ) ; end fill!
+                            bs
+                     ) ; end begin
+          ) ; end and
+        ) ; end let
+      ) ; end with-handlers
+      (let ([g (make-pseudo-random-generator
+               ) ; end make-pseudo-random-generator
+            ] ; end g
+            [bs (make-bytes n
+                ) ; end make-bytes
+            ] ; end bs
+           ) ; end
+        (for ([i (in-range n
+                 ) ; end in-range
+              ] ; end i
+             ) ; end
+          (bytes-set! bs i (random 256 g
+                           ) ; end random
+          ) ; end bytes-set!
+        ) ; end for
+        bs
+      ) ; end let
+  ) ; end or
+) ; end define
+
+(define-values (KEY-A KEY-B KEY-R LEFT-A RIGHT-A PAIR-B
+               ) ; end KEY-A
+  (let ([bs (random-seed-bytes 48
+            ) ; end random-seed-bytes
+        ] ; end bs
+       ) ; end
+    (define (pick i
+            ) ; end pick
+            ; [1, P)
+      (add1 (remainder (integer-bytes->integer bs #f #f (* i 8
+                                                        ) ; end *
+                                               (* (add1 i
+                                                  ) ; end add1
+                                                  8
+                                               ) ; end *
+                       ) ; end integer-bytes->integer
+                       (sub1 P
+                       ) ; end sub1
+            ) ; end remainder
+      ) ; end add1
+    ) ; end define
+    (values (pick 0
+            ) ; end pick
+            (pick 1
+            ) ; end pick
+            (pick 2
+            ) ; end pick
+            (pick 3
+            ) ; end pick
+            (pick 4
+            ) ; end pick
+            (pick 5
+            ) ; end pick
+    ) ; end values
+  ) ; end let
+) ; end define-values
+
+;; 非负整数 k 的 29 位段为系数、KEY-R 为自变量的多项式模 P。
+(define-syntax-rule (nat-residue k-expr
+                    ) ; end nat-residue
+  (let ([k k-expr
+        ] ; end k
+       ) ; end
+    (if (<= k LIMB-MASK
+        ) ; end <=
+        k
+        (big-residue k
+        ) ; end big-residue
+    ) ; end if
+  ) ; end let
+) ; end define-syntax-rule
+
+(define (big-residue k
+        ) ; end big-residue
+  (if (fixnum? k
+      ) ; end fixnum?
+      (let loop ([k k
+                 ] ; end k
+                ) ; end
+        (if (<= k LIMB-MASK
+            ) ; end <=
+            k
+            (remainder (+ (* (loop (arithmetic-shift k (- LIMB-BITS
+                                                       ) ; end -
+                                   ) ; end arithmetic-shift
+                             ) ; end loop
+                             KEY-R
+                          ) ; end *
+                          (bitwise-and k LIMB-MASK
+                          ) ; end bitwise-and
+                       ) ; end +
+                       P
+            ) ; end remainder
+        ) ; end if
+      ) ; end let
+      ;; 对半分, 使耗时为 O(n log n) 而不是逐段右移的 O(n^2)
+      (let-values ([(r pow
+                    ) ; end r
+                    (let loop ([k k
+                               ] ; end k
+                                [limbs (quotient (+ (integer-length k
+                                                    ) ; end integer-length
+                                                    (sub1 LIMB-BITS
+                                                    ) ; end sub1
+                                                 ) ; end +
+                                                 LIMB-BITS
+                                       ) ; end quotient
+                                ] ; end limbs
+                              ) ; end
+                      (if (= limbs 1
+                          ) ; end =
+                          (values k KEY-R
+                          ) ; end values
+                          (let*-values ([(low
+                                         ) ; end low
+                                          (quotient limbs 2
+                                          ) ; end quotient
+                                        ] ; end
+                                        [(bits
+                                         ) ; end bits
+                                          (* low LIMB-BITS
+                                          ) ; end *
+                                        ] ; end
+                                        [(hi hi-pow
+                                         ) ; end hi
+                                          (loop (arithmetic-shift k (- bits
+                                                                    ) ; end -
+                                                ) ; end arithmetic-shift
+                                                (- limbs low
+                                                ) ; end -
+                                          ) ; end loop
+                                        ] ; end
+                                        [(lo lo-pow
+                                         ) ; end lo
+                                          (loop (bitwise-and k (sub1 (arithmetic-shift 1 bits
+                                                                     ) ; end arithmetic-shift
+                                                               ) ; end sub1
+                                                ) ; end bitwise-and
+                                                low
+                                          ) ; end loop
+                                        ] ; end
+                                       ) ; end
+                            (values (remainder (+ (* hi lo-pow
+                                                  ) ; end *
+                                                  lo
+                                               ) ; end +
+                                               P
+                                    ) ; end remainder
+                                    (remainder (* hi-pow lo-pow
+                                               ) ; end *
+                                               P
+                                    ) ; end remainder
+                            ) ; end values
+                          ) ; end let*-values
+                      ) ; end if
+                    ) ; end let
+                   ] ; end
+                  ) ; end
+        r
+      ) ; end let-values
+  ) ; end if
+) ; end define
+
+;; 键 k (非负整数) 的 hash。
+(define-syntax-rule (intern-hash-key k
+                    ) ; end intern-hash-key
+  (remainder (+ (* KEY-A (nat-residue k
+                         ) ; end nat-residue
+                ) ; end *
+                KEY-B
+             ) ; end +
+             P
+  ) ; end remainder
+) ; end define-syntax-rule
+
+;; 非负整数序列的 hash 的一步: 以 KEY-A 为自变量的多项式, x 是下一项, 须小于 P 或为
+;; nat-residue 的结果。从 1 开始累积, 首项系数 1 区分长度; 最后用 intern-hash-finish:
+;; 末项的系数是 1, 只在末项上相近的输入此时结果也相近, 而桶按 hash 的高位分配。
+(define-syntax-rule (intern-hash-step acc x
+                    ) ; end intern-hash-step
+  (remainder (+ (* acc KEY-A
+                ) ; end *
+                x
+             ) ; end +
+             P
+  ) ; end remainder
+) ; end define-syntax-rule
+
+(define-syntax-rule (intern-hash-finish acc
+                    ) ; end intern-hash-finish
+  (intern-hash-step acc KEY-B
+  ) ; end intern-hash-step
+) ; end define-syntax-rule
+
+;; 有序对的 hash; x、y 在 [0, 2^30) 内, 并且不得是本函数的结果 (见上)。
+(define-syntax-rule (intern-hash-pair x y
+                    ) ; end intern-hash-pair
+  (remainder (+ (remainder (* LEFT-A x
+                           ) ; end *
+                           P
+                ) ; end remainder
+                (* RIGHT-A y
+                ) ; end *
+                PAIR-B
+             ) ; end +
+             P
+  ) ; end remainder
+) ; end define-syntax-rule
+
+;; ---- 表 ----
 
 (define MIN-SIZE 1024
 ) ; end define ; CS 桶向量最小长度; BC 清扫阈值下限
@@ -153,8 +417,9 @@
   passes-started
   passes-finished
   last-live       ; 最近一次迁移完成时的存活数
+  last-id         ; 最近一次 intern-next-id! 的结果
   node-hash
-) ; end define-itab-fields ; 节点 -> h
+) ; end define-itab-fields ; 节点 -> 桶 hash h
 
 (define (make-store size
         ) ; end make-store
@@ -213,6 +478,8 @@
     ) ; end set-itab-passes-finished!
     (set-itab-last-live! t 0
     ) ; end set-itab-last-live!
+    (set-itab-last-id! t 0
+    ) ; end set-itab-last-id!
     (set-itab-node-hash! t node-hash
     ) ; end set-itab-node-hash!
     t
@@ -230,20 +497,10 @@
   ) ; end -
 ) ; end define
 
-(define FIB-K 506952121
-) ; end define ; 奇数, 约 2^31·(√5−2); 评审实测各类线性键族在 b=15 时最大桶 1–3
-(define HASH-BITS #x3FFFFFFF
-) ; end define
-
-;; h 在 shift 对应的桶向量中的下标: h * FIB-K mod 2^30 的高 30 - shift 位。
-;; 64 位 CS 上乘积是 fixnum; 32 位 CS 上 h 与乘积可能是 bignum, 每次访问分配一次
-;; (结果仍正确)。
+;; h 在 shift 对应的桶向量中的下标: h 的高 30 - shift 位。
 (define-syntax-rule (vector-index h shift
                     ) ; end vector-index
-  (arithmetic-shift (bitwise-and (* h FIB-K
-                                 ) ; end *
-                                 HASH-BITS
-                    ) ; end bitwise-and
+  (arithmetic-shift h
                     (- shift
                     ) ; end -
   ) ; end arithmetic-shift
@@ -562,6 +819,28 @@
 ) ; end define-syntax-rule
 
 ;; ---- 原子区内的操作 ----
+
+;; 新节点的编号, 在 [1, P) 内递增; 创建 P - 1 个节点之后重复。
+(define-syntax-rule (intern-next-id! t-expr
+                    ) ; end intern-next-id!
+  (let* ([t t-expr
+         ] ; end t
+         [last (itab-last-id t
+               ) ; end itab-last-id
+         ] ; end last
+         [id (if (eqv? last (sub1 P
+                            ) ; end sub1
+                 ) ; end eqv?
+                 1 (add1 last
+                   ) ; end add1
+             ) ; end if
+         ] ; end id
+        ) ; end bindings
+    (set-itab-last-id! t id
+    ) ; end set-itab-last-id!
+    id
+  ) ; end let*
+) ; end define-syntax-rule
 
 (define (old-bucket t h
         ) ; end old-bucket

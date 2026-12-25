@@ -40,12 +40,21 @@
    ocsp-staple      ; server: the OCSP response DER to staple, or #f
    client-cert      ; server: #f, 'request or 'require
    client-ca-names  ; server: DER names for certificate_authorities
+   client-auth-limit ; client: how many requests for its certificate on the open connection it signs for (+inf.0: any number)
+   handshake-limit  ; the longest handshake message accepted, in bytes after its header (+inf.0: any length)
    keylog?          ; produce tls-keylog events
    random-bytes     ; n -> bytes
    now              ; -> inexact milliseconds
    sign             ; key scheme content -> signature
    dh-generate)     ; prime -> (values private public)
   #:transparent)
+
+;; how many CertificateRequests on the open connection a client signs for by
+;; default: far more than any known use (a server asks once, when a request
+;; needs the client's identity), and few enough that a server cannot keep the
+;; client signing
+(define default-client-auth-limit 100)
+(define default-handshake-limit HANDSHAKE-MAX-LENGTH)
 
 (define (make-tls-config #:versions [versions '(tls13 tls12)]
                          #:suites13 [suites13 SUITES13]
@@ -64,6 +73,8 @@
                          #:ocsp-staple [ocsp-staple #f]
                          #:client-cert [client-cert #f]
                          #:client-ca-names [client-ca-names '()]
+                         #:client-auth-limit [client-auth-limit default-client-auth-limit]
+                         #:handshake-limit [handshake-limit default-handshake-limit]
                          #:keylog? [keylog? #f]
                          #:random-bytes [rnd random-bytes]
                          #:now [now current-inexact-milliseconds]
@@ -71,7 +82,7 @@
                          #:dh-generate [dhg dh-generate])
   (tls-config versions suites13 suites12 groups sig-schemes alpn alpn-required? server-name identity
               sni-select session ticket12 ticket-key ocsp-request? ocsp-staple client-cert client-ca-names
-              keylog? rnd now sgn dhg))
+              client-auth-limit handshake-limit keylog? rnd now sgn dhg))
 
 ;; =====================================================================
 ;; Sessions, inputs, decisions, events
@@ -147,12 +158,14 @@
 ;; on-decision: (machine decision) -> machine
 ;; on-start: machine -> machine, produces the first flight
 ;; hs: the role module's handshake data; conn: its open-connection data
+;; client-auths: a client's signatures so far for the server's requests on
+;; the open connection, over all its renegotiations (count-client-auth)
 (struct machine
   (config role version phase state
    reader writer hs-buf transcript
    hs conn pending
    on-message on-decision on-start
-   app-queue read-closed? write-closed? ccs-read-cipher
+   app-queue read-closed? write-closed? ccs-read-cipher client-auths
    outbox events)
   #:transparent)
 
@@ -161,7 +174,7 @@
            reader plaintext-writer #"" (make-transcript)
            #f #f #f
            #f #f on-start
-           '() #f #f #f
+           '() #f #f #f 0
            '() '()))
 
 ;; ---- configuration shortcuts ----
@@ -230,6 +243,17 @@
   (emit (struct-copy machine m [phase 'open] [state 'open] [conn conn] [hs #f] [pending #f]
                      [on-message on-message] [on-decision #f])
         established))
+
+;; ---- client certificates on the open connection ----
+;; A client calls this before it signs in answer to a request the server made
+;; on the open connection: a CertificateRequest on TLS 1.3, a renegotiation
+;; with one on TLS 1.2. The server can repeat either for as long as the
+;; connection lasts, so the number is limited (tls-config's client-auth-limit).
+(define (count-client-auth m)
+  (define n (add1 (machine-client-auths m)))
+  (when (> n (tls-config-client-auth-limit (machine-config m)))
+    (tls-fail ALERT-UNEXPECTED-MESSAGE "too many requests for the client's certificate on the open connection"))
+  (struct-copy machine m [client-auths n]))
 
 ;; ---- closing ----
 (define (close-machine m)

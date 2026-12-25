@@ -447,15 +447,46 @@
 
 ;; ---------------------------------------------------------------------
 
+;; The number of non-empty slots that the 7/8 load factor allows.
+;; `cap` is a multiple of 8, so this is exact, and it cannot overflow.
+(define (max-load cap
+        ) ; end max-load
+  (fx- cap (fxrshift cap 3
+           ) ; end fxrshift
+  ) ; end fx-
+) ; end define
+
+;; The capacity bound of the kernel implementation, for a hint; when
+;; fixnums have only 30 bits, the slot-vector length 2 * capacity still
+;; has to be one
+(define MAX-HINT-CAPACITY (if (fixnum? (expt 2 29
+                                       ) ; end expt
+                              ) ; end fixnum?
+                              (expt 2 28
+                              ) ; end expt
+                              (expt 2 27
+                              ) ; end expt
+                          ) ; end if
+) ; end define
+
+;; `hint` is an exact nonnegative integer, possibly a bignum
 (define (capacity-for-hint hint
         ) ; end capacity-for-hint
+  (unless (and (fixnum? hint
+               ) ; end fixnum?
+               (fx<= hint (max-load MAX-HINT-CAPACITY
+                          ) ; end max-load
+               ) ; end fx<=
+          ) ; end and
+    (raise-arguments-error 'make-swisstable "requested capacity is too large"
+                           "expected-count" hint
+    ) ; end raise-arguments-error
+  ) ; end unless
   (let loop ([cap MIN-CAPACITY
              ] ; end cap
             ) ; end loop args
-    (if (fx> (fxlshift hint 3
-             ) ; end fxlshift
-             (fx* 7 cap
-             ) ; end fx*
+    (if (fx> hint (max-load cap
+                  ) ; end max-load
         ) ; end fx>
         (loop (fxlshift cap 1
               ) ; end fxlshift
@@ -493,11 +524,8 @@
     (raise-argument-error 'make-swisstable "(or/c 'strong 'weak 'ephemeron)" weakness
     ) ; end raise-argument-error
   ) ; end unless
-  (unless (and (fixnum? hint
-               ) ; end fixnum?
-               (fx>= hint 0
-               ) ; end fx>=
-          ) ; end and
+  (unless (exact-nonnegative-integer? hint
+          ) ; end exact-nonnegative-integer?
     (raise-argument-error 'make-swisstable "exact-nonnegative-integer?" hint
     ) ; end raise-argument-error
   ) ; end unless
@@ -1283,16 +1311,14 @@
                  (place! tomb #t
                  ) ; end place!
                 ] ; end clause
-                [(fx> (fxlshift (fx+ (swisstable-cnt st
-                                     ) ; end swisstable-cnt
-                                     (swisstable-deleted st
-                                     ) ; end swisstable-deleted
-                                     1
-                                ) ; end fx+
-                                3
-                      ) ; end fxlshift
-                      (fx* 7 cap
-                      ) ; end fx*
+                [(fx> (fx+ (swisstable-cnt st
+                           ) ; end swisstable-cnt
+                           (swisstable-deleted st
+                           ) ; end swisstable-deleted
+                           1
+                      ) ; end fx+
+                      (max-load cap
+                      ) ; end max-load
                  ) ; end fx>
                  (if (rehash! st
                      ) ; end rehash!

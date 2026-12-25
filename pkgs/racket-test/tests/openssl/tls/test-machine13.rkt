@@ -187,6 +187,22 @@
   ;; a server with another ticket key: a full handshake
   (define-values (c-id5 s-id5 est5 nst5) (resume saved-session (server-config #:ticket-key (make-bytes 32 1))))
   (check-false (tls-established-resumed? est5))
+  ;; a ticket issued under another server name, or under a name when the
+  ;; ClientHello has none (RFC 6066 section 3): a full handshake, which shows
+  ;; a certificate for the name asked for
+  (for ([name (in-list (list "other" #f))])
+    (define client
+      (make-tls-client (make-tls-config #:server-name name
+                                        #:session (struct-copy tls-session13 saved-session [server-name name]))))
+    (define-values (c1 hello _) (tls-start client))
+    (check-not-false (find-ext (client-hello-extensions (decode-client-hello (handshake-body (subbytes hello 5))))
+                               EXT-PRE-SHARED-KEY))
+    (define-values (s1 s-out s-evs1) (tls-step (make-tls-server (server-config)) (tls-input-bytes hello)))
+    (define-values (c2 s2 c-id s-id c-evs s-evs) (handshake c1 s1 #:c-in s-out))
+    (check-false (tls-peer-identity-resumed? c-id))
+    (check-false (tls-peer-identity-resumed? s-id))
+    (check-equal? (tls-peer-identity-server-name s-id) name)
+    (check-equal? (tls-peer-identity-peer-certs c-id) server-ders))
   ;; no ticket key: no ticket
   (define-values (c-id6 s-id6 est6 nst6) (resume #f (server-config #:ticket-key #f)))
   (check-false nst6))
@@ -307,6 +323,66 @@
   (define-values (c12 s12 c-evs12 s-evs12) (run c10 s11 #:c-in s-out11))
   (check-equal? (tls-peer-identity-peer-certs (find-event tls-peer-identity? s-evs12)) '())
   (check-exn exn:fail:contract? (lambda () (tls-step c12 (tls-input-request-client-auth #t)))))
+
+(let ()
+  ;; the client signs for a limited number of requests on one connection; the
+  ;; limit is the configuration's, and an answer without a certificate is not
+  ;; counted
+  (define (answers limit identity n)
+    (define-values (c s c-id s-id c-evs s-evs)
+      (handshake (make-tls-client (make-tls-config #:server-name "localhost" #:identity identity
+                                                   #:client-auth-limit limit))
+                 (make-tls-server (server-config))))
+    (let loop ([c c] [s s] [i 0])
+      (cond
+        [(= i n) (list i '())]
+        [else
+         (define-values (s1 s-out _1) (tls-step s (tls-input-request-client-auth #f)))
+         (define-values (c1 s2 c-evs1 s-evs1) (run c s1 #:c-in s-out))
+         (cond
+           [(eq? (machine-phase c1) 'closed)
+            (list i (map tls-fatal-alert (filter tls-fatal? (append c-evs1 s-evs1))))]
+           [else
+            (check-equal? (tls-peer-identity-peer-certs (find-event tls-peer-identity? s-evs1))
+                          (if identity (car identity) '()))
+            (define-values (s3 _2 _3) (tls-step s2 (tls-input-decide (tls-accept #t))))
+            (loop c1 s3 (add1 i))])])))
+  (define refused (list ALERT-UNEXPECTED-MESSAGE ALERT-UNEXPECTED-MESSAGE))
+  (check-equal? (answers 3 client-identity 5) (list 3 refused))
+  (check-equal? (answers 0 client-identity 5) (list 0 refused))
+  (check-equal? (answers +inf.0 client-identity 5) (list 5 '()))
+  (check-equal? (answers 0 #f 5) (list 5 '()))
+  (check-equal? (tls-config-client-auth-limit (make-tls-config)) 100))
+
+;; =====================================================================
+;; the longest handshake message accepted
+;; =====================================================================
+(let ()
+  (define (fatal evs) (cond [(find-event tls-fatal? evs) => tls-fatal-alert] [else #f]))
+  ;; the header of a handshake message, in a plaintext record
+  (define (record-of type len)
+    (bytes 22 3 3 0 4 type (arithmetic-shift len -16) (bitwise-and 255 (arithmetic-shift len -8)) (bitwise-and 255 len)))
+  (define (server-alert len . kws)
+    (define-values (s out evs)
+      (tls-step (make-tls-server (keyword-apply make-tls-config '(#:handshake-limit #:identity) (append kws (list server-identity)) '()))
+                (tls-input-bytes (record-of HS-CLIENT-HELLO len))))
+    (fatal evs))
+  ;; the header alone decides: nothing of the body is waited for
+  (check-equal? (server-alert 1001 1000) ALERT-DECODE-ERROR)
+  (check-false (server-alert 1000 1000))
+  (check-false (server-alert #xFFFFFF +inf.0))
+  (check-equal? (tls-config-handshake-limit (make-tls-config)) 131072)
+  (check-equal? (server-alert 131073 131072) ALERT-DECODE-ERROR)
+  ;; the client bounds the server's messages: the certificate chain is the
+  ;; longest here
+  (define chain-length (apply + 4 (map (lambda (d) (+ 5 (bytes-length d))) server-ders)))
+  (define (client-alert limit)
+    (define-values (c s c-evs s-evs)
+      (run (make-tls-client (make-tls-config #:server-name "localhost" #:handshake-limit limit))
+           (make-tls-server (server-config))))
+    (fatal c-evs))
+  (check-equal? (client-alert (- chain-length 1)) ALERT-DECODE-ERROR)
+  (check-false (client-alert chain-length)))
 
 ;; =====================================================================
 ;; the server rejects; ALPN required; the client rejects

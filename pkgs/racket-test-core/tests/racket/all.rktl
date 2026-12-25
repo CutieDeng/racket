@@ -18,6 +18,8 @@
 (load-in-sandbox "treelist.rktl")
 (load-in-sandbox "pvector.rktl")
 (load-in-sandbox "sek.rktl")
+(load-in-sandbox "sek-random.rktl")
+(load-in-sandbox "sek-fallback.rktl")
 (load-in-sandbox "intmap.rktl")
 (load-in-sandbox "intbits.rktl")
 (load-in-sandbox "compare.rktl")

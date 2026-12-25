@@ -129,7 +129,8 @@
   (check-equal? (map ext-type (client-hello-extensions ch2))
                 (list EXT-SUPPORTED-VERSIONS EXT-SUPPORTED-GROUPS EXT-EC-POINT-FORMATS EXT-SIGNATURE-ALGORITHMS
                       EXT-KEY-SHARE EXT-EXTENDED-MASTER-SECRET EXT-RENEGOTIATION-INFO EXT-ENCRYPT-THEN-MAC
-                      EXT-POST-HANDSHAKE-AUTH EXT-COOKIE EXT-SERVER-NAME))
+                      EXT-POST-HANDSHAKE-AUTH EXT-COOKIE EXT-SERVER-NAME EXT-SESSION-TICKET
+                      EXT-PSK-KEY-EXCHANGE-MODES))
   (let-values ([(m3 out3 evs3) (tls-step m2 (tls-input-bytes hrr))])
     (check-equal? (alert-of out3) ALERT-UNEXPECTED-MESSAGE))
   ;; a group already supplied, or not offered
@@ -160,7 +161,11 @@
   (check-equal? (map ext-type (client-hello-extensions ch))
                 (list EXT-SUPPORTED-VERSIONS EXT-SUPPORTED-GROUPS EXT-EC-POINT-FORMATS EXT-STATUS-REQUEST EXT-SIGNATURE-ALGORITHMS
                       EXT-KEY-SHARE EXT-EXTENDED-MASTER-SECRET EXT-RENEGOTIATION-INFO EXT-ENCRYPT-THEN-MAC
-                      EXT-POST-HANDSHAKE-AUTH EXT-SERVER-NAME EXT-ALPN EXT-SESSION-TICKET))
+                      EXT-POST-HANDSHAKE-AUTH EXT-SERVER-NAME EXT-ALPN EXT-SESSION-TICKET
+                      EXT-PSK-KEY-EXCHANGE-MODES))
+  ;; psk_dhe_ke, also without a PSK: a server sends no ticket to a client
+  ;; that does not name a mode (RFC 8446 section 4.2.9)
+  (check-equal? (parse-psk-key-exchange-modes (find-ext (client-hello-extensions ch) EXT-PSK-KEY-EXCHANGE-MODES)) (list PSK-DHE-KE))
   (check-equal? (parse-supported-versions/client (find-ext (client-hello-extensions ch) EXT-SUPPORTED-VERSIONS)) (list VERSION-TLS13 VERSION-TLS12))
   (check-equal? (parse-supported-groups (find-ext (client-hello-extensions ch) EXT-SUPPORTED-GROUPS))
                 (list GROUP-X25519 GROUP-P256 GROUP-P384 GROUP-P521 GROUP-FFDHE2048 GROUP-FFDHE3072 GROUP-FFDHE4096))
@@ -169,4 +174,8 @@
   (check-equal? (client-hello-cipher-suites ch) SUITES13)
   (check-equal? (parse-supported-versions/client (find-ext (client-hello-extensions ch) EXT-SUPPORTED-VERSIONS)) (list VERSION-TLS13))
   (check-equal? (parse-supported-groups (find-ext (client-hello-extensions ch) EXT-SUPPORTED-GROUPS)) (list GROUP-X25519 GROUP-P256 GROUP-P384 GROUP-P521))
+  (check-true (has-ext? (client-hello-extensions ch) EXT-PSK-KEY-EXCHANGE-MODES))
   (check-false (has-ext? (client-hello-extensions ch) EXT-ENCRYPT-THEN-MAC)))
+;; it says nothing to a client of TLS 1.2 only
+(let-values ([(m ch) (fresh-client (make-tls-config #:versions '(tls12) #:server-name "h"))])
+  (check-false (has-ext? (client-hello-extensions ch) EXT-PSK-KEY-EXCHANGE-MODES)))

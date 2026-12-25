@@ -2,21 +2,19 @@
 ;; The structure of net/quic (README §1), checked by machine:
 ;;  - net/quic holds README.md and module directories; each module directory holds only util/ and
 ;;    component/, and those only .rkt files;
-;;  - util modules are pure: in their fully expanded code no reference to time, randomness, the
-;;    environment, threads and synchronization, files, the network, processes, logging, printing or
-;;    the FFI, and no set! on a module-level variable;
+;;  - util modules are pure (purity.rkt): they require only racket/base, racket/list and other util
+;;    modules, use only bindings known to be pure (so no time, randomness, environment, threads,
+;;    files, network, processes, logging, printing or FFI), and hold no state at module level;
 ;;  - util modules require no component; a component requires no other component (components meet
 ;;    only through interface values the application passes in, so there is no driver in the library);
 ;;  - neither util nor component modules read environment variables.
-;; Bindings are judged by where they come from (identifier-binding), so a local variable that happens
-;; to be called `random` is not taken for the procedure.
 
 (require rackunit
          racket/list
          racket/path
-         racket/string
          racket/file
-         syntax/modread)
+         syntax/modread
+         "purity.rkt")
 
 (define quic-dir (path-only (collection-file-path "README.md" "net/quic")))
 
@@ -47,107 +45,30 @@
         (for ([p (in-list (directory-list sd))] #:unless (equal? (path->string p) "compiled"))
           (check-true (regexp-match? #rx"[.]rkt$" (path->string p)) (format "~a/~a/~a" (file-name-from-path d) sub p)))))))
 
-;; ---- reading and expanding a module
+;; ---- purity (purity.rkt: whatever is not known to be pure is reported)
 
-(define (expand-file f)
-  (define stx (with-module-reading-parameterization
-                (lambda () (call-with-input-file f (lambda (in) (port-count-lines! in) (read-syntax f in))))))
-  (parameterize ([current-namespace (make-base-namespace)]
-                 [current-load-relative-directory (path-only f)])
-    (expand stx)))
+;; a module of some util/ of net/quic
+(define (util-module? p)
+  (define rel (path->string (find-relative-path (simplify-path quic-dir) p)))
+  (regexp-match? #rx"^[^/\\\\]+[/\\\\]util[/\\\\][^/\\\\]+[.]rkt$" rel))
 
-;; every identifier in a syntax object
-(define (identifiers stx)
-  (let loop ([x stx] [acc '()])
-    (cond
-      [(identifier? x) (cons x acc)]
-      [(syntax? x) (loop (syntax-e x) acc)]
-      [(pair? x) (loop (cdr x) (loop (car x) acc))]
-      [(vector? x) (for/fold ([acc acc]) ([y (in-vector x)]) (loop y acc))]
-      [else acc])))
-
-(define (self-mpi? mpi)
-  (define-values (name base) (module-path-index-split mpi))
-  (and (not name) (not base)))
-
-;; (values module-name name) where an identifier's binding comes from, or (values #f #f) for local
-;; and own-module bindings. name: the name it was imported under (racket/base's `random` is
-;; defined as `-random`)
-(define (binding-source id)
-  (define b (identifier-binding id))
-  (cond
-    [(and (list? b) (not (self-mpi? (car b))))
-     (values (module-path-index-resolve (car b)) (cadddr b))]
-    [else (values #f #f)]))
-
-(define (module-name->string r)
-  (define n (resolved-module-path-name r))
-  (format "~a" (if (pair? n) (car n) n)))
-
-;; ---- what util code may not touch
-
-(define impure-names
-  '(;; time
-    current-seconds current-milliseconds current-inexact-milliseconds current-inexact-monotonic-milliseconds
-    current-gc-milliseconds current-process-milliseconds alarm-evt sleep
-    ;; randomness
-    random random-seed make-pseudo-random-generator current-pseudo-random-generator crypto-random-bytes
-    ;; the environment
-    getenv putenv current-environment-variables environment-variables-ref environment-variables-set!
-    ;; threads and synchronization
-    thread thread-wait kill-thread sync sync/timeout make-semaphore semaphore-post semaphore-wait
-    make-channel channel-put channel-get make-parameter
-    ;; files
-    open-input-file open-output-file call-with-input-file call-with-output-file with-input-from-file
-    with-output-to-file file-exists? directory-exists? directory-list delete-file current-directory
-    ;; the network and processes
-    tcp-connect tcp-listen tcp-accept udp-open-socket subprocess system process
-    ;; logging and printing
-    log-message current-logger make-logger printf eprintf display displayln write writeln print newline
-    current-output-port current-error-port))
-
-(define (ffi-module? r)
-  (define s (module-name->string r))
-  ;; not #%unsafe: keyword procedures expand to its unsafe-undefined
-  (regexp-match? #rx"#%foreign|/ffi/" s))
-
-(define (impure-references stx)
-  (remove-duplicates
-   (for*/list ([id (in-list (identifiers stx))]
-               [src (in-value (call-with-values (lambda () (binding-source id)) cons))]
-               #:when (car src)
-               #:when (or (memq (cdr src) impure-names) (ffi-module? (car src))))
-     (format "~a (from ~a)" (cdr src) (module-name->string (car src))))))
-
-;; set! on a variable defined at module level in the module itself
-(define (module-level-set!s stx)
-  (let loop ([x stx] [acc '()])
-    (cond
-      [(syntax? x)
-       (define e (syntax-e x))
-       (cond
-         [(and (pair? e) (identifier? (car e)) (free-identifier=? (car e) #'set!)
-               (pair? (cdr e)) (identifier? (syntax-e* (cadr e))))
-          (define id (syntax-e* (cadr e)))
-          (define b (identifier-binding id))
-          (loop (cdr e) (if (and (list? b) (self-mpi? (car b))) (cons (format "~a" (syntax-e id)) acc) acc))]
-         [else (loop e acc)])]
-      [(pair? x) (loop (cdr x) (loop (car x) acc))]
-      [else acc])))
-(define (syntax-e* x) (if (syntax? x) x (datum->syntax #f x)))
+(define (check-pure f [name (find-relative-path quic-dir f)])
+  (define stx (expand-file f))
+  (check-equal? (impure-requires stx f util-module?) '() (format "~a requires" name))
+  (check-equal? (impure-references stx f util-module?) '() (format "~a refers to" name))
+  (check-equal? (module-state stx f) '() (format "~a holds state" name))
+  (check-equal? (mutable-values f) '() (format "~a has module-level variables with mutable values" name)))
 
 (test-case "util modules are pure"
-  (for ([f util-files])
-    (define stx (expand-file f))
-    (check-equal? (impure-references stx) '() (format "~a refers to" (find-relative-path quic-dir f)))
-    (check-equal? (module-level-set!s stx) '() (format "~a sets module-level variables" (find-relative-path quic-dir f)))))
+  (for ([f util-files]) (check-pure f)))
+
+(define environment-names
+  '(getenv putenv current-environment-variables environment-variables-ref environment-variables-set!
+    environment-variables-names environment-variables-copy))
 
 (test-case "util and component modules do not read the environment"
   (for ([f (append util-files component-files)])
-    (define stx (expand-file f))
-    (define env (filter (lambda (s) (regexp-match? #rx"^(getenv|putenv|current-environment-variables|environment-variables-ref)" s))
-                        (impure-references stx)))
-    (check-equal? env '() (format "~a" (find-relative-path quic-dir f)))))
+    (check-equal? (references-to (expand-file f) f environment-names) '() (format "~a" (find-relative-path quic-dir f)))))
 
 ;; ---- requires (read from the source: the library requires its own modules by relative path)
 
@@ -184,20 +105,76 @@
     (define comps (filter (lambda (p) (and (component-path? p) (not (equal? p (simplify-path f))))) (direct-requires f)))
     (check-equal? comps '() (format "~a requires" (find-relative-path quic-dir f)))))
 
-(test-case "the checks see what they look for"
-  ;; a util module with each kind of impurity is caught (the checks above are not vacuous)
+;; ---- the checks find what they look for
+
+;; writes the lines as a module in a temporary directory and calls (proc file)
+(define (with-module lines proc)
   (define dir (make-temporary-file "quic-structure-~a" 'directory))
   (define f (build-path dir "bad.rkt"))
   (call-with-output-file f
-    (lambda (o)
-      (write-string "#lang racket/base\n(define counter 0)\n(define (tick) (set! counter (add1 counter)) (random 10))\n(define (t) (current-inexact-milliseconds))\n(define (e) (getenv \"HOME\"))\n(define (l random) (random 1))\n(require ffi/unsafe)\n(define (m) (malloc 10))\n" o)))
+    (lambda (o) (for ([l (in-list (cons "#lang racket/base" lines))]) (write-string l o) (newline o))))
+  (begin0 (proc f)
+          (delete-file f)
+          (delete-directory dir)))
+
+;; what the four checks report, as one list of strings
+(define (reports f)
   (define stx (expand-file f))
-  (define refs (impure-references stx))
-  (check-not-false (findf (lambda (s) (regexp-match? #rx"^random " s)) refs))
-  (check-not-false (findf (lambda (s) (regexp-match? #rx"^current-inexact-milliseconds" s)) refs))
-  (check-not-false (findf (lambda (s) (regexp-match? #rx"^getenv" s)) refs))
-  (check-not-false (findf (lambda (s) (regexp-match? #rx"^malloc" s)) refs) "the FFI")
-  (check-false (findf (lambda (s) (regexp-match? #rx"^random .*from.*bad" s)) refs) "the local `random` is not the procedure")
-  (check-equal? (module-level-set!s stx) '("counter"))
-  (delete-file f)
-  (delete-directory dir))
+  (append (map (lambda (s) (string-append "require " s)) (impure-requires stx f util-module?))
+          (impure-references stx f util-module?)
+          (module-state stx f)
+          (map (lambda (s) (string-append "value " s)) (mutable-values f))))
+
+(define-check (check-reports lines rxs)
+  (define r (with-module lines reports))
+  (for ([rx (in-list rxs)])
+    (unless (findf (lambda (s) (regexp-match? rx s)) r)
+      (with-check-info (['missing rx] ['reported r]) (fail-check)))))
+
+(test-case "the checks find time, randomness, the environment, files, threads and the FFI"
+  (define lines
+    '("(define counter 0)" "(define (tick) (set! counter (add1 counter)) (random 10))"
+      "(define (t) (current-inexact-milliseconds))" "(define (e) (getenv \"HOME\"))"
+      "(define (l random) (random 1))" "(require ffi/unsafe)" "(define (m) (malloc 10))"))
+  (check-reports lines '(#rx"^-?random " #rx"^current-inexact-milliseconds" #rx"^getenv" #rx"^malloc" #rx"^set! counter" #rx"^require ffi/unsafe"))
+  (define r (with-module lines (lambda (f) (references-to (expand-file f) f environment-names))))
+  (check-equal? (length r) 1)
+  (check-regexp-match #rx"^getenv" (car r))
+  (check-equal? (with-module '("(define (l random) (random 1))") reports) '() "a local `random` is not the procedure"))
+
+(test-case "the checks find C called through another module's bindings"
+  (check-reports '("(require openssl/private/rkttls-ffi)" "(define (f t) (rkttls_quic_start t))")
+                 '(#rx"^require openssl/private/rkttls-ffi" #rx"^rkttls_quic_start")))
+
+(test-case "the checks find module-level state without a set!"
+  (check-reports '("(define cache (make-hash))" "(define counter (box 0))"
+                   "(define (f k) (hash-set! cache k #t) (set-box! counter (add1 (unbox counter))) (hash-count cache))")
+                 '(#rx"^make-hash at" #rx"^box at" #rx"^value cache" #rx"^value counter"))
+  (check-reports '("(define (make) (make-hasheq))" "(define cache (make))") '(#rx"^value cache"))
+  (check-reports '("(struct s (n) #:mutable)" "(define state (s 0))" "(define both (list 1 (s 0)))") '(#rx"^value state" #rx"^value both"))
+  (check-reports '("(define next (let ([n 0]) (lambda () (set! n (add1 n)) n)))") '(#rx"^set! n"))
+  (check-reports '("(define f (let ([seen (make-vector 1 #f)]) (lambda (x) (vector-set! seen 0 x))))") '(#rx"^make-vector at"))
+  (check-reports '("(define table (for/vector ([i 10]) i))") '(#rx"^value table"))
+  (check-equal? (with-module '("(struct s (n) #:mutable)" "(struct c (n))" "(define k (c 1))" "(define table #(1 2 3))"
+                               "(define (g #:n [n 0]) (define v (make-vector 3 0)) (set! n 1) (s (list n v)))")
+                  reports)
+                '() "state made by a call is no state of the module"))
+
+(test-case "the checks find input and output on the current ports"
+  (check-reports '("(define (f) (write-string \"x\") (write-bytes #\"x\") (write-byte 1))" "(define (g) (read-byte) (read-bytes 3))")
+                 '(#rx"^write-string" #rx"^write-bytes" #rx"^write-byte " #rx"^read-byte " #rx"^read-bytes"))
+  (check-reports '("(define (f l) (for-each write-byte l))") '(#rx"^write-byte "))
+  (check-reports '("(define (f b) (apply write-bytes (list b)))") '(#rx"^write-bytes "))
+  (check-reports '("(define (f b) (write-bytes b (current-output-port)))") '(#rx"^current-output-port "))
+  (check-equal? (with-module '("(define (f b out) (write-byte 1 out) (write-bytes b out) (write-bytes b out 0 1))"
+                               "(define (g) (define o (open-output-bytes)) (f #\"ab\" o) (get-output-bytes o))")
+                  reports)
+                '() "a port the caller names"))
+
+(test-case "the checks find effects under names they do not know"
+  (check-reports '("(require racket/list racket/date racket/file racket/future)"
+                   "(define (f l) (shuffle l))" "(define (g) (current-date))" "(define (h p) (file->bytes p))"
+                   "(define (k p) (display-to-file \"x\" p #:exists 'replace))"
+                   "(define (j) (call-in-nested-thread (lambda () 1)))" "(define (q) (future (lambda () 1)))")
+                 '(#rx"^require racket/date" #rx"^require racket/file" #rx"^require racket/future"
+                   #rx"^shuffle" #rx"racket/date.rkt" #rx"^file->bytes" #rx"^display-to-file" #rx"^call-in-nested-thread" #rx"^future")))

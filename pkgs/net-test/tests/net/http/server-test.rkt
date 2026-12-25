@@ -14,6 +14,7 @@
          openssl/rkttls
          net/http/message/util/headers
          net/http/message/util/message
+         net/http/wire/util/error
          net/http/wire/util/limits
          net/http/wire/util/parser
          net/http/wire/util/writer
@@ -46,9 +47,10 @@
 
 (define clock (make-system-http-clock))
 
-(define (start handler #:config [config default-http-server-config] #:listener [listener (make-tcp-http-listener #:host "127.0.0.1")])
+(define (start handler #:config [config default-http-server-config] #:listener [listener (make-tcp-http-listener #:host "127.0.0.1")]
+               #:clock [clock clock] #:fast [fast (and (loops) (fast-router))])
   (define srv (make-http-server config #:listener listener #:handler handler #:clock clock
-                                #:fast (and (loops) (fast-router))
+                                #:fast fast
                                 #:loop (and (loops) (make-http-loop-maker make-tcp-http-poll-set #:after 0
                                                                           #:loops (and (> (loops) 1) (loops))))))
   (http-server-start! srv)
@@ -252,6 +254,124 @@
      (check-equal? (hash-ref errs 'bad-host) 1)
      (check-not-false (memq 'error logged)))))
 
+(define (escape) (abort-current-continuation (default-continuation-prompt-tag) void))
+
+;; whatever goes wrong before a byte of the response is sent, the peer gets an answer and the connection
+;; goes on
+(test-case* "errors: 500 for every response that cannot be sent, as long as none of it was"
+  (define logged 0)
+  (define (http-exn status) (exn:fail:http "m" (current-continuation-marks) status 'kind))
+  (define failures
+    (hash #"/reason" (lambda () (http-response 200 '() #"x" #:reason "a\r\nb"))
+          #"/status-99" (lambda () (raise (http-exn 99)))
+          #"/status-101" (lambda () (raise (http-exn 101)))
+          #"/status-150" (lambda () (raise (http-exn 150)))
+          #"/status-200" (lambda () (raise (http-exn 200)))
+          #"/status-700" (lambda () (raise (http-exn 700)))
+          #"/status-none" (lambda () (raise (http-exn #f)))
+          #"/unprintable" (lambda () (unprintable))
+          #"/raise-unprintable" (lambda () (raise (unprintable)))
+          #"/content" (lambda () (http-response 200 '() (lambda (send) (error "no content"))))
+          #"/content-value" (lambda () (http-response 200 '() (lambda (send) (raise 'odd))))
+          #"/content-not-bytes" (lambda () (http-response 200 '() (lambda (send) (send "text"))))
+          #"/content-too-short" (lambda () (http-response 200 '() void #:length 5))
+          #"/content-too-long" (lambda () (http-response 200 '() (lambda (send) (send #"123456")) #:length 5))
+          ;; a range outside of the bytes, as content that is copied and content that is sent by reference
+          #"/content-range" (lambda () (http-response 200 '() (lambda (send) (send (make-bytes 100) 2 200)) #:length 198))
+          #"/content-range-large" (lambda () (http-response 200 '() (lambda (send) (send (make-bytes 20000) 2 30000)) #:length 29998))
+          #"/content-range-chunked" (lambda () (http-response 200 '() (lambda (send) (send (make-bytes 20000) 2 300000))))
+          #"/content-range-down" (lambda () (http-response 200 '() (lambda (send) (send (make-bytes 20000) 19000 1)) #:length 5))
+          #"/content-range-odd" (lambda () (http-response 200 '() (lambda (send) (send (make-bytes 20000) 0.0 20000)) #:length 20000))
+          #"/port" (lambda () (http-response 200 '() (failing-port)))
+          ;; code that does not return either, but raises nothing
+          #"/escape" escape
+          #"/escape-error" (lambda () ((error-escape-handler)))
+          #"/escape-own-prompt" (lambda () (call-with-continuation-prompt escape) (escape))
+          #"/content-escape" (lambda () (http-response 200 '() (lambda (send) (escape))))
+          #"/port-escape" (lambda () (http-response 200 '() (make-input-port 'escaping (lambda (bs) (escape)) #f void)))
+          #"/two-values" (lambda () (values 1 2))
+          #"/upgrade-200" (lambda () (http-upgrade (lambda (t leftover) (write-bytes #"not http" (http-transport-out t))) #:status 200))))
+  (with-server
+   (lambda (req) ((hash-ref failures (http-request-path req) (lambda () (lambda () (http-response 200 '() #"fine"))))))
+   ;; a log procedure that fails must not matter either
+   #:config (make-http-server-config #:log (lambda (level msg e) (set! logged (add1 logged)) (if (odd? logged) (error "log full") (escape))))
+   (lambda (srv port)
+     (define-values (in out) (connect port))
+     (for ([path (in-hash-keys failures)])
+       (send! out (rq #"GET" path))
+       (define rs (read-responses in '(#"GET") #:timeout 3))
+       (check-equal? (map (lambda (r) (list (status-of r) (body-of r) (field r #"Connection"))) rs) '((500 #"" #f)) (format "~a" path)))
+     ;; behind each other, with good ones between them
+     (send! out (apply bytes-append (for/list ([p '(#"/a" #"/content" #"/b" #"/port" #"/c")]) (rq #"GET" p))))
+     (check-equal? (map status-of (read-responses in '(#"GET" #"GET" #"GET" #"GET" #"GET") #:timeout 3)) '(200 500 200 500 200))
+     (define n (+ (hash-count failures) 2))
+     (check-equal? (hash-ref (http-stats-errors (http-server-stats srv)) 'handler) n)
+     (check-equal? logged n)
+     (check-equal? (http-stats-requests (http-server-stats srv)) (+ n 3))
+     (check-equal? (http-stats-responses (http-server-stats srv)) (+ n 3))
+     (close-output-port out)
+     (close-input-port in))))
+(struct unprintable () #:property prop:custom-write (lambda (v port mode) (error "cannot print")))
+(define (failing-port) (make-input-port 'failing (lambda (bs) (error "disk error")) #f void))
+
+(test-case* "errors: content that fails after some of it was sent ends the connection; body-limit that raises: 500"
+  (define (fail-as path) (if (regexp-match? #rx#"escape" path) (escape) (error "no more")))
+  (with-server
+   (lambda (req) (http-response 200 '() (lambda (send) (send #"part") (fail-as (http-request-path req)))))
+   #:config (make-http-server-config #:log void #:body-limit (lambda (head)
+                                                               (define target (http-request-head-target head))
+                                                               (if (regexp-match? #rx#"^/limit" target) (fail-as target) 10)))
+   (lambda (srv port)
+     (for ([path '(#"/x" #"/escape")])
+       (define-values (in out) (connect port))
+       (send! out (rq #"GET" path))
+       (check-true (regexp-match? #rx#"^HTTP/1.1 200 OK\r\n.*\r\n\r\n4\r\npart\r\n$" (read-n 100000 in)))
+       (check-true (eof-object? (next-byte in)))
+       (close-output-port out))
+     (for ([path '(#"/limit" #"/limit-escape")])
+       (define r (fetch port (rq #"GET" path)))
+       (check-equal? (list (status-of r) (field r #"Connection")) '(500 #"close")))
+     (define errs (http-stats-errors (http-server-stats srv)))
+     (check-equal? (hash-ref errs 'response-body) 2)
+     (check-equal? (hash-ref errs 'body-limit) 2))))
+
+;; the clock is the application's too; every way to answer a request asks it for the date
+(define-response-head fast-ok 200 ())
+(test-case* "errors: a clock whose date fails: the responses have no Date"
+  (for ([bad (list (lambda () (error "no date")) (lambda () (raise 'odd)) (lambda () "today") (lambda () #"a\r\nb") escape)]
+        [reason '(#rx"no date" #rx"odd" #rx"field value" #rx"field value" #rx"escaped")])
+    (define fails? #f)
+    (define logged '())
+    (define srv
+      (start (lambda (req) (case (http-request-path req)
+                             [(#"/raises") (error "no")]
+                             [(#"/upgrade") (http-upgrade #:headers '((#"Upgrade" . #"x")) void)]
+                             [else (http-response 200 '() #"slow")]))
+             #:config (make-http-server-config #:log (lambda (level message e)
+                                                       (set! logged (cons (string-append message " " (if e (exn-message e) "")) logged))))
+             #:fast (fast-router [GET "/fast" (lambda (v out) (fast-respond! out v fast-ok #"fast"))])
+             #:clock (http-clock (http-clock-now clock) (lambda () (if fails? (bad) ((http-clock-date clock)))))))
+    (define-values (in out) (connect (http-server-port srv)))
+    (define-values (in2 out2) (connect (http-server-port srv)))
+    ;; -> status, whether there is a Date
+    (define (ask in out path [headers '()])
+      (send! out (rq #"GET" path headers))
+      (for/list ([r (read-responses in '(#"GET") #:timeout 5)]) (cons (status-of r) (and (field r #"Date") #t))))
+    (for ([i 2]) (check-equal? (ask in out #"/fast") '((200 . #t))))
+    (check-equal? (ask in2 out2 #"/fast") '((200 . #t)))
+    (set! fails? #t)
+    (for ([path '(#"/fast" #"/fast" #"/slow" #"/raises" #"/fast")] [status '(200 200 200 500 200)])
+      (check-equal? (ask in out path) (list (cons status #f)) (format "~a" path)))
+    (check-true (and (ormap (lambda (m) (and (regexp-match? #rx"date failed" m) (regexp-match? reason m))) logged) #t))
+    (check-true (> (hash-ref (http-stats-errors (http-server-stats srv)) 'clock 0) 0))
+    ;; the other connection is not affected, and the Date comes back
+    (set! fails? #f)
+    (check-equal? (ask in2 out2 #"/slow") '((200 . #t)))
+    (check-equal? (ask in2 out2 #"/fast") '((200 . #t)))
+    (set! fails? #t)
+    (check-equal? (ask in out #"/upgrade" '((#"Upgrade" . #"x") (#"Connection" . #"Upgrade"))) '((101 . #f)))
+    (http-server-stop! srv #:grace 0)))
+
 (test-case* "Upgrade: 101, then the upgraded procedure gets the transport and the bytes that came along"
   (with-server
    #:config (make-http-server-config #:log void)
@@ -331,6 +451,148 @@
      (check-equal? (hash-ref errs 'header-timeout) 1)
      (check-equal? (hash-ref errs 'idle-timeout) 2)
      (check-equal? (hash-ref errs 'body-timeout) 1))))
+
+;; a handler may work longer than body-idle between two reads, or before the first, while the content
+;; waits in the socket
+(test-case* "timeouts: the content's timeout runs only while the handler waits for content"
+  (with-server
+   (lambda (req)
+     (define in (http-request-body req))
+     (define (work) (sync/timeout 0.7 never-evt))
+     (case (http-request-path req)
+       [(#"/before") (work) (http-response 200 '() (number->string (bytes-length (port->bytes in))))]
+       [(#"/between") (define a (read-bytes 10 in)) (work) (http-response 200 '() (number->string (+ 10 (bytes-length (port->bytes in)))))]
+       ;; polls, then works: the poll was the begin of a wait, but the content came meanwhile
+       [(#"/polls") (define early (sync/timeout 0 in)) (work) (http-response 200 '() (number->string (bytes-length (port->bytes in))))]
+       ;; waits again after that, for content that does not come
+       [else (read-bytes 3 in) (work) (http-response 200 '() (port->bytes in))]))
+   #:config (make-http-server-config #:log void #:timeouts (make-http-timeouts #:body-idle 0.4))
+   (lambda (srv port)
+     (define (post path headers body) (fetch port (rq #"POST" path headers body) #"POST"))
+     (for ([path '(#"/before" #"/between" #"/polls")])
+       (define r (post path '((#"Content-Length" . #"60000")) (make-bytes 60000 65)))
+       (check-equal? (list (status-of r) (body-of r)) '(200 #"60000") (format "~a" path)))
+     ;; the peer sends the content once it is asked for, 0.2 s later
+     (define-values (in out) (connect port))
+     (send! out (rq #"POST" #"/before" '((#"Content-Length" . #"5") (#"Expect" . #"100-continue"))))
+     (check-equal? (read-n 25 in) #"HTTP/1.1 100 Continue\r\n\r\n")
+     (sync/timeout 0.2 never-evt)
+     (send! out #"12345")
+     (check-equal? (map body-of (read-responses in '(#"POST"))) '(#"5"))
+     (close-output-port out)
+     (define t0 (current-inexact-milliseconds))
+     (define stalled (post #"/stalls" '((#"Content-Length" . #"10")) #"abc"))
+     (check-equal? (status-of stalled) 408)
+     (check-true (< 1000 (- (current-inexact-milliseconds) t0) 3000)))))
+
+(test-case* "timeouts: the time after a wait that the handler gave up does not count, the wait does"
+  (define (work secs) (sync/timeout secs never-evt))
+  (define polls 0)
+  (with-server
+   (lambda (req)
+     (define in (http-request-body req))
+     (case (http-request-path req)
+       [(#"/sync") (sync/timeout 0.1 in)]
+       [(#"/sync-0") (sync/timeout 0 in)]
+       [(#"/choice") (sync in (alarm-evt (+ 100 (current-inexact-milliseconds))))]
+       [(#"/avail") (read-bytes-avail!* (make-bytes 10) in)]
+       [(#"/ready") (byte-ready? in)]
+       [(#"/peek") (peek-bytes-avail!* (make-bytes 10) 0 #f in)]
+       ;; gives up and asks again until the content comes or its read fails
+       [(#"/loop") (set! polls 0) (let loop () (unless (sync/timeout 0.1 in) (set! polls (add1 polls)) (loop)))]
+       [else (void)])
+     (unless (equal? (http-request-path req) #"/loop") (work 1.0))
+     (http-response 200 '() (port->bytes in)))
+   #:config (make-http-server-config #:log void #:timeouts (make-http-timeouts #:body-idle 0.8))
+   (lambda (srv port)
+     (define results
+       (for/list ([path '(#"/none" #"/sync" #"/sync-0" #"/choice" #"/avail" #"/ready" #"/peek")])
+         (define result #f)
+         (cons (thread (lambda ()
+                         (define-values (in out) (connect port))
+                         (send! out (rq #"POST" path '((#"Content-Length" . #"3"))))
+                         ;; while the handler waits again
+                         (work 1.3)
+                         (send! out #"abc")
+                         (set! result (map body-of (read-responses in '(#"POST"))))
+                         (close-output-port out)))
+               (lambda () (list path result)))))
+     (for ([r results]) (thread-wait (car r)) (check-equal? (cadr ((cdr r))) '(#"abc") (format "~a" (car ((cdr r))))))
+     (define t0 (current-inexact-milliseconds))
+     (define r (fetch port (rq #"POST" #"/loop" '((#"Content-Length" . #"3"))) #"POST"))
+     (check-equal? (status-of r) 408)
+     (check-true (<= 780 (- (current-inexact-milliseconds) t0) 3000))
+     (check-true (<= 2 polls 8) (format "~a polls" polls)))))
+
+;; a second thread of the handler that looks at the content, or waits for it and is stopped, does not
+;; change the time that the first one has
+(test-case* "timeouts: the content's timeout runs while any thread of the handler waits for content"
+  (define (work secs) (sync/timeout secs never-evt))
+  (with-server
+   (lambda (req)
+     (define in (http-request-body req))
+     (define (every secs look)
+       (thread (lambda () (with-handlers ([exn:fail? void]) (let loop () (look) (work secs) (loop))))))
+     (define (read-in-thread) (thread (lambda () (with-handlers ([exn:fail? void]) (read-byte in)))))
+     (case (http-request-path req)
+       [(#"/ready") (every 0.02 (lambda () (byte-ready? in)))]
+       [(#"/ready-slow") (every 0.2 (lambda () (byte-ready? in)))]
+       [(#"/sync-0") (every 0.02 (lambda () (sync/timeout 0 in)))]
+       [(#"/sync") (every 0.2 (lambda () (sync/timeout 0.01 in)))]
+       [(#"/avail") (every 0.02 (lambda () (read-bytes-avail!* (make-bytes 1) in)))]
+       [(#"/reader") (read-in-thread)]
+       [(#"/killed") (define t (read-in-thread)) (work 0.1) (kill-thread t) (work 1.5)]
+       [(#"/broken")
+        (define me (current-thread))
+        (thread (lambda () (work 0.1) (break-thread me)))
+        (with-handlers ([exn:break? void]) (read-byte in))
+        (work 1.5)]
+       [else (void)])
+     (http-response 200 '() (port->bytes in)))
+   #:config (make-http-server-config #:log void #:timeouts (make-http-timeouts #:body-idle 1))
+   (lambda (srv port)
+     ;; content: sent after 1.8 s, or #f. -> (list status ms)
+     (define (post path content)
+       (define-values (in out) (connect port))
+       (define t0 (current-inexact-milliseconds))
+       (send! out (rq #"POST" path '((#"Content-Length" . #"3"))))
+       (when content (work 1.8) (send! out content))
+       (define rs (read-responses in '(#"POST") #:timeout 5))
+       (close-output-port out)
+       (list (if (pair? rs) (status-of (car rs)) 'no-answer) (- (current-inexact-milliseconds) t0)))
+     (define results
+       (for/list ([p (in-list '((#"/none" #f) (#"/ready" #f) (#"/ready-slow" #f) (#"/sync-0" #f) (#"/sync" #f)
+                                (#"/avail" #f) (#"/reader" #f) (#"/killed" #"abc") (#"/broken" #"abc")))])
+         (define result (make-channel))
+         (thread (lambda () (channel-put result (post (car p) (cadr p)))))
+         (cons p result)))
+     (for ([r (in-list results)])
+       (define v (channel-get (cdr r)))
+       (check-equal? (car v) (if (cadar r) 200 408) (format "~a: ~a" (caar r) v))
+       (unless (cadar r) (check-true (<= 990 (cadr v) 2500) (format "~a: ~a" (caar r) v)))))))
+
+(test-case* "timeouts: content that is read while the response is made, when its peer waits for 100 Continue"
+  (with-server
+   (lambda (req) (http-response 200 '() (lambda (send) (send (port->bytes (http-request-body req))))))
+   #:config (make-http-server-config #:log void #:timeouts (make-http-timeouts #:body-idle 0.3))
+   (lambda (srv port)
+     (define r (fetch port (rq #"POST" #"/" '((#"Content-Length" . #"3") (#"Expect" . #"100-continue"))) #"POST"))
+     (check-equal? (status-of r) 408))))
+
+(test-case* "timeouts: a head received in part while the handler works is timed from the answer"
+  (with-server
+   (lambda (req) (sync/timeout 0.8 never-evt) (http-response 200 '() (http-request-path req)))
+   #:config (make-http-server-config #:timeouts (make-http-timeouts #:header 0.5))
+   (lambda (srv port)
+     (define-values (in out) (connect port))
+     (define second (rq #"GET" #"/2"))
+     (send! out (bytes-append (rq #"GET" #"/1") (subbytes second 0 12)))
+     (check-equal? (map body-of (read-responses in '(#"GET"))) '(#"/1"))
+     (sync/timeout 0.2 never-evt)
+     (send! out (subbytes second 12))
+     (check-equal? (map (lambda (r) (cons (status-of r) (body-of r))) (read-responses in '(#"GET"))) '((200 . #"/2")))
+     (close-output-port out)
+     (close-input-port in))))
 
 ;; plaintext connections between requests wait in a blocking read; the reaper closes them
 (test-case* "idle read: the keep-alive timeout is neither early nor much late, for connections idle at different times"

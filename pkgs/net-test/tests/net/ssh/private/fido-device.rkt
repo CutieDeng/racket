@@ -54,7 +54,7 @@
     (define (handle ch command h)
       (define (auth-flags touched? verified? . more) (apply + (if touched? 1 0) (if verified? 4 0) more))
       (case command
-        [(4) (hash 1 '("FIDO_2_0" "FIDO_2_1") 2 '("credProtect") 3 (make-bytes 16) 4 (hash "rk" #t "clientPin" (and (device-state-pin state) #t) "pinUvAuthToken" (device-state-modern? state) "credMgmt" #t) 6 (list (device-state-protocol state)))]
+        [(4) (hash 1 '("FIDO_2_0" "FIDO_2_1") 2 (if (memq 'no-protection behavior) '() '("credProtect")) 3 (make-bytes 16) 4 (hash "rk" #t "clientPin" (and (device-state-pin state) #t) "pinUvAuthToken" (device-state-modern? state) "credMgmt" #t) 6 (list (device-state-protocol state)))]
         [(6) (define protocol (hash-ref h 1)) (unless (= protocol (device-state-protocol state)) (raise 2))
              (case (hash-ref h 2)
                [(1) (hash 3 (device-state-tries state))]

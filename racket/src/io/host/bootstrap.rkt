@@ -111,6 +111,7 @@
 
 (primitive-table '#%thread
                  (hasheq 'thread thread
+                         'unsafe-thread-at-root thread
                          'thread-suspend-evt thread-suspend-evt
                          'thread-dead-evt thread-dead-evt
                          'current-thread current-thread
@@ -136,6 +137,7 @@
                          'sync sync
                          'sync/timeout sync/timeout
                          'sync-atomic-poll-evt? sync-atomic-poll-evt?
+                         'evt-impersonator-target values
                          'evt? evt?
                          'prop:evt prop:evt
                          'prop:secondary-evt prop:evt

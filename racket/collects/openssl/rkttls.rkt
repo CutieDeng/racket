@@ -163,13 +163,37 @@
      (set! system-trust-cache (cons now pem))
      pem]))
 
+;; Limits a context is created with (rkttls_ctx_set_handshake_limit,
+;; rkttls_ctx_set_early_data_replay in rkttls.h); #f leaves the library default.
+;;   handshake-limit: the longest handshake message accepted, in bytes; default
+;;     65536 for a server, 131072 for a client. A longer one fails the handshake
+;;     as soon as its header arrives.
+;;   early-data-entries: server, QUIC 0-RTT: how many accepted tickets are
+;;     remembered at a time against replay; default 65536, 0 turns 0-RTT off.
+;;     While they are all in use 0-RTT is rejected, the handshake goes on.
+;;   early-data-window-ms: how far the ticket age the client reports may be from
+;;     the server's; default 10000. An entry is kept for twice the window.
+(define (check-limit who v lo hi)
+  (unless (or (not v) (and (exact-integer? v) (<= lo v hi)))
+    (raise-argument-error who (format "(or/c #f (integer-in ~a ~a))" lo hi) v)))
+(define max-handshake-limit 1048576)
+(define max-early-data-entries 16777216)
+(define max-early-data-window-ms 7200000)    ; the lifetime of a ticket
+(define default-early-data-entries 65536)    ; as in rkttls.c, for when only one of the two is given
+(define default-early-data-window-ms 10000)
+(define (set-handshake-limit! who ptr limit)
+  (when (and limit (< (rkttls_ctx_set_handshake_limit ptr limit) 0))
+    (raise-tls who 'internal "cannot set the handshake limit")))
+
 ;; trust: a list of sources, each 'system, a path of a PEM file, (list 'pem bytes)
 ;; or (list 'der bytes). Racket reads the files; rkttls is handed bytes.
 (define (rkttls-client-context #:trust [trust '(system)]
                                #:verify? [verify? #t]
                                #:alpn [alpn '()]
-                               #:tickets? [tickets? #t])
+                               #:tickets? [tickets? #t]
+                               #:handshake-limit [handshake-limit #f])
   (define who 'rkttls-client-context)
+  (check-limit who handshake-limit 1 max-handshake-limit)
   (check-available who)
   (define ctx (make-context who (rkttls_ctx_new_client #f (if verify? 1 0) (alpn->string who alpn)) 'client))
   (define ptr (rkttls-context-ptr ctx))
@@ -188,6 +212,7 @@
            (raise-tls who 'internal "cannot add a trust anchor: ~a" (or (c-string (rkttls_ctx_error ptr)) "refused")))]
         [else (raise-argument-error who "(listof (or/c 'system path-string? (list/c 'pem bytes?) (list/c 'der bytes?)))" trust)])))
   (unless tickets? (rkttls_ctx_set_tickets ptr 0))
+  (set-handshake-limit! who ptr handshake-limit)
   ctx)
 
 ;; Racket reads every file, so a path is resolved against `current-directory`
@@ -202,15 +227,30 @@
         (unless (eof-object? b) (write-bytes b o) (loop)))
       (get-output-bytes o))))
 
-(define (rkttls-server-context cert-chain-pem-path key-pem-path #:alpn [alpn '()])
+(define (rkttls-server-context cert-chain-pem-path key-pem-path
+                               #:alpn [alpn '()]
+                               #:handshake-limit [handshake-limit #f]
+                               #:early-data-entries [early-data-entries #f]
+                               #:early-data-window-ms [early-data-window-ms #f])
   (define who 'rkttls-server-context)
+  (check-limit who handshake-limit 1 max-handshake-limit)
+  (check-limit who early-data-entries 0 max-early-data-entries)
+  (check-limit who early-data-window-ms 0 max-early-data-window-ms)
   (check-available who)
   (define alpn-str (alpn->string who alpn))
   (define chain (read-pem-file who cert-chain-pem-path))
   (define key (read-pem-file who key-pem-path))
   (define ptr (rkttls_ctx_new_server_pem chain (bytes-length chain) key (bytes-length key) alpn-str))
   (bytes-fill! key 0)   ; rkttls parsed its own copy of the private key and cleared it
-  (make-context who ptr 'server))
+  (define ctx (make-context who ptr 'server))
+  (set-handshake-limit! who ptr handshake-limit)
+  (when (or early-data-entries early-data-window-ms)
+    (when (< (rkttls_ctx_set_early_data_replay ptr
+                                               (or early-data-entries default-early-data-entries)
+                                               (or early-data-window-ms default-early-data-window-ms))
+             0)
+      (raise-tls who 'internal "cannot set the 0-RTT limits")))
+  ctx)
 
 (define (rkttls-context-trust-count ctx) (rkttls_ctx_trust_count (context-ptr 'rkttls-context-trust-count ctx)))
 (define (rkttls-context-trust-skipped ctx) (rkttls_ctx_trust_skipped (context-ptr 'rkttls-context-trust-skipped ctx)))
@@ -368,8 +408,18 @@
                         #:server-name [server-name host]
                         #:timeout [timeout #f])
   (check-available 'rkttls-connect)
-  (define-values (in out) (tcp-connect host port))
-  (rkttls-wrap-client in out #:context ctx #:server-name server-name #:timeout timeout))
+  ;; the caller never sees the TCP ports when this escapes, by an error or a break, so they are closed
+  ;; then. Breaks are disabled where one could fall between the opening of the ports and the handler.
+  (define breaks? (break-enabled))
+  (parameterize-break #f
+    (define-values (in out) (if breaks? (tcp-connect/enable-break host port) (tcp-connect host port)))
+    (with-handlers ([(lambda (e) #t) (lambda (e) (close-tcp in out) (raise e))])
+      (parameterize-break breaks?
+        (rkttls-wrap-client in out #:context ctx #:server-name server-name #:timeout timeout)))))
+
+(define (close-tcp in out)
+  (close-input-port in)
+  (with-handlers ([exn:fail? void]) (close-output-port out)))
 
 (define (new-conn who ctx new-engine)
   (define c (conn ctx #f (make-semaphore 1) 'open #f #f #f #f #f #f #f #f (make-hasheq)))
@@ -413,10 +463,9 @@
   (define deadline (and timeout (+ (current-inexact-milliseconds) (* 1000 timeout))))
   (define (where) (if host (format " with ~a" host) ""))
   (define (fail! e)
-    (when close-on-fail?
-      (close-input-port tcp-in)
-      (with-handlers ([exn:fail? void]) (close-output-port tcp-out)))
-    (free-engine! c)
+    (parameterize-break #f
+      (when close-on-fail? (close-tcp tcp-in tcp-out))
+      (free-engine! c))
     (raise e))
   (define (put-tcp bs s e) (write-through bs tcp-out s e))
   ;; handshake in this thread; pending = bytes read from TCP that the engine has not taken
@@ -425,7 +474,9 @@
                     [exn:fail:network? (lambda (e)
                                          (set-conn-status! c 'error)
                                          (fail! (exn:fail:rkttls (format "~a: TLS handshake~a failed: ~a" who (where) (exn-message e))
-                                                                 (current-continuation-marks) 'io #f #f)))])
+                                                                 (current-continuation-marks) 'io #f #f)))]
+                    ;; a break, too, leaves a handshake that cannot be finished
+                    [(lambda (e) #t) fail!])
       (let loop ([pending #""])
         (define r (with-engine c t RKTTLS_ERROR (rkttls_handshake t)))
         (drain! c obuf put-tcp)

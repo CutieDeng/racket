@@ -11,6 +11,7 @@
          fd-semaphore-update!*
          fd-semaphore-poll-ready?
          fd-semaphore-signal-pending?
+         fd-semaphore-signal-pending!
 
          fd-waiter-update!
          fd-waiter-sema
@@ -47,14 +48,19 @@
 (define (shared-ltps-reset!)
   (set! shared-ltps rktio_NULL))
 
-;; Whether a handle may have been signaled by a 'remove since the last
-;; `fd-semaphore-poll-ready?`; set and checked in rktio-sleep-relevant
-;; mode, so a scheduler that is about to sleep doesn't miss a 'remove
-;; by a parallel thread
+;; Whether a handle may have been signaled by a 'remove or by a poll of
+;; `shared-ltps` since the last `fd-semaphore-poll-ready?`; set and
+;; checked in rktio-sleep-relevant mode, so a scheduler that is about to
+;; sleep doesn't miss a signal that a parallel thread triggered
 (define-place-local signal-pending? #f)
 
 (define (fd-semaphore-signal-pending?)
   signal-pending?)
+
+;; in rktio-sleep-relevant mode; needed after any rktio function that
+;; polls `shared-ltps`, other than in `fd-semaphore-poll-ready?`
+(define (fd-semaphore-signal-pending!)
+  (set! signal-pending? #t))
 
 ;; ----------------------------------------
 

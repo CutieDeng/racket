@@ -40,6 +40,18 @@
 ;; =====================================================================
 ;; ClientHello
 ;; =====================================================================
+;; the configured session when it is one to offer as a PSK, or #f. A TLS 1.3
+;; session is offered as a PSK; a TLS 1.2 one goes into the session_ticket
+;; extension (build-client-hello) and is not a PSK. RFC 8446 §4.6.1: a
+;; session is resumed only for the server name it was established with.
+(define (offered-session cfg)
+  (define s (tls-config-session cfg))
+  (and (offers? cfg 'tls13) (tls-session13? s)
+       (suite13-ref (tls-session13-suite s))
+       (session-offerable? s)
+       (equal? (tls-session13-server-name s) (tls-config-server-name cfg))
+       s))
+
 (define (build-client-hello m hs share-pub cookie)
   (define cfg (machine-cfg m))
   (define offer-12? (offers? cfg 'tls12))
@@ -52,6 +64,10 @@
     (append (tls-config-groups cfg)
             (if dhe-offered? (list GROUP-FFDHE2048 GROUP-FFDHE3072 GROUP-FFDHE4096) '())))
   (define session (hs13c-psk-session hs))
+  ;; After a HelloRetryRequest everything but the key share, the cookie and
+  ;; the PSK must be as in the first ClientHello (RFC 8446 §4.1.2): what
+  ;; depends on the session follows the one offered first, also when its PSK
+  ;; is dropped because the retry named a suite with another hash
   (define exts
     (append
      (list (make-ext-supported-versions/client
@@ -71,15 +87,17 @@
      (if (tls-config-server-name cfg) (list (make-ext-server-name (tls-config-server-name cfg))) '())
      (if (pair? (tls-config-alpn cfg)) (list (make-ext-alpn (tls-config-alpn cfg))) '())
      ;; a TLS 1.2 ticket, or an empty extension to signal support (RFC 5077)
-     (if (and offer-12? (not cookie))
+     (if offer-12?
          (list (make-ext-session-ticket (let ([os (tls-config-session cfg)])
                                           (if (and (tls-session12? os) (session-offerable? os)
                                                    (equal? (tls-session12-server-name os) (tls-config-server-name cfg)))
                                               (tls-session12-ticket os)
                                               #""))))
          '())
-     ;; psk_key_exchange_modes must precede pre_shared_key
-     (if session (list (make-ext-psk-key-exchange-modes (list PSK-DHE-KE))) '())))
+     ;; psk_key_exchange_modes: also without a PSK, since a server does not send
+     ;; NewSessionTicket to a client that names no mode it could use the ticket
+     ;; with (RFC 8446 §4.2.9). It must precede pre_shared_key.
+     (if only-12? '() (list (make-ext-psk-key-exchange-modes (list PSK-DHE-KE))))))
   (define ch (client-hello VERSION-TLS12 (hs13c-client-random hs) (hs13c-session-id hs)
                            (hs13c-suites hs) (bytes 0) exts))
   (cond
@@ -105,15 +123,7 @@
   (define session-id (machine-random m 32))           ; middlebox compatibility (RFC 8446 §4.1.2)
   (define share-group (car (tls-config-groups cfg)))
   (define-values (priv pub) (ecdhe-generate share-group (lambda (n) (machine-random m n))))
-  ;; a TLS 1.3 session is offered as a PSK; a TLS 1.2 one goes into the
-  ;; session_ticket extension (build-client-hello) and is not a PSK
-  ;; RFC 8446 §4.6.1: a session is resumed only for the server name it was
-  ;; established with
-  (define session (let ([s (tls-config-session cfg)])
-                    (and (offers? cfg 'tls13) (tls-session13? s)
-                         (session-offerable? s)
-                         (equal? (tls-session13-server-name s) (tls-config-server-name cfg))
-                         s)))
+  (define session (offered-session cfg))
   (define psk-suite (and session (suite13-ref (tls-session13-suite session))))
   (define base-suites
     (append (if (offers? cfg 'tls13) (tls-config-suites13 cfg) '())

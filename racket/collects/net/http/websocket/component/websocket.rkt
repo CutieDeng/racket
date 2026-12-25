@@ -12,19 +12,31 @@
 ;;
 ;; Sending: websocket-send! queues the frames and returns; it first waits while more than
 ;; `send-buffer` bytes are queued, so a peer that does not read stops a sender instead of growing
-;; memory. It returns #f when the connection is closing or closed (the message is not sent).
+;; memory. It returns #f when the connection is closing or closed (the message is not sent). A break
+;; ends that first wait; after it the message is queued whole, with breaks disabled.
+;;
+;; Killed threads: the lock on the engine is a kill-safe lock (openssl/private/kill-safe-lock.rkt).
+;; A thread killed while it changes the engine may leave a part of a frame in the output, so whoever
+;; takes the lock next ends the connection: nothing more is sent, the pump abandons the transport,
+;; and the ws-closed has the code 1006. The pump waits for the deaths of the threads that change the
+;; engine, so it is the next one also when no other thread uses the connection. Other connections are
+;; not concerned.
 ;;
 ;; websocket-upgrade turns a handshake request into the handler result for the server: an
 ;; http-upgrade whose procedure runs (proc ws) in the connection's thread, or the http-response for a
-;; failed handshake. When proc returns the connection is closed with 1000 (1011 when it raises) and
+;; failed handshake. When proc returns the connection is closed with 1000 (1011 when it raises or escapes) and
 ;; the server closes TCP after the closing handshake (RFC 6455 §7.1.1). When the server stops, open
 ;; WebSockets are closed with 1001.
 
 (require racket/random
+         ffi/unsafe/atomic
+         ffi/unsafe/schedule
+         openssl/private/kill-safe-lock
          "../../ws/util/config.rkt"
          "../../ws/util/conn.rkt"
          "../../ws/util/handshake.rkt"
          "../../server/util/message.rkt"
+         "../../wire/util/error.rkt"
          "../../transport/util/interface.rkt")
 
 (provide websocket-upgrade
@@ -43,20 +55,155 @@
          (struct-out ws-message)
          (struct-out ws-closed))
 
-(struct websocket (engine lock protocol now send-buffer queue-limit
+(struct websocket (engine lock protocol now send-buffer
                           kick                        ; posted when there is new output or room in the queue
-                          inbox                       ; counting semaphore: one per item in items
-                          [items #:mutable]           ; ws-message ..., then the ws-closed last
-                          [item-count #:mutable]
+                          inbox                       ; received messages, and the ws-closed at the end
                           [writing #:mutable]         ; bytes being written, or #f
                           [writing-pos #:mutable]
                           drained                     ; posted while the queued output is at most send-buffer
-                          [closed #:mutable]          ; #f, or the ws-closed
+                          [broken? #:mutable]         ; a thread was killed while it changed the engine
+                          users                       ; the threads other than the pump that change the engine
                           [done #:mutable])          ; an event ready when the pump has ended
   #:sealed)
 
-(define-syntax-rule (with-lock ws body ...)
-  (call-with-semaphore (websocket-lock ws) (lambda () body ...)))
+;; Runs body with the lock held and breaks disabled. What it changes in the engine stays whole when a
+;; break arrives; when the thread is killed the connection is broken, and from then on the body is not
+;; run and the result is `broken-result`. what: 'read-only when the body changes nothing, 'pump in the
+;; pump.
+(define-syntax-rule (with-engine (ws what broken-result) body ...)
+  (call-with-engine ws what (lambda () (if (websocket-broken? ws) broken-result (let () body ...)))))
+
+(define (call-with-engine ws what thunk)
+  (parameterize-break #f
+    (define (locked)
+      (call-with-kill-safe-lock (websocket-lock ws) what
+                                (lambda (dead) (unless (eq? dead 'read-only) (break-connection! ws)))
+                                thunk))
+    (case what
+      [(pump read-only) (locked)]
+      [else
+       ;; from before the lock is taken until after it is released, so that the pump sees a death
+       ;; with the lock held
+       (define u (websocket-users ws))
+       (define me (current-thread))
+       (users-add! u me)
+       (dynamic-wind void locked (lambda () (users-remove! u me)))])))
+
+;; under the lock, taken over from a thread killed in it
+(define (break-connection! ws)
+  (set-websocket-broken?! ws #t)
+  (end-inbox! ws "a thread was killed while it used the connection")
+  (semaphore-post (websocket-drained ws))
+  (semaphore-post (websocket-kick ws)))
+
+;; ---- the threads that change the engine
+
+;; The pump waits for their deaths (users-evt); after one it takes the lock, and so takes it over from a
+;; thread killed with it. A thread killed before it took the lock or after it released it is only
+;; taken out (users-prune!).
+(struct users ([threads #:mutable]        ; newest first
+               [arrival #:mutable]        ; posted (and replaced) when a thread is added while watched
+               [arrival-evt #:mutable]    ; (semaphore-peek-evt arrival)
+               [watched? #:mutable])      ; the pump read `threads` for its sync, and nobody was added since
+  #:authentic)
+
+(define (make-users)
+  (define u (users '() #f #f #f))
+  (new-arrival! u)
+  u)
+
+;; in atomic mode
+(define (new-arrival! u)
+  (define s (make-semaphore 0))
+  (set-users-arrival! u s)
+  (set-users-arrival-evt! u (semaphore-peek-evt s)))
+
+;; for one sync of the pump: ready when one of the threads dies or another one is added
+(define (users-evt u)
+  (start-atomic)
+  (set-users-watched?! u #t)
+  (define ts (users-threads u))
+  (define arrival-evt (users-arrival-evt u))
+  (end-atomic)
+  (if (null? ts)
+      arrival-evt
+      (apply choice-evt arrival-evt
+             (for/list ([t (in-list ts)]) (wrap-evt (thread-dead-evt t) (lambda (_) (users-prune! u)))))))
+
+;; The pump's next users-evt sees t, so the pump is woken only when it waits on what it read before.
+(define (users-add! u t)
+  (start-atomic)
+  (set-users-threads! u (cons t (users-threads u)))
+  (when (users-watched? u)
+    (set-users-watched?! u #f)
+    (define arrival (users-arrival u))
+    (new-arrival! u)
+    (semaphore-post arrival))
+  (end-atomic))
+
+(define (users-remove! u t)
+  (start-atomic)
+  (set-users-threads! u (remq t (users-threads u)))
+  (end-atomic))
+
+(define (users-prune! u)
+  (start-atomic)
+  (set-users-threads! u (for/list ([t (in-list (users-threads u))] #:unless (thread-dead? t)) t))
+  (end-atomic))
+
+;; ---- the receive queue
+
+;; The queue is itself the event that takes the next item. Every change is made in atomic mode, and
+;; taking a message is part of selecting the event, so a thread that is killed, stopped by a break, or
+;; selects another event leaves the queue whole. The ws-closed comes last and stays: the event is
+;; ready from then on.
+;; front: oldest first; back: newest first; closed: #f, or the ws-closed, once it is in the queue;
+;; arrival: posted (and replaced) when an item is added; kick: posted when there is room again
+(struct inbox ([front #:mutable] [back #:mutable] [count #:mutable] [closed #:mutable]
+               [arrival #:mutable] limit kick)
+  #:authentic
+  #:property prop:evt
+  (unsafe-poller
+   (lambda (q wakeups)
+     (when (null? (inbox-front q))
+       (set-inbox-front! q (reverse (inbox-back q)))
+       (set-inbox-back! q '()))
+     (define l (inbox-front q))
+     (cond
+       [(null? l)
+        (if (inbox-closed q)
+            (values (list (inbox-closed q)) #f)
+            (values #f (replace-evt (semaphore-peek-evt (inbox-arrival q)) (lambda (_) q))))]
+       ;; with wakeups, only whether it is ready is asked
+       [wakeups (values (list (car l)) #f)]
+       [else
+        (set-inbox-front! q (cdr l))
+        (when (= (inbox-count q) (inbox-limit q)) (semaphore-post (inbox-kick q)))
+        (set-inbox-count! q (sub1 (inbox-count q)))
+        (values (list (car l)) #f)]))))
+
+(define (make-inbox limit kick) (inbox '() '() 0 #f (make-semaphore 0) limit kick))
+
+(define (inbox-room? q) (< (inbox-count q) (inbox-limit q)))
+
+;; item: a ws-message or a ws-closed; nothing is added after a ws-closed
+(define (inbox-add! q item)
+  (call-as-atomic
+   (lambda ()
+     (unless (inbox-closed q)
+       (cond
+         [(ws-closed? item) (set-inbox-closed! q item)]
+         [else
+          (set-inbox-back! q (cons item (inbox-back q)))
+          (set-inbox-count! q (add1 (inbox-count q)))])
+       (define arrival (inbox-arrival q))
+       (set-inbox-arrival! q (make-semaphore 0))
+       (semaphore-post arrival)))))
+
+(define (websocket-closed ws) (inbox-closed (websocket-inbox ws)))
+
+;; the connection ends without a Close, unless its end is in the queue already
+(define (end-inbox! ws message) (inbox-add! (websocket-inbox ws) (ws-closed 1006 message #f)))
 
 ;; ---- starting
 
@@ -84,8 +231,9 @@
     (unless (exact-positive-integer? v) (raise-argument-error who (format "~a: exact-positive-integer?" n) v)))
   (unless (and (real? write-timeout) (positive? write-timeout)) (raise-argument-error who "write-timeout: positive real" write-timeout))
   (define e (make-ws-conn role config (now) #:mask-key (and (eq? role 'client) mask-key)))
-  (define ws (websocket e (make-semaphore 1) protocol now send-buffer queue-limit
-                        (make-semaphore 0) (make-semaphore 0) '() 0 #f 0 (make-semaphore 1) #f #f))
+  (define kick (make-semaphore 0))
+  (define ws (websocket e (make-kill-safe-lock) protocol now send-buffer
+                        kick (make-inbox queue-limit kick) #f 0 (make-semaphore 1) #f (make-users) #f))
   (define done (make-semaphore 0))
   (define th (thread (lambda () (pump ws t leftover role config stop-evt read-buffer write-timeout close? done))))
   ;; the pump's end, also when its custodian is shut down
@@ -121,9 +269,7 @@
                                     #:stop-evt stop-evt #:now now #:read-buffer read-buffer
                                     #:send-buffer send-buffer #:queue queue-limit
                                     #:write-timeout write-timeout #:close? #f))
-        (define failure (with-handlers ([(lambda (x) (not (exn:break? x))) values])
-                          (proc ws)
-                          #f))
+        (define failure (attempt values (proc ws) #f))
         (websocket-close! ws #:code (if failure 1011 1000) #:reason (if failure "internal error" ""))
         (sync (websocket-closed-evt ws))
         (when failure (raise failure)))
@@ -144,17 +290,13 @@
   (define stopped? #f)
   (define write-since #f)   ; when the output last made progress, while there is output
 
-  ;; under the lock
   (define (deliver! evs)
     (for ([ev (in-list evs)])
       (when (or (ws-message? ev) (ws-closed? ev))
-        (when (ws-closed? ev) (set-websocket-closed! ws ev))
-        (set-websocket-items! ws (append (websocket-items ws) (list ev)))
-        (set-websocket-item-count! ws (add1 (websocket-item-count ws)))
-        (semaphore-post (websocket-inbox ws)))))
+        (inbox-add! (websocket-inbox ws) ev))))
 
   (define (feed!)
-    (with-lock ws
+    (with-engine (ws 'pump (void))
       (define-values (evs next) (ws-conn-receive! e buf bstart bend (now)))
       (set! bstart next)
       (when (= bstart bend) (set! bstart 0) (set! bend 0))
@@ -171,19 +313,19 @@
     (cond
       [(eof-object? n)
        (set! eof? #t)
-       (with-lock ws (deliver! (ws-conn-eof! e (now))))]
+       (with-engine (ws 'pump (void)) (deliver! (ws-conn-eof! e (now))))]
       [(and (exact-integer? n) (> n 0))
        (set! bend (+ bend n))
        (feed!)]
       [else (void)]))
 
   (define (timeout!)
-    (with-lock ws
+    (with-engine (ws 'pump (void))
       (deliver! (ws-conn-timeout! e (now)))
       (queued! ws)))
 
   (define (wrote! k)
-    (with-lock ws
+    (with-engine (ws 'pump (void))
       (define pos (+ (websocket-writing-pos ws) k))
       (cond
         [(= pos (bytes-length (websocket-writing ws)))
@@ -194,28 +336,24 @@
         (semaphore-post (websocket-drained ws))))
     (set! write-since (now)))
 
-  (define (fail-io! message)
-    (with-lock ws
-      (unless (websocket-closed ws)
-        (deliver! (list (ws-closed 1006 message #f))))))
-
   (define (run)
     (when (< bstart bend) (feed!))
     (let loop ()
       (define-values (state output deadline room?)
-        (with-lock ws
+        (with-engine (ws 'pump (values 'broken #f #f #f))
           (unless (or (websocket-writing ws) (zero? (ws-conn-output-length e)))
             (set-websocket-writing! ws (ws-conn-take-output! e))
             (set-websocket-writing-pos! ws 0))
           (values (ws-conn-state e) (websocket-writing ws) (ws-conn-next-deadline e (now))
-                  (< (websocket-item-count ws) (websocket-queue-limit ws)))))
+                  (inbox-room? (websocket-inbox ws)))))
       (if output
           (unless write-since (set! write-since (now)))
           (set! write-since #f))
       (cond
+        [(eq? state 'broken) 'abandon]
         [(and (eq? state 'closed) (not output)) (if (ws-closed-clean? (websocket-closed ws)) 'clean 'unclean)]
         [(and output (>= (- (now) write-since) (* 1000 write-timeout)))
-         (fail-io! (format "the peer read nothing for ~a s" write-timeout))
+         (end-inbox! ws (format "the peer read nothing for ~a s" write-timeout))
          'abandon]
         [else
          (define r
@@ -232,13 +370,14 @@
                   (wrap-evt (alarm-evt (+ (current-inexact-milliseconds) (max 0 (- deadline (now))))) (lambda (_) (timeout!)))
                   never-evt)
               (websocket-kick ws)
+              (users-evt (websocket-users ws))
               (if stopped?
                   never-evt
                   (wrap-evt stop-evt (lambda (_)
                                        (set! stopped? #t)
                                        (websocket-close! ws #:code 1001 #:reason "going away")))))))
          (cond
-           [(eq? r 'io-error) (fail-io! "the connection failed") 'abandon]
+           [(eq? r 'io-error) (end-inbox! ws "the connection failed") 'abandon]
            [else (loop)])])))
 
   (dynamic-wind
@@ -255,7 +394,7 @@
        ;; owner's close would wait for it again
        [else ((http-transport-abandon t))]))
    (lambda ()
-     (fail-io! "the connection ended")
+     (end-inbox! ws "the connection ended")
      (semaphore-post (websocket-drained ws))
      (semaphore-post done))))
 
@@ -287,11 +426,16 @@
        (eq? (ws-conn-state (websocket-engine ws)) 'open)
        (not (sync/timeout 0 (websocket-done ws)))))
 
+;; A break that is pending is raised here, when breaks are enabled. A thread that does nothing but send
+;; has them disabled most of the time, and would otherwise go on for long after a break.
+(define (take-break) (when (break-enabled) (parameterize-break #t (void))))
+
 ;; data: a string (text) or bytes (binary, or text with #:type 'text). #f when not open.
 (define (websocket-send! ws data #:type [type (if (string? data) 'text 'binary)] #:fin? [fin? #t])
   (unless (websocket? ws) (raise-argument-error 'websocket-send! "websocket?" ws))
+  (take-break)
   (sync (semaphore-peek-evt (websocket-drained ws)) (websocket-done ws))
-  (with-lock ws
+  (with-engine (ws 'send #f)
     (cond
       [(open? ws)
        (ws-conn-send! (websocket-engine ws) type data #:fin? fin?)
@@ -300,14 +444,15 @@
       [else #f])))
 
 (define (websocket-ping! ws [data #""])
-  (with-lock ws
+  (take-break)
+  (with-engine (ws 'ping (void))
     (when (open? ws)
       (ws-conn-ping! (websocket-engine ws) data)
       (queued! ws))))
 
 ;; Start the closing handshake; websocket-closed-evt is ready when it is over.
 (define (websocket-close! ws #:code [code 1000] #:reason [reason ""])
-  (with-lock ws
+  (with-engine (ws 'close (void))
     (ws-conn-close! (websocket-engine ws) ((websocket-now ws)) #:code code #:reason reason)
     (queued! ws)))
 
@@ -317,32 +462,19 @@
 ;; stays ready)
 (define (websocket-receive-evt ws)
   (choice-evt
-   (handle-evt (websocket-inbox ws)
-               (lambda (_)
-                 (with-lock ws
-                   (define item (car (websocket-items ws)))
-                   (cond
-                     [(ws-closed? item) (semaphore-post (websocket-inbox ws))]
-                     [else
-                      (when (= (websocket-item-count ws) (websocket-queue-limit ws))
-                        (semaphore-post (websocket-kick ws)))
-                      (set-websocket-items! ws (cdr (websocket-items ws)))
-                      (set-websocket-item-count! ws (sub1 (websocket-item-count ws)))])
-                   item)))
-   ;; a pump killed by its custodian delivers nothing more; a pump that ended put the ws-closed in
-   ;; the queue, after the messages
-   (replace-evt (websocket-done ws)
-                (lambda (_)
-                  (if (websocket-closed ws)
-                      never-evt
-                      (wrap-evt always-evt (lambda (_) (ws-closed 1006 "the connection was shut down" #f))))))))
+   (websocket-inbox ws)
+   ;; a pump killed by its custodian delivers nothing more, not even the end
+   (replace-evt (websocket-done ws) (lambda (_) (shut-down! ws) never-evt))))
+
+(define (shut-down! ws) (end-inbox! ws "the connection was shut down"))
 
 (define (websocket-receive ws) (sync (websocket-receive-evt ws)))
 
 ;; ready with the ws-closed when the pump has ended
 (define (websocket-closed-evt ws)
-  (wrap-evt (websocket-done ws)
-            (lambda (_) (or (websocket-closed ws) (ws-closed 1006 "the connection was shut down" #f)))))
+  (wrap-evt (websocket-done ws) (lambda (_) (shut-down! ws) (websocket-closed ws))))
 
-(define (websocket-buffered-amount ws) (with-lock ws (buffered ws)))
-(define (websocket-state ws) (with-lock ws (if (websocket-closed ws) 'closed (ws-conn-state (websocket-engine ws)))))
+(define (websocket-buffered-amount ws) (with-engine (ws 'read-only 0) (buffered ws)))
+(define (websocket-state ws)
+  (with-engine (ws 'read-only 'closed)
+    (if (websocket-closed ws) 'closed (ws-conn-state (websocket-engine ws)))))

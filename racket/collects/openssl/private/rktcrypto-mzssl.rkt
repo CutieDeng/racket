@@ -37,6 +37,8 @@
         (list/c 'win32-store string?)
         (list/c 'macosx-keychain (or/c #f path-string?))))
 
+(define work-limit/c (or/c exact-nonnegative-integer? +inf.0))   ; +inf.0: no limit
+
 ;; ---- context ----
 (struct ssl-context (mutable) #:mutable)   ; base
 (struct ssl-client-context ssl-context () )
@@ -68,6 +70,10 @@
   (hash-set! h 'staged-ticket-key (random-bytes 32))  ; ... and the key staged handshakes use (design §17.4)
   (hash-set! h 'verify-cache (box (hasheq)))          ; chain verdicts, keyed by the anchors list (see the driver)
   (hash-set! h 'result-cache (box (hash)))            ; path-validation results by chain, for resumed sessions (see the driver)
+  (hash-set! h 'path-signature-checks default-path-signature-checks) ; ssl-set-peer-limits!
+  (hash-set! h 'path-steps default-path-steps)
+  (hash-set! h 'client-auth-limit default-client-auth-limit)
+  (hash-set! h 'handshake-limit default-handshake-limit)
   (hash-set! h 'session-cache (box (hash)))           ; A2: client caches host -> the last resumable session
   (case kind
     [(client) (ssl-client-context h)]
@@ -281,12 +287,26 @@
        (define obj (port-obj c/l))
        (with-handlers ([exn:fail? (lambda (e) (error who "failed (~a)" (exn-message e)))])
          (dconn-request-client-auth! (ssl-port-obj-conn obj) (eq? mode 'require)
-                                        (cx-ref (ssl-port-obj-ctx obj) 'trust-anchors))))]
+                                        (cx-ref (ssl-port-obj-ctx obj) 'trust-anchors)
+                                        (cons (cx-ref (ssl-port-obj-ctx obj) 'path-signature-checks)
+                                              (cx-ref (ssl-port-obj-ctx obj) 'path-steps)))))]
     [else
      (define c (->context c/l))
      (cx-set! c 'verify? (eq? mode 'require))
      (cx-set! c 'try-verify? (eq? mode 'try))]))
 (define (ssl-set-verify-hostname! c on?) (cx-set! c 'verify-hostname? (and on? #t)))
+;; Bounds on the work and memory a peer can cause (see default-path-steps,
+;; default-client-auth-limit and default-handshake-limit); a limit not given stays as it is.
+(define (ssl-set-peer-limits! c/l
+                              #:path-signature-checks [checks #f]
+                              #:path-steps [steps #f]
+                              #:client-auth-requests [auths #f]
+                              #:handshake-message-bytes [message-bytes #f])
+  (define c (->context c/l))
+  (when checks (cx-set! c 'path-signature-checks checks))
+  (when steps (cx-set! c 'path-steps steps))
+  (when auths (cx-set! c 'client-auth-limit auths))
+  (when message-bytes (cx-set! c 'handshake-limit message-bytes)))
 ;; ssl-set-ciphers!: translate an OpenSSL cipher string into an ordered list of
 ;; the suite ids this backend supports (TLS 1.3 #x1301/1302/1303, and the
 ;; TLS 1.2 ECDHE/DHE suites with AES-GCM, ChaCha20-Poly1305 or AES-CBC+HMAC).
@@ -463,7 +483,7 @@
       (make-input-port name read-in #f on-close)))
 
 (define WRITE-CHUNK 65536)
-(define (make-ssl-output conn name on-close shutdown?)
+(define (make-ssl-output conn name on-close shutdown? close-original?)
   ;; Every write goes out as a TLS record at once, so the buffer mode is
   ;; nominal; it is kept so `file-stream-buffer-mode` works on SSL ports as
   ;; it did with the libssl-based implementation.
@@ -526,8 +546,24 @@
                                   #f))
                               (or interrupted (loop next))]))]))
                     ;; close_notify only when shutdown-on-close? was given (the
-                    ;; libssl-based behavior); otherwise the write side just ends
-                    (lambda () (dconn-flush! conn) (if shutdown? (dconn-close-notify conn) (dconn-abandon-write! conn)) (on-close))
+                    ;; libssl-based behavior); otherwise the write side just ends.
+                    ;; When the program keeps the underlying ports, a peer that
+                    ;; closed first gets none: it need not read any more, and the
+                    ;; alert would stay in front of what the program sends next.
+                    ;; When that fails (the transport is gone), nothing more
+                    ;; can be sent: the side counts as closed for the original
+                    ;; ports, which would stay open otherwise, and closing
+                    ;; again sends nothing
+                    (lambda ()
+                      (with-handlers ([exn:fail? (lambda (e)
+                                                   (dconn-abandon-write! conn)
+                                                   (on-close)
+                                                   (raise e))])
+                        (dconn-flush! conn)
+                        (if shutdown?
+                            (dconn-close-notify conn #:after-peer? close-original?)
+                            (dconn-abandon-write! conn)))
+                      (on-close))
                     #f #f #f #f void 1
                     (case-lambda
                       [() buffer-mode]
@@ -598,6 +634,10 @@
            'trust-anchors (cx-ref context 'trust-anchors)
            'verify-cache (cx-ref context 'verify-cache)
            'result-cache (cx-ref context 'result-cache)
+           'path-signature-checks (cx-ref context 'path-signature-checks)
+           'path-steps (cx-ref context 'path-steps)
+           'client-auth-limit (cx-ref context 'client-auth-limit)
+           'handshake-limit (cx-ref context 'handshake-limit)
            'keylog (keylog-emitter (cx-ref context 'keylogger))
            'suite-policy (cx-ref context 'suite-policy)
            'check-revocation (cx-ref context 'check-revocation)
@@ -635,6 +675,9 @@
            'trust-anchors (cx-ref context 'trust-anchors)
            'verify-cache (cx-ref context 'verify-cache)
            'result-cache (cx-ref context 'result-cache)
+           'path-signature-checks (cx-ref context 'path-signature-checks)
+           'path-steps (cx-ref context 'path-steps)
+           'handshake-limit (cx-ref context 'handshake-limit)
            'client-ca-names (cx-ref context 'client-ca-names)
            'alpn-allow-no-match? (cx-ref context 'alpn-allow-no-match?)
            'ticket-key (cx-ref context (if staged? 'staged-ticket-key 'ticket-key))   ; A2: self-contained resumption tickets
@@ -647,24 +690,41 @@
   ;; must not FIN the underlying TCP stream while the input port is still
   ;; draining the response (servers treat an early client FIN as an abort),
   ;; so the original ports close only after BOTH SSL ports are closed.
-  ;; The count is a box updated by compare-and-swap, not a counter under a
-  ;; lock: a thread killed while closing one side cannot leave a lock taken
-  ;; that the other side's close would wait for.
+  ;; The closed sides are bits in a box updated by compare-and-swap, not a
+  ;; mutable field under a lock: a thread killed while closing one side
+  ;; cannot leave a lock taken that the other side's close would wait for.
+  ;; They are not a count: a port's close procedure can be called more than
+  ;; once (by two threads that close it at the same time, or again after it
+  ;; failed). The original ports are closed by every call that finds both
+  ;; sides closed, so also after a thread was killed on the way there.
   (define closed-sides (box 0))
-  (define (one-side-closed!)
-    (define n (let loop ()
-                (define n0 (unbox closed-sides))
-                (if (box-cas! closed-sides n0 (add1 n0)) (add1 n0) (loop))))
-    (when (and close? (= n 2))
+  (define (side-closed! side)
+    (define both? (let loop ()
+                    (define n0 (unbox closed-sides))
+                    (define n (bitwise-ior n0 side))
+                    (if (box-cas! closed-sides n0 n) (= n 3) (loop))))
+    (when (and close? both?)
       (close-input-port i)
       (close-output-port o)))
-  (define in (make-ssl-input conn name one-side-closed!))
-  (define out (make-ssl-output conn name one-side-closed! shutdown?))
+  (define in (make-ssl-input conn name (lambda () (side-closed! 1))))
+  (define out (make-ssl-output conn name (lambda () (side-closed! 2)) shutdown? close?))
   (define obj (ssl-port-obj conn context i o close? in out))
   (register-port! in obj) (register-port! out obj)
   (values in out))
 
 ;; ---- connect / listen / accept ----
+;; (use i o) with the TCP ports of a new connection from (open), which are
+;; closed when `use` escapes by an exception or a break: the caller never
+;; sees them. open/enable-break is `open` in the variant that either opens
+;; the ports or raises a break: with the breaks disabled otherwise, no break
+;; can fall between the opening and the handler.
+(define (call-with-new-ports open open/enable-break use)
+  (define breaks? (break-enabled))
+  (parameterize-break #f
+    (define-values (i o) (if breaks? (open/enable-break) (open)))
+    (with-handlers ([(lambda (e) #t) (lambda (e) (close-input-port i) (close-output-port o) (raise e))])
+      (parameterize-break breaks? (use i o)))))
+
 (define (ssl-connect host port [ctx-or-proto 'auto] #:alpn [alpn '()])
   (do-ssl-connect host port ctx-or-proto alpn tcp-connect))
 (define (ssl-connect/enable-break host port [ctx-or-proto 'auto] #:alpn [alpn '()])
@@ -672,9 +732,9 @@
 
 (define (do-ssl-connect host port ctx-or-proto alpn connect)
   (define ctx (if (ssl-context? ctx-or-proto) ctx-or-proto (ssl-make-client-context ctx-or-proto)))
-  (define-values (i o) (connect host port))
-  (with-handlers ([(lambda (e) #t) (lambda (e) (close-input-port i) (close-output-port o) (raise e))])
-    (wrap-ports 'ssl-connect i o 'connect ctx 'auto #t #f error host alpn)))
+  (call-with-new-ports
+   (lambda () (connect host port)) (lambda () (tcp-connect/enable-break host port))
+   (lambda (i o) (wrap-ports 'ssl-connect i o 'connect ctx 'auto #t #f error host alpn))))
 
 (struct ssl-listener (tcp ctx)
   #:property prop:evt (lambda (l) (wrap-evt (ssl-listener-tcp l) (lambda (_) l))))
@@ -688,9 +748,9 @@
 (define (ssl-close l) (tcp-close (ssl-listener-tcp l)))
 
 (define (do-accept who accept l)
-  (define-values (i o) (accept (ssl-listener-tcp l)))
-  (with-handlers ([(lambda (e) #t) (lambda (e) (close-input-port i) (close-output-port o) (raise e))])
-    (wrap-ports who i o 'accept (ssl-listener-ctx l) 'auto #t #f error #f '())))
+  (call-with-new-ports
+   (lambda () (accept (ssl-listener-tcp l))) (lambda () (tcp-accept/enable-break (ssl-listener-tcp l)))
+   (lambda (i o) (wrap-ports who i o 'accept (ssl-listener-ctx l) 'auto #t #f error #f '()))))
 (define (ssl-accept l) (do-accept 'ssl-accept tcp-accept l))
 (define (ssl-accept/enable-break l) (do-accept 'ssl-accept/enable-break tcp-accept/enable-break l))
 
@@ -721,12 +781,14 @@
 
 (define (ssl-connect/staged host port [ctx-or-proto 'auto] #:alpn [alpn '()])
   (define ctx (if (ssl-context? ctx-or-proto) ctx-or-proto (ssl-make-client-context ctx-or-proto)))
-  (define-values (i o) (tcp-connect host port))
-  (stage 'ssl-connect/staged i o 'connect ctx 'auto #t #f error host alpn))
+  (call-with-new-ports
+   (lambda () (tcp-connect host port)) (lambda () (tcp-connect/enable-break host port))
+   (lambda (i o) (stage 'ssl-connect/staged i o 'connect ctx 'auto #t #f error host alpn))))
 
 (define (ssl-accept/staged l)
-  (define-values (i o) (tcp-accept (ssl-listener-tcp l)))
-  (stage 'ssl-accept/staged i o 'accept (ssl-listener-ctx l) 'auto #t #f error #f '()))
+  (call-with-new-ports
+   (lambda () (tcp-accept (ssl-listener-tcp l))) (lambda () (tcp-accept/enable-break (ssl-listener-tcp l)))
+   (lambda (i o) (stage 'ssl-accept/staged i o 'accept (ssl-listener-ctx l) 'auto #t #f error #f '()))))
 
 ;; a failure before the decision point closes the original ports when they
 ;; are ours to close and raises as ports->ssl-ports would
@@ -754,12 +816,23 @@
     (close-output-port (ssl-staged-o st))))
 
 ;; Continues the handshake; verified? is what ssl-peer-verified? reports.
+;; Whatever ends it early, a break included, closes the original ports when
+;; they are ours to close: the handshake can be neither continued nor aborted
+;; after that. Breaks are disabled between the change of the state and the
+;; handler that closes the ports.
 (define (ssl-staged-continue! st #:verified? [verified? #t])
-  (staged-once! 'ssl-staged-continue! st 'continued)
-  (with-handlers ([exn:fail? (lambda (e)
-                               (staged-close-original! st)
-                               (handshake-failed (ssl-staged-who st) (ssl-staged-mode st) (ssl-staged-error/ssl st) e))])
-    (dconn-staged-continue! (ssl-staged-conn st) (and verified? #t)))
+  (define breaks? (break-enabled))
+  (parameterize-break #f
+    (staged-once! 'ssl-staged-continue! st 'continued)
+    (with-handlers ([(lambda (e) #t)
+                     (lambda (e)
+                       (staged-close-original! st)
+                       (parameterize-break breaks?
+                         (if (exn:fail? e)
+                             (handshake-failed (ssl-staged-who st) (ssl-staged-mode st) (ssl-staged-error/ssl st) e)
+                             (raise e))))])
+      (parameterize-break breaks?
+        (dconn-staged-continue! (ssl-staged-conn st) (and verified? #t)))))
   (conn->ports (ssl-staged-i st) (ssl-staged-o st) (ssl-staged-conn st) (ssl-staged-context st)
                (ssl-staged-close? st) (ssl-staged-shutdown? st)))
 
@@ -772,11 +845,15 @@
 
 ;; Sends `alert` to the peer and ends the handshake.
 (define (ssl-staged-abort! st [alert 'bad-certificate] [message "rejected by the application"])
-  (staged-once! 'ssl-staged-abort! st 'aborted)
-  (dynamic-wind
-   void
-   (lambda () (dconn-staged-abort! (ssl-staged-conn st) (cdr (assq alert abort-alerts)) message))
-   (lambda () (staged-close-original! st))))
+  (define breaks? (break-enabled))
+  (parameterize-break #f
+    (staged-once! 'ssl-staged-abort! st 'aborted)
+    (dynamic-wind
+     void
+     (lambda ()
+       (parameterize-break breaks?
+         (dconn-staged-abort! (ssl-staged-conn st) (cdr (assq alert abort-alerts)) message)))
+     (lambda () (staged-close-original! st)))))
 
 ;; findings, as the staged queries report them
 (define ssl-finding? finding?)
@@ -807,7 +884,9 @@
   (define anchors (cx-ref trust 'trust-anchors))
   (define-values (paths failure truncated?)
     (chain-paths (ssl-staged-peer-certificates st) anchors
-                 #:purpose (staged-purpose st) #:limit limit))
+                 #:purpose (staged-purpose st) #:limit limit
+                 #:path-signature-checks (cx-ref trust 'path-signature-checks)
+                 #:path-steps (cx-ref trust 'path-steps)))
   (define system-path
     (and (memq 'system anchors)
          (< (length paths) limit)
@@ -853,6 +932,13 @@
     [(null? (tls-peer-identity-peer-certs info))
      (values 'accept-unverified (if (eq? (ssl-staged-role st) 'client) "peer sent no certificate" "no client certificate"))]
     [else (values 'accept-unverified "peer certificate not verified")]))
+
+;; How the connection of an SSL port stands: 'open; 'close-notify, the peer
+;; ended it with a close_notify alert; 'eof, the transport ended without one,
+;; so the data read may be incomplete; 'error, it ended with a fatal alert or
+;; is unusable. An input port returns eof in the second and the third case.
+(define (ssl-port-status p)
+  (dconn-status (ssl-port-obj-conn (port-obj p))))
 
 (define (ssl-abandon-port p)
   (define obj (port-obj p))
@@ -1005,6 +1091,12 @@
   [ssl-set-verify! (c-> (or/c ssl-context? ssl-listener? ssl-port?) any/c void?)]
   [ssl-try-verify! (c-> (or/c ssl-context? ssl-listener? ssl-port?) any/c void?)]
   [ssl-set-verify-hostname! (c-> ssl-context? any/c void?)]
+  [ssl-set-peer-limits! (->* ((or/c ssl-context? ssl-listener?))
+                             (#:path-signature-checks work-limit/c
+                              #:path-steps work-limit/c
+                              #:client-auth-requests work-limit/c
+                              #:handshake-message-bytes (or/c exact-positive-integer? +inf.0))
+                             void?)]
   [ssl-set-keylogger! (c-> ssl-context? (or/c #f logger?) void?)]
   [ssl-set-revocation-check! (c-> ssl-context? any/c void?)]
   [ssl-set-ocsp-staple! (c-> ssl-context? bytes? void?)]
@@ -1081,4 +1173,5 @@
   [ssl-listener? (c-> any/c boolean?)]
   [ssl-addresses (->* [(or/c ssl-listener? ssl-port?)] [any/c] any)]
   [ssl-abandon-port (c-> ssl-port? void?)]
+  [ssl-port-status (c-> ssl-port? (or/c 'open 'close-notify 'eof 'error))]
   [ssl-port? (c-> any/c boolean?)]))

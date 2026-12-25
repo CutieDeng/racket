@@ -4,6 +4,10 @@
          "../host/thread.rkt"
          "../string/convert.rkt"
          "../port/fd-port.rkt"
+         "../port/port.rkt"
+         "../port/input-port.rkt"
+         "../port/output-port.rkt"
+         "../port/lock.rkt"
          "../network/tcp-port.rkt"
          "../sandman/ltps.rkt")
 
@@ -46,6 +50,8 @@
   (check who exact-integer? system-fd)
   (check who bytes? name)
   (check who list? #:contract "(listof (or/c 'no-close))" mode)
+  ;; can raise an exception
+  (define name-sym (string->symbol (bytes->string/utf-8 name)))
   (start-rktio)
   (define fd (rktio_system_fd rktio system-fd
                               (bitwise-ior RKTIO_OPEN_READ
@@ -53,15 +59,23 @@
                                            RKTIO_OPEN_SOCKET)))
   (end-rktio)
   (atomically
-   (open-input-output-tcp fd (string->symbol (bytes->string/utf-8 name))
-                          #:close? (not (memq 'no-close mode)))))
+   (open-input-output-tcp fd name-sym
+                          #:close? (not (memq 'no-close mode))
+                          ;; could be any kind of socket
+                          #:tcp? #f)))
 
 (define (unsafe-port->file-descriptor p)
-  (define fd (fd-port-fd p))
-  (rktioly
-   (and fd
-        (not (rktio_fd_is_pending_open rktio fd))
-        (rktio_fd_system_fd rktio fd))))
+  (define cp (or (->core-input-port p #:default #f)
+                 (->core-output-port p #:default #f)))
+  (and cp
+       (with-lock cp
+         ;; the `fd` of a closed port is freed
+         (define fd (and (not (core-port-closed? cp))
+                         (fd-port-fd cp)))
+         (and fd
+              (rktioly
+               (and (not (rktio_fd_is_pending_open rktio fd))
+                    (rktio_fd_system_fd rktio fd)))))))
 
 (define (unsafe-port->socket p)
   (and (tcp-port? p)

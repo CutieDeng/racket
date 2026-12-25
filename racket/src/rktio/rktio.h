@@ -1018,6 +1018,10 @@ RKTIO_EXTERN rktio_ok_t rktio_udp_disconnect(rktio_t *rktio, rktio_fd_t *rfd);
 /**
  * Extends `rktio_write` to accept a destination `addr`, and binds `rfd` if it
  * is not bound already. The `addr` can be NULL if the socket is connected.
+ *
+ * When `len` is 0, the result 0 means that an empty datagram was
+ * sent. If sending it would block, the result is `RKTIO_WRITE_ERROR`,
+ * and the reported error is `RKTIO_ERROR_TRY_AGAIN`.
  */
 RKTIO_EXTERN_ERR(RKTIO_WRITE_ERROR) intptr_t rktio_udp_sendto(
    rktio_t *rktio, rktio_fd_t *rfd, RKTIO_NULLABLE rktio_addrinfo_t *addr, const char *buffer, intptr_t len);

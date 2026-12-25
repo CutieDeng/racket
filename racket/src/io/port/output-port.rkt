@@ -3,6 +3,8 @@
          "../common/class.rkt"
          "../host/thread.rkt"
          "../host/pthread.rkt"
+         "../error/message.rkt"
+         "../error/value-string.rkt"
          "port.rkt"
          "lock.rkt"
          "evt.rkt")
@@ -107,7 +109,11 @@
      ;; in atomic mode:
      (lambda (self-evt)
        (port-lock out)
-       (define v (send core-output-port out write-out src-bstr src-start src-end #t #f #t #t))
+       (define v (if (core-port-closed? out)
+                     ;; closed after the evt was created; the port could
+                     ;; otherwise accept the bytes or never be ready
+                     (lambda () (raise-output-closed out))
+                     (send core-output-port out write-out src-bstr src-start src-end #t #f #t #t)))
        (when (exact-integer? v)
          (count-write-evt-via-write-out out v src-bstr src-start))
        (port-unlock out)
@@ -118,6 +124,15 @@
           (values #f (delayed-poll v))]
          [else
           (values (list v) #f)])))))
+
+;; *not* in atomic mode
+(define (raise-output-closed out)
+  (raise (exn:fail
+          (error-message->string
+           #f
+           (string-append "output port is closed\n"
+                          "  output port: " (error-value->string out)))
+          (current-continuation-marks))))
 
 (struct write-evt (proc)
   #:property prop:evt (poller

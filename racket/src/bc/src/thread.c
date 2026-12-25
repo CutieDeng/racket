@@ -4200,11 +4200,7 @@ Scheme_Object *scheme_rktio_fd_to_semaphore(rktio_fd_t *fd, int mode)
   return *(Scheme_Object **)ib;
 }
 
-void scheme_wake_rktio_fd_readers(rktio_fd_t *fd)
-/* Wakes up threads that wait for a semaphore from MZFD_CREATE_READ.
-   The OS reports only input that is still in `fd`, so this function is
-   needed when a thread moves input from `fd` to a port's buffer or
-   closes one of the ports that share `fd`. */
+static void wake_rktio_fd_waiters(rktio_fd_t *fd, int check_mode)
 {
   rktio_ltps_handle_t *h;
   void **ib;
@@ -4213,9 +4209,9 @@ void scheme_wake_rktio_fd_readers(rktio_fd_t *fd)
   if (!scheme_semaphore_fd_set)
     return;
 
-  h = rktio_ltps_add(scheme_rktio, scheme_semaphore_fd_set, fd, RKTIO_LTPS_CHECK_READ);
+  h = rktio_ltps_add(scheme_rktio, scheme_semaphore_fd_set, fd, check_mode);
   if (!h)
-    return; /* no thread waits, or the OS has reported input already */
+    return; /* no thread waits, or the OS has reported readiness already */
 
   ib = rktio_ltps_handle_get_data(scheme_rktio, h);
   if (!ib)
@@ -4223,8 +4219,8 @@ void scheme_wake_rktio_fd_readers(rktio_fd_t *fd)
 
   /* The handle remains registered, so it needs a new semaphore for
      later waits. Using MZFD_REMOVE instead would also wake up threads
-     that wait to write, and `sync` doesn't check again whether a port
-     is ready after its semaphore is posted. */
+     that wait for the other direction, and `sync` doesn't check again
+     whether a port is ready after its semaphore is posted. */
   sema = *(Scheme_Object **)ib;
   {
     Scheme_Object *new_sema;
@@ -4235,27 +4231,35 @@ void scheme_wake_rktio_fd_readers(rktio_fd_t *fd)
   scheme_post_sema_all(sema);
 }
 
-static int check_fd_semaphores()
+void scheme_wake_rktio_fd_readers(rktio_fd_t *fd)
+/* Wakes up threads that wait for a semaphore from MZFD_CREATE_READ.
+   The OS reports only input that is still in `fd`, so this function is
+   needed when a thread moves input from `fd` to a port's buffer or
+   closes one of the ports that share `fd`. */
+{
+  wake_rktio_fd_waiters(fd, RKTIO_LTPS_CHECK_READ);
+}
+
+void scheme_wake_rktio_fd_writers(rktio_fd_t *fd)
+/* Like `scheme_wake_rktio_fd_readers`, but for MZFD_CREATE_WRITE. It's
+   needed when one of the ports that share `fd` is closed. */
+{
+  wake_rktio_fd_waiters(fd, RKTIO_LTPS_CHECK_WRITE);
+}
+
+static int post_signaled_fd_semaphores()
+/* Posts the semaphores of handles that are signaled already, without
+   polling. A handle is signaled by a poll, by removing the fd's
+   registration, or by checking a filesystem-change event, which polls. */
 {
   rktio_ltps_handle_t *h;
   int did = 0;
   void *p;
   Scheme_Object *sema;
-  double now_msecs;
 
   if (!scheme_semaphore_fd_set)
     return 0;
 
-#ifdef LIMIT_POLL_FREQUENCY_BY_MONOTONIC_TIME
-  /* limit how frequently we poll */
-  now_msecs = rktio_get_inexact_monotonic_milliseconds(scheme_rktio);
-  if (now_msecs <= ceil(last_sema_poll_msecs))
-    return 0;
-  last_sema_poll_msecs = now_msecs;
-#endif
-
-  rktio_ltps_poll(scheme_rktio, scheme_semaphore_fd_set);
-  
   while (1) {
     h = rktio_ltps_get_signaled_handle(scheme_rktio, scheme_semaphore_fd_set);
     if (h) {
@@ -4273,6 +4277,29 @@ static int check_fd_semaphores()
   }
 
   return did;
+}
+
+static int check_fd_semaphores()
+{
+#ifdef LIMIT_POLL_FREQUENCY_BY_MONOTONIC_TIME
+  double now_msecs;
+#endif
+
+  if (!scheme_semaphore_fd_set)
+    return 0;
+
+#ifdef LIMIT_POLL_FREQUENCY_BY_MONOTONIC_TIME
+  /* limit how frequently we poll, but don't delay handles that are
+     signaled already */
+  now_msecs = rktio_get_inexact_monotonic_milliseconds(scheme_rktio);
+  if (now_msecs <= ceil(last_sema_poll_msecs))
+    return post_signaled_fd_semaphores();
+  last_sema_poll_msecs = now_msecs;
+#endif
+
+  rktio_ltps_poll(scheme_rktio, scheme_semaphore_fd_set);
+
+  return post_signaled_fd_semaphores();
 }
 
 void scheme_check_fd_semaphores(void)
@@ -4437,6 +4464,12 @@ static int check_sleep(int need_activity, int sleep_now)
       p = p->next;
     }
   
+    /* Checking whether threads are ready can signal handles after the
+       last check_fd_semaphores(), and the OS doesn't report the same
+       events again to end the sleep. */
+    if (post_signaled_fd_semaphores())
+      needs_sleep_cancelled = 1;
+
     if (needs_sleep_cancelled) {
       rktio_poll_set_forget(scheme_rktio, fds);
       return 0;
@@ -5392,6 +5425,9 @@ static int ready_unless(Scheme_Object *o)
 {
   Scheme_Object *data;
   Scheme_Ready_Fun f;
+
+  if (scheme_unless_ready((Scheme_Object *)((void **)o)[1]))
+    return 1;
 
   data = (Scheme_Object *)((void **)o)[0];
   f = (Scheme_Ready_Fun)((void **)o)[2];

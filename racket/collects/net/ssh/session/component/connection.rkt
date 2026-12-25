@@ -54,6 +54,8 @@
          channel-closed-evt
          channel-failure
          channel->stream
+         connection-forward-places
+         make-connection-mux
          raised-text)
 
 ;; engine: the conn; only `loop` touches it, and the fields marked L. logged-in: semaphore posted when the
@@ -66,6 +68,10 @@
                     [failure #:mutable]
                     channels                     ; L: id -> channel
                     calls                        ; L: serial runner for on-global
+                    forward-places               ; semaphore: channels that listeners of forwardings may still open
+                    [turns #:mutable]            ; L: channels whose output has not had its turn in this round
+                    [queued #:mutable] [queued-bytes #:mutable]        ; L: requests that are not handled yet, and their bytes
+                    [handled #:mutable]          ; L: when one of them was done last
                     [pending #:mutable] [pending-start #:mutable]      ; L: output being written
                     [asked #:mutable]            ; L: questions for a sign of life without answer
                     [heard #:mutable]            ; L: when the last input came
@@ -108,8 +114,21 @@
 ;; ---- serial runners: a thread that calls procedures one after another
 (define (make-runner)
   (thread (lambda () (let loop () (define proc (thread-receive)) (when proc (proc) (loop))))))
-;; proc: or #f to end the thread
-(define (run-in! runner proc) (void (thread-send runner proc void)))
+;; proc: or #f to end the thread -> whether the thread is still there
+(define (run-in! runner proc) (and (thread-send runner proc (lambda () #f)) #t))
+;; The same for something that the peer caused, with `size` bytes of it: it counts until it has run. in-loop?: whether
+;; this is the connection's loop
+(define (queue! c runner size proc #:in-loop? [in-loop? #t])
+  (define (count! n) (set-connection-queued! c (+ n (connection-queued c))) (set-connection-queued-bytes! c (+ (* n size) (connection-queued-bytes c))))
+  (when (run-in! runner (lambda () (proc) (tell! c (lambda () (count! -1) (set-connection-handled! c (now))))))
+    (if in-loop? (count! 1) (tell! c (lambda () (count! 1))))))
+;; So much waits that nothing more of the peer may be looked at
+(define (crowded? c)
+  (define config (connection-config c))
+  (or (>= (connection-queued c) (session-config-max-requests config)) (>= (connection-queued-bytes c) (session-config-max-request-bytes config))))
+
+(define (make-connection-mux out config)
+  (make-mux out #:window (session-config-window config) #:max-channels (session-config-max-channels config) #:max-owed (session-config-max-requests config)))
 
 ;; ================================ start and end
 
@@ -127,6 +146,7 @@
    (parameterize-break #f
     (define c (connection (make-engine (now)) stream config cust verify-key on-channel on-global on-banner on-note
                           #f (make-semaphore 0) (make-semaphore 0) #f #f #f #f #f (make-hasheqv) (make-runner)
+                          (make-semaphore (session-config-max-forwarded config)) '() 0 0 0
                           #f 0 0 (now) '() '() '() 0))
     (define started (make-semaphore 0))
     (set-connection-loop! c (thread (lambda () (semaphore-wait started) (run c))))
@@ -249,33 +269,51 @@
   (define receive-evt (wrap-evt (thread-receive-evt) (lambda (_) 'told)))
   (define in-evt (wrap-evt in (lambda (_) 'in)))
   (define out-evt (wrap-evt out (lambda (_) 'out)))
+  (define held-since #f)                ; when input was last left unread because too many requests wait, or #f
   (define (backlog) (+ (conn-queued engine) (if (connection-pending c) (- (bytes-length (connection-pending c)) (connection-pending-start c)) 0)))
   (let loop ()
     (let told () (define p (thread-try-receive)) (when p (p) (told)))
     (events! c)
-    ;; data of the applications, a piece of each channel in turn
-    (let pump ()
-      (when (and (< (backlog) limit) (for/fold ([any? #f]) ([ch (in-list (hash-values (connection-channels c)))]) (or (pump! c ch buf) any?)))
-        (pump)))
+    ;; Data of the applications, a piece of each channel in turn, until enough is ready or a whole round found nothing.
+    ;; A round that is cut short goes on where it was, so that no channel is left out.
+    (define more?                       ; is there perhaps more?
+      (let pump ([turns (connection-turns c)] [any? #t])
+        (cond [(>= (backlog) limit) (set-connection-turns! c turns) #t]
+              [(pair? turns) (pump (cdr turns) (or (pump! c (car turns) buf) any?))]
+              [any? (pump (hash-values (connection-channels c)) #f)]
+              [else (set-connection-turns! c '()) #f])))
     (conn-timeout! engine (now))
     (define blocked? (write-some! c))
     (define t (now))
     (when (and login-deadline (not (conn-authenticated? engine)) (>= t login-deadline))
       (raise (stop DISCONNECT-BY-APPLICATION "login timeout" (closed-exn "no login within ~a s" (session-config-login-timeout config)))))
+    ;; As long as this side does not read, it cannot see that the peer is gone, nor that it is alive; so this has an end of
+    ;; its own, unless requests are being done
+    (define held? (and (crowded? c) (conn-full? engine #:held? #t)))
+    (when (or held? held-since) (set-connection-heard! c t) (set-connection-asked! c 0))
+    (set! held-since (and held? (or held-since t)))
+    (define request-timeout (session-config-request-timeout config))
+    (define request-deadline (and held? request-timeout (+ request-timeout (max held-since (connection-handled c)))))
+    (when (and request-deadline (>= t request-deadline))
+      (raise (stop DISCONNECT-BY-APPLICATION "requests wait too long" (closed-exn "~a requests of the peer wait, and none was done within ~a s" (connection-queued c) request-timeout))))
     (define alive-deadline (keepalive! c t))
     (define sending? (< (backlog) limit))
     ;; a peer that asks without end and does not read the answers must wait
-    (when (> (conn-queued engine) (* 8 limit)) (raise (stop DISCONNECT-BY-APPLICATION "too much output waits" (closed-exn "the peer does not read"))))
-    (define reading? (and (or (not blocked?) (< (backlog) (* 4 limit))) (not (conn-full? engine))))
+    ;; (the applications' data alone stays below the limit and one piece)
+    (when (> (conn-queued engine) (max (* 8 limit) (+ limit 262144))) (raise (stop DISCONNECT-BY-APPLICATION "too much output waits" (closed-exn "the peer does not read"))))
+    (define reading? (and (or (not blocked?) (< (backlog) (* 4 limit))) (not held?) (not (conn-full? engine))))
     (define deadline
-      (for/fold ([d #f]) ([x (list (and (not (conn-authenticated? engine)) login-deadline) alive-deadline (conn-deadline engine))])
+      (for/fold ([d #f]) ([x (list (and (not (conn-authenticated? engine)) login-deadline) request-deadline alive-deadline (conn-deadline engine))])
         (cond [(not x) d] [(not d) x] [else (min d x)])))
+    ;; A channel whose window is used up is in no event, but it may have ended. So as long as not everything was looked at
+    ;; and there is room, this does not wait.
+    (define wait-until (if (and more? sending?) t deadline))
     (define sources
       (if sending?
           (for*/list ([ch (in-list (hash-values (connection-channels c)))] #:when (positive? (mux-sendable (conn-mux engine) (channel-id ch))) [s (in-list (channel-outs ch))]) (car s))
           '()))
     (define what
-      (apply sync/timeout (and deadline (max 0 (- deadline t)))
+      (apply sync/timeout (and wait-until (max 0 (- wait-until t)))
              receive-evt (if reading? in-evt never-evt) (if blocked? out-evt never-evt) sources))
     (when (eq? what 'in)
       (define n (read-bytes-avail!* buf in))
@@ -350,10 +388,10 @@
 
 (define (events! c)
   (let loop ()
-    (define e (conn-next! (connection-engine c) (now)))
+    (define e (and (not (crowded? c)) (conn-next! (connection-engine c) (now))))
     (when e (event! c e) (loop))))
 
-;; runs proc in a thread and hands its result, or its exception, to `then` in the loop
+;; runs proc in a thread and hands its result, or its exception, to `then` in the loop, unless the connection has ended
 (define (aside c proc then)
   (define t
     (parameterize-break #f              ; a break is for proc only
@@ -362,7 +400,7 @@
                             (parameterize-break #t (proc))))
                 (tell! c (lambda ()
                            (set-connection-asides! c (remq t (connection-asides c)))
-                           (then v)))))))
+                           (unless (connection-failure c) (then v))))))))
   (set-connection-asides! c (cons t (connection-asides c))))
 
 (define (event! c e)
@@ -383,7 +421,7 @@
      (define ch (channel-of (channel-requested-id e)))
      (define id (channel-requested-id e))
      (unless (channel-calls ch) (set-channel-calls! ch (make-runner)))
-     (run-in! (channel-calls ch)
+     (queue! c (channel-calls ch) (bytes-length (channel-requested-data e))
               (lambda ()
                 (define ok? (with-handlers ([(lambda (e) #t) (lambda (e) (note! c (raised-text e)) #f)])
                               ((channel-on-request ch) ch (channel-requested-name e) (channel-requested-data e))))
@@ -438,7 +476,7 @@
          (admit!))]
     [(global-requested? e)
      (define reply? (global-requested-reply? e))
-     (run-in! (connection-calls c)
+     (queue! c (connection-calls c) (bytes-length (global-requested-data e))
               (lambda ()
                 (define r (with-handlers ([(lambda (e) #t) (lambda (e) (note! c (raised-text e)) #f)])
                             ((connection-on-global c) (global-requested-name e) (global-requested-data e))))
@@ -451,10 +489,10 @@
                     [else (define text (if (exn? r) (exn-message r) "the server's host key was not accepted"))
                           (raise (stop DISCONNECT-HOST-KEY-NOT-VERIFIABLE "host key not accepted" (if (exn? r) r (closed-exn text #:code DISCONNECT-HOST-KEY-NOT-VERIFIABLE))))])))]
     [(auth-ask? e) (aside c (auth-ask-run e) (lambda (r) (conn-auth-answer! engine r)))]
-    [(auth-banner? e) (run-in! (connection-calls c) (lambda () (guarded c (connection-on-banner c) (auth-banner-text e))))]
+    [(auth-banner? e) (queue! c (connection-calls c) (string-length (auth-banner-text e)) (lambda () (guarded c (connection-on-banner c) (auth-banner-text e))))]
     [(auth-note? e)
      (set-connection-notes! c (cons (auth-note-text e) (take-up-to 20 (connection-notes c))))
-     (note! c (auth-note-text e))]
+     (note! c (auth-note-text e) #:in-loop? #t)]
     [(auth-success? e)
      (set-connection-user! c (auth-success-user e))
      (set-connection-info! c (auth-success-info e))
@@ -477,7 +515,7 @@
 ;; what the application's procedures raise, which may be anything
 (define (raised-text e) (if (exn? e) (exn-message e) (format "raised ~e" e)))
 (define (guarded c proc . args) (with-handlers ([(lambda (e) #t) void]) (apply proc args)))
-(define (note! c text) (run-in! (connection-calls c) (lambda () (guarded c (connection-on-note c) text))))
+(define (note! c text #:in-loop? [in-loop? #f]) (queue! c (connection-calls c) (string-length text) (lambda () (guarded c (connection-on-note c) text)) #:in-loop? in-loop?))
 
 ;; questions to the peer: the cell gets the answer, or the failure of the connection
 (define (await! c cl) (set-connection-waiting! c (cons cl (connection-waiting c))))

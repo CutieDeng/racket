@@ -31,6 +31,11 @@
 # define LTPS_USE_HASH_TABLE
 #endif
 
+#if defined(HAVE_KQUEUE_SYSCALL) && !defined(EV_OOBAND)
+/* Only Mac OS has a flag for urgent data on a read event */
+# define EV_OOBAND 0
+#endif
+
 /* Number of events to take from the OS with one system call: */
 #define LTPS_EVENTS_COUNT 64
 
@@ -382,8 +387,9 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
     RKTIO_FD_CLR(fd, e);
 # endif
 # if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
-    if (v->kept == rfd)
-      rktio_fd_set_read_kept(rfd, 0);
+    /* not necessarily `rfd`, which can be another record for `fd` */
+    if (v->kept)
+      rktio_fd_set_read_kept(v->kept, 0);
 # endif
     ltps_signal_read(lt, v);
     ltps_signal_write(lt, v);
@@ -411,6 +417,8 @@ rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t
                        && (v->kept == rfd)
                        && rktio_fd_is_read_empty(rfd));
         if (mode == RKTIO_LTPS_CREATE_READ_KEPT) {
+          if (v->kept && (v->kept != rfd))
+            rktio_fd_set_read_kept(v->kept, 0);
           v->kept = rfd;
           rktio_fd_set_read_kept(rfd, 1);
         }

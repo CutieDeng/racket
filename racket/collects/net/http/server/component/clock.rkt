@@ -10,14 +10,17 @@
 (define (make-system-http-clock)
   ;; (cons seconds date-bytes), replaced as a whole so a reader never sees a mixed pair
   (define cache (box (cons #f #f)))
-  (http-clock
-   (lambda () (current-inexact-monotonic-milliseconds))
-   (lambda ()
-     (define s (current-seconds))
-     (define c (unbox cache))
-     (cond
-       [(eqv? (car c) s) (cdr c)]
-       [else
-        (define d (seconds->http-date s))
-        (set-box! cache (cons s d))
-        d]))))
+  (define clock
+    (http-clock
+     (lambda () (current-inexact-monotonic-milliseconds))
+     (lambda ()
+       (define s (current-seconds))
+       (define c (unbox cache))
+       (cond
+         [(eqv? (car c) s) (cdr c)]
+         [else
+          (define d (seconds->http-date s))
+          (set-box! cache (cons s d))
+          d]))))
+  (set-http-clock-safe-date?! clock #t)
+  clock)

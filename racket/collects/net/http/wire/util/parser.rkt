@@ -313,7 +313,7 @@
 ;; head-done! for a plain head (see fast-fields): framing 0, the message ends with its head
 (define (plain-head-done! p sl fields)
   (define head (http-request-head (vector-ref sl 0) (vector-ref sl 1) (vector-ref sl 2)
-                                  (fields->http-headers (reverse fields))))
+                                  (parsed-fields->http-headers (reverse fields))))
   (set-http1-parser-received! p 0)
   (set-http1-parser-body-limit! p (http-limits-body (http1-parser-limits p)))
   (set-http1-parser-head! p head)
@@ -555,7 +555,7 @@
 (define (head-done! p)
   (set-http1-parser-plain?! p #f)
   (define sl (http1-parser-start-line p))
-  (define headers (fields->http-headers (reverse (http1-parser-fields p))))
+  (define headers (parsed-fields->http-headers (reverse (http1-parser-fields p))))
   (set-http1-parser-fields! p '())
   (set-http1-parser-start-line! p #f)
   (set-http1-parser-received! p 0)
@@ -639,7 +639,7 @@
      (values '() #f)]))
 
 (define (trailers-done! p)
-  (define trailers (fields->http-headers (reverse (http1-parser-fields p))))
+  (define trailers (parsed-fields->http-headers (reverse (http1-parser-fields p))))
   (values (list (message-end! p trailers)) #t))
 
 ;; ---- L0: one head from a buffer

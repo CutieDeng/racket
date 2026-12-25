@@ -143,6 +143,46 @@
   (ack! s 'initial '((0 . 0)) 100)
   (check-false (loss-detection-timer s)))
 
+;; CRYPTO data the window holds back while application data, which has no PTO yet, fills it
+(test-case "a PTO for CRYPTO data that waits to be sent, either side, whatever the peer validated"
+  (for ([server? '(#f #t)])
+    (define r (make-recovery #:server? server?))
+    (handshake-keys-available! r 0)
+    (send! r 'handshake 0 0)
+    (ack! r 'handshake '((0 . 0)) 100)
+    (for ([pn 10]) (send! r 'app pn 100))
+    (check-false (loss-detection-timer r))
+    (for ([t (in-range 150 400 10)]) (set-crypto-waiting! r 'handshake t))
+    (check-equal? (loss-detection-timer r) (+ 150 (+ 100 (* 4 50))) "from when it began to wait")
+    (define-values (l p) (on-loss-detection-timeout! r 450))
+    (check-equal? (list l p) '(() (handshake . 1)))
+    (check-equal? (loss-detection-timer r) (+ 450 600) "backoff doubles")
+    (set-crypto-waiting! r #f 460)
+    (check-false (loss-detection-timer r))))
+
+;; 0-RTT packets have no PTO before the handshake is confirmed; the client must still probe
+(test-case "client anti-deadlock timer with only 0-RTT packets in flight (RFC 9002 6.2.2.1)"
+  (define c (make-recovery #:server? #f))
+  (send! c 'initial 0 0)
+  (for ([pn 9]) (send! c 'app pn 0 #:0rtt? #t))
+  (check-false (can-send? c 1200) "the window is full")
+  (check-equal? (loss-detection-timer c) 999 "the Initial packet's PTO")
+  (ack! c 'initial '((0 . 0)) 100)
+  (check-equal? (loss-detection-timer c) (+ 100 (+ 100 (* 4 50))))
+  ;; looking for something to send does not move it
+  (for ([t (in-range 101 400 10)]) (set-amplification-limited! c #f t))
+  (check-equal? (loss-detection-timer c) 400)
+  (define-values (l p) (on-loss-detection-timeout! c 400))
+  (check-equal? (list l p) '(() (initial . 1)))
+  (handshake-keys-available! c 400)
+  (define-values (l2 p2) (on-loss-detection-timeout! c (loss-detection-timer c)))
+  (check-equal? p2 '(handshake . 1))
+  (send! c 'handshake 0 1000)
+  (ack! c 'handshake '((0 . 0)) 1100)
+  (check-false (loss-detection-timer c) "a Handshake ACK: the server has what it needs")
+  (handshake-confirmed! c 1200)
+  (check-not-false (loss-detection-timer c) "now the 0-RTT packets have a PTO"))
+
 (test-case "no timer while the server is blocked by the anti-amplification limit"
   (define s (make-recovery #:server? #t))
   (send! s 'initial 0 0)
@@ -305,7 +345,7 @@
   (send! r 'app 0 0 #:ecn 'ect0)
   (ack! r 'app '((0 . 0)) 40 #:ecn (vector 0 0 0))
   (check-equal? (recovery-ecn-state r) 'failed)
-  (reset-path! r)
+  (reset-path! r 0)
   (check-equal? (list (recovery-smoothed-rtt r) (recovery-rttvar r) (recovery-congestion-window r) (recovery-ecn-state r))
                 (list 333 333/2 12000 'testing)))
 

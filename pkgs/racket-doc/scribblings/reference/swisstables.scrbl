@@ -88,7 +88,9 @@ code.
 
 Creates an empty swisstable that compares keys with @racket[equal?].
 When @racket[expected-count] is positive, the table is pre-sized so
-that @racket[expected-count] insertions do not force a resize.}
+that @racket[expected-count] insertions do not force a resize. If
+@racket[expected-count] is larger than the number of entries that a
+swisstable can hold, the @exnraise[exn:fail:contract].}
 
 @defproc[(make-swisstable-eqv [expected-count exact-nonnegative-integer? 0])
          swisstable?]{

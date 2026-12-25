@@ -45,6 +45,13 @@
      (check-false ((udp-socket-send a) (make-bytes 70000) ((udp-socket-local-address b)) #f))
      ((udp-socket-close a)) ((udp-socket-close b)))
 
+   (test-case "a socket that cannot be opened: the error says why"
+     (define a ((quic-udp-open udp) #:family 4 #:ip (bytes 127 0 0 1)))
+     (define port (udp-address-port ((udp-socket-local-address a))))
+     (check-exn (lambda (e) (and (exn:fail:network? e) (regexp-match? #rx"(?i:in use)" (exn-message e))))
+                (lambda () ((quic-udp-open udp) #:family 4 #:ip (bytes 127 0 0 1) #:port port)))
+     ((udp-socket-close a)))
+
    (test-case "name resolution"
      (define a ((quic-udp-resolve udp) "localhost" 443 #:family 4))
      (check-equal? a (udp-address (bytes 127 0 0 1) 443))

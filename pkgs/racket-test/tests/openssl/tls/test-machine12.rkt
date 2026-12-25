@@ -9,6 +9,7 @@
 
 (require rackunit
          racket/file
+         racket/list
          racket/runtime-path
          racket/port
          openssl/private/tls/machine
@@ -196,6 +197,16 @@
     (check-not-equal? (c-export #"EXPORTER-Channel-Binding" #"" 32) (export0 #"EXPORTER-Channel-Binding" #"" 32)))
   (check-equal? resume-unique (tls-binding-tls-unique (tls-established-binding (find-event tls-established? s-evs2))))
   (check-not-equal? resume-unique full-unique)
+  ;; a ticket issued under another server name, or under a name when the
+  ;; ClientHello has none, falls back to a full handshake (RFC 6066 section 3)
+  (for ([name (in-list (list "other" #f))])
+    (define-values (c s c-id s-id c-evs s-evs)
+      (handshake (make-tls-client (make-tls-config #:versions '(tls12) #:server-name name #:suites12 (list #xC030)
+                                                   #:session (struct-copy tls-session12 session [server-name name])))
+                 (make-tls-server (server-cfg #:ticket-key ticket-key))))
+    (check-false (tls-peer-identity-resumed? c-id))
+    (check-false (tls-peer-identity-resumed? s-id))
+    (check-equal? (tls-peer-identity-peer-certs c-id) server-ders))
   ;; the expired ticket falls back to a full handshake
   (define later (make-tls-config))   ; placeholder
   (define-values (c3 s3 c-id3 s-id3 c-evs3 s-evs3)
@@ -284,6 +295,148 @@
     (check-equal? (machine-phase c4) 'closed)
     (check-equal? (tls-fatal-alert (find-event tls-fatal? c-evs4)) ALERT-UNEXPECTED-MESSAGE)))
 
+;; ---------- each handshake message comes once, at its place ----------
+;; What a machine keeps of a handshake before the peer is authenticated is
+;; bounded only if no message can be repeated: a repeated message is refused
+;; in every state, and so is a flight with a message left out.
+(let ()
+  (define (records bs)
+    (let loop ([i 0] [acc '()])
+      (if (>= i (bytes-length bs)) (reverse acc)
+          (let* ([len (+ (* 256 (bytes-ref bs (+ i 3))) (bytes-ref bs (+ i 4)))] [end (+ i 5 len)])
+            (loop end (cons (subbytes bs i end) acc))))))
+  (define (rec raw) (bytes-append (bytes CT-HANDSHAKE 3 3 (quotient (bytes-length raw) 256) (remainder (bytes-length raw) 256)) raw))
+  (define (message-type r) (bytes-ref r 5))
+  (define (transcript-size m) (bytes-length (transcript-data (machine-transcript m))))
+  ;; feed the records, accepting any identity on the way -> machine, alerts
+  (define (feed* m recs)
+    (for/fold ([m m] [alerts '()]) ([r (in-list recs)])
+      (define-values (m1 _o1 evs1) (feed m r))
+      (define-values (m2 _o2 evs2)
+        (if (eq? (machine-phase m1) 'awaiting-decision)
+            (tls-step m1 (tls-input-decide (tls-accept #t)))
+            (values m1 #"" '())))
+      (values m2 (append alerts (map tls-fatal-alert (filter tls-fatal? (append evs1 evs2)))))))
+  (define (check-refused m recs what)
+    (define-values (m* alerts) (feed* m recs))
+    (check-equal? (list (machine-phase m*) alerts) (list 'closed (list ALERT-UNEXPECTED-MESSAGE)) what))
+  (define (insert-after recs i r) (append (take recs (add1 i)) (list r) (drop recs (add1 i))))
+  ;; `recs`: plaintext handshake records, all acceptable to `m`
+  (define (check-repeats m recs who)
+    (for ([r (in-list recs)] [i (in-naturals)])
+      (define prefix (take recs (add1 i)))
+      (define-values (m1 alerts) (feed* m prefix))
+      (check-equal? alerts '() (format "~a: message ~a" who (message-type r)))
+      (check-refused m (append prefix (list r)) (format "~a: message ~a repeated" who (message-type r)))))
+
+  (define c0 (make-tls-client (client-cfg #xC02F #:identity (cons client-ders client-key))))
+  (define s0 (make-tls-server (server-cfg #:client-cert 'request #:ticket-key ticket-key)))
+  (define-values (c1 ch _e1) (tls-start c0))
+  (define-values (s1 s-flight _e2) (feed s0 ch))
+  (define s-recs (records s-flight))
+  (check-equal? (map message-type s-recs)
+                (list HS-SERVER-HELLO HS-CERTIFICATE HS-SERVER-KEY-EXCHANGE HS-CERTIFICATE-REQUEST HS-SERVER-HELLO-DONE))
+  (check-repeats c1 s-recs "client")
+  ;; the Certificate or the ServerKeyExchange left out, or the two exchanged
+  (check-refused c1 (remove (list-ref s-recs 1) s-recs) "no Certificate")
+  (check-refused c1 (remove (list-ref s-recs 2) s-recs) "no ServerKeyExchange")
+  (check-refused c1 (list (list-ref s-recs 0) (list-ref s-recs 2) (list-ref s-recs 1)) "ServerKeyExchange before Certificate")
+  ;; a HelloRequest anywhere in the flight is ignored and not kept
+  (define-values (c2 c-flight _e3)
+    (let*-values ([(m _o _e) (feed c1 s-flight)]) (tls-step m (tls-input-decide (tls-accept #t)))))
+  (for ([i (in-range 4)])
+    (define hello-request (rec (encode-hello-request)))
+    (define-values (m _o _e) (feed c1 (apply bytes-append (insert-after s-recs i hello-request))))
+    (check-equal? (machine-phase m) 'awaiting-decision (format "HelloRequest after message ~a" i))
+    (define-values (m* _o* _e*) (feed c1 (apply bytes-append s-recs)))
+    (check-equal? (transcript-size m) (transcript-size m*)))
+
+  ;; the client's flight
+  (define c-recs (records c-flight))
+  (define c-plain (take c-recs 3))
+  (check-equal? (map message-type c-plain) (list HS-CERTIFICATE HS-CLIENT-KEY-EXCHANGE HS-CERTIFICATE-VERIFY))
+  (check-repeats s1 c-plain "server")
+  (check-refused s1 (list (car c-plain) (caddr c-plain)) "no ClientKeyExchange")
+  ;; a client that sends no Certificate at all is taken to have none
+  (let-values ([(m alerts) (feed* s1 (list (cadr c-plain)))])
+    (check-equal? (list (machine-state m) alerts) '(wait-client-finished ())))
+  ;; a Certificate that was not requested
+  (let*-values ([(m _o _e) (feed (make-tls-server (server-cfg)) ch)])
+    (check-refused m (list (car c-plain)) "Certificate not requested"))
+
+  ;; NewSessionTicket, in a full handshake
+  (define-values (s3 _o4 _e4) (feed s1 c-flight))
+  (define-values (s4 s-last _e5) (tls-step s3 (tls-input-decide (tls-accept #t))))
+  (define ticket-rec (car (records s-last)))
+  (check-equal? (message-type ticket-rec) HS-NEW-SESSION-TICKET)
+  (check-repeats c2 (list ticket-rec) "client, full handshake")
+  (define-values (c3 _o6 c-evs3) (feed c2 s-last))
+  (check-equal? (machine-phase c3) 'open)
+  (define session (tls-session-ticket-session (find-event tls-session-ticket? c-evs3)))
+  ;; and in a resumption, where it comes before anything that shows that the
+  ;; server knows the session
+  (let*-values ([(c ch _e) (tls-start (make-tls-client (client-cfg #xC02F #:session session)))]
+                [(s flight _e2) (feed (make-tls-server (server-cfg #:ticket-key ticket-key)) ch)]
+                [(c1 _o _e3) (feed c (car (records flight)))])
+    (check-equal? (machine-state c1) 'wait-server-finished-resume)
+    (check-repeats c1 (list ticket-rec) "client, resumption")))
+
+;; ---------- CertificateStatus (RFC 6066 section 8) ----------
+;; allowed once, between Certificate and ServerKeyExchange, when the client
+;; asked for the certificate's status and the server took it up in its
+;; ServerHello; the response is part of the peer's identity
+(let ()
+  (define (records bs)
+    (let loop ([i 0] [acc '()])
+      (if (>= i (bytes-length bs)) (reverse acc)
+          (let* ([len (+ (* 256 (bytes-ref bs (+ i 3))) (bytes-ref bs (+ i 4)))] [end (+ i 5 len)])
+            (loop end (cons (subbytes bs i end) acc))))))
+  (define (rec raw) (bytes-append (bytes CT-HANDSHAKE 3 3 (quotient (bytes-length raw) 256) (remainder (bytes-length raw) 256)) raw))
+  (define status (rec (encode-certificate-status (certificate-status #"response"))))
+  ;; the client's answer to the server's flight, with `extra` (a list of
+  ;; records) after the message at position `at`: the stapled response of the
+  ;; identity handed out, or the alert
+  (define (outcome #:ask? ask? #:take-up? take-up? #:extra extra #:at [at 1])
+    (define-values (c1 ch _e1)
+      (tls-start (make-tls-client (make-tls-config #:versions '(tls12) #:suites12 (list #xC02F) #:server-name "localhost" #:ocsp-request? ask?))))
+    (define-values (s1 flight _e2) (feed (make-tls-server (server-cfg)) ch))
+    (define recs (records flight))
+    (define sh (decode-server-hello (handshake-body (subbytes (car recs) 5))))
+    (define hello
+      (if take-up?
+          (rec (encode-server-hello (struct-copy server-hello sh
+                                                 [extensions (append (server-hello-extensions sh) (list (make-ext-empty EXT-STATUS-REQUEST)))])))
+          (car recs)))
+    (define-values (before after) (split-at (cons hello (cdr recs)) (add1 at)))
+    (define-values (c2 _o evs) (feed c1 (apply bytes-append (append before extra after))))
+    (cond
+      [(find-event tls-peer-identity? evs) => tls-peer-identity-ocsp-staple]
+      [else (map tls-fatal-alert (filter tls-fatal? evs))]))
+  (define refused (list ALERT-UNEXPECTED-MESSAGE))
+  (check-equal? (outcome #:ask? #t #:take-up? #t #:extra (list status)) #"response")
+  (check-equal? (outcome #:ask? #t #:take-up? #t #:extra '()) #f "the server may leave it out")
+  (check-equal? (outcome #:ask? #t #:take-up? #f #:extra '()) #f)
+  (check-equal? (outcome #:ask? #t #:take-up? #f #:extra (list status)) refused "the ServerHello did not say so")
+  (check-equal? (outcome #:ask? #f #:take-up? #f #:extra (list status)) refused)
+  (check-equal? (outcome #:ask? #f #:take-up? #t #:extra (list status)) refused "not asked for")
+  (check-equal? (outcome #:ask? #t #:take-up? #t #:extra (list status status)) refused "twice")
+  (check-equal? (outcome #:ask? #t #:take-up? #t #:extra (list status) #:at 0) refused "before Certificate")
+  (check-equal? (outcome #:ask? #t #:take-up? #t #:extra (list status) #:at 2) refused "after ServerKeyExchange"))
+
+;; the server staples its configured response for a client that asks, and
+;; only then; machine to machine, the client gets it in the peer identity
+(let ()
+  (define (staple-seen #:ask? ask? #:staple staple)
+    (define-values (c s c-id s-id c-evs s-evs)
+      (handshake (make-tls-client (make-tls-config #:versions '(tls12) #:suites12 (list #xC02F) #:server-name "localhost"
+                                                   #:ocsp-request? ask?))
+                 (make-tls-server (make-tls-config #:versions '(tls12) #:identity (cons server-ders server-key)
+                                                   #:ocsp-staple staple))))
+    (tls-peer-identity-ocsp-staple c-id))
+  (check-equal? (staple-seen #:ask? #t #:staple #"response") #"response")
+  (check-equal? (staple-seen #:ask? #f #:staple #"response") #f)
+  (check-equal? (staple-seen #:ask? #t #:staple #f) #f))
+
 ;; a ticket from a session without the extended master secret is not resumed
 ;; (RFC 7627 §5.3): the server runs a full handshake for it
 (let ()
@@ -366,6 +519,20 @@
                   [(c2 c-out c-evs) (tls-step c1 (tls-input-bytes s-out))])
       (check-equal? (app-bytes c-evs) #"server after")))
 
+  ;; a stapled response comes with the first handshake only: the client takes
+  ;; none in a renegotiation
+  (let ()
+    (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+      (handshake (make-tls-client (make-tls-config #:versions '(tls12) #:server-name "localhost" #:suites12 (list #xC02F)
+                                                   #:identity (cons client-ders client-key) #:ocsp-request? #t))
+                 (make-tls-server (make-tls-config #:versions '(tls12) #:identity (cons server-ders server-key)
+                                                   #:ocsp-staple #"response"))))
+    (check-equal? (tls-peer-identity-ocsp-staple c-id0) #"response")
+    (define-values (c* s* c-id s-id c-evs s-evs) (reneg-handshake c s #:require? #t))
+    (check-equal? (machine-phase c*) 'open)
+    (check-equal? (machine-phase s*) 'open)
+    (check-false (tls-peer-identity-ocsp-staple c-id)))
+
   ;; application data sent by the server while waiting for the ClientHello,
   ;; and by the client while the renegotiation handshake runs, arrives
   (let ()
@@ -407,6 +574,48 @@
     (define f (find-event tls-fatal? s-evs3))
     (check-equal? (tls-fatal-alert f) ALERT-HANDSHAKE-FAILURE)
     (check-equal? (machine-phase c3) 'closed))
+
+  ;; the client signs for a limited number of renegotiations on one
+  ;; connection; those without a certificate are not counted, and the
+  ;; handshake that opened the connection is not either
+  (let ()
+    (define (answers limit identity n #:client-cert [client-cert #f])
+      (define signatures 0)
+      (define real-sign (tls-config-sign (make-tls-config)))
+      (define-values (c s c-id0 s-id0 c-evs0 s-evs0)
+        (handshake (make-tls-client (make-tls-config #:versions '(tls12) #:server-name "localhost" #:identity identity
+                                                     #:client-auth-limit limit
+                                                     #:sign (lambda args (set! signatures (add1 signatures)) (apply real-sign args))))
+                   (make-tls-server (server-cfg #:client-cert client-cert))))
+      (define opening signatures)
+      (check-equal? opening (if client-cert 1 0))
+      (let loop ([c c] [s s] [i 0])
+        (define (done evs) (list i (- signatures opening) (map tls-fatal-alert (filter tls-fatal? evs))))
+        (cond
+          [(= i n) (done '())]
+          [else
+           (define-values (s1 s-out _1) (tls-step s (tls-input-request-client-auth #f)))
+           (define-values (c1 s2 c-evs1 s-evs1) (run c s1 #:c-in s-out))
+           (cond
+             [(eq? (machine-phase c1) 'closed)
+              ;; refused before the chain is handed out for a decision
+              (check-false (find-event tls-peer-identity? c-evs1))
+              (done (append c-evs1 s-evs1))]
+             [else
+              (define-values (c2 c-out _2) (tls-step c1 (tls-input-decide (tls-accept #t))))
+              (define-values (c3 s3 _3 s-evs3) (run c2 s2 #:s-in c-out))
+              (check-equal? (tls-peer-identity-peer-certs (find-event tls-peer-identity? s-evs3))
+                            (if identity (car identity) '()))
+              (define-values (s4 s-out4 _4) (tls-step s3 (tls-input-decide (tls-accept #t))))
+              (define-values (c5 s5 _5 _6) (run c3 s4 #:c-in s-out4))
+              (loop c5 s5 (add1 i))])])))
+    (define identity (cons client-ders client-key))
+    (define refused (list ALERT-UNEXPECTED-MESSAGE ALERT-UNEXPECTED-MESSAGE))
+    (check-equal? (answers 3 identity 5) (list 3 3 refused))
+    (check-equal? (answers 3 identity 5 #:client-cert 'require) (list 3 3 refused))
+    (check-equal? (answers 0 identity 5) (list 0 0 refused))
+    (check-equal? (answers +inf.0 identity 5) (list 5 5 '()))
+    (check-equal? (answers 0 #f 5) (list 5 0 '())))
 
   ;; a second request while one is in progress is a usage error; a request
   ;; on a client machine too

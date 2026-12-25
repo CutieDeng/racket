@@ -12,8 +12,13 @@
 ;; killed, and whoever kills it, or shuts its custodian down, waits for it with the whole place. So
 ;; such a wait is short, and every `check-in` milliseconds one goes to the scheduler, where the
 ;; thread can be killed. That is also where a set with nothing to do ends up.
+;;
+;; The custodian of the set may close its descriptors while another thread calls wake!. The number of a
+;; closed descriptor may already name another file, so wake! looks at it and uses it under a lock that
+;; the closing takes too: it then finds either its own descriptor, still open, or none.
 
-(require ffi/unsafe/custodian
+(require ffi/unsafe/atomic
+         ffi/unsafe/custodian
          ffi/unsafe/port
          ffi/unsafe/schedule
          (except-in ffi/unsafe/static ->)
@@ -37,7 +42,23 @@
 (define (make-tcp-http-poll-set #:parallel? [parallel? #f])
   (define read-fd (get-ffi-obj "read" #f (_fun #:save-errno 'posix _int _bytes _size -> _ssize)))
   (define close-fd (get-ffi-obj "close" #f (_fun _int -> _int)))
-  (define (own! fd) (register-custodian-shutdown (box fd) (lambda (b) (close-fd (unbox b)))))
+  (define lock (make-uninterruptible-lock))
+  ;; -> a box with fd, #f once it is closed
+  (define (own! fd)
+    (define b (box fd))
+    (register-custodian-shutdown b (lambda (b)
+                                     (uninterruptible-lock-acquire lock)
+                                     (define fd (unbox b))
+                                     (set-box! b #f)
+                                     (uninterruptible-lock-release lock)
+                                     (close-fd fd)))
+    b)
+  ;; (use fd) with the descriptor in b, unless it is closed
+  (define (while-open b use)
+    (uninterruptible-lock-acquire lock)
+    (define fd (unbox b))
+    (when fd (use fd))
+    (uninterruptible-lock-release lock))
   (define-values (ps poll! fd-at change! make-block)
     (case os
       [(linux) (open-epoll)]
@@ -52,7 +73,7 @@
      (define-values (wait! wake!)
        (cond
          [parallel?
-          (define-values (block! unblock!) (make-block own!))
+          (define-values (block! unblock!) (make-block own! while-open))
           (define checked-in (current-inexact-monotonic-milliseconds))
           (values (lambda (ms wake?)
                     (cond
@@ -102,7 +123,8 @@
 ;; poll!: -> the number of ready descriptors, 0 also on an error
 ;; fd-at: i -> the i-th of them; the same descriptor is in one answer of poll! at most once
 ;; change!: fd add? -> whether it worked
-;; make-block: own! -> (values block! unblock!), own! being called with each new descriptor
+;; make-block: own! while-open -> (values block! unblock!), own! being called with each new descriptor;
+;;   unblock!, which any thread may call at any time, uses one only through while-open
 ;;   block!: ms -> void: in the kernel, until a connection is ready, an unblock! not yet seen by a
 ;;   block!, or ms milliseconds; may end early. Garbage collection goes on meanwhile, so what the
 ;;   kernel writes to does not move
@@ -138,7 +160,7 @@
           (lambda (i) (fd-ref events (fx+ (fx* size i) data-at)))
           (lambda (fd add?)
             (if add? (add-to ps fd EPOLLIN) (eqv? 0 (ctl ps EPOLL_CTL_DEL fd (make-bytes size)))))
-          (lambda (own!)
+          (lambda (own! while-open)
             (define eventfd (get-ffi-obj "eventfd" #f (_fun _int _int -> _int)))
             (define write-fd (get-ffi-obj "write" #f (_fun _int _bytes _size -> _ssize)))
             (define wait/block (get-ffi-obj "epoll_wait" #f (_fun #:blocking? #t _int _pointer _int _int -> _int)))
@@ -147,12 +169,12 @@
             (define outer (create EPOLL_CLOEXEC))
             (define waker (eventfd 0 EFD_NONBLOCK+CLOEXEC))
             (own! outer)
-            (own! waker)
+            (define waker-box (own! waker))
             ;; edge-triggered: a write is reported once, and the count is never read
             (unless (and (add-to outer ps EPOLLIN) (add-to outer waker (bitwise-ior EPOLLIN EPOLLET)))
               (error 'make-tcp-http-poll-set "cannot make the set to wait in"))
             (values (lambda (ms) (wait/block outer result 1 ms) (void))
-                    (lambda () (write-fd waker one 8) (void))))))
+                    (lambda () (while-open waker-box (lambda (fd) (write-fd fd one 8))))))))
 
 ;; struct kevent: ident (64 bits), filter (16, signed), flags (16), fflags (32), data (64), udata (64)
 (define (open-kqueue)
@@ -179,12 +201,12 @@
           (lambda () (fxmax 0 (kevent ps #"" 0 events max-events no-time)))
           (lambda (i) (fd-ref events (fx* size i)))
           (lambda (fd add?) (change ps fd EVFILT_READ (if add? EV_ADD EV_DELETE)))
-          (lambda (own!)
+          (lambda (own! while-open)
             (define kevent/block (get-ffi-obj "kevent" #f (_fun #:blocking? #t _int _pointer _int _pointer _int _pointer -> _int)))
             (define result (malloc 'atomic-interior size))
             (define timeout (malloc 'atomic-interior 16))
             (define outer (create))
-            (own! outer)
+            (define outer-box (own! outer))
             ;; EV_CLEAR: a trigger is reported once
             (unless (and (change outer ps EVFILT_READ EV_ADD) (change outer 0 EVFILT_USER (bitwise-ior EV_ADD EV_CLEAR)))
               (error 'make-tcp-http-poll-set "cannot make the set to wait in"))
@@ -193,4 +215,5 @@
                       (ptr-set! timeout _int64 1 (* 1000000 (remainder ms 1000)))
                       (kevent/block outer #f 0 result 1 timeout)
                       (void))
-                    (lambda () (change outer 0 EVFILT_USER 0 NOTE_TRIGGER) (void))))))
+                    (lambda ()
+                      (while-open outer-box (lambda (fd) (change fd 0 EVFILT_USER 0 NOTE_TRIGGER))))))))

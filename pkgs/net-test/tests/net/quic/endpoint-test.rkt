@@ -15,6 +15,7 @@
          net/quic/tls/component/rkttls
          net/quic/recovery/util/recovery
          net/quic/conn/util/config
+         net/quic/wire/util/transport-params
          net/quic/conn/util/conn
          net/quic/stream/util/streams
          net/quic/endpoint/component/endpoint)
@@ -295,6 +296,143 @@
      (check-false (with-timeout 10 (quic-connection-error qcA)))
      (check-equal? (with-timeout 10 (echo qcA #"qcA goes on")) #"qcA goes on")
      (with-timeout 10 (quic-endpoint-close cl))
+     (quic-endpoint-close srv))
+
+   ;; an application gives up a read or a write with a break: nothing of the connection is lost
+   (test-case "breaks inside port operations leave the connection working"
+     (define srv (echo-server))
+     (define cl (client))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+     (define (interrupted thunk pause)
+       (define started (make-semaphore 0))
+       (define t (thread (lambda () (with-handlers ([exn:break? void]) (semaphore-post started) (thunk)))))
+       (semaphore-wait started)
+       (sleep pause)
+       (break-thread t)
+       (check-not-false (sync/timeout 10 t) "the break arrives"))
+     ;; one stream where every byte is accounted for: breaks are off except while waiting, so a break
+     ;; and a transfer exclude each other
+     (define-values (in out) (quic-connection-open-stream qc))
+     (define written 0)
+     (define received (open-output-bytes))
+     (define (write-some)
+       (parameterize-break #f (set! written (+ written (or (write-bytes-avail* (make-bytes 3000 65) out) 0))))
+       (sleep)
+       (write-some))
+     (define buf (make-bytes 500))
+     (define (read-some)
+       (parameterize-break #f
+         (define n (read-bytes-avail!/enable-break buf in))
+         (unless (eof-object? n) (write-bytes buf received 0 n)))
+       (read-some))
+     ;; and one where a break may hit anywhere in write-bytes and read-bytes, also while they wait for
+     ;; room and for data
+     (define-values (in2 out2) (quic-connection-open-stream qc))
+     (for ([i 60])
+       (define pause (* 0.001 (random 8)))
+       (interrupted write-some pause)
+       (interrupted read-some pause)
+       (interrupted (lambda () (let loop () (write-bytes (make-bytes 30000 66) out2) (loop))) pause)
+       (when (even? i) (interrupted (lambda () (let loop () (read-bytes 100 in2) (loop))) pause)))
+     (close-output-port out)
+     (with-timeout 60 (copy-port in received))
+     (check-equal? (bytes-length (get-output-bytes received)) written "every byte written came back once")
+     (check-true (positive? written))
+     (close-output-port out2)
+     (check-true (for/and ([b (in-bytes (with-timeout 60 (port->bytes in2)))]) (= b 66)))
+     (check-false (with-timeout 10 (quic-connection-error qc)))
+     (check-equal? (with-timeout 10 (echo qc #"still works")) #"still works")
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   ;; threads killed at random inside reads and writes: at worst their connection is closed with
+   ;; INTERNAL_ERROR; the endpoint and a new connection go on
+   (test-case "threads killed inside port operations: the endpoint goes on"
+     (define srv (echo-server))
+     (define cl (client))
+     (define port (udp-address-port (quic-endpoint-local-address srv)))
+     (define (connect) (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (define other (connect))
+     (for/fold ([qc (connect)]) ([i 40])
+       (define qc* (if (with-timeout 10 (quic-connection-error qc)) (connect) qc))
+       (define-values (in out) (apply values (with-timeout 10 (call-with-values (lambda () (quic-connection-open-stream qc*)) list))))
+       (define w (thread (lambda () (with-handlers ([exn:fail? void]) (let loop () (write-bytes (make-bytes 100 65) out) (loop))))))
+       (define r (thread (lambda () (with-handlers ([exn:fail? void]) (let loop () (unless (eof-object? (read-bytes 50 in)) (loop)))))))
+       (sleep (* 0.0005 (random 20)))
+       (kill-thread w)
+       (kill-thread r)
+       (define e (with-timeout 10 (quic-connection-error qc*)))
+       (check-true (or (not e) (equal? e '(transport 1 "a thread was killed while it used the connection"))) (format "~s" e))
+       (unless e (with-timeout 10 (quic-connection-close qc*)))
+       qc*)
+     (check-equal? (with-timeout 10 (echo other #"another connection")) #"another connection")
+     (check-equal? (with-timeout 10 (echo (connect) #"a new one")) #"a new one")
+     (with-timeout 10 (quic-endpoint-close cl))
+     (quic-endpoint-close srv))
+
+   ;; the client's endpoint takes 1 s to receive the server's first datagrams, and the break comes
+   ;; before: nobody has the connection then, so it must not be left open
+   (test-case "a break while quic-connect waits: the connection is closed"
+     (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls server-tls #:server? #t #:ip lo4))
+     (define slow? #t)
+     (define slow-udp
+       (quic-udp (lambda (#:family f #:ip ip #:port p)
+                   (define s ((quic-udp-open udp) #:family f #:ip ip #:port p))
+                   (udp-socket (udp-socket-send s)
+                               (lambda () (when slow? (set! slow? #f) (sleep 1)) ((udp-socket-receive s)))
+                               (udp-socket-ready-evt s) (udp-socket-local-address s) (udp-socket-close s)))
+                 (quic-udp-resolve udp)))
+     (define cl (make-quic-endpoint #:udp slow-udp #:crypto crypto #:tls (client-tls) #:ip lo4))
+     (define port (udp-address-port (quic-endpoint-local-address srv)))
+     (define result (make-channel))
+     (define t (thread (lambda ()
+                         (channel-put result
+                                      (with-handlers ([exn:break? (lambda (e) 'break)])
+                                        (quic-connect cl "127.0.0.1" port #:server-name "localhost" #:timeout 60))))))
+     (sleep 0.3)
+     (break-thread t)
+     (check-equal? (sync/timeout 10 result) 'break)
+     (define qc (sync/timeout 3 (quic-accept-evt srv)))
+     (when qc
+       (check-not-false (sync/timeout 10 (quic-connection-closed-evt qc)) "the server's side is closed too"))
+     (quic-endpoint-close cl)
+     (quic-endpoint-close srv))
+
+   ;; the endpoint belongs to a custodian that is shut down while threads of another one use it: in
+   ;; every wait they get the end of the connection
+   (test-case "the endpoint's thread is killed: nobody waits for it"
+     (define srv (echo-server #:config (make-quic-config #:params (struct-copy transport-params (quic-config-params default-quic-config) [initial-max-streams-bidi 3]))))
+     (define c (make-custodian))
+     (define cl (parameterize ([current-custodian c]) (client)))
+     (define port (udp-address-port (quic-endpoint-local-address srv)))
+     (define qc (with-timeout 10 (quic-connect cl "127.0.0.1" port #:server-name "localhost")))
+     (define-values (in out) (quic-connection-open-stream qc))
+     (write-bytes #"x" out)
+     (check-equal? (with-timeout 10 (read-bytes 1 in)) #"x")
+     (define (waiting thunk)
+       (define ch (make-channel))
+       (thread (lambda () (channel-put ch (with-handlers ([exn:fail:network? exn-message]) (thunk) 'returned))))
+       ch)
+     (define waits
+       (list (cons "read" (waiting (lambda () (read-byte in))))
+             (cons "open-stream" (waiting (lambda () (let loop () (quic-connection-open-stream qc) (loop)))))
+             (cons "accept-stream" (waiting (lambda () (quic-connection-accept-stream qc))))
+             (cons "connect" (waiting (lambda ()
+                                        ;; nobody answers at this port
+                                        (define u ((quic-udp-open udp) #:family 4 #:ip lo4 #:port 0))
+                                        (quic-connect cl "127.0.0.1" (udp-address-port ((udp-socket-local-address u)))
+                                                      #:server-name "localhost" #:timeout 60))))
+             (cons "wait" (waiting (lambda () (quic-connection-wait qc) (raise (exn:fail:network "closed" (current-continuation-marks))))))))
+     (sleep 0.3)
+     (custodian-shutdown-all c)
+     (for ([w waits])
+       (define r (sync/timeout 10 (cdr w)))
+       (check-true (string? r) (format "~a: ~s" (car w) r)))
+     (check-equal? (with-timeout 10 (quic-connection-error qc)) '(transport 1 "the endpoint's thread was killed"))
+     (check-exn exn:fail:network? (lambda () (with-timeout 10 (write-bytes #"y" out))))
+     (check-exn exn:fail:network?
+                (lambda () (with-timeout 5 (quic-connect cl "127.0.0.1" port #:server-name "localhost" #:timeout 60))))
+     (with-timeout 10 (close-output-port out) (close-input-port in) (quic-connection-close qc) (quic-endpoint-close cl))
      (quic-endpoint-close srv))
 
    (test-case "ECN and path MTU on loopback"

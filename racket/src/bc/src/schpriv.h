@@ -3781,8 +3781,6 @@ intptr_t scheme_get_byte_string_or_ch_put(const char *who,
 				      Scheme_Object *unless_evt,
 				      Scheme_Object *target_ch);
 
-Scheme_Object *scheme_get_special(Scheme_Object *inport, Scheme_Object *stxsrc, intptr_t line, intptr_t col, intptr_t pos, int peek, 
-				  Scheme_Hash_Table **for_read);
 Scheme_Object *scheme_get_ready_read_special(Scheme_Object *port, Scheme_Object *stxsrc, Scheme_Hash_Table **ht);
 void scheme_set_in_read_mark(Scheme_Object *stxsrc, Scheme_Hash_Table **ht);
 Scheme_Object *scheme_get_special_proc(Scheme_Object *inport);
@@ -3827,6 +3825,9 @@ void scheme_release_fd_semaphores(void);
 void scheme_check_fd_semaphores(void);
 Scheme_Object *scheme_rktio_fd_to_semaphore(struct rktio_fd_t *fd, int mode);
 void scheme_wake_rktio_fd_readers(struct rktio_fd_t *fd);
+void scheme_wake_rktio_fd_writers(struct rktio_fd_t *fd);
+XFORM_NONGCING Scheme_Object *scheme_progress_evt_semaphore(Scheme_Object *evt);
+void scheme_wait_sema_unless(Scheme_Object *sema, Scheme_Object *unless, int nonblock);
 int scheme_wait_for_fd_input(Scheme_Input_Port *port, struct rktio_fd_t *fd,
                              Scheme_Object *unless, int nonblock);
 

@@ -10,10 +10,7 @@
 
 ;; After close_notify, read and drop what the peer still sends until it ends, for up to
 ;; linger-seconds or linger-bytes (as the tcp transport does, RFC 9112 §9.6)
-(define linger-seconds 1)
-(define linger-bytes 262144)
-
-(define (linger in)
+(define (linger in linger-seconds linger-bytes)
   (define scratch (make-bytes 4096))
   (define deadline (+ (current-inexact-milliseconds) (* 1000 linger-seconds)))
   (let loop ([total 0])
@@ -39,10 +36,12 @@
 ;; context: from rkttls-server-context (give it #:alpn '("http/1.1") to answer ALPN);
 ;; handshake-timeout: seconds for the TLS handshake; write-timeout: seconds an orderly close waits
 ;; for TCP to take some of what is still to be sent (the server's own write timeout is in its config
-;; and is not known here: whoever makes both passes the same value)
+;; and is not known here: whoever makes both passes the same value); linger, linger-bytes: see `linger`;
+;; 0 for either closes at once
 (define (make-rkttls-http-listener context #:host [host #f] #:port [port 0] #:backlog [backlog 511]
                                    #:reuse? [reuse? #t] #:handshake-timeout [handshake-timeout 10]
-                                   #:write-timeout [write-timeout 30])
+                                   #:write-timeout [write-timeout 30]
+                                   #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144])
   (unless (rkttls-context? context) (raise-argument-error 'make-rkttls-http-listener "rkttls-context?" context))
   (define l (tcp-listen port backlog reuse? host))
   (define-values (local-host local-port remote-host remote-port) (tcp-addresses l #t))
@@ -64,12 +63,13 @@
                     (with-handlers ([exn:fail:network? void]) (close-output-port out)))
                   (http-pending-connection
                    peer-host peer-port
-                   (lambda () (start context in out peer-host peer-port handshake-timeout write-timeout))
+                   (lambda () (start context in out peer-host peer-port handshake-timeout write-timeout
+                                     linger-seconds linger-bytes))
                    drop)))))
    (lambda () (tcp-close l))
    local-port))
 
-(define (start context tcp-in tcp-out peer-host peer-port handshake-timeout write-timeout)
+(define (start context tcp-in tcp-out peer-host peer-port handshake-timeout write-timeout linger-seconds linger-bytes)
   ;; tcp-out keeps its buffer mode, for TCP_NODELAY; rkttls leaves nothing in its buffer, so closing
   ;; it never waits
   ;; owns the rkttls threads and engine: shutting it down ends them wherever they are blocked
@@ -92,7 +92,7 @@
     ;; the peer's close_notify or FIN (see `linger`)
     (with-handlers ([exn:fail? void]) (close-output-port out))
     (when (wait-sent tcp-out (semaphore-peek-evt gave-up) write-timeout)
-      (linger in))
+      (linger in linger-seconds linger-bytes))
     (abandon))
   (http-transport
    in out close abandon peer-host peer-port

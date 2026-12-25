@@ -4,6 +4,7 @@
 ;; feeding, response framing for a client, the writer and its round trip through the parser.
 (require rackunit
          racket/list
+         (only-in racket/port open-output-nowhere)
          net/http/message/util/headers
          net/http/message/util/message
          net/http/wire/util/error
@@ -165,6 +166,11 @@
    (list "TE chunked twice" (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding: chunked" "Transfer-Encoding: chunked" "" "0" "" "") '(400 bad-framing))
    (list "TE gzip, chunked" (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding: gzip, chunked" "" "0" "" "") '(501 unsupported-coding))
    (list "TE xchunked" (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding: xchunked" "" "0" "" "") '(400 bad-framing))
+   ;; §7.1: chunked has no parameters
+   (list "TE chunked;q=1" (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding: chunked;q=1" "" "0" "" "") '(400 bad-framing))
+   (list "TE chunked ;" (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding: Chunked ;" "" "0" "" "") '(400 bad-framing))
+   (list "TE gzip;q=1, chunked" (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding: gzip;q=1, chunked" "" "0" "" "") '(501 unsupported-coding))
+   (list "CONNECT with a path" (crlf "CONNECT /x HTTP/1.1" "Host: a" "") '(400 bad-request-target))
    (list "TE in 1.0" (crlf "POST / HTTP/1.0" "Transfer-Encoding: chunked" "" "0" "" "") '(400 bad-framing))
    (list "TE empty" (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding:" "" "") '(400 bad-framing))
    (list "TE vertical tab" (bytes-append (crlf "POST / HTTP/1.1" "Host: a") #"Transfer-Encoding:\vchunked\r\n\r\n0\r\n\r\n") '(400 bad-field))
@@ -484,6 +490,17 @@
     (define copy (make-bytes (+ (bytes-length all) 3) 1))
     (byte-buffer-copy! b copy)
     (check-equal? copy (bytes-append all (bytes 1 1 1)))
+    (define from (random (add1 (bytes-length all))))
+    (define end (make-bytes (- (bytes-length all) from)))
+    (byte-buffer-copy! b end from)
+    (check-equal? end (subbytes all from))
+    ;; what is added after the mark is taken back, also when the storage was replaced meanwhile
+    (define mark (byte-buffer-mark-now b))
+    (for ([i (in-range (random 4))])
+      (byte-buffer-add! b (make-bytes (random 100) 9))
+      (byte-buffer-add-ref! b (make-bytes (random 100) 9)))
+    (byte-buffer-return! b mark)
+    (check-equal? (byte-buffer->bytes b) all)
     (define written '())
     (byte-buffer-write! b (lambda (bs s e) (set! written (cons (subbytes bs s e) written))))
     (check-equal? (apply bytes-append #"" (reverse written)) all)
@@ -504,6 +521,20 @@
   (check-eq? (car (cadr seen)) big)
   (check-equal? (for/list ([x (in-list (reverse seen))]) (subbytes (car x) (cadr x) (caddr x)))
                 (list #"head" big #"tail")))
+
+(test-case "buffer: storage for large contents is kept as long as the contents are large"
+  (define b (make-byte-buffer))
+  (define (storage-after n)
+    (byte-buffer-add! b (make-bytes n))
+    (byte-buffer-clear! b)
+    (check-equal? (byte-buffer-size b) 0)
+    (bytes-length (byte-buffer-bytes b)))
+  (check-true (>= (storage-after 300000) 300000))
+  (check-true (>= (storage-after 200000) 300000))
+  (check-true (<= (storage-after 100) 131072))
+  (define kept (storage-after 100000))
+  (check-true (<= 100000 kept 262144))
+  (check-equal? (storage-after 100) (if (<= kept 131072) kept (storage-after 100))))
 
 (test-case "buffer: growth, decimal and hex"
   (define b (make-byte-buffer 1))
@@ -637,3 +668,32 @@
         (define-values (evs next) (http1-parser-feed! p buf 0 cut))
         (list (show evs) next (http1-parser-phase p))))
     (check-equal? (feed-range bs) (feed-range (subbytes bs 0 cut)) (format "~s cut at ~a" bs cut))))
+;; ---- attempt
+
+(test-case "attempt: a value; what is raised; an escape to the default prompt"
+  (define (escape) (abort-current-continuation (default-continuation-prompt-tag) void))
+  (define (tried thunk) (attempt (λ (x) (list 'failed (if (exn? x) (exn-message x) x))) (thunk)))
+  (check-equal? (tried (λ () 5)) 5)
+  (check-equal? (tried (λ () #f)) #f)
+  (check-equal? (tried (λ () (raise #f))) '(failed #f))
+  (check-equal? (tried (λ () (error "no"))) '(failed "no"))
+  (check-equal? (tried escape) '(failed "escaped to the default continuation prompt"))
+  (check-equal? (tried (λ () ((error-escape-handler)))) '(failed "escaped to the default continuation prompt"))
+  (check-pred pair? (tried (λ () (values 1 2))))
+  ;; what the code handles itself is not a failure
+  (check-equal? (tried (λ () (call-with-continuation-prompt escape) 6)) 6)
+  (check-equal? (tried (λ () (with-handlers ([exn:fail? (λ (x) 7)]) (error "no")))) 7)
+  (check-equal? (tried (λ () (with-handlers ([exn:break? (λ (x) 8)]) (break-thread (current-thread)) (sleep 5)))) 8)
+  ;; one in another
+  (check-equal? (tried (λ () (list (tried escape) (tried (λ () 1))))) '((failed "escaped to the default continuation prompt") 1))
+  (define p (make-parameter 1))
+  (check-equal? (parameterize ([p 2]) (tried p)) 2))
+
+(test-case "attempt: a break goes on, to a handler outside or to the end of the thread"
+  (define (break-here) (break-thread (current-thread)) (sleep 5))
+  (check-equal? (with-handlers ([exn:break? (λ (x) 'outside)]) (attempt list (attempt list (break-here)))) 'outside)
+  (define went-on? #f)
+  (define t (parameterize ([current-error-port (open-output-nowhere)])
+              (thread (λ () (attempt list (attempt list (break-here))) (set! went-on? #t)))))
+  (check-true (and (sync/timeout 4 t) #t))
+  (check-false went-on?))

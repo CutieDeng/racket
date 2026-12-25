@@ -5,7 +5,11 @@
 ;; byte-buffer-add-ref! appends a byte string by reference: it is not copied, so the caller must not
 ;; change it until the buffer is taken, written or cleared. Large response content goes out this way
 ;; without being copied twice. byte-buffer-length is the fill of the storage (what writers index
-;; into); byte-buffer-size also counts the referenced bytes.
+;; into); byte-buffer-size also counts the referenced bytes. byte-buffer-borrows? says whether some of
+;; them can change: those of a byte string that is not immutable.
+;;
+;; byte-buffer-mark-now and byte-buffer-return! take back what was added since the mark, unless the buffer
+;; was emptied in between.
 
 (require racket/fixnum)
 
@@ -24,17 +28,27 @@
          byte-buffer-take!
          byte-buffer-write!
          byte-buffer-parted?
+         byte-buffer-borrows?
+         byte-buffer-mark-now
+         byte-buffer-return!
          byte-buffer-copy!
          byte-buffer-clear!)
 
 ;; bytes: storage; only [0, length) holds data. When byte strings were added by reference:
 ;; segs, newest first, of (vector bytes start end), each a sealed part of the storage or a
 ;; referenced byte string; mark, where the unsealed part of the storage starts; ext, the referenced
-;; byte count. The contents are the segs in order, then the storage from mark.
-(struct byte-buffer ([bytes #:mutable] [length #:mutable] [mark #:mutable] [segs #:mutable] [ext #:mutable])
+;; byte count; borrows?, whether a referenced one is mutable. The contents are the segs in order, then
+;; the storage from mark.
+(struct byte-buffer ([bytes #:mutable] [length #:mutable] [mark #:mutable] [segs #:mutable] [ext #:mutable]
+                                       [borrows? #:mutable])
   #:sealed)
 
-(define (make-byte-buffer [capacity 256]) (byte-buffer (make-bytes (max capacity 16)) 0 0 '() 0))
+(define (make-byte-buffer [capacity 256]) (byte-buffer (make-bytes (max capacity 16)) 0 0 '() 0 #f))
+
+;; An emptied buffer keeps its storage for the next contents; storage larger than this only as long as the
+;; contents are larger too
+(define largest-kept 131072)
+(define fresh-capacity 1024)
 
 (define (byte-buffer-size b) (fx+ (byte-buffer-length b) (byte-buffer-ext b)))
 
@@ -100,7 +114,19 @@
                        (byte-buffer-segs b)))
     (set-byte-buffer-segs! b (cons (vector bs start end) sealed))
     (set-byte-buffer-mark! b fill)
-    (set-byte-buffer-ext! b (fx+ (byte-buffer-ext b) (fx- end start)))))
+    (set-byte-buffer-ext! b (fx+ (byte-buffer-ext b) (fx- end start)))
+    (unless (immutable? bs) (set-byte-buffer-borrows?! b #t))))
+
+;; The contents now, for byte-buffer-return! while the buffer is not emptied
+(define (byte-buffer-mark-now b)
+  (vector (byte-buffer-length b) (byte-buffer-mark b) (byte-buffer-segs b) (byte-buffer-ext b) (byte-buffer-borrows? b)))
+
+(define (byte-buffer-return! b m)
+  (set-byte-buffer-length! b (vector-ref m 0))
+  (set-byte-buffer-mark! b (vector-ref m 1))
+  (set-byte-buffer-segs! b (vector-ref m 2))
+  (set-byte-buffer-ext! b (vector-ref m 3))
+  (set-byte-buffer-borrows?! b (vector-ref m 4)))
 
 (define (byte-buffer-add-byte! b x)
   (reserve! b 1)
@@ -149,12 +175,20 @@
 ;; whether byte-buffer-write! may call write more than once
 (define (byte-buffer-parted? b) (pair? (byte-buffer-segs b)))
 
-;; the contents, copied to the start of out, which has room for byte-buffer-size bytes
-(define (byte-buffer-copy! b out)
+;; the contents, copied to the start of out, which has room for byte-buffer-size bytes; less when from,
+;; the number of bytes to leave out at the start, is not 0
+(define (byte-buffer-copy! b out [from 0])
+  ;; at: where in the contents [s, e) of bs is; -> where the next part is
+  (define (copy-part! at bs s e)
+    (define next (fx+ at (fx- e s)))
+    (when (fx> next from)
+      (define skip (fxmax 0 (fx- from at)))
+      (bytes-copy! out (fx- (fx+ at skip) from) bs (fx+ s skip) e))
+    next)
   (define at (for/fold ([at 0]) ([v (in-list (reverse (byte-buffer-segs b)))])
-               (bytes-copy! out at (vector-ref v 0) (vector-ref v 1) (vector-ref v 2))
-               (fx+ at (fx- (vector-ref v 2) (vector-ref v 1)))))
-  (bytes-copy! out at (byte-buffer-bytes b) (byte-buffer-mark b) (byte-buffer-length b)))
+               (copy-part! at (vector-ref v 0) (vector-ref v 1) (vector-ref v 2))))
+  (copy-part! at (byte-buffer-bytes b) (byte-buffer-mark b) (byte-buffer-length b))
+  (void))
 
 ;; the contents, and the buffer emptied
 (define (byte-buffer-take! b)
@@ -170,8 +204,11 @@
   (byte-buffer-clear! b))
 
 (define (byte-buffer-clear! b)
+  (when (and (fx> (bytes-length (byte-buffer-bytes b)) largest-kept) (fx<= (byte-buffer-length b) largest-kept))
+    (set-byte-buffer-bytes! b (make-bytes fresh-capacity)))
   (set-byte-buffer-length! b 0)
   (unless (null? (byte-buffer-segs b))
     (set-byte-buffer-mark! b 0)
     (set-byte-buffer-segs! b '())
-    (set-byte-buffer-ext! b 0)))
+    (set-byte-buffer-ext! b 0)
+    (set-byte-buffer-borrows?! b #f)))

@@ -2140,5 +2140,141 @@
   ) ; end test
 ) ; end let
 
+;; expected-count: the capacity is the smallest power of two with a load
+;; of at most 7/8, and a count that is too large is an error (the
+;; computation used to wrap around for 2^57 and more, giving the smallest
+;; table)
+(let ()
+  (define max-fixnum (if (fixnum? (expt 2 60
+                                  ) ; end expt
+                         ) ; end fixnum?
+                         (sub1 (expt 2 62
+                               ) ; end expt
+                         ) ; end sub1
+                         (sub1 (expt 2 60
+                               ) ; end expt
+                         ) ; end sub1
+                     ) ; end if
+  ) ; end define
+  (define (check-sizes make! stats set!! min-capacity
+          ) ; end check-sizes
+    (for ([n (in-list '(0 1 7 8 14 15 28 29 56 57 112 113 896 897 1000
+                       ) ; end 0
+             ) ; end in-list
+          ] ; end n
+         ) ; end
+      (define st (make! n
+                 ) ; end make!
+      ) ; end define
+      (define cap (vector-ref (stats st
+                              ) ; end stats
+                              1
+                  ) ; end vector-ref
+      ) ; end define
+      (test #t 'fits (<= (* 8 n
+                         ) ; end *
+                         (* 7 cap
+                         ) ; end *
+                     ) ; end <=
+      ) ; end test
+      (test #t 'smallest (or (= cap min-capacity
+                             ) ; end =
+                             (> (* 8 n
+                                ) ; end *
+                                (* 7 (quotient cap 2
+                                     ) ; end quotient
+                                ) ; end *
+                             ) ; end >
+                         ) ; end or
+      ) ; end test
+      (for ([i (in-range n
+               ) ; end in-range
+            ] ; end i
+           ) ; end
+        (set!! st i i
+        ) ; end set!!
+      ) ; end for
+      (test cap 'not-resized (vector-ref (stats st
+                                         ) ; end stats
+                                         1
+                             ) ; end vector-ref
+      ) ; end test
+    ) ; end for
+    (for ([n (in-list (list (expt 2 57
+                            ) ; end expt
+                            (add1 (expt 2 57
+                                  ) ; end expt
+                            ) ; end add1
+                            (expt 2 59
+                            ) ; end expt
+                            max-fixnum
+                            (add1 max-fixnum
+                            ) ; end add1
+                            (expt 2 70
+                            ) ; end expt
+                      ) ; end list
+             ) ; end in-list
+          ] ; end n
+         ) ; end
+      (err/rt-test (make! n
+                   ) ; end make!
+                   exn:fail?
+      ) ; end err/rt-test
+    ) ; end for
+    (for ([n (in-list (list -1 1.0 'x (- (expt 2 70
+                                         ) ; end expt
+                                      ) ; end -
+                      ) ; end list
+             ) ; end in-list
+          ] ; end n
+         ) ; end
+      (err/rt-test (make! n
+                   ) ; end make!
+                   exn:fail:contract?
+      ) ; end err/rt-test
+    ) ; end for
+  ) ; end define
+  (for ([make! (in-list (list make-swisstable make-swisstable-eqv make-swisstable-eq
+                              make-swisstable-weak make-swisstable-ephemeron-eq
+                        ) ; end list
+               ) ; end in-list
+        ] ; end make!
+       ) ; end
+    (check-sizes make! swisstable-stats swisstable-set!
+                 (vector-ref (swisstable-stats (make!
+                                               ) ; end make!
+                             ) ; end swisstable-stats
+                             1
+                 ) ; end vector-ref
+    ) ; end check-sizes
+  ) ; end for
+  (check-sizes (lambda (n
+                       ) ; end n
+                       (fb:make-swisstable 'eq 'strong n
+                       ) ; end fb:make-swisstable
+               ) ; end lambda
+               fb:swisstable-stats fb:swisstable-set! 8
+  ) ; end check-sizes
+  (for ([make! (in-list (list make-swisstable-eq
+                              (lambda (n
+                                      ) ; end n
+                                (fb:make-swisstable 'eq 'strong n
+                                ) ; end fb:make-swisstable
+                              ) ; end lambda
+                        ) ; end list
+               ) ; end in-list
+        ] ; end make!
+       ) ; end for args
+    (err/rt-test (make! (add1 (* 7 (expt 2 25
+                                   ) ; end expt
+                              ) ; end *
+                        ) ; end add1
+                 ) ; end make!
+                 exn:fail:contract?
+                 #rx"too large"
+    ) ; end err/rt-test
+  ) ; end for
+) ; end let
+
 (report-errs
 ) ; end report-errs

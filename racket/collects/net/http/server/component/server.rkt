@@ -22,7 +22,15 @@
 ;; transport and feeds the engine; its first read sends 100 Continue when the request asks for it.
 ;; Responses are written with write-bytes-avail-evt under the write timeout; a peer that reads
 ;; nothing for that long gets its connection abandoned. When pipelined requests are already waiting,
-;; a response stays in the output buffer and goes out with the next ones (README §7 item 3).
+;; a response stays in the output buffer and goes out with the next ones (README §7 item 3), until the
+;; buffer has pending-output bytes (http-limits): a peer that sends requests and does not read gets no
+;; more of them answered than fit in that. A response whose content the application could still change
+;; is written at once, and copied before the thread waits (server/util/message.rkt).
+;;
+;; Failures: application code (a handler, content, body-limit, the log procedure) is called through
+;; attempt (wire/util/error.rkt), so that it fails when it raises something and when it escapes. A
+;; failure, or a result that cannot be sent, is answered with 500 as long as nothing of the response was
+;; sent, and is logged; otherwise the connection ends. Not covered: a handler that ends its thread.
 ;;
 ;; Stop: http-server-stop! stops accepting, lets every connection finish the requests it has (each
 ;; answers with Connection: close and closes), and after the grace period shuts down the rest.
@@ -50,6 +58,7 @@
          "../../message/util/headers.rkt"
          "../../message/util/message.rkt"
          "../../message/util/status.rkt"
+         "../../message/util/syntax.rkt"
          "../../wire/util/error.rkt"
          "../../wire/util/limits.rkt"
          "../../conn/util/config.rkt"
@@ -103,6 +112,25 @@
 (struct ctx (config handler clock counters stop-evt stopped? fast opened sealed joined)
   #:authentic #:sealed)
 
+;; The date of its clock does not raise: it is #f when that of `clock` does. So a clock that fails costs
+;; the responses their Date, on whatever way they are made, and nothing else.
+(define (make-ctx config handler clock counters stop-evt stopped? fast)
+  (define c (ctx config handler
+                 (if (http-clock-safe-date? clock) clock (http-clock (http-clock-now clock) (lambda () (date))))
+                 counters stop-evt stopped? fast (box #f) (box #f) (box #f)))
+  (define checked #f) ; the last date found to be a field value
+  (define (date)
+    (define v (attempt failed! ((http-clock-date clock))))
+    (cond
+      [(or (not v) (eq? v checked)) v]
+      [(and (bytes? v) (field-value? v)) (set! checked v) v]
+      [else (failed! (exn:fail:contract "not a field value" (current-continuation-marks)))]))
+  (define (failed! x)
+    (count-error! counters 'clock)
+    (log-raised! c "the clock's date failed; no Date in the response" x)
+    #f)
+  c)
+
 ;; A spare is a box with a buffer that no thread is using, or #f. A thread takes it, or makes another
 ;; when it is gone, and puts its buffer back after the step.
 (define (take-spare! b make)
@@ -119,20 +147,17 @@
 ;; write: a second one costs more than the copy (README, "H23")
 (define join-size 131072)
 
+;; what the application's log procedure raises must not end what reports to it
 (define (log! c level message e)
   (define f (http-server-config-log (ctx-config c)))
   (if f
-      (f level message e)
+      (attempt void (f level message e) (void))
       (log-message http-server-logger level 'http-server message e)))
-
-;; what application code may raise and the server handles: anything but a break, which ends the
-;; connection
-(define (not-break? x) (not (exn:break? x)))
 
 (define (log-raised! c message x)
   (if (exn? x)
       (log! c 'error message x)
-      (log! c 'error (format "~a: raised ~e" message x) #f)))
+      (log! c 'error (format "~a: raised ~a" message (shown x)) #f)))
 
 ;; what a handler raised that is not an exception
 (struct raised (value)
@@ -140,8 +165,7 @@
 
 ;; the result of a handler that raised x
 (define (failure x) (if (exn? x) x (raised x)))
-(define (failure-text f)
-  (if (exn? f) (format "failed: ~a" (exn-message f)) (format "raised ~e" (raised-value f))))
+(define (failure-text f) (raised-text (if (raised? f) (raised-value f) f)))
 
 ;; ---- idle slots
 
@@ -259,9 +283,9 @@
 (define (http-server-start! srv)
   (when (http-server-accept-thread srv) (raise-arguments-error 'http-server-start! "already started"))
   (define flag (http-server-stop-flag srv))
-  (define c (ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv) (http-server-counters srv)
-                 (semaphore-peek-evt (http-server-stop-sema srv)) (lambda () (unbox flag)) (http-server-fast srv)
-                 (box #f) (box #f) (box #f)))
+  (define c (make-ctx (http-server-config srv) (http-server-handler srv) (http-server-clock srv)
+                      (http-server-counters srv) (semaphore-peek-evt (http-server-stop-sema srv))
+                      (lambda () (unbox flag)) (http-server-fast srv)))
   (define maker (http-server-loop-maker srv))
   (when maker
     (define loop (parameterize ([current-custodian (http-server-cust srv)]) ((http-loop-maker-start maker) (loop-host srv c))))
@@ -278,8 +302,7 @@
                     (add! (counters-requests cs) n)
                     (add! (counters-responses cs) n))
                   (lambda (kind) (count-error! cs kind))
-                  ;; an exception from the application's log procedure must not end the loop
-                  (lambda (level message e) (with-handlers ([not-break? void]) (log! c level message e)))
+                  (lambda (level message e) (log! c level message e))
                   (lambda (lc input output end?)
                     (define t (loop-conn-transport lc))
                     (define r (http-transport-records t))
@@ -325,7 +348,7 @@
     (with-handlers ([exn:fail? (lambda (e) #f)]) ; the owner is shut down: all threads have ended
       (parameterize ([current-custodian (http-server-owner srv)])
         (thread (lambda ()
-                  (with-handlers ([not-break? (lambda (e) (set-box! failed (list e)))])
+                  (with-handlers ([(lambda (x) (not (exn:break? x))) (lambda (e) (set-box! failed (list e)))])
                     (stop! srv grace)))))))
   (cond
     [th
@@ -412,7 +435,7 @@
          [else
           (custodian-shutdown-all cust)
           (when (eq? p 'error)
-            (sync/timeout 0.05 (ctx-stop-evt c))
+            (sync/timeout (http-server-config-accept-retry (ctx-config c)) (ctx-stop-evt c))
             (loop last #f))])])))
 
 ;; Runs (run slot) in a thread of the connection k; its result is true when the connection has gone to
@@ -466,9 +489,9 @@
   (define (close-both)
     (close-input-port in)
     (with-handlers ([exn:fail? void]) (close-output-port out)))
-  (drive (ctx config handler clock (make-counters) stop-evt
-              (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t)))
-              fast (box #f) (box #f) (box #f))
+  (drive (make-ctx config handler clock (make-counters) stop-evt
+                   (if (eq? stop-evt never-evt) (lambda () #f) (lambda () (and (sync/timeout 0 stop-evt) #t)))
+                   fast)
          (http-transport in out close-both close-both #f #f #f #f)
          #f #f #"" #"" #f))
 
@@ -521,49 +544,90 @@
     [else (values n #f)]))
 
 ;; (write-to! port bytes start end) for the ciphertext of what (each write) passes to write, as bytes
-;; start end, in as few pieces as seal-size allows. Calls fail, which escapes, when the connection failed
-(define (write-records! ln each write-to! fail)
+;; start end, in as few pieces as seal-size allows. Calls fail, which escapes, when the connection failed.
+;; rest-from: for bytes that can change while the thread waits for the peer. Before the first wait,
+;; (rest-from n) gives a copy of all but the first n of them, which are encrypted; that is used from then on
+(define (write-records! ln each write-to! fail [rest-from #f])
   (define r (loan-records ln))
   (define ciphertext (take-spare! (loan-sealed ln) (lambda () (box #""))))
   (define at 0)
   (define room seal-size)
-  (define (send!)
-    (write-to! (http-records-socket-out r) (unbox ciphertext) 0 at)
+  (define encrypted 0)
+  (define rest #f)
+  (define (send! last?)
+    (define out (http-records-socket-out r))
+    (cond
+      [(and rest-from (not rest) (not last?))
+       (define sent (failing fail (lambda () (write-without-waiting (unbox ciphertext) out 0 at))))
+       (when (< sent at)
+         (set! rest (rest-from encrypted))
+         (write-to! out (unbox ciphertext) sent at))]
+      [else (write-to! out (unbox ciphertext) 0 at)])
     (set! at 0)
     (set! room seal-size))
-  (each (lambda (bs start end)
-          (let loop ([i start])
-            (when (< i end)
-              (define j (min end (+ i room)))
-              (set! at (or ((http-records-seal! r) bs i j ciphertext at) (fail)))
-              (set! room (- room (- j i)))
-              (when (eqv? room 0) (send!))
-              (loop j)))))
-  (when (> at 0) (send!))
+  (define (encrypt! bs start end)
+    (let loop ([i start])
+      (when (< i end)
+        (define j (min end (+ i room)))
+        (set! at (or ((http-records-seal! r) bs i j ciphertext at) (fail)))
+        (set! room (- room (- j i)))
+        (set! encrypted (+ encrypted (- j i)))
+        (when (eqv? room 0) (send! #f))
+        (when (or (not rest) (eq? bs rest)) (loop j)))))
+  (each (lambda (bs start end) (unless rest (encrypt! bs start end))))
+  (when rest (encrypt! rest 0 (bytes-length rest)))
+  (when (> at 0) (send! #t))
   (set-box! (loan-sealed ln) ciphertext))
 
+;; how many of the bytes went out. Only a TCP port is known not to wait in write-bytes-avail*: 0 for others
+(define (write-without-waiting bs out start end)
+  (or (and (tcp-port? out) (write-bytes-avail* bs out start end)) 0))
+
+;; (thunk); calls fail, which escapes, when that raises an exn:fail
+(define (failing fail thunk) (call-with-exception-handler (lambda (x) (if (exn:fail? x) (fail) x)) thunk))
+
 ;; The output of e, of size bytes in parts, to out: a copy in one piece, without blocking; then what did
-;; not go out, from the parts, by write-to!, so that the copy is not kept while the peer does not read
-(define (write-joined! c e out size write-to!)
+;; not go out, by write-to!: from the parts, so that the copy is not kept while the peer does not read,
+;; or with own? from a copy of that rest
+(define (write-joined! c e out size write-to! own?)
   (define joined (take-spare! (ctx-joined c) (lambda () (make-bytes join-size))))
   (http1-conn-copy-output! e joined)
   (define sent (or (write-bytes-avail* joined out 0 size) 0))
+  (define rest (and own? (< sent size) (subbytes joined sent size)))
   (set-box! (ctx-joined c) joined)
+  (http1-conn-write-output! e (if rest
+                                  void
+                                  (lambda (bs start end)
+                                    (define skip (min sent (- end start)))
+                                    (set! sent (- sent skip))
+                                    (when (< (+ start skip) end) (write-to! out bs (+ start skip) end)))))
+  (when rest (write-to! out rest 0 (bytes-length rest))))
+
+;; The output of e to out: from the parts as long as out takes them without waiting, then the rest from a
+;; copy
+(define (write-owned! e out write-to!)
+  (define sent 0)
+  (define rest #f)
   (http1-conn-write-output! e (lambda (bs start end)
-                                (define skip (min sent (- end start)))
-                                (set! sent (- sent skip))
-                                (when (< (+ start skip) end) (write-to! out bs (+ start skip) end)))))
+                                (let loop ([i start])
+                                  (when (and (not rest) (< i end))
+                                    (define n (write-without-waiting bs out i end))
+                                    (set! sent (+ sent n))
+                                    (when (eqv? n 0) (set! rest (http1-conn-output-from e sent)))
+                                    (loop (+ i n))))))
+  (when rest (write-to! out rest 0 (bytes-length rest))))
 
 ;; The output of e in parts, by (write-to! port bytes start end), in one write if it is not too large.
-;; Calls fail, which escapes, when that fails
-(define (write-parts! c ln e out write-to! fail)
+;; own?: some of the parts can change while the thread waits for the peer, so then it must write from a
+;; copy. Calls fail, which escapes, when that fails
+(define (write-parts! c ln e out write-to! fail own?)
   (define size (http1-conn-output-parted-size e))
   (cond
-    [(borrowed? ln) (write-records! ln (lambda (write) (http1-conn-write-output! e write)) write-to! fail)]
-    [(<= size join-size)
-     (call-with-exception-handler
-      (lambda (x) (if (exn:fail? x) (fail) x))
-      (lambda () (write-joined! c e out size write-to!)))]
+    [(borrowed? ln)
+     (write-records! ln (lambda (write) (http1-conn-write-output! e write)) write-to! fail
+                     (and own? (lambda (n) (http1-conn-output-from e n))))]
+    [(<= size join-size) (failing fail (lambda () (write-joined! c e out size write-to! own?)))]
+    [own? (failing fail (lambda () (write-owned! e out write-to!)))]
     [else (http1-conn-write-output! e (lambda (bs start end) (write-to! out bs start end)))]))
 
 ;; ---- the connection driver
@@ -571,6 +635,18 @@
 ;; content of the request being handled: chunks not yet read (the first from pos), its end, its error
 (struct bstate (id [chunks #:mutable] [pos #:mutable] [done? #:mutable] [error #:mutable])
   #:authentic #:sealed)
+
+;; The waits of the handler's threads for this content. in-progress: one entry (a box with the thread)
+;; for each; changed: when that last changed. Immutable, replaced in a box with box-cas!: the end of a
+;; wait is recorded by another thread (make-body-port).
+(struct content-waits (in-progress changed)
+  #:authentic #:sealed)
+
+;; b: a box with content-waits; next: from the value to the one that replaces it. -> the value replaced
+(define (content-waits-update! b next)
+  (let loop ()
+    (define ws (unbox b))
+    (if (box-cas! b ws (next ws)) ws (loop))))
 
 (define (event-id ev)
   (cond
@@ -610,7 +686,13 @@
   (define queue '())        ; engine events not taken yet, oldest first
   (define current #f)       ; bstate of the request being handled
   (define stopped? #f)
+  (define cust (current-custodian)) ; the connection's; a handler may make another one current
   (define write-timeout (http-timeouts-write (http-conn-config-timeouts conn-cfg)))
+  (define write-rate (http-timeouts-write-rate (http-conn-config-timeouts conn-cfg)))
+  ;; with a write-rate: the bytes that the peer took and the ms it kept the thread waiting for that,
+  ;; since the two were compared last
+  (define taken 0)
+  (define waited 0)
   (define server-header (http-server-config-server-header cfg))
   ;; the fast lane (README, "H13"): the router, the view of a head it scans into, its output
   (define fast (ctx-fast c))
@@ -618,6 +700,10 @@
   (define fast-out (and fast (make-wbuf)))
   (when (and fast server-header) (set-wbuf-extra! fast-out (bytes-append #"Server: " server-header #"\r\n")))
   (define limits (http-conn-config-limits conn-cfg))
+  (define output-limit (http-limits-pending-output limits))
+  ;; whether content is being sent as the application makes it: it does not change what it gives until
+  ;; that is sent
+  (define streaming? #f)
   ;; how many requests in a row the fast lane answered here, up to now; whether there was a request
   (define streak 0)
   (define served? (and lc (loop-conn-served? lc)))
@@ -632,7 +718,9 @@
       (define (dispatch! evs)
         (for ([ev (in-list evs)])
           (cond
-            [(http-conn-error? ev) (count-error! cs (http-conn-error-kind ev))]
+            [(http-conn-error? ev)
+             (count-error! cs (http-conn-error-kind ev))
+             (when (eq? (http-conn-error-kind ev) 'body-limit) (log! c 'error (http-conn-error-message ev) #f))]
             [else
              (when (http-conn-request? ev) (add! (counters-requests cs) 1))
              (when (http-conn-body-error? ev) (count-error! cs (http-conn-body-error-kind ev)))
@@ -641,25 +729,30 @@
                  (set! queue (append queue (list ev))))])))
 
       (define (feed-buffered!)
-        (when (and fast (< bstart bend) (null? queue) (not current) (not stopped?) (not ((ctx-stopped? c)))
-                   (http1-conn-idle? e))
-          (fast-batch!))
-        (when (and (< bstart bend) (http1-conn-reading? e))
-          (define-values (evs next) (http1-conn-receive! e buf bstart bend (now)))
-          (set! bstart next)
-          (when (= bstart bend) (set! bstart 0) (set! bend 0))
-          (dispatch! evs)))
+        (define more?
+          (and fast (< bstart bend) (null? queue) (not current) (not stopped?) (not ((ctx-stopped? c)))
+               (http1-conn-idle? e)
+               (fast-batch!)))
+        (cond
+          [more? (feed-buffered!)]
+          [(and (< bstart bend) (http1-conn-reading? e))
+           (define-values (evs next) (http1-conn-receive! e buf bstart bend (now)))
+           (set! bstart next)
+           (when (= bstart bend) (set! bstart 0) (set! bend 0))
+           (dispatch! evs)]))
 
       ;; The fast lane: every complete plain HTTP/1.1 keep-alive head at bstart that the router
       ;; answers, answered into fast-out, written with one write. It stops at the first head that is
-      ;; not plain, not complete, or declined: those bytes go to the engine. A stop leaves every
-      ;; request to the engine, which answers with Connection: close. A router that raises: the
-      ;; responses before that request go out, then a 500 with Connection: close, and the
-      ;; connection ends.
+      ;; not plain, not complete, or declined: those bytes go to the engine. It also stops when the
+      ;; output has come to output-limit, and returns true: the next heads are for the fast lane again,
+      ;; now that the peer took the output. (A loop in here for that costs every request 400
+      ;; instructions.) A stop of the server leaves every request to the engine, which answers with
+      ;; Connection: close. A router that raises: the responses before that request go out, then a 500
+      ;; with Connection: close, and the connection ends.
       (define (fast-batch!)
         (wbuf-set-date! fast-out ((http-clock-date clock)))
         (define failed
-          (catch not-break? failure
+          (attempt failure
             (let loop ()
               (define next (fast-answer! fast fast-view fast-out buf bstart bend limits))
               (when next
@@ -668,8 +761,9 @@
                 (http1-conn-answered-outside! e)
                 (add! (counters-requests cs) 1)
                 (add! (counters-responses cs) 1)
-                (loop)))
+                (when (< (wbuf-n fast-out) output-limit) (loop))))
             #f))
+        (define full? (>= (wbuf-n fast-out) output-limit))
         (when failed
           (count-error! cs 'handler)
           (log! c 'error (string-append "fast handler " (failure-text failed)) (and (exn? failed) failed))
@@ -679,9 +773,10 @@
         (when (> (wbuf-n fast-out) 0)
           (flush!)
           (write-all! (wbuf-bs fast-out) 0 (wbuf-n fast-out))
-          (wbuf-reset! fast-out))
+          (wbuf-reset! fast-out (* 2 output-limit)))
         (when failed (abort 'done))
-        (when (= bstart bend) (set! bstart 0) (set! bend 0)))
+        (when (= bstart bend) (set! bstart 0) (set! bend 0))
+        full?)
 
       ;; more input into buf at bend with the engine borrowed; see read-records!
       (define (read-loan! wait?)
@@ -709,14 +804,15 @@
         (set! stopped? #t)
         (http1-conn-shutdown! e))
 
-;; One step for a reader of request content, without blocking: a timeout that is due, or
-      ;; input. #f when there is nothing to do now: then input-or-deadline-evt is the wait.
+      ;; One step for a reader of request content, without blocking: input, or a timeout that is due.
+      ;; The input first: it may have come while the handler did something else. #f when there is
+      ;; nothing to do now: then input-or-deadline-evt is the wait.
       (define (step!)
-        (define d (http1-conn-next-deadline e (now)))
         (cond
-          [(and d (>= (now) d)) (dispatch! (http1-conn-timeout! e (now))) #t]
-          [(http1-conn-reading? e) (read-input!)]
-          [else #f]))
+          [(and (http1-conn-reading? e) (read-input!)) #t]
+          [else
+           (define d (http1-conn-next-deadline e (now)))
+           (and d (>= (now) d) (begin (dispatch! (http1-conn-timeout! e (now))) #t))]))
 
       ;; ready when step! may have something to do. Its wrappers do no I/O: a port read inside
       ;; the wrapper of a custom port's evt (the body port) fails when the transport is a custom
@@ -804,7 +900,8 @@
       ;; variables, which cost every request 260 instructions.)
       (define (write-all! bs start end)
         (cond
-          [(not bs) (write-parts! c ln e out write-to! write-failed)]
+          [(not bs)
+           (write-parts! c ln e out write-to! write-failed (and (not streaming?) (http1-conn-output-borrowed? e)))]
           [(borrowed? ln) (write-records! ln (lambda (write) (write bs start end)) write-to! write-failed)]
           [else (write-to! out bs start end)]))
 
@@ -822,13 +919,29 @@
             (when (< i end)
               (define k (write-bytes-avail* bs out i end))
               (cond
-                [(and k (> k 0)) (loop (+ i k))]
+                [(and k (> k 0))
+                 (when write-rate (set! taken (+ taken k)))
+                 (loop (+ i k))]
                 [else
+                 (define since (and write-rate (now)))
                  (define k2 (sync/timeout write-timeout (write-bytes-avail-evt bs out i end)))
                  (unless k2
                    (count-error! cs 'write-timeout)
                    (abort 'write-timeout))
+                 (when write-rate (check-rate! k2 since))
                  (loop (+ i k2))]))))))
+
+      ;; The peer took k bytes, for which the thread waited since `since`. The waits count and not the
+      ;; time in between, in which the application may have had nothing to send.
+      (define (check-rate! k since)
+        (set! taken (+ taken k))
+        (set! waited (+ waited (- (now) since)))
+        (when (>= waited (* 1000 write-timeout))
+          (when (< (* 1000 taken) (* write-rate waited))
+            (count-error! cs 'write-rate)
+            (abort 'write-rate))
+          (set! taken 0)
+          (set! waited 0)))
 
       ;; what a loop encrypted and could not send, which the transport holds
       (define (write-held!)
@@ -858,6 +971,38 @@
 
       (define (make-body-port st)
         (define continue-checked? #f)
+        ;; The content's idle timeout runs while at least one thread of the handler waits for content: in
+        ;; between, the handler does something else.
+        (define waits (box (content-waits '() -inf.0)))
+        ;; A call that may become a wait: leaves out the time since the last wait ended, when none is in
+        ;; progress. A thread has one wait at a time, and none when it is dead: an entry that is left of
+        ;; such a one (the thread was stopped as its wait ended) goes now.
+        (define (wanted!)
+          (define t (now))
+          (define ws
+            (content-waits-update!
+             waits
+             (lambda (ws)
+               (content-waits (filter (lambda (w) (not (or (eq? (unbox w) (current-thread)) (thread-dead? (unbox w)))))
+                                      (content-waits-in-progress ws))
+                              t))))
+          (http1-conn-content-wanted! e (if (null? (content-waits-in-progress ws)) (content-waits-changed ws) t) t))
+        ;; the evt to wait on. A caller that does not sync on it, as read-bytes-avail!*, waits for no time.
+        ;; An evt does not tell when a sync gives it up (sync/timeout, another evt), hence the thread.
+        (define (content-evt)
+          (define evt (input-or-deadline-evt))
+          (nack-guard-evt
+           (lambda (nack)
+             (define w (box (current-thread)))
+             (define (ended _)
+               (content-waits-update! waits
+                                      (lambda (ws)
+                                        (define all (content-waits-in-progress ws))
+                                        (if (memq w all) (content-waits (remq w all) (now)) ws)))
+               0)
+             (content-waits-update! waits (lambda (ws) (content-waits (cons w (content-waits-in-progress ws)) (now))))
+             (parameterize ([current-custodian cust]) (thread (lambda () (ended (sync nack)))))
+             (wrap-evt evt ended))))
         ;; reads with dest, or an evt (result 0: call again) to wait on
         (define (deliver! dest)
           (define chunks (bstate-chunks st))
@@ -882,6 +1027,7 @@
             (when (and (eq? current st) (eqv? (http1-conn-current-request e) (bstate-id st))
                        (http1-conn-continue! e (bstate-id st)))
               (flush!)))
+          (wanted!)
           (let loop ()
             (feed-buffered!)
             (cond
@@ -890,7 +1036,7 @@
                (raise (exn:fail:http "request content cut short: the connection can carry no more"
                                      (current-continuation-marks) 400 'incomplete))]
               [(step!) (loop)]
-              [else (wrap-evt (input-or-deadline-evt) (lambda (_) 0))])))
+              [else (content-evt)])))
         (make-input-port 'http-request-body
                          (lambda (dest) (or (deliver! dest) (wait dest)))
                          #f
@@ -901,17 +1047,20 @@
             (http-headers-add h #"Server" server-header)
             h))
 
+      ;; Answers for a handler that gave no response that can be sent: result is what it returned, or a
+      ;; failure. Must not fail itself, whatever the application's log procedure does.
       (define (answer-failure! id result)
-        (define status (if (exn:fail:http? result) (exn:fail:http-status result) 500))
+        ;; an exn:fail:http that is not from the server may have any status
+        (define given (and (exn:fail:http? result) (exn:fail:http-status result)))
+        (define status (and (exact-integer? given) (<= 400 given 599) given))
         (count-error! cs 'handler)
-        (log! c (if (exn:fail:http? result) 'debug 'error)
+        (log! c (if status 'debug 'error)
               (cond
-                [(exn? result) (format "handler failed: ~a" (exn-message result))]
-                [(raised? result) (format "handler raised ~e" (raised-value result))]
-                [else (format "handler returned ~e" result)])
+                [(or (exn? result) (raised? result)) (string-append "handler " (failure-text result))]
+                [else (format "handler returned ~a" (shown result))])
               (and (exn? result) result))
-        (add! (counters-responses cs) 1)
-        (http1-conn-respond! e id status (headers-for empty-http-headers) #:date ((http-clock-date clock)) #:body #""))
+        (http1-conn-respond! e id (or status 500) (headers-for empty-http-headers)
+                             #:date ((http-clock-date clock)) #:body #""))
 
       (define (send! bs [s 0] [en (bytes-length bs)])
         (http1-conn-send-body! e bs s en)
@@ -921,7 +1070,6 @@
         (define body (http-response-body r))
         (define h (headers-for (http-response-headers r)))
         (define date ((http-clock-date clock)))
-        (add! (counters-responses cs) 1)
         (cond
           [(and (not body) (not (http-status-has-body? method (http-response-status r))))
            ;; HEAD, 304, 204: Content-Length only when #:length gives it (the length of the content a
@@ -935,11 +1083,12 @@
           [else
            (http1-conn-respond! e id (http-response-status r) h #:reason (http-response-reason r) #:date date
                                 #:length (http-response-length r))
-           (define ok?
-             (with-handlers ([not-break? (lambda (x) (count-error! cs 'response-body) (log-raised! c "response content failed" x) #f)])
+           (set! streaming? #t)
+           (define failed
+             (attempt failure
                (cond
                  [(input-port? body)
-                  (define chunk (make-bytes 16384))
+                  (define chunk (make-bytes (http-server-config-content-chunk cfg)))
                   (let loop ()
                     (define n (read-bytes-avail! chunk body))
                     (unless (eof-object? n)
@@ -948,23 +1097,43 @@
                   (close-input-port body)]
                  [else (body send!)])
                (http1-conn-finish! e)
-               #t))
-           (unless ok? (abort 'response-failed))]))
+               #f))
+           (set! streaming? #f)
+           (when failed
+             (when (input-port? body) (attempt void (close-input-port body)))
+             (cond
+               ;; nothing was sent yet, not even the head
+               [(http1-conn-retract! e) (answer-failure! id failed)]
+               [else
+                (count-error! cs 'response-body)
+                (log-raised! c "response content failed" (if (raised? failed) (raised-value failed) failed))
+                (abort 'response-failed)]))]))
 
-      (define (upgrade! id u)
+      (define (upgrade! id method u)
+        (define status (http-upgrade-status u))
         (define date ((http-clock-date clock)))
-        (with-handlers ([exn:fail:contract? (lambda (x) (answer-failure! id x))])
-          (http1-conn-respond! e id (http-upgrade-status u) (headers-for (http-upgrade-headers u)) #:date date)
-          (add! (counters-responses cs) 1)
-          (flush!)
-          (define leftover (subbytes buf bstart bend))
-          (when ln (give-back! ln))
-          (with-handlers ([not-break? (lambda (x) (log-raised! c "upgraded connection failed" x))])
-            (define proc (http-upgrade-proc u))
-            (if (procedure-arity-includes? proc 3)
-                (proc t leftover (ctx-stop-evt c))
-                (proc t leftover)))
-          (abort 'upgraded)))
+        (define refused
+          (cond
+            [(http-status-switches? method status)
+             (catch exn:fail:contract? values
+               (http1-conn-respond! e id status (headers-for (http-upgrade-headers u)) #:date date)
+               #f)]
+            [else (exn:fail:contract (format "http-upgrade: status ~a to a request other than CONNECT" status)
+                                     (current-continuation-marks))]))
+        (cond
+          [refused (answer-failure! id refused)]
+          [else
+           (flush!)
+           (define leftover (subbytes buf bstart bend))
+           (when ln (give-back! ln))
+           (attempt
+             (lambda (x) (log-raised! c "upgraded connection failed" x))
+             (define proc (http-upgrade-proc u))
+             (if (procedure-arity-includes? proc 3)
+                 (proc t leftover (ctx-stop-evt c))
+                 (proc t leftover))
+             (void))
+           (abort 'upgraded)]))
 
       (define (serve-request! ev)
         (define id (http-conn-request-id ev))
@@ -980,25 +1149,52 @@
         (define body (if (eqv? (http-conn-request-framing ev) 0) #f (make-body-port st)))
         (define req (http-request id (http-conn-request-head ev) (http-transport-peer-host t)
                                   (http-transport-peer-port t) (http-transport-tls t) body))
-        (define result (catch not-break? failure ((ctx-handler c) req)))
+        (define result (attempt failure ((ctx-handler c) req)))
         (when (and (not stopped?) ((ctx-stopped? c))) (stop!))
+        (add! (counters-responses cs) 1)
         (cond
           [(http-response? result) (send-response! id (http-request-head-method (http-conn-request-head ev)) result)]
-          [(http-upgrade? result) (upgrade! id result)]
+          [(http-upgrade? result) (upgrade! id (http-request-head-method (http-conn-request-head ev)) result)]
           [else (answer-failure! id result)])
         (set! current #f)
-        ;; responses to pipelined requests go out together
-        (unless (and (ormap http-conn-request? queue) (eq? (http1-conn-state e) 'open))
+        ;; responses to pipelined requests go out together, up to output-limit, and unless the next
+        ;; handler could change the content of this one
+        (unless (and (ormap http-conn-request? queue) (eq? (http1-conn-state e) 'open)
+                     (< (http1-conn-output-size e) output-limit) (not (http1-conn-output-borrowed? e)))
           (flush!)))
+
+      ;; Something raised outside of a handler and of content: a response that the engine refuses. The
+      ;; request being answered gets 500 when nothing of its response was sent; otherwise the connection
+      ;; ends.
+      (define (recover! failed)
+        (define id (and current (bstate-id current)))
+        (set! current #f)
+        (cond
+          [(and id (eqv? (http1-conn-current-request e) id)
+                (or (not (http1-conn-responding? e)) (http1-conn-retract! e)))
+           (answer-failure! id failed)
+           (flush!)]
+          [else
+           (count-error! cs 'connection)
+           (log-raised! c "connection failed" (if (raised? failed) (raised-value failed) failed))
+           (abort 'failed)]))
 
       (write-all! output 0 (bytes-length output))
       (when (and lc ln) (write-held!))
       (when end? (abort 'done))
-      (let loop ()
-        (define ev (next-request!))
-        (when ev
-          (serve-request! ev)
-          (loop)))
+      ;; one exception handler around all requests, not one per request
+      (let resume ()
+        (define failed
+          (attempt failure
+            (let loop ()
+              (define ev (next-request!))
+              (when ev
+                (serve-request! ev)
+                (loop)))
+            #f))
+        (when failed
+          (recover! failed)
+          (resume)))
       (flush!)
       'done))
 

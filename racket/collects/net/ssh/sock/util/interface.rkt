@@ -15,5 +15,6 @@
 (struct ssh-dialer (connect))
 ;; accept-evt: an event whose result is an ssh-stream. It raises an exception when one connection could not be taken;
 ;; the listener goes on. close: -> void; address: as above, with the actual port
-;; closed-evt: ready from when the listener is closed, by whatever; accept-evt then gives no more streams
+;; closed-evt: ready from when the listener is closed, by whatever; no more streams come then. When the SSH connection that a
+;; listener depends on has ended, accept-evt still gives those that came before
 (struct ssh-listener (accept-evt close address closed-evt))

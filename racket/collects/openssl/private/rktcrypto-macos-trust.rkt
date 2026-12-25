@@ -17,7 +17,8 @@
 (require ffi/unsafe)
 
 (provide macos-trust-available?
-         macos-trust-evaluate)
+         macos-trust-evaluate
+         macos-trust-evaluate/code)
 
 (define macos? (eq? 'macosx (system-type 'os*)))
 (define cf (and macos? (ffi-lib "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")))
@@ -84,6 +85,13 @@
 ;; chain, chain-ders being the chain it built (leaf first, ending with the
 ;; trusted root), or (values #f message).
 (define (macos-trust-evaluate ders #:purpose purpose #:ocsp [ocsp #f])
+  (define-values (ok? result code) (macos-trust-evaluate/code ders #:purpose purpose #:ocsp ocsp))
+  (values ok? result))
+
+;; a third value: 'expired, 'not-yet-valid or 'revoked when that is the
+;; system's reason (errSecCertificateExpired, errSecCertificateNotValidYet,
+;; errSecCertificateRevoked in SecBase.h), else #f
+(define (macos-trust-evaluate/code ders #:purpose purpose #:ocsp [ocsp #f])
   (unless macos-trust-available?
     (error 'macos-trust-evaluate "system trust evaluation is not available"))
   (define owned '())                              ; CF objects to release
@@ -110,12 +118,18 @@
      (define-values (ok? err) (SecTrustEvaluateWithError trust))
      (own! err)
      (cond
-       [ok? (values #t (evaluated-chain trust own!))]
+       [ok? (values #t (evaluated-chain trust own!) #f)]
        [else
         (values #f (if err
                        (let ([d (own! (CFErrorCopyDescription err))])
                          (format "~a (~a)" (if d (cfstring->string d) "rejected") (CFErrorGetCode err)))
-                       "rejected"))]))
+                       "rejected")
+                (and err
+                     (case (CFErrorGetCode err)
+                       [(-67818) 'expired]
+                       [(-67819) 'not-yet-valid]
+                       [(-67820) 'revoked]
+                       [else #f])))]))
    (lambda () (for-each CFRelease owned))))
 
 (define (evaluated-chain trust own!)

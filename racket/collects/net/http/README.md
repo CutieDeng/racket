@@ -187,7 +187,7 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 | 字段值里有控制字符（HTAB 除外） | 400 | §5.5 |
 | 同时有 Transfer-Encoding 和 Content-Length | 400 | §6.1 允许拒绝 |
 | HTTP/1.0 请求带 Transfer-Encoding | 400 | §6.1 |
-| chunked 不是最后一个编码，或出现不止一次 | 400 | §6.3、§7 |
+| chunked 不是最后一个编码，出现不止一次，或带参数（`chunked;q=1`） | 400 | §6.3、§7 |
 | chunked 以外的传输编码 | 501 | §6.1 |
 | 多个 Content-Length 值不同 | 400；值相同时当作一个值 | RFC 9110 §8.6 |
 | HTTP/1.1 请求没有 Host，或有多个 Host | 400 | §3.2 |
@@ -207,6 +207,7 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 
 输出：
 - 响应按请求顺序，只能回答最早的未回答请求（`id`），否则抛合同错误。
+- 响应开始前先检查全部参数；被拒绝的调用不在输出里留下字节。已开始的响应在输出被取走之前可以用 `http1-conn-retract!` 整个收回，驱动用它把失败的响应换成 500。
 - 引擎决定 framing，调用方不得自己设 Content-Length 或 Transfer-Encoding：`#:body` 或 `#:length` 用 Content-Length；否则 HTTP/1.1 请求用 chunked，HTTP/1.0 发到关闭为止。HEAD、1xx、204、304 不发内容，给的数据丢弃；HEAD 和 304 给了长度时写 Content-Length。
 - 下列情况响应带 `Connection: close`，发完关闭：请求不保持连接；调用方设了 close；内容发到关闭为止；响应开始时请求的消息体没收完（剩余部分不读也不丢弃）；输入已结束、出错或正在优雅停止时的最后一个响应。HTTP/1.0 保持连接时带 `Connection: keep-alive`。
 - `take-output!` 之后，`'closing` 变成 `'closed`：把取出的字节写完就关闭。
@@ -214,9 +215,9 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 时间（毫秒，调用方传入）：
 - 新连接没有收到任何字节：按读首部超时（10 s）关闭，不回答。
 - 收到头的第一个字节起：读首部超时，到时回 408。
-- 读消息体：每收到一个字节重新计时（30 s），到时请求的消息体失败（408）。请求带 `Expect: 100-continue` 且还没发 100 时不计时。
+- 读消息体：每收到一个字节重新计时（30 s），到时请求的消息体失败（408）。请求带 `Expect: 100-continue`、还没发 100 且响应还没开始时不计时。只累计处理函数等内容的时间：每次开始等待时，驱动用 `http1-conn-content-wanted!` 告诉引擎上一次等待何时结束，两次等待之间的时间不算。处理函数放弃的等待（例如 `(sync/timeout 1 port)` 返回 `#f`）照样累计，所以反复这样等待的处理函数仍会在对端停滞时得到 408。不等待的探查（`read-bytes-avail!*`、`byte-ready?`、超时为 0 的 `sync/timeout`）不累计：只用它们轮询的处理函数要自己限制总时间。处理函数的几个线程同时用这个端口时，只要有一个在等就累计；另一个线程的探查不影响它。
 - 所有请求都已回答且没有缓冲的输入：keep-alive 空闲超时（60 s），到时直接关闭。
-- 应用正在处理请求时不计时；写超时由连接驱动负责。
+- 应用正在处理请求时不计时；写超时由连接驱动负责。这时下一个请求的头可能已经收到一半，它的读首部超时从最后一个响应结束时算。
 - 100 Continue 只在调用方调用 `http1-conn-continue!` 时发出（一般是处理函数第一次读消息体时）。
 
 ### H3 的实现（2026-12-19）
@@ -257,7 +258,7 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 
 文件：
 - `transport/util/interface.rkt`：`http-transport`（端口、`close`、`abandon`、对端地址、TLS 信息）、`http-pending-connection`（`start` 在连接线程里执行，TLS 握手在这里做）、`http-listener`（`accept-evt`、`close`、`port`）。
-- `transport/component/tcp.rkt`：`make-tcp-http-listener`。输出端口不缓冲；Racket 在这种模式下不设 TCP_NODELAY，一个响应分几次小写入时，后面的写可能等对端的延迟 ACK（Linux 上约 40 ms）。两个 TLS 传输不受影响：它们绕过端口缓冲写，保留缺省模式和 TCP_NODELAY。正常关闭先关写端，再读掉对端还在发的数据（最多 1 s、256 KiB）后关读端，避免带着未读输入关闭 socket 触发 RST、对端丢掉还没读的响应（RFC 9112 §9.6）。
+- `transport/component/tcp.rkt`：`make-tcp-http-listener`。输出端口不缓冲；Racket 在这种模式下不设 TCP_NODELAY，一个响应分几次小写入时，后面的写可能等对端的延迟 ACK（Linux 上约 40 ms）。两个 TLS 传输不受影响：它们绕过端口缓冲写，保留缺省模式和 TCP_NODELAY。正常关闭先关写端，再读掉对端还在发的数据（最多 `#:linger` 秒、`#:linger-bytes` 字节，缺省 1 s、256 KiB；`http-serve` 从服务器配置取这两个值，两个 TLS 监听器有同样的参数）后关读端，避免带着未读输入关闭 socket 触发 RST、对端丢掉还没读的响应（RFC 9112 §9.6）。
 - `transport/component/rkttls.rkt`：`make-rkttls-http-listener`，握手超时 10 s；`tls` 信息含 `alpn`、`cipher`、`group`、`resumed?`。正常关闭等 rkttls 的线程把剩下的记录全部写进 TCP；TCP 连续 `#:write-timeout`（30 s）不收任何字节才放弃。两个 TLS 监听器的 `#:write-timeout` 与服务器配置里的写超时（`http-timeouts-write`）相互独立，自己组装时要传同一个值；`http-serve` 对它用的监听器已经这样做。
 - `server/util/config.rkt`、`message.rkt`、`stats.rkt`：`http-server-config`、`http-clock`；`http-request`、`http-response`（内容为 bytes、字符串、输入端口、`(send) -> any` 过程或 `#f`）、`http-upgrade`；`http-stats`。
 - `server/component/clock.rkt`：单调时钟；Date 按秒缓存。
@@ -276,9 +277,13 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 
 连接驱动：
 - 处理函数在连接线程里执行。请求内容是一个输入端口：没有数据时返回一个事件（自定义端口不能阻塞），事件就绪时读传输层、喂给引擎；第一次读时按需发 100 Continue。处理函数不读内容就回答时，引擎回 `Connection: close`。
-- 处理函数抛 `exn:fail:http` 用其状态码回答，其他异常、抛出的非异常值和非响应返回值回 500，记日志（缺省 logger 主题 `'http-server`）。响应内容的过程和 `http-upgrade` 的过程抛出的东西同样记日志，连接结束。break 不捕获，结束连接。
-- 写用 `write-bytes-avail-evt`，每次等待不超过写超时（30 s）；超时放弃连接，计入 `write-timeout`。
-- 后面已有 pipelined 请求时，响应留在输出缓冲里，和后面的一起写（缓冲小于 64 KiB）。
+- 处理函数抛 `exn:fail:http` 且状态是 4xx 或 5xx 时用其状态码回答；其他状态、其他异常、抛出的非异常值和非响应返回值回 500，记日志（缺省 logger 主题 `'http-server`）。
+- 响应的任何部分都还没有发出时，失败一律回 500：不合法的原因短语、`body-limit` 过程抛异常、内容过程或端口在给出足够数据之前失败、`send` 的范围不在 bytes 之内、内容比 `#:length` 长或短、对 GET 用 101 以外的状态升级。已经发出一部分之后，记日志并结束连接。日志过程自己抛异常不影响连接。break 不捕获，结束连接。
+- 服务器通过 `attempt`（`wire/util/error.rkt`）调用应用的过程：处理函数、内容、`body-limit`、日志、时钟的日期、升级过程、快速通道的路由。跳到缺省的续延提示（`abort-current-continuation` 加 `default-continuation-prompt-tag`，或 `error-escape-handler`）和抛异常同样算失败；没有这条规则时它会结束连接线程，在事件循环里会结束整个循环。日志里失败的文字由 `raised-text` 生成：抛出的值不是异常时，打印它也要运行应用的过程，同样可能失败。处理函数杀掉自己的线程或关闭连接的 custodian 时没有线程可以回答，连接直接关闭。
+- 内容过程给 `send` 的参数在加入输出之前检查。写出时的 `exn:fail` 一律当作连接断开，不记日志，所以应用的错误不能留到那时才出现。
+- 时钟的日期过程抛异常或给出不合法的值时，响应照常发出，只是没有 Date；记一条错误日志，计入 `clock`。普通路径、快速通道和事件循环都一样（`make-ctx`）。
+- 写用 `write-bytes-avail-evt`，每次等待不超过写超时（30 s）；超时放弃连接，计入 `write-timeout`。这个超时只限制没有进展的时间；对端每次收一点时，用 `#:write-rate`（字节/s，缺省不限）规定最低速率。
+- 后面已有 pipelined 请求时，响应留在输出缓冲里，和后面的一起写。上限见「待发送的输出」。
 - Upgrade：写出 101 之后把传输层和已读未用的字节交给 `http-upgrade` 的过程。
 
 停止：`http-server-stop!` 停止接受、关闭监听，空闲连接立即关闭，正在处理的请求回答后带 `Connection: close` 关闭；宽限期（缺省 5 s）后关闭剩下的连接。
@@ -297,10 +302,13 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 - 一个连接一条 pump 线程，独占传输层的读写；其他线程发送、关闭、接收都经过一把锁操作引擎。pump 每轮 sync 一次：输入（接收队列有空位时）、写出、引擎的下一个计时、发送方的通知、服务器停止。
 - 多次发送排进引擎的输出缓冲，pump 一次写出。
 - 发送背压：排队未写的字节超过 `#:send-buffer`（1 MiB）时，`websocket-send!` 等到降下来再排。连接不在 open 状态时返回 `#f`，不抛异常（广播时对端随时可能关闭）。
+- break：break 可以中断发送前对空位的等待；此后整条消息在关闭 break 的状态下排入输出，不会只发出半个帧。等锁也在关闭 break 的状态下进行，持锁时间只有一次引擎操作（与 TLS、QUIC 的锁相同）。接收队列本身是事件，取走消息是选中事件的一部分，被 break 或被杀的接收线程不会使队列与通知不一致；配合 `sync/enable-break` 使用时，break 与取到消息只发生其一。
+- 被杀的线程：锁是 `openssl/private/kill-safe-lock.rkt` 的可接管锁。线程在改动引擎时被杀，输出里可能留有半个帧，所以下一个取得锁的线程结束这条连接：不再发送，放弃传输层，`ws-closed` 为 1006，原因为 `a thread was killed while it used the connection`。改动引擎的线程从取锁前到放锁后登记在连接上，pump 同时等它们的死亡，所以没有别的线程再用这条连接、对端也不发数据时，连接同样立即结束；之后的 `websocket-send!` 返回 `#f`。只读操作（`websocket-state`、`websocket-buffered-amount`）中被杀不影响连接。
+- 锁的交接：一个线程连续发送时，等锁超过 1 ms 的线程在下一次释放时直接得到锁；不到 1 ms 时锁空出来，唤醒最早的等待者去取，刚释放的线程也可以再取。每次释放都交接会使两个忙线程的每次取锁都换一次线程。1 ms 是参数 `current-kill-safe-lock-hand-over-ms`（`openssl/private/kill-safe-lock`，非负实数，0 = 每次释放都交接）在 `start-websocket` 时的值（`websocket-upgrade` 在连接线程里调用它）。TLS 连接与 QUIC 端点的锁同样在建立时读这个参数。
 - 接收背压：队列里有 `#:queue`（64）条消息时 pump 不再读。一次读入的数据可能含多条消息，所以队列长度可以超过这个值，最多再多一个读缓冲（16 KiB）里的消息。应用超过 idle-timeout 不取消息，连接按 1006 断开。
 - 写超时：输出连续 `#:write-timeout`（30 s）没有进展，放弃连接（`abandon`），1006。
 - 结束：引擎关闭并且输出写完，pump 结束。服务端角色由服务器关 TCP（RFC 6455 §7.1.1：服务端先关）；客户端角色等服务端关闭，最多等 close-timeout。
-- `ws-closed` 在接收队列里排在所有消息之后，取到后一直就绪。pump 被 custodian 关掉时，接收和 `websocket-closed-evt` 返回 1006，不会一直等。
+- `ws-closed` 在接收队列里排在所有消息之后，取到后一直就绪。pump 被 custodian 关掉时，接收先交出已收到的消息，然后和 `websocket-closed-evt` 一样返回 1006，不会一直等。
 - `websocket-upgrade` 的 `proc` 返回时发 Close 1000，抛异常时发 1011 再把异常交给服务器记日志；等关闭握手结束才返回。服务器停止时，打开的 WebSocket 收到 Close 1001。
 
 对前面阶段的改动：
@@ -1337,6 +1345,29 @@ macOS（`dt/tc.rkt`，交替 4 轮，含内核）：每请求 55,450 → 52,169 
 
 未验证：lan-11；Windows；aarch64 Linux；Racket BC。
 
+### 待发送的输出（2026-12-25）
+
+**上限**。`http-limits` 的 `pending-output`（缺省 64 KiB）限制一个连接上已生成、还没被套接字收下的响应。达到上限后先发送，发完才处理下一个请求；对端不读时停在这里，不再读它的请求。四条路径都一样：连接线程和事件循环，普通路径和快速通道，明文和 TLS。
+
+- 上限在两个响应之间检查，所以实际最多是上限加一个响应。单个响应的大小由应用决定；要限制它，用内容过程或端口分段交出（每段 `#:content-chunk`，缺省 16 KiB）。
+- 事件循环里，写不完的连接离开循环，由线程按写超时继续；剩下的输入跟着它走。
+- 大于两倍上限的输出缓冲，在下一次输出用不到这么大时换成小的；一直发大响应的连接留着它，不每次重新分配。所以空闲连接最多留着它最后一个大响应那么大的缓冲。
+
+**内容归谁**。处理函数返回以后可以马上改写它给出的 bytes，已提交的响应不变：
+
+| 内容 | 做法 |
+|---|---|
+| 不可变 bytes；字符串 | 按引用发送，不复制 |
+| 可变 bytes，16 KiB 以下 | 复制进输出缓冲 |
+| 可变 bytes，16 KiB 及以上 | 先按引用做一次非阻塞写；套接字没收完时，等待之前把剩下的部分复制一份 |
+| 内容过程 `send` 交出的 bytes | `send` 返回之前已经发出或复制，不另外保存 |
+
+TLS 的做法：每次加密最多 128 KiB 再写；第一次要等待时，把还没加密的部分复制一份，之后从副本加密。
+
+非阻塞写期间处理函数不在运行，所以套接字一次收下的部分不需要复制。处理函数留下的其他线程如果同时在改这些 bytes，结果不确定：需要这样用时交出不可变的 bytes。快速通道把内容复制进输出缓冲，没有这个问题。
+
+测试在 `output-test.rkt`。
+
 ### 与 v9.3-dev 合并（2026-12-22）
 
 H9–H20 与 v9.3-dev 的 `c927224455`（连接不管怎样结束都释放）改的是同一部分代码。合并时以后者的连接记录为准：打开的连接是一个不可变集合，用 `box-cas!` 替换，没有锁；空闲槽挂在连接上，原来的线程表和锁去掉。另有两处要改才正确，不改时 `loop-test` 里对应的用例失败：
@@ -1439,10 +1470,14 @@ H9–H20 与 v9.3-dev 的 `c927224455`（连接不管怎样结束都释放）改
 | 请求体（Content-Length 或 chunked 累计） | 10 MiB，处理函数可以按请求调整 | 413，关闭连接 |
 | chunk-size 行长度 | 1 KiB（chunk 扩展忽略） | 400，关闭连接 |
 | pipelining 中待处理的请求数 | 16 | 停止读取，直到队列变短 |
+| 待发送的输出（`pending-output`；任意正整数，很大的值等于不限） | 64 KiB，加一个响应 | 停止处理和读取请求，直到发出 |
 | 读首部超时（从首字节或上一个响应结束时算） | 10 s | 408，关闭连接 |
-| 读消息体的空闲超时 | 30 s | 408，关闭连接 |
+| 读消息体的空闲超时（只在处理函数等内容时算） | 30 s | 408，关闭连接 |
 | keep-alive 空闲超时 | 60 s | 直接关闭 |
 | 写超时（对端不读） | 30 s | 放弃连接 |
+| 最低写出速率（`write-rate`；等待时间每累计一个写超时检查一次） | 不限 | 放弃连接 |
+| 正常关闭时读掉对端数据的时间和字节数（`linger`、`linger-bytes`） | 1 s；256 KiB | 关闭套接字 |
+| accept 失败后重试的间隔（`accept-retry`） | 0.05 s | — |
 | 总连接数；每个来源地址的连接数 | 10000；256 | 总数满了就暂停 accept；单个地址满了，新连接直接关闭 |
 | WebSocket 单帧大小；单条消息大小；分片数 | 1 MiB；16 MiB；1024 | 关闭码 1009 |
 | WebSocket 控制帧 | ≤125 字节，不分片（RFC 6455 §5.5） | 关闭码 1002 |

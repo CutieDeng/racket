@@ -116,7 +116,7 @@
   [byte-ready/inner
    (lambda (work-done!)
      (cond
-       [(eqv? (rktio_poll_read_ready_r rktio fd) RKTIO_POLL_READY)
+       [(poll-ready? (rktio_poll_read_ready_r rktio fd))
         #t]
        [else (fd-input-wait-evt this)]))]
 
@@ -232,6 +232,7 @@
   [flush-handle #f]
   [buffer-mode 'block]
   [custodian-reference #f]
+  [closed-box (box #f)] ; shared with the port's `fd-evt`; set to #t when the port is closed
 
   #:static
   [fast-mode!
@@ -315,6 +316,8 @@
             (sync evt)
             (port-lock this)
             (check-open)
+            ;; another thread may have switched to fast mode meanwhile
+            (slow-mode!)
             (loop rem)]
            [else
             ;; account for the written bytes: advance the port's offset
@@ -459,8 +462,12 @@
           (flush-buffer-fully-if-newline src-bstr src-start src-end enable-break?))
         (fast-mode! amt)
         amt]
-       [(not (flush-buffer no-escape?))
-        (wrap-evt evt (lambda (v) #f))]
+       [(let ([r (flush-buffer no-escape?)])
+          (cond
+            [(procedure? r) r] ; possible result in `no-escape?` mode
+            [r #f]
+            [else (wrap-evt evt (lambda (v) #f))]))
+        => values]
        [else
         (define n (rktio_write_in_r rktio fd src-bstr src-start src-end))
         (cond
@@ -492,6 +499,7 @@
        (when flush-handle
          (plumber-flush-handle-remove! flush-handle))
        (set! bstr #f)
+       (wake-fd-output-waiters! this)
        (define err (fd-close fd fd-refcount))
        (unsafe-custodian-unregister this custodian-reference)
        ;; --
@@ -540,6 +548,19 @@
   [prop:place-message (lambda (port)
                         (lambda ()
                           (fd-port->place-message port)))])
+
+;; ----------------------------------------
+
+;; with lock held and in rktio-sleep-relevant mode
+;; Ends every wait for `p` to accept output. That's needed when the fd
+;; stays open for an input port, since the OS then has nothing to report.
+;; A 'remove also signals threads that wait for input from the same fd,
+;; but they check again whether there is input
+(define (wake-fd-output-waiters! p)
+  (set-box! (fd-output-port-closed-box p) #t)
+  (define fd (fd-output-port-fd p))
+  (when (fd-semaphore-update!* fd 'check-write)
+    (fd-semaphore-update!* fd 'remove)))
 
 ;; ----------------------------------------
 
@@ -605,7 +626,7 @@
                                #:custodian [cust (current-custodian)])
   (define fd (fd-output-port-fd p))
   (define fd-refcount (fd-output-port-fd-refcount p))
-  (define evt (fd-evt fd RKTIO_POLL_WRITE fd-refcount #f))
+  (define evt (fd-evt fd RKTIO_POLL_WRITE fd-refcount (fd-output-port-closed-box p)))
   (define flush-handle (and plumber
                             (plumber-add-flush! plumber
                                                 (lambda (h)
@@ -692,10 +713,10 @@
 ;; ----------------------------------------
 
 ;; The ready value for an `fd-evt` is 0, so it can be used directly
-;; for an input port. If `polled-box` is a box, then the event is also
-;; ready when the box contains #t; see `fd-input-wait-evt`
+;; for an input port. The event is also ready when `done-box` contains
+;; #t; see `fd-input-wait-evt` and `wake-fd-output-waiters!`
 
-(struct fd-evt (fd mode fd-refcount polled-box)
+(struct fd-evt (fd mode fd-refcount done-box)
   #:property
   prop:evt
   (poller
@@ -712,11 +733,9 @@
         (define ready?
           (or
            (and (eqv? RKTIO_POLL_READ (bitwise-and mode RKTIO_POLL_READ))
-                (eqv? (rktio_poll_read_ready_r rktio (fd-evt-fd fde))
-                      RKTIO_POLL_READY))
+                (poll-ready? (rktio_poll_read_ready_r rktio (fd-evt-fd fde))))
            (and (eqv? RKTIO_POLL_WRITE (bitwise-and mode RKTIO_POLL_WRITE))
-                (eqv? (rktio_poll_write_ready_r rktio (fd-evt-fd fde))
-                      RKTIO_POLL_READY))))
+                (poll-ready? (rktio_poll_write_ready_r rktio (fd-evt-fd fde))))))
         (cond
           [ready?
            (end-rktio)
@@ -731,7 +750,9 @@
                                           'write)))
            => (lambda (s) ; got a semaphore
                 (end-rktio)
-                (values #f (wrap-evt s (lambda (s) 0))))]
+                ;; The semaphore is also posted when waits for the other
+                ;; direction of a socket have to end, so check again
+                (values #f (replace-evt s (lambda (s) fde))))]
           [else
            (end-rktio)
            ;; If `sched-info` in `poll-ctx` is not #f, then we can register this file
@@ -754,9 +775,13 @@
 
 ;; no need to consult the fd, or it must not be used anymore
 (define (fd-evt-done? fde)
-  (define b (fd-evt-polled-box fde))
   (or (zero? (unbox (fd-evt-fd-refcount fde)))
-      (and b (unbox b))))
+      (unbox (fd-evt-done-box fde))))
+
+;; an error counts as ready, since a read or write will report it
+(define (poll-ready? r)
+  (or (eqv? r RKTIO_POLL_READY)
+      (rktio-error? r)))
 
 ;; ----------------------------------------
 ;; Wait on rktio-level flushing. At the time of writing, this is
@@ -805,10 +830,14 @@
                                        (wake-fd-input-waiters! port)]
                                       [else
                                        (send fd-output-port port on-close)
-                                       (send fd-output-port port drop-buffer!)])
+                                       (send fd-output-port port drop-buffer!)
+                                       (wake-fd-output-waiters! port)])
                                     (void (fd-close fd fd-refcount)) ; errors discarded
                                     (set-closed-state! port)
-                                    (end-rktio-sleep-relevant)))))
+                                    (end-rktio-sleep-relevant)
+                                    ;; also makes progress evts ready
+                                    (when (input-port? port)
+                                      (send fd-input-port port close-peek-buffer))))))
                              #f
                              #f))
 

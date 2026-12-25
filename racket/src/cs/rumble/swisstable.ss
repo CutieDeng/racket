@@ -61,10 +61,31 @@
 ) ; end define
 (define swisstable-min-capacity 16
 ) ; end define
-;; capacity bound imposed by the fixnum-packed scan state (g << 28)
-(define swisstable-max-capacity (fxsll 1 28
+;; capacity bound imposed by the fixnum-packed scan state (g << 28),
+;; and by the slot-vector length 2 * capacity, which has to be a
+;; fixnum when fixnums have only 30 bits
+(define swisstable-max-capacity (fxsll 1 (fxmin 28 (fx- (fixnum-width
+                                                        ) ; end fixnum-width
+                                                        3
+                                                   ) ; end fx-
+                                         ) ; end fxmin
                                 ) ; end fxsll
 ) ; end define
+
+;; The number of non-empty slots that the 7/8 load factor allows.
+;; `cap` is a multiple of 8, so this is exact, and unlike a comparison
+;; of 8 * n with 7 * cap it cannot overflow.
+(define-syntax swisstable-max-load
+  (syntax-rules (
+                ) ; end literals
+    [(_ cap
+     ) ; end pattern
+     (fx- cap (fxsrl cap 3
+              ) ; end fxsrl
+     ) ; end fx-
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
 
 ;; Bumped by the collect handler in "rumble/memory.ss"; weak and
 ;; ephemeron tables compare their swept-epoch against this to decide
@@ -670,23 +691,26 @@
   ) ; end or
 ) ; end define
 
+;; `hint` is an exact nonnegative integer, possibly a bignum
 (define (swisstable-capacity-for-hint hint
         ) ; end swisstable-capacity-for-hint
+  (unless (and (fixnum? hint
+               ) ; end fixnum?
+               (fx<= hint (swisstable-max-load swisstable-max-capacity
+                          ) ; end swisstable-max-load
+               ) ; end fx<=
+          ) ; end and
+    (raise-arguments-error 'make-swisstable "requested capacity is too large"
+                           "expected-count" hint
+    ) ; end raise-arguments-error
+  ) ; end unless
   (let loop ([cap swisstable-min-capacity
              ] ; end cap
             ) ; end loop args
     (cond
-      [(fx> (fxsll hint 3
-            ) ; end fxsll
-            (fx* 7 cap
-            ) ; end fx*
+      [(fx> hint (swisstable-max-load cap
+                 ) ; end swisstable-max-load
        ) ; end fx>
-       (when (fx>= cap swisstable-max-capacity
-             ) ; end fx>=
-         (raise-arguments-error 'make-swisstable "requested capacity is too large"
-                                "expected-count" hint
-         ) ; end raise-arguments-error
-       ) ; end when
        (loop (fxsll cap 1
              ) ; end fxsll
        ) ; end loop
@@ -742,11 +766,17 @@
                        ) ; end case
         ] ; end weakness-code
        ) ; end let args
-    (unless (and (fixnum? hint
-                 ) ; end fixnum?
-                 (fx>= hint 0
-                 ) ; end fx>=
-            ) ; end and
+    (unless (or (and (fixnum? hint
+                     ) ; end fixnum?
+                     (fx>= hint 0
+                     ) ; end fx>=
+                ) ; end and
+                (and (bignum? hint
+                     ) ; end bignum?
+                     (positive? hint
+                     ) ; end positive?
+                ) ; end and
+            ) ; end or
       (raise-argument-error 'make-swisstable "exact-nonnegative-integer?" hint
       ) ; end raise-argument-error
     ) ; end unless
@@ -1974,16 +2004,14 @@
       (cond
         [(fxodd? r
          ) ; end fxodd?
-         (if (fx> (fxsll (fx+ (swisstable-count st
-                              ) ; end swisstable-count
-                              (swisstable-deleted st
-                              ) ; end swisstable-deleted
-                              1
-                         ) ; end fx+
-                         3
-                  ) ; end fxsll
-                  (fx* 7 cap
-                  ) ; end fx*
+         (if (fx> (fx+ (swisstable-count st
+                       ) ; end swisstable-count
+                       (swisstable-deleted st
+                       ) ; end swisstable-deleted
+                       1
+                  ) ; end fx+
+                  (swisstable-max-load cap
+                  ) ; end swisstable-max-load
              ) ; end fx>
              (and (swisstable-rehash! st
                   ) ; end swisstable-rehash!
@@ -2245,16 +2273,14 @@
         ] ; end clause
         [(fxodd? r
          ) ; end fxodd?
-         (if (fx> (fxsll (fx+ (swisstable-count st
-                              ) ; end swisstable-count
-                              (swisstable-deleted st
-                              ) ; end swisstable-deleted
-                              1
-                         ) ; end fx+
-                         3
-                  ) ; end fxsll
-                  (fx* 7 cap
-                  ) ; end fx*
+         (if (fx> (fx+ (swisstable-count st
+                       ) ; end swisstable-count
+                       (swisstable-deleted st
+                       ) ; end swisstable-deleted
+                       1
+                  ) ; end fx+
+                  (swisstable-max-load cap
+                  ) ; end swisstable-max-load
              ) ; end fx>
              (begin
                ;; the result is always #t here: this path serves the

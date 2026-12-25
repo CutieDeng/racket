@@ -17,6 +17,7 @@
          send-buffer-on-acked!
          send-buffer-on-lost!
          send-buffer-requeue-unacked!
+         send-buffer-rewind!
          send-buffer-written
          send-buffer-next-offset
          send-buffer-buffered
@@ -123,6 +124,14 @@
 (define (send-buffer-requeue-unacked! b)
   (send-buffer-on-lost! b (send-buffer-base b) (- (send-buffer-next b) (send-buffer-base b))
                         (memq (send-buffer-fin b) '(sent))))
+
+;; Nothing sent so far counts as sent (0-RTT data the server rejected): it goes again as new data,
+;; under the flow-control limits that hold then.
+(define (send-buffer-rewind! b)
+  (set-send-buffer-next! b (send-buffer-base b))
+  (set-send-buffer-retransmit! b empty-ranges)
+  (set-send-buffer-acked! b empty-ranges)
+  (when (send-buffer-fin b) (set-send-buffer-fin! b 'unsent)))
 
 (define (send-buffer-next-offset b) (send-buffer-next b))
 ;; bytes held: written and not acknowledged

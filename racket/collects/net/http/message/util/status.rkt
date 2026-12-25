@@ -4,6 +4,8 @@
 
 (provide http-status-reason
          http-status-informational?
+         http-status-without-content?
+         http-status-switches?
          http-status-has-body?)
 
 (define reasons
@@ -28,11 +30,17 @@
 
 (define (http-status-informational? code) (<= 100 code 199))
 
+;; 1xx, 204 and 304: no content, whatever the request (RFC 9112 §6.3)
+(define (http-status-without-content? code) (or (<= 100 code 199) (= code 204) (= code 304)))
+
+;; Whether a response with this status to a request with this method ends HTTP on the connection: 101
+;; (RFC 9110 §7.8), and 2xx to CONNECT (§9.3.6)
+(define (http-status-switches? method status)
+  (or (= status 101) (and (bytes=? method #"CONNECT") (<= 200 status 299))))
+
 ;; Whether a response with this status to a request with this method has content (RFC 9110 §6.4.1,
 ;; RFC 9112 §6.3): not to HEAD, not 1xx, 204 or 304, and not a 2xx to CONNECT.
 (define (http-status-has-body? method status)
   (not (or (bytes=? method #"HEAD")
-           (<= 100 status 199)
-           (= status 204)
-           (= status 304)
-           (and (bytes=? method #"CONNECT") (<= 200 status 299)))))
+           (http-status-without-content? status)
+           (http-status-switches? method status))))

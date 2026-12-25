@@ -90,6 +90,8 @@
 (check-false (dh-group-of (make-bytes 128 255) (bytes 2)))
 (check-equal? (dh-privbits p2048) 225)
 (check-equal? (dh-privbits (ffdhe-prime 4096)) 325)
+;; also for sizes that only others' groups have
+(check-equal? (for/list ([bits '(3072 4600 6144 7680 8184 8192)]) (dh-privbits (make-bytes (quotient bits 8) 255))) '(275 375 375 400 400 400))
 (let-values ([(a-priv a-pub) (dh-generate p2048)]
              [(b-priv b-pub) (dh-generate p2048)])
   (check-equal? (bytes-length a-pub) 256)

@@ -27,7 +27,9 @@
 (provide server13-start)
 
 ;; the server's handshake data
-(struct hs13s (client-random hrr-group hrr-suite     ; the group and suite a HelloRetryRequest named, or #f
+(struct hs13s (client-random
+               hrr-group                             ; the group a HelloRetryRequest named, or #f
+               hello1                                ; the ClientHello it answered, until the second one arrives
                suite ks resumed? ticket              ; after ServerHello; ticket: the opened ticket13 on resumption
                server-name alpn client-pha?          ; from the ClientHello
                cert-requested? peer-certs            ; the client's flight
@@ -59,6 +61,9 @@
     (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected ClientHello, got handshake message ~a" (handshake-type raw))))
   (define ch (decode-client-hello (handshake-body raw)))
   (define cfg (machine-cfg m))
+  (define hs0 (machine-hs m))
+  (when (and hs0 (hs13s-hello1 hs0))
+    (check-second-hello (hs13s-hello1 hs0) ch))
   (define suite (select-suite13 cfg ch))
   ;; RFC 8446 §4.2.1: with supported_versions present only its versions may
   ;; be negotiated; without it, legacy_version (at least 0x0303 here)
@@ -72,6 +77,30 @@
     [(for/or ([s (in-list (client-hello-cipher-suites ch))]) (memv s (tls-config-suites12 cfg)))
      (server12-begin (add-transcript m raw) raw ch)]
     [else (tls-fail ALERT-HANDSHAKE-FAILURE "no common cipher suite")]))
+
+;; RFC 8446 §4.1.2: after a HelloRetryRequest (ours carries no cookie) the
+;; client repeats its ClientHello and may change only key_share,
+;; pre_shared_key and padding, and drops early_data. In particular the second
+;; one selects the version and the suite the retry was made for, never
+;; TLS 1.2. encrypted_client_hello is not compared: a client that uses it
+;; seals the second ClientHello anew. The order of the extensions is not
+;; compared either.
+(define (check-second-hello ch1 ch2)
+  (define (repeated ch)
+    (sort (filter (lambda (e)
+                    (not (memv (ext-type e)
+                               (list EXT-KEY-SHARE EXT-PRE-SHARED-KEY EXT-EARLY-DATA EXT-PADDING EXT-ENCRYPTED-CLIENT-HELLO))))
+                  (client-hello-extensions ch))
+          < #:key ext-type))
+  (when (has-ext? (client-hello-extensions ch2) EXT-EARLY-DATA)
+    (tls-fail ALERT-ILLEGAL-PARAMETER "early_data in the ClientHello after HelloRetryRequest"))
+  (unless (and (= (client-hello-version ch1) (client-hello-version ch2))
+               (equal? (client-hello-random ch1) (client-hello-random ch2))
+               (equal? (client-hello-session-id ch1) (client-hello-session-id ch2))
+               (equal? (client-hello-cipher-suites ch1) (client-hello-cipher-suites ch2))
+               (equal? (client-hello-compression ch1) (client-hello-compression ch2))
+               (equal? (repeated ch1) (repeated ch2)))
+    (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest differs from the first")))
 
 ;; the key share to use: (values group peer-public), or (values group #f)
 ;; when the client supports one of our groups but sent no share for it
@@ -100,8 +129,10 @@
     (tls-fail ALERT-NO-APPLICATION-PROTOCOL "no application protocol in common"))
   chosen)
 
-;; the resumption offer we accept: (values index ticket13), or (values #f #f)
-(define (accept-psk m ch suite ch-raw)
+;; the resumption offer we accept: (values index ticket13), or (values #f #f).
+;; A ticket resumes only under the server name it was issued for (RFC 6066
+;; §3): the resumed handshake shows no certificate for another one.
+(define (accept-psk m ch suite server-name ch-raw)
   (define cfg (machine-cfg m))
   (define exts (client-hello-extensions ch))
   (define key (tls-config-ticket-key cfg))
@@ -127,6 +158,7 @@
           (cond
             [(and t
                   (= (ticket13-suite t) (suite13-id suite))
+                  (equal? (ticket13-server-name t) server-name)
                   (< (- now (ticket13-issued-ms t)) (* 1000 (ticket13-lifetime t)))
                   (= (bytes-length (car bs)) (digest-size alg)))
              ;; RFC 8446 §4.2.11.2: a binder that does not verify is fatal
@@ -146,7 +178,7 @@
                                    (make-ext-key-share/hrr group)))))
   (define tr (transcript-collapse (transcript-add (transcript-with-alg (machine-transcript m) alg) raw) alg))
   (define m1 (struct-copy machine m [transcript tr]
-                          [hs (hs13s (client-hello-random ch) group (suite13-id suite) #f #f #f #f #f #f #f #f '() #f)]))
+                          [hs (hs13s (client-hello-random ch) group ch #f #f #f #f #f #f #f #f '() #f)]))
   (transition (send-handshake m1 hrr) 'wait-client-hello-2 on-client-hello))
 
 (define (continue-tls13 m raw ch suite)
@@ -167,12 +199,7 @@
        (tls-fail ALERT-ILLEGAL-PARAMETER "pre_shared_key is not the last extension"))
      (when (and hs0 (hs13s-hrr-group hs0))
        (unless (eqv? group (hs13s-hrr-group hs0))
-         (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest with a share for another group"))
-       (unless (equal? (client-hello-random ch) (hs13s-client-random hs0))
-         (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest with a different random"))
-       ;; RFC 8446 §4.1.4: the second ClientHello keeps the suite the retry named
-       (unless (= (suite13-id suite) (hs13s-hrr-suite hs0))
-         (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest changes the cipher suite")))
+         (tls-fail ALERT-ILLEGAL-PARAMETER "ClientHello after HelloRetryRequest with a share for another group")))
      (define server-name (let ([b (find-ext exts EXT-SERVER-NAME)]) (and b (parse-server-name b))))
      (define identity
        (or (and server-name (tls-config-sni-select cfg) ((tls-config-sni-select cfg) server-name))
@@ -184,7 +211,7 @@
      ;; the transcript: after a retry it already holds message_hash || HRR
      (define tr0 (if (and hs0 (hs13s-hrr-group hs0)) (machine-transcript m) (transcript-with-alg (machine-transcript m) alg)))
      (define m0 (struct-copy machine m [transcript tr0]))
-     (define-values (psk-index ticket) (accept-psk m0 ch suite raw))
+     (define-values (psk-index ticket) (accept-psk m0 ch suite server-name raw))
      (define resumed? (and psk-index #t))
      ;; a certificate-based handshake needs the client's signature_algorithms
      (when (and (not resumed?) (not sigalgs))
@@ -238,7 +265,7 @@
      (define m8 (set-write-cipher (emit-keylog m7 (lambda () (ks13-application-keylog ks-app (client-hello-random ch))))
                                   (conn13-cipher suite (ks13-s-ap ks-app))))
      (define m9 (struct-copy machine m8 [version 'tls13]
-                             [hs (hs13s (client-hello-random ch) (and hs0 (hs13s-hrr-group hs0)) (and hs0 (hs13s-hrr-suite hs0))
+                             [hs (hs13s (client-hello-random ch) (and hs0 (hs13s-hrr-group hs0)) #f
                                         suite ks resumed? ticket server-name alpn client-pha?
                                         request? '() ks-app)]))
      (if request?

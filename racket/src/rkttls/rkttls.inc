@@ -11,6 +11,8 @@ Sforeign_symbol("rkttls_ctx_trust_skipped", (void *)rkttls_ctx_trust_skipped);
 Sforeign_symbol("rkttls_ctx_set_tickets", (void *)rkttls_ctx_set_tickets);
 Sforeign_symbol("rkttls_ctx_set_pq_eager", (void *)rkttls_ctx_set_pq_eager);
 Sforeign_symbol("rkttls_ctx_set_alpn_lenient", (void *)rkttls_ctx_set_alpn_lenient);
+Sforeign_symbol("rkttls_ctx_set_handshake_limit", (void *)rkttls_ctx_set_handshake_limit);
+Sforeign_symbol("rkttls_ctx_set_early_data_replay", (void *)rkttls_ctx_set_early_data_replay);
 Sforeign_symbol("rkttls_ctx_free", (void *)rkttls_ctx_free);
 Sforeign_symbol("rkttls_ctx_error", (void *)rkttls_ctx_error);
 Sforeign_symbol("rkttls_new", (void *)rkttls_new);
