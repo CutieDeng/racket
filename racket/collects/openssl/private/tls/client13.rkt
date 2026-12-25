@@ -94,8 +94,10 @@
                                               (tls-session12-ticket os)
                                               #""))))
          '())
-     ;; psk_key_exchange_modes must precede pre_shared_key
-     (if (offered-session cfg) (list (make-ext-psk-key-exchange-modes (list PSK-DHE-KE))) '())))
+     ;; psk_key_exchange_modes: also without a PSK, since a server does not send
+     ;; NewSessionTicket to a client that names no mode it could use the ticket
+     ;; with (RFC 8446 §4.2.9). It must precede pre_shared_key.
+     (if only-12? '() (list (make-ext-psk-key-exchange-modes (list PSK-DHE-KE))))))
   (define ch (client-hello VERSION-TLS12 (hs13c-client-random hs) (hs13c-session-id hs)
                            (hs13c-suites hs) (bytes 0) exts))
   (cond

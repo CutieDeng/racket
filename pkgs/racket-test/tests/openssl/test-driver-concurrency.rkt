@@ -34,6 +34,9 @@
 ;;       is woken and raises, and flush and close return.
 ;; - K3: The same when the connection is broken between the writer's
 ;;       broken check and its wait for the transport.
+;; - K4: A thread that writes without pause does not keep another thread's
+;;       writes on the same connection waiting: each waits for about a
+;;       millisecond of its writes (the lock's hand-over time).
 
 (module config info
   (define timeout 300))
@@ -616,6 +619,53 @@
     (check-equal? (and b-r (car b-r)) 'raised (format "K3 ~a: the taker raises: ~s" protocol b-r))
     (check-equal? (outcome (lambda () (close-output-port sw))) (list 'value (void)) (format "K3 ~a: close returns" protocol))
     (close-input-port cr) (close-output-port cw) (close-input-port sr))
+
+  ;; 10. K4: counted in the bulk writer's writes, not in time. The transport
+  ;; takes everything at once (sink), or is a pipe of 65536 bytes that the
+  ;; server reads (pipe), where the bulk writer waits for room with the lock
+  ;; held. A write of 16384 bytes takes some 10 to 50 microseconds, so the
+  ;; bound of 1000 on average is loose; without the hand-over the small
+  ;; writer does not end over the pipe.
+  (for* ([protocol (in-list '(tls13 tls12))]
+         [size (in-list '(16384 100000))]
+         [transport (in-list '(sink pipe))])
+    (define-values (c->s-in c->s-out) (make-pipe (and (eq? transport 'pipe) 65536)))
+    (define-values (s->c-in s->c-out) (make-pipe))
+    (define sink? #f)
+    (define cli-out
+      (if (eq? transport 'pipe)
+          c->s-out
+          (make-output-port 'cli-out always-evt
+                            (lambda (bs s e nb? br?) (if sink? (- e s) (write-bytes bs c->s-out s e)))
+                            void)))
+    (define sp-ch (make-channel))
+    (define server
+      (thread (lambda ()
+                (define-values (sr sw) (ports->ssl-ports c->s-in s->c-out #:mode 'accept #:context (make-server-ctx protocol)))
+                (channel-put sp-ch (cons sr sw))
+                (when (eq? transport 'pipe)
+                  (let loop () (unless (eof-object? (read-bytes 65536 sr)) (loop)))))))
+    (define-values (cr cw) (ports->ssl-ports s->c-in cli-out #:mode 'connect #:context (make-client-ctx protocol)))
+    (define sp (channel-get sp-ch))
+    (set! sink? #t)
+    (define bulk-writes 0)
+    (define bulk (thread (lambda ()
+                           (define data (make-bytes size 65))
+                           (let loop () (write-bytes data cw) (set! bulk-writes (add1 bulk-writes)) (loop)))))
+    (define waits '())
+    (define small (thread (lambda ()
+                            (for ([i 200])
+                              (define before bulk-writes)
+                              (write-bytes #"small" cw)
+                              (set! waits (cons (- bulk-writes before) waits))
+                              (sleep 0)))))
+    (check-not-false (sync/timeout 20 small) (format "K4 ~a ~a ~a: the other writer ends" protocol size transport))
+    (kill-thread bulk)
+    (kill-thread small)
+    (kill-thread server)
+    (define total (apply + waits))
+    (check-true (<= total (* 1000 (length waits)))
+                (format "K4 ~a ~a ~a: ~a bulk writes went before ~a small ones" protocol size transport total (length waits))))
 
   (when worker-pool
     (close-pool! worker-pool)))

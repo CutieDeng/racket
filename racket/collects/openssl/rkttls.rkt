@@ -408,8 +408,18 @@
                         #:server-name [server-name host]
                         #:timeout [timeout #f])
   (check-available 'rkttls-connect)
-  (define-values (in out) (tcp-connect host port))
-  (rkttls-wrap-client in out #:context ctx #:server-name server-name #:timeout timeout))
+  ;; the caller never sees the TCP ports when this escapes, by an error or a break, so they are closed
+  ;; then. Breaks are disabled where one could fall between the opening of the ports and the handler.
+  (define breaks? (break-enabled))
+  (parameterize-break #f
+    (define-values (in out) (if breaks? (tcp-connect/enable-break host port) (tcp-connect host port)))
+    (with-handlers ([(lambda (e) #t) (lambda (e) (close-tcp in out) (raise e))])
+      (parameterize-break breaks?
+        (rkttls-wrap-client in out #:context ctx #:server-name server-name #:timeout timeout)))))
+
+(define (close-tcp in out)
+  (close-input-port in)
+  (with-handlers ([exn:fail? void]) (close-output-port out)))
 
 (define (new-conn who ctx new-engine)
   (define c (conn ctx #f (make-semaphore 1) 'open #f #f #f #f #f #f #f #f (make-hasheq)))
@@ -453,10 +463,9 @@
   (define deadline (and timeout (+ (current-inexact-milliseconds) (* 1000 timeout))))
   (define (where) (if host (format " with ~a" host) ""))
   (define (fail! e)
-    (when close-on-fail?
-      (close-input-port tcp-in)
-      (with-handlers ([exn:fail? void]) (close-output-port tcp-out)))
-    (free-engine! c)
+    (parameterize-break #f
+      (when close-on-fail? (close-tcp tcp-in tcp-out))
+      (free-engine! c))
     (raise e))
   (define (put-tcp bs s e) (write-through bs tcp-out s e))
   ;; handshake in this thread; pending = bytes read from TCP that the engine has not taken
@@ -465,7 +474,9 @@
                     [exn:fail:network? (lambda (e)
                                          (set-conn-status! c 'error)
                                          (fail! (exn:fail:rkttls (format "~a: TLS handshake~a failed: ~a" who (where) (exn-message e))
-                                                                 (current-continuation-marks) 'io #f #f)))])
+                                                                 (current-continuation-marks) 'io #f #f)))]
+                    ;; a break, too, leaves a handshake that cannot be finished
+                    [(lambda (e) #t) fail!])
       (let loop ([pending #""])
         (define r (with-engine c t RKTTLS_ERROR (rkttls_handshake t)))
         (drain! c obuf put-tcp)

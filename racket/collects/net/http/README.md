@@ -302,10 +302,13 @@ H8（2026-12-20）按 `module->exports` 和 `procedure-arity` 逐个核对过下
 - 一个连接一条 pump 线程，独占传输层的读写；其他线程发送、关闭、接收都经过一把锁操作引擎。pump 每轮 sync 一次：输入（接收队列有空位时）、写出、引擎的下一个计时、发送方的通知、服务器停止。
 - 多次发送排进引擎的输出缓冲，pump 一次写出。
 - 发送背压：排队未写的字节超过 `#:send-buffer`（1 MiB）时，`websocket-send!` 等到降下来再排。连接不在 open 状态时返回 `#f`，不抛异常（广播时对端随时可能关闭）。
+- break：break 可以中断发送前对空位的等待；此后整条消息在关闭 break 的状态下排入输出，不会只发出半个帧。等锁也在关闭 break 的状态下进行，持锁时间只有一次引擎操作（与 TLS、QUIC 的锁相同）。接收队列本身是事件，取走消息是选中事件的一部分，被 break 或被杀的接收线程不会使队列与通知不一致；配合 `sync/enable-break` 使用时，break 与取到消息只发生其一。
+- 被杀的线程：锁是 `openssl/private/kill-safe-lock.rkt` 的可接管锁。线程在改动引擎时被杀，输出里可能留有半个帧，所以下一个取得锁的线程结束这条连接：不再发送，放弃传输层，`ws-closed` 为 1006，原因为 `a thread was killed while it used the connection`。改动引擎的线程从取锁前到放锁后登记在连接上，pump 同时等它们的死亡，所以没有别的线程再用这条连接、对端也不发数据时，连接同样立即结束；之后的 `websocket-send!` 返回 `#f`。只读操作（`websocket-state`、`websocket-buffered-amount`）中被杀不影响连接。
+- 锁的交接：一个线程连续发送时，等锁超过 1 ms 的线程在下一次释放时直接得到锁；不到 1 ms 时锁空出来，唤醒最早的等待者去取，刚释放的线程也可以再取。每次释放都交接会使两个忙线程的每次取锁都换一次线程。1 ms 是参数 `current-kill-safe-lock-hand-over-ms`（`openssl/private/kill-safe-lock`，非负实数，0 = 每次释放都交接）在 `start-websocket` 时的值（`websocket-upgrade` 在连接线程里调用它）。TLS 连接与 QUIC 端点的锁同样在建立时读这个参数。
 - 接收背压：队列里有 `#:queue`（64）条消息时 pump 不再读。一次读入的数据可能含多条消息，所以队列长度可以超过这个值，最多再多一个读缓冲（16 KiB）里的消息。应用超过 idle-timeout 不取消息，连接按 1006 断开。
 - 写超时：输出连续 `#:write-timeout`（30 s）没有进展，放弃连接（`abandon`），1006。
 - 结束：引擎关闭并且输出写完，pump 结束。服务端角色由服务器关 TCP（RFC 6455 §7.1.1：服务端先关）；客户端角色等服务端关闭，最多等 close-timeout。
-- `ws-closed` 在接收队列里排在所有消息之后，取到后一直就绪。pump 被 custodian 关掉时，接收和 `websocket-closed-evt` 返回 1006，不会一直等。
+- `ws-closed` 在接收队列里排在所有消息之后，取到后一直就绪。pump 被 custodian 关掉时，接收先交出已收到的消息，然后和 `websocket-closed-evt` 一样返回 1006，不会一直等。
 - `websocket-upgrade` 的 `proc` 返回时发 Close 1000，抛异常时发 1011 再把异常交给服务器记日志；等关闭握手结束才返回。服务器停止时，打开的 WebSocket 收到 Close 1001。
 
 对前面阶段的改动：
