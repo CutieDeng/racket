@@ -119,6 +119,52 @@
   (check-equal? (websocket-send! s "late") #f)
   (check-equal? (websocket-ping! s) (void)))
 
+;; (f) in a thread, or 'timeout after 5 s: a lock left taken makes it wait forever
+(define (within f)
+  (define ch (make-channel))
+  (define t (thread (lambda () (channel-put ch (f)))))
+  (or (sync/timeout 5 ch) (begin (kill-thread t) 'timeout)))
+
+(define (kill-often n f)
+  (for ([_ n])
+    (define t (thread (lambda () (let loop () (f) (loop)))))
+    (sync/timeout (/ (random 2000) 1e6) never-evt)
+    (kill-thread t)))
+
+(test-case* "pipes: threads killed while they read the state leave the connection as it was"
+  (random-seed 7)
+  (define-values (st ct) (pipe-pair))
+  (define s (start-websocket st #:role 'server))
+  (define c (start-websocket ct #:role 'client #:mask-key mask-key))
+  (kill-often 150 (lambda () (websocket-buffered-amount s)))
+  (kill-often 150 (lambda () (websocket-state s)))
+  (check-eq? (within (lambda () (websocket-state s))) 'open)
+  (check-true (websocket-send! c "hi"))
+  (define m (recv s))
+  (check-equal? (and (ws-message? m) (ws-message-data m)) "hi")
+  (check-eq? (within (lambda () (websocket-send! s "back"))) #t)
+  (define m2 (recv c))
+  (check-equal? (and (ws-message? m2) (ws-message-data m2)) "back")
+  (websocket-close! c)
+  (check-true (ws-closed? (closed s)))
+  (check-true (ws-closed? (closed c))))
+
+;; a sender killed inside the lock may leave the engine halfway: the connection then ends (1006); it
+;; never stays open with its lock taken
+(test-case* "pipes: threads killed while they send: the connection still ends"
+  (random-seed 7)
+  (define-values (st ct) (pipe-pair))
+  (define s (start-websocket st #:role 'server))
+  (define c (start-websocket ct #:role 'client #:mask-key mask-key))
+  (define drain (thread (lambda () (let loop () (when (ws-message? (recv c 10)) (loop))))))
+  (kill-often 50 (lambda () (websocket-send! s "data")))
+  (websocket-close! c)
+  (define end (closed s))
+  (check-true (ws-closed? end) (format "~s" end))
+  (check-true (ws-closed? (closed c)))
+  (check-not-false (sync/timeout 5 drain))
+  (check-eq? (within (lambda () (websocket-state s))) 'closed))
+
 (test-case* "pipes: leftover bytes are the first input"
   (define-values (st ct) (pipe-pair))
   (define s (start-websocket st (bytes-append (client-frame ws-opcode-text #"left") (client-frame ws-opcode-text #"over"))))
@@ -223,6 +269,25 @@
   (check-true (> (websocket-buffered-amount c) 20000))
   (check-equal? (for/list ([i 50]) (ws-message-data (recv s))) (for/list ([i 50]) (make-bytes 1000 i)))
   (check-equal? (websocket-buffered-amount c) 0))
+
+(test-case* "raw peer: many messages waiting, each at the same cost, in order"
+  ;; memory allocated for n messages that are all in the queue
+  (define (allocated n)
+    (define-values (sin cout) (make-pipe))
+    (define-values (cin sout) (make-pipe))
+    (write-bytes (apply bytes-append (for/list ([i n]) (client-frame 2 (integer->integer-bytes i 2 #f)))) cout)
+    (define before (current-memory-use 'cumulative))
+    (define s (start-websocket (pipe-transport sin sout) #:queue n))
+    (sync/timeout 0.2 never-evt)
+    (check-equal? (for/list ([i n]) (integer-bytes->integer (ws-message-data (recv s)) #f)) (for/list ([i n]) i))
+    (websocket-close! s)
+    (close-output-port cout)
+    (closed s)
+    (- (current-memory-use 'cumulative) before))
+  (allocated 100)
+  (define small (allocated 1500))
+  (define large (allocated 6000))
+  (check-true (< large (* 8 small)) (format "~a and ~a bytes" small large)))
 
 (test-case* "custodian: a pump shut down with its custodian ends receive and closed waits"
   (define-values (st ct) (pipe-pair))
@@ -504,15 +569,21 @@
                                   #:headers '((#"X-Room" . #"7"))))))
 
 (test-case* "http-serve: a procedure that returns closes with 1000, one that raises or escapes with 1011"
+  (define logged '())
   (with-serve
    (lambda (srv port)
      (define-values (s1 h1 i1 o1) (handshake port "/return"))
      (check-equal? (recv (client-over i1 o1)) (ws-closed 1000 "" #t))
-     (for ([path '("/raise" "/escape")])
+     (for ([path '("/raise" "/escape" "/raise-false")])
        (define-values (s2 h2 i2 o2) (handshake port path))
-       (check-equal? (recv (client-over i2 o2)) (ws-closed 1011 "internal error" #t))))
-   #:log (lambda (level message e) (void))
-   #:websocket (list (cons "/return" (lambda (req ws) (void)))
+       (check-equal? (recv (client-over i2 o2)) (ws-closed 1011 "internal error" #t)))
+     ;; what the connection's thread logs after the closing handshake
+     (define end (+ (current-inexact-milliseconds) 5000))
+     (let wait () (unless (or (= 3 (length logged)) (> (current-inexact-milliseconds) end)) (sync/timeout 0.01 never-evt) (wait)))
+     (check-equal? (length (filter (lambda (m) (regexp-match? #rx"raised #f" m)) logged)) 1))
+   #:log (lambda (level message e) (set! logged (cons message logged)))
+   #:websocket (list (cons "/raise-false" (lambda (req ws) (raise #f)))
+                     (cons "/return" (lambda (req ws) (void)))
                      (cons "/raise" (lambda (req ws) (error "handler failed")))
                      (cons "/escape" (lambda (req ws) ((error-escape-handler)))))))
 

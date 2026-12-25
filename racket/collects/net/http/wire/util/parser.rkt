@@ -59,6 +59,7 @@
          http1-parser-phase
          http1-parser-switched?
          http1-parser-plain?
+         http1-parser-forget-empty-lines!
          http1-parse-request-head
          http1-parse-response-head)
 
@@ -118,6 +119,10 @@
 ;; between messages with nothing buffered: end of input here is a clean close
 (define (http1-parser-idle? p)
   (and (eq? (http1-parser-state p) 'start) (fx= 0 (byte-buffer-length (http1-parser-pending p)))))
+
+;; Starts the count of the empty lines before a request line again, for a request that the caller took from
+;; its bytes without this parser
+(define (http1-parser-forget-empty-lines! p) (set-http1-parser-skipped! p 0))
 
 ;; 'idle (between messages, nothing buffered), 'head (inside a start line or header section),
 ;; 'body (inside content, chunk framing or trailers), 'switched or 'failed

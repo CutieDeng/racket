@@ -269,10 +269,10 @@
                                     #:stop-evt stop-evt #:now now #:read-buffer read-buffer
                                     #:send-buffer send-buffer #:queue queue-limit
                                     #:write-timeout write-timeout #:close? #f))
-        (define failure (attempt values (proc ws) #f))
+        (define failure (attempt box (proc ws) #f)) ; in a box: any value may be raised, also #f
         (websocket-close! ws #:code (if failure 1011 1000) #:reason (if failure "internal error" ""))
         (sync (websocket-closed-evt ws))
-        (when failure (raise failure)))
+        (when failure (raise (unbox failure))))
       #:headers (websocket-response-headers hs #:protocol chosen #:headers headers))]))
 
 ;; ---- the pump

@@ -343,6 +343,20 @@
   (check-true closed?)
   (http-server-stop! s #:grace 1))
 
+;; the limit is for the empty lines before one request
+(test-case* "an empty line behind every request"
+  (define s (http-serve #:port 0 #:fast fast #:event-loop (mode-event-loop (loop-mode)) #:loops (mode-loops (loop-mode))
+                        #:limits (make-http-limits #:request-line 40)))
+  (define-values (in out) (tcp-connect "127.0.0.1" (http-server-port s)))
+  (define answers
+    (for/list ([k 60])
+      (write-bytes (bytes-append (req #"/b/3") #"\r\n") out) (flush-output out)
+      (and (sync/timeout 2 in) (let ([b (read-bytes-avail!* (make-bytes 4096) in)]) (exact-integer? b)))))
+  (check-equal? (hash-count (http-stats-errors (http-server-stats s))) 0)
+  (check-false (memv #f answers))
+  (close-output-port out) (close-input-port in)
+  (http-server-stop! s #:grace 0))
+
 (test-case* "a stop sends the requests the full way, with Connection: close"
   (define s (http-serve #:port 0 #:fast fast #:event-loop (mode-event-loop (loop-mode)) #:loops (mode-loops (loop-mode)) #:routes routes))
   (define-values (in out) (tcp-connect "127.0.0.1" (http-server-port s)))

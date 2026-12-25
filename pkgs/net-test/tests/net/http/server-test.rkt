@@ -754,6 +754,169 @@
   (check-equal? (map status-of (read-responses cin '(#"GET" #"GET" #"GET"))) '(200 200 200))
   (check-equal? writes 1))
 
+(test-case* "pipelined: earlier responses go out before a handler whose content is not all there"
+  (with-server
+   (lambda (r)
+     (define path (http-request-path r))
+     (cond
+       [(equal? path #"/up") (http-response 200 '() (read-bytes 10 (http-request-body r)))]
+       ;; content that is read while the response is made
+       [(equal? path #"/late") (http-response 200 '() (lambda (send) (send (read-bytes 10 (http-request-body r)))))]
+       [else (http-response 200 '() #"first")]))
+   (lambda (srv port)
+     (for ([path '(#"/up" #"/late")])
+       (define-values (in out) (connect port))
+       (send! out (bytes-append (rq #"GET" #"/") (rq #"POST" path '((#"Content-Length" . #"10")) #"12345")))
+       ;; the rest of the content comes after the first response
+       (check-equal? (map body-of (read-responses in '(#"GET") #:timeout 1)) '(#"first"))
+       (send! out #"67890")
+       (check-equal? (map body-of (read-responses in '(#"POST"))) '(#"1234567890"))
+       (close-output-port out) (close-input-port in)))
+   #:config (make-http-server-config #:log void #:timeouts (make-http-timeouts #:body-idle 3))))
+
+(test-case* "pipelined: with #:hold-responses? #f a response does not wait for the next handler"
+  (for ([hold? '(#f #t)])
+    (define go (make-semaphore 0))
+    (with-server
+     (lambda (r)
+       (when (equal? (http-request-path r) #"/2") (sync/timeout 5 go))
+       (http-response 200 '() (http-request-path r)))
+     (lambda (srv port)
+       (define-values (in out) (connect port))
+       (send! out (bytes-append (rq #"GET" #"/1") (rq #"GET" #"/2")))
+       (define early (read-responses in '(#"GET") #:timeout 0.4))
+       (check-equal? (map body-of early) (if hold? '() '(#"/1")))
+       (semaphore-post go)
+       (check-equal? (map body-of (read-responses in (if hold? '(#"GET" #"GET") '(#"GET")))) (if hold? '(#"/1" #"/2") '(#"/2")))
+       (close-output-port out) (close-input-port in))
+     #:config (make-http-server-config #:hold-responses? hold?))))
+
+;; memory allocated for n chunks of 1 byte that are read with these buffers
+(test-case "content in small chunks costs the same per chunk, however many one read brings"
+  (define n 10000)
+  (define request (bytes-append (rq #"POST" #"/" '((#"Transfer-Encoding" . #"chunked") (#"Connection" . #"close")))
+                                (apply bytes-append (for/list ([k n]) #"1\r\nx\r\n")) #"0\r\n\r\n"))
+  (define (allocated read-buffer)
+    (define got #f)
+    (define before (current-memory-use 'cumulative))
+    (http-serve-connection (open-input-bytes request) (open-output-nowhere)
+                           (lambda (r) (set! got (bytes-length (port->bytes (http-request-body r)))) (http-response 200))
+                           #:clock clock #:config (make-http-server-config #:read-buffer read-buffer))
+    (check-equal? got n)
+    (- (current-memory-use 'cumulative) before))
+  (allocated 1024)
+  (define small (allocated 1024))
+  (define large (allocated 100000))
+  (check-true (< large (* 2 small)) (format "~a and ~a bytes" small large)))
+
+(test-case "L2: input whose read raises, at any time, ends the connection as its end does"
+  (for* ([first (list #f (rq #"GET" #"/"))] [fail-at '(1 2 3 4)] #:unless (and first (= fail-at 1)))
+    (define reads 0)
+    (define logged 0)
+    (define in
+      (make-input-port 'failing
+                       (lambda (dest)
+                         (set! reads (add1 reads))
+                         (cond
+                           [(>= reads fail-at) (error 'read "a record that does not verify")]
+                           [(and first (= reads 1)) (bytes-copy! dest 0 first) (bytes-length first)]
+                           [else (wrap-evt (alarm-evt (+ 20 (current-inexact-milliseconds))) (lambda (_) 0))]))
+                       #f void))
+    (define out (open-output-bytes))
+    (define th (thread (lambda ()
+                         (http-serve-connection in out (lambda (r) (http-response 200 '() #"ok")) #:clock clock
+                                                #:config (make-http-server-config #:log (lambda _ (set! logged (add1 logged))))))))
+    (check-not-false (sync/timeout 5 (thread-dead-evt th)))
+    (check-true (port-closed? in))
+    (check-equal? logged 0 (format "read ~a" fail-at))
+    (check-equal? (length (regexp-match* #rx#"200 OK" (get-output-bytes out))) (if first 1 0))))
+
+(test-case "L2: input whose read raises while the handler waits for content: the content is cut short"
+  ;; head and 5 of 10 bytes, then reads that find nothing for 20 ms, until read fail-at raises; a read
+  ;; may be the server's own or one inside a sync on the port
+  (define req (rq #"POST" #"/" '((#"Content-Length" . #"10")) #"12345"))
+  (for ([fail-at (in-range 2 9)])
+    (define reads 0)
+    (define logged 0)
+    (define seen #f)
+    (define in
+      (make-input-port 'failing
+                       (lambda (dest)
+                         (set! reads (add1 reads))
+                         (cond
+                           [(>= reads fail-at) (error 'read "a record that does not verify")]
+                           [(= reads 1) (bytes-copy! dest 0 req) (bytes-length req)]
+                           [else (wrap-evt (alarm-evt (+ 20 (current-inexact-milliseconds))) (lambda (_) 0))]))
+                       #f void))
+    (define out (open-output-bytes))
+    (define (handler r)
+      (with-handlers ([(lambda (x) #t) (lambda (x) (set! seen x) (raise x))])
+        (read-bytes 10 (http-request-body r)))
+      (http-response 200 '() #"ok"))
+    (define th (thread (lambda ()
+                         (http-serve-connection in out handler #:clock clock
+                                                #:config (make-http-server-config
+                                                          #:log (lambda (level m x) (unless (eq? level 'debug) (set! logged (add1 logged)))))))))
+    (check-not-false (sync/timeout 5 (thread-dead-evt th)))
+    (check-equal? logged 0 (format "read ~a" fail-at))
+    (check-true (exn:fail:http? seen) (format "read ~a: ~s" fail-at seen))
+    (check-regexp-match #rx#"^HTTP/1.1 400 " (get-output-bytes out))))
+
+(test-case "L2: input whose read raises a non-exception while the handler waits for content: the handler gets it"
+  ;; as above, but the read raises a symbol, once or on every read from fail-at on. Wherever the read
+  ;; is (the server's own, or one inside a sync on the port), the handler sees the symbol at once: 500,
+  ;; long before body-idle, and nothing on stderr
+  (define req (rq #"POST" #"/" '((#"Content-Length" . #"10")) #"12345"))
+  (for* ([once? '(#f #t)] [fail-at (in-range 2 9)])
+    (define what (format "~a read ~a" (if once? "once" "every") fail-at))
+    (define reads 0)
+    (define logged '())
+    (define seen #f)
+    (define err (open-output-bytes))
+    (define in
+      (make-input-port 'failing
+                       (lambda (dest)
+                         (set! reads (add1 reads))
+                         (cond
+                           [(if once? (= reads fail-at) (>= reads fail-at)) (raise 'boom)]
+                           [(= reads 1) (bytes-copy! dest 0 req) (bytes-length req)]
+                           [else (wrap-evt (alarm-evt (+ 20 (current-inexact-milliseconds))) (lambda (_) 0))]))
+                       #f void))
+    (define out (open-output-bytes))
+    (define (handler r)
+      (with-handlers ([(lambda (x) #t) (lambda (x) (set! seen x) (raise x))])
+        (read-bytes 10 (http-request-body r)))
+      (http-response 200 '() #"ok"))
+    (define th (parameterize ([current-error-port err])
+                 (thread (lambda ()
+                           (http-serve-connection in out handler #:clock clock
+                                                  #:config (make-http-server-config
+                                                            #:timeouts (make-http-timeouts #:body-idle 30)
+                                                            #:log (lambda (level m x) (set! logged (cons m logged)))))))))
+    (check-not-false (sync/timeout 5 (thread-dead-evt th)) what)
+    (kill-thread th)
+    (check-equal? seen 'boom what)
+    (check-equal? logged '("handler raised 'boom") what)
+    (check-equal? (get-output-bytes err) #"" what)
+    (check-regexp-match #rx#"^HTTP/1.1 500 " (get-output-bytes out) what)))
+
+(test-case "L2: a #:stop-evt that is ready only once stops the connection, whoever sees it first"
+  (for* ([fast (list #f (fast-router))] [when-posted '(before in-handler idle)])
+    (define-values (sin cout) (make-pipe))
+    (define-values (cin sout) (make-pipe))
+    (define stop (make-semaphore 0))
+    (when (eq? when-posted 'before) (semaphore-post stop))
+    (send! cout (rq #"GET" #"/"))
+    (define th (thread (lambda ()
+                         (http-serve-connection sin sout
+                                                (lambda (r) (when (eq? when-posted 'in-handler) (semaphore-post stop)) (http-response 200))
+                                                #:clock clock #:stop-evt stop #:fast fast))))
+    (when (eq? when-posted 'idle)
+      (check-equal? (map status-of (read-responses cin '(#"GET"))) '(200))
+      (semaphore-post stop))
+    (check-not-false (sync/timeout 5 (thread-dead-evt th)) (format "~a ~a" (and fast #t) when-posted))
+    (kill-thread th)))
+
 (test-case* "L2: http-serve-connection ends after its #:stop-evt while requests keep coming"
   ;; every read gives one more request, so the connection never waits for input: the stop must be
   ;; seen between requests, not only in a wait (README, "H10")

@@ -192,6 +192,7 @@
   (unless (http1-conn-idle? c)
     (raise-arguments-error 'http1-conn-answered-outside! "connection is not idle"))
   (set-http1-server-conn-next-id! c (add1 (http1-server-conn-next-id c)))
+  (http1-parser-forget-empty-lines! (parser c))
   (set-http1-server-conn-fresh?! c #f)
   (set-http1-server-conn-idle-since! c 'pending))
 

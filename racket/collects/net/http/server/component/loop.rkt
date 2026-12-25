@@ -14,6 +14,19 @@
 ;; Connection: close, and the connection ends; the others go on. A router that blocks stops every
 ;; connection here.
 ;;
+;; The router runs with the parameterization of the connection's thread (loop-conn), so the custodian of
+;; the connection is current, as in its thread: what a router makes ends with the connection. A router
+;; that shuts it down ends its connection; the loop, whose thread belongs to another custodian, goes on
+;; when the router returns. A router that has not returned at two checks in a row after that (check!,
+;; which the server calls every sweep-interval) is taken for one that does not return: check! kills
+;; the thread.
+;;
+;; A loop's thread can end before the stop: code under the server's custodian kills it, or something other
+;; than a router fails. (A router that kills the current thread gets an exn:fail:contract: the current
+;; custodian does not manage the loop's thread.) Its keeper, an ordinary thread, then ends the connection
+;; that was being served, hands the others to threads, and starts another loop after loop-restart seconds
+;; (http-server-config).
+;;
 ;; The bytes of a TLS connection (README, "H21") go through its http-records on their way in and out.
 ;; What it needs beyond that (its orderly end, an answer to the peer's TLS) is left to a thread.
 ;;
@@ -22,7 +35,9 @@
 ;; log) goes through an outbox to an ordinary thread, because each such step in a parallel thread
 ;; would make it wait for the Racket scheduler.
 
-(require ffi/unsafe/schedule
+(require '#%paramz
+         ffi/unsafe/atomic
+         ffi/unsafe/schedule
          racket/fixnum
          (only-in racket/future futures-enabled?)
          "../../wire/util/error.rkt"
@@ -51,27 +66,38 @@
                            (cond
                              [(and loops (futures-enabled?)) (start-parallel host make-poll-set loops)]
                              [else
-                              (define set (make-poll-set #:parallel? #f))
-                              (and set (start host set #f))]))))
+                              (define s (open-set make-poll-set #f))
+                              (and s (keep-loop host make-poll-set #f s))]))))
 
 ;; ---- several loops
 
-(define (start-parallel host make-poll-set n)
-  (define sets (for/list ([i n]) (make-poll-set #:parallel? #t)))
+(define (start-parallel host make-poll-set wanted)
+  ;; every poll set before any thread: a set that cannot be made leaves nothing running
+  (define sets
+    (let open ([i 0] [made '()])
+      (cond
+        [(= i wanted) (reverse made)]
+        [else
+         (define s (with-handlers ([(lambda (x) #t)
+                                    (lambda (x) (for ([s (in-list made)]) (custodian-shutdown-all (car s))) (raise x))])
+                     (open-set make-poll-set #t)))
+         (open (add1 i) (if s (cons s made) made))])))
+  (define-values (send! sender) (if (null? sets) (values #f #f) (start-outbox (http-loop-host-log! host))))
+  (define ((later f) . args) (send! (lambda () (apply f args))))
+  (define far-host
+    (http-loop-host (http-loop-host-config host) (http-loop-host-clock host) (http-loop-host-router host)
+                    (http-loop-host-stopped? host) (http-loop-host-count-requests! host)
+                    (later (http-loop-host-count-error! host)) (later (http-loop-host-log! host))
+                    (later (http-loop-host-hand-off! host)) (later (http-loop-host-release! host))))
+  (define loops
+    (for/vector ([s (in-list sets)]) (keep-loop far-host make-poll-set #t s)))
+  (define n (vector-length loops))
   (cond
-    [(memq #f sets) #f]
+    [(= n 0) #f]
     [else
-     (define-values (send! sender) (start-outbox (http-loop-host-log! host)))
-     (define ((later f) . args) (send! (lambda () (apply f args))))
-     (define far-host
-       (http-loop-host (http-loop-host-config host) (http-loop-host-clock host) (http-loop-host-router host)
-                       (http-loop-host-stopped? host) (http-loop-host-count-requests! host)
-                       (later (http-loop-host-count-error! host)) (later (http-loop-host-log! host))
-                       (later (http-loop-host-hand-off! host)) (later (http-loop-host-release! host))))
-     (define loops (for/vector ([set (in-list sets)]) (start far-host set #t)))
      (define turn 0)
      (http-loop
-      ;; the loops take turns; one that has failed takes nothing, so then the next. Two threads here
+      ;; the loops take turns; one that has ended takes nothing, so then the next. Two threads here
       ;; at once may take the same turn, which does no harm
       (lambda (c)
         (define first (if (fx< turn (fx- n 1)) (fx+ turn 1) 0))
@@ -82,7 +108,8 @@
       (lambda ()
         (define ends (for/list ([l (in-vector loops)]) ((http-loop-stop! l))))
         (thread (lambda () (for-each sync ends) (send! #f)))
-        (thread-dead-evt sender)))]))
+        (thread-dead-evt sender))
+      (lambda () (for ([l (in-vector loops)]) ((http-loop-check! l)))))]))
 
 ;; -> (values send! thread). send!: procedure -> void, from any thread and without waiting; an ordinary
 ;; thread calls the procedures in the order sent, and ends at a #f.
@@ -122,11 +149,72 @@
    (lambda (self wakeups)
      (if (null? (unbox (outbox-evt-b self))) (values #f self) (values (list #t) #f)))))
 
+;; ---- a loop and its keeper
+
+;; A loop with its poll set, until its thread ends.
+;; cust: has the thread and the poll set; enter!: as in http-loop; wake!: for the thread to look whether
+;; it is to stop; check!: as in http-loop; ending: -> how the thread ended: 'stopped, with nothing left,
+;; 'failed, or #f when it was killed; give-up!: -> void: after that, does what is left to do for its
+;; connections
+(struct running (cust thread enter! wake! check! ending give-up!)
+  #:authentic #:sealed)
+
+;; -> (cons custodian poll-set), the custodian having the set, or #f where there is no poll set. A
+;; failure leaves nothing open
+(define (open-set make-poll-set parallel?)
+  (define cust (make-custodian))
+  (define set
+    (with-handlers ([(lambda (x) #t) (lambda (x) (custodian-shutdown-all cust) (raise x))])
+      (parameterize ([current-custodian cust]) (make-poll-set #:parallel? parallel?))))
+  (cond
+    [set (cons cust set)]
+    [else (custodian-shutdown-all cust) #f]))
+
+;; first: from open-set, for the first loop. -> http-loop; the first loop is there on return
+(define (keep-loop host make-poll-set parallel? first)
+  (define stopped? (http-loop-host-stopped? host))
+  (define log! (http-loop-host-log! host))
+  (define pause (http-server-config-loop-restart (http-loop-host-config host)))
+  ;; -> running, or #f where there is no poll set
+  (define (begin-loop [cust+set (open-set make-poll-set parallel?)])
+    (and cust+set
+         (let ([cust (car cust+set)])
+           (with-handlers ([(lambda (x) #t) (lambda (x) (custodian-shutdown-all cust) (raise x))])
+             (parameterize ([current-custodian cust])
+               (start host (cdr cust+set) parallel? cust))))))
+  (define current (begin-loop first))
+  (define stopping (make-semaphore 0))
+  ;; until l has ended because of the stop, or a later one has
+  (define (keep l)
+    (thread-wait (running-thread l))
+    (define ending ((running-ending l)))
+    ((running-give-up! l))
+    (custodian-shutdown-all (running-cust l))
+    (unless ending (log! 'error "the thread of an event loop was killed; its connections go on in threads" #f))
+    (unless (eq? ending 'stopped) (replace)))
+  (define (replace)
+    (sync/timeout pause stopping)
+    (unless (stopped?)
+      (define l
+        (with-handlers ([exn:fail? (lambda (x) (log! 'error "an event loop could not be started" x) #f)])
+          (begin-loop)))
+      (cond
+        [l (set! current l) (keep l)]
+        [else (replace)])))
+  (define keeper (thread (lambda () (keep current))))
+  (http-loop (lambda (c) ((running-enter! current) c))
+             (lambda ()
+               (semaphore-post stopping)
+               ;; a loop started from now on finds the stop by itself
+               ((running-wake! current))
+               (thread-dead-evt keeper))
+             (lambda () ((running-check! current)))))
+
 ;; ---- one loop
 
 ;; parallel?: in a parallel thread; then nothing of host but its values, stopped? and count-requests!
-;; may need the Racket scheduler
-(define (start host set parallel?)
+;; may need the Racket scheduler. The current custodian is cust
+(define (start host set parallel? cust)
   (define cfg (http-loop-host-config host))
   (define conn-cfg (http-server-config-conn cfg))
   (define limits (http-conn-config-limits conn-cfg))
@@ -142,6 +230,7 @@
   (define router (http-loop-host-router host))
   (define stopped? (http-loop-host-stopped? host))
   (define count-error! (http-loop-host-count-error! host))
+  (define release! (http-loop-host-release! host))
   (define hand-off! (http-loop-host-hand-off! host))
   (define poll! (http-poll-set-poll! set))
   (define ready (http-poll-set-ready set))
@@ -186,10 +275,18 @@
         [(not l) #f]
         [(box-cas! mail l (cons new l)) ((http-poll-set-wake! set)) #t]
         [else (retry)])))
+  ;; Puts the mail into arrived, then into the table. arrived is set before the mail is taken, so that the
+  ;; thread can end at any point and the keeper finds each connection in one of them (give-up!)
   (define (take-mail! next)
     (define l (unbox mail))
+    (set! arrived l)
     (cond
-      [(box-cas! mail l next) (memory-order-acquire) l]
+      [(box-cas! mail l next)
+       (memory-order-acquire)
+       (let loop ()
+         (unless (null? arrived)
+           (add! (car arrived))
+           (loop)))]
       [else (take-mail! next)]))
 
   ;; ---- the connections: key -> loop-conn or #f
@@ -200,32 +297,64 @@
   ;; connection's, so this comes before every use of a key.
   (define (closed? c) (port-closed? (socket-in c)))
 
+  ;; (use) unless c is closed, then otherwise. In an ordinary thread nothing closes c in between, because no
+  ;; other thread runs; for a parallel loop a short time is left in which that can happen.
+  (define-syntax-rule (if-open c use otherwise)
+    (cond
+      [parallel? (if (closed? c) otherwise use)]
+      [else
+       (start-atomic)
+       (begin0 (if (closed? c) otherwise use)
+               (end-atomic))]))
+
+  ;; What the keeper needs to know when the thread ends anywhere: the key of the connection being served, or
+  ;; #f; the one between the table and the server, or #f; and those of the mail not yet in the table, which
+  ;; may still be the end of the mail too.
+  (define key #f)
+  (define moving #f)
+  (define arrived '())
+  (define-syntax-rule (move c (to arg ...))
+    (begin
+      (set! moving c)
+      (to c arg ...)
+      (set! moving #f)))
+
+  (define log! (http-loop-host-log! host))
+
+  ;; the first of arrived. The mail is newest first, and a connection in it may have been closed
   (define (add! key+c)
     (define key (car key+c))
     (define c (cdr key+c))
-    ;; one that was closed, and whose descriptor c has now
-    (define old (and key (< key (vector-length conns)) (vector-ref conns key)))
+    ;; One in the table with c's key was closed, and its descriptor is c's now, when c is open. A closed c
+    ;; tells nothing: its descriptor may be another connection's, there or still in arrived.
+    (define old (and key (< key (vector-length conns)) (not (closed? c)) (vector-ref conns key)))
     (when old
+      (set! moving old)
       (vector-set! conns key #f)
-      ((http-loop-host-release! host) old))
+      (move old (release!)))
+    (set! moving c)
+    (set! arrived (cdr arrived))
+    (define added (if-open c (and key ((http-poll-set-add! set) key)) 'closed))
     (cond
-      [(closed? c) ((http-loop-host-release! host) c)]
-      [(and key ((http-poll-set-add! set) key))
+      [(eq? added 'closed) (move c (release!))]
+      [added
        (when (>= key (vector-length conns))
          (define more (make-vector (* 2 (max key 256)) #f))
          (vector-copy! more 0 conns)
          (set! conns more))
-       (vector-set! conns key c)]
+       (vector-set! conns key c)
+       (set! moving #f)]
       [else
-       ((http-loop-host-log! host) 'error "a connection could not be added to the poll set" #f)
+       (log! 'error "a connection could not be added to the poll set" #f)
        (set-loop-conn-after! c +inf.0)
-       (hand-off! c #"" #"" #f)]))
+       (move c (hand-off! #"" #"" #f))]))
 
   ;; closing a socket has removed it from the poll set
   (define (forget! key)
     (define c (vector-ref conns key))
+    (set! moving c)
     (vector-set! conns key #f)
-    (unless (closed? c) ((http-poll-set-remove! set) key)))
+    (if-open c ((http-poll-set-remove! set) key) (void)))
 
   ;; What the connection c has to read, as the poll set's read!, into input, which this sets. more?
   ;; becomes whether a thread must take the connection after that input.
@@ -235,11 +364,10 @@
     (define r (http-transport-records (loop-conn-transport c)))
     (set! more? #f)
     (cond
-      [(closed? c) 'error]
-      [(not r) (set! input buf) (read! key buf)]
+      [(not r) (set! input buf) (if-open c (read! key buf) 'error)]
       [else
        (unless sealed-in (make-tls-buffers! r))
-       (define n (read! key sealed-in))
+       (define n (if-open c (read! key sealed-in) 'error))
        (cond
          [(and (fixnum? n) (fx> n 0))
           (define-values (k thread?) ((http-records-open! r) sealed-in n opened))
@@ -250,43 +378,47 @@
 
   (define (drop! key c)
     (forget! key)
-    ((http-loop-host-release! host) c))
+    (move c (release!)))
 
   ;; ---- one connection with input
-  ;; what the one exception handler around the rounds needs: the connection being served, what may
-  ;; raise for it now ('route, 'write or #f), and how many requests the router has answered
-  (define key 0)
+  ;; what the one exception handler around the rounds needs besides key: what may raise for that
+  ;; connection now ('route, 'write or #f), and how many requests the router has answered
   (define phase #f)
   (define answered 0)
 
   (define (serve! k)
     (define c (vector-ref conns k))
     (when c
+      (set! key k)
       (define n (read-from! k c))
       (cond
         [(eq? n 0) (when more? (leave! k c #"" #"" #f))]
-        [(fixnum? n)
-         (set! key k)
-         (answer! k c 0 n)]
+        [(fixnum? n) (answer! k c 0 n)]
         ;; its end, or it is broken
-        [else (drop! k c)])))
+        [else (drop! k c)])
+      (set! key #f)))
 
   ;; the requests in input from i to n
+  ;; The router runs with the parameterization of the connection's thread, so with its custodian. (As
+  ;; call-with-parameterization does, without its checks and a closure for each call.)
   (define (answer! k c i n)
     (set! answered 0)
     (set! phase 'route)
     (define used
-      (let answer ([i i])
-        (define next (and (fx< i n) (< (wbuf-n out) output-limit) (fast-answer! router view out input i n limits)))
-        (cond
-          [next (set! answered (fx+ answered 1)) (answer next)]
-          [else i])))
+      (with-continuation-mark parameterization-key (loop-conn-parameterization c)
+        (let answer ([i i])
+          (define next (and (fx< i n) (< (wbuf-n out) output-limit) (fast-answer! router view out input i n limits)))
+          (cond
+            [(fixnum? next) (set! answered (fx+ answered 1)) (answer next)]
+            [else
+             (when next (set-loop-conn-declined?! c #t))
+             i]))))
     (set! phase #f)
     (respond! k c used n #f))
 
   (define (leave! key c input output end?)
     (forget! key)
-    (hand-off! c input output end?))
+    (move c (hand-off! input output end?)))
 
   ;; Sends what is in out; the connection stays when that and its input are done. When the output went
   ;; out and had come to the limit, the rest of the input is answered.
@@ -325,7 +457,7 @@
 
   (define (router-failed! x)
     (count-error! 'handler)
-    ((http-loop-host-log! host) 'error (string-append "fast handler " (raised-text x)) (and (exn? x) x))
+    (log! 'error (string-append "fast handler " (raised-text x)) (and (exn? x) x))
     (fast-respond-failure! out)
     (set! answered (fx+ answered 1))
     (respond! key (vector-ref conns key) 0 0 #t))
@@ -348,6 +480,7 @@
   ;; a request that raced with the timeout or the stop is still answered, by a thread; which also ends
   ;; a TLS connection, because the peer is to get a close_notify
   (define (expire! k c error)
+    (set! key k)
     (define n (read-from! k c))
     (cond
       [(or more? (and (fixnum? n) (fx> n 0)))
@@ -356,7 +489,8 @@
        (when (and error (eqv? n 0)) (count-error! error))
        (if (and (eqv? n 0) (http-transport-records (loop-conn-transport c)))
            (leave! k c #"" #"" #t)
-           (drop! k c))]))
+           (drop! k c))])
+    (set! key #f))
 
   ;; ---- the rounds
 
@@ -396,7 +530,7 @@
     (round!)
     (end-round!)
     (when (>= time next-sweep) (sweep! time))
-    (unless (null? (unbox mail)) (for-each add! (take-mail! '())))
+    (unless (null? (unbox mail)) (take-mail! '()))
     (unless (stopped?)
       (define n (poll!))
       (set! at 0)
@@ -410,24 +544,64 @@
       (run)))
 
   (define (stop-all!)
-    (for ([c (in-list (take-mail! #f))]) (add! c))
+    (take-mail! #f)
     (for ([c (in-vector conns)] [k (in-naturals)] #:when c) (expire! k c #f)))
 
   (define (run-until-stop)
     ;; one exception handler around all rounds, not one per request; after an exception for one
     ;; connection the round goes on with the others
     (let resume ([recover! void])
-      (define failure (attempt box (recover!) (run) #f))
+      (define failure (attempt box (recover!) (set! key #f) (run) #f))
       (define during phase)
       (set! phase #f)
       (case (and failure during)
         [(route) (resume (lambda () (router-failed! (unbox failure))))]
         [(write) (resume (lambda () (reset-output!) (drop! key (vector-ref conns key))))]
         [else
-         (when failure
-           ((http-loop-host-log! host) 'fatal "the event loop failed; its connections are closed"
-                                       (and (exn? (unbox failure)) (unbox failure))))]))
-    (stop-all!))
+         (cond
+           ;; the keeper does the rest
+           [failure (set! ending 'failed)
+                    (log! 'fatal (string-append "the event loop " (raised-text (unbox failure))
+                                                "; its connections go on in threads")
+                          (and (exn? (unbox failure)) (unbox failure)))]
+           [else
+            (stop-all!)
+            (set! ending 'stopped)])])))
+  (define ending #f)
   (define thd (thread run-until-stop #:pool (and parallel? 'own)))
 
-  (http-loop enter! (lambda () ((http-poll-set-wake! set)) (thread-dead-evt thd))))
+  ;; Only the connection that was being served may be out of step with its peer: its input was read. For
+  ;; the others a thread waits as the loop did.
+  (define (give-up!)
+    (define (try f . args)
+      (with-handlers ([exn:fail? (lambda (x) ((http-loop-host-log! host) 'error "a step for an event loop failed" x))])
+        (apply f args)))
+    (define broken (or moving (and key (vector-ref conns key))))
+    (when broken (try release! broken))
+    (define (pass-on! c) (unless (eq? c broken) (try hand-off! c #"" #"" #f)))
+    (for ([key+c (in-list arrived)]) (pass-on! (cdr key+c)))
+    ;; the mail up to what is in arrived already
+    (define rest (let take () (define l (unbox mail)) (if (box-cas! mail l #f) l (take))))
+    (memory-order-acquire)
+    (let pass ([l (or rest '())])
+      (unless (or (null? l) (eq? l arrived))
+        (pass-on! (cdar l))
+        (pass (cdr l))))
+    (for ([c (in-vector conns)] #:when c) (pass-on! c)))
+
+  ;; A router whose connection is closed may still return: the thread is killed only when the same call
+  ;; (connection, and requests it answered before) is found at two checks in a row. suspect: what the last
+  ;; check found, or #f
+  (define suspect #f)
+  (define (check!)
+    (define k key)
+    (define a answered)
+    (define c (and k (eq? phase 'route) (vector-ref conns k)))
+    (cond
+      [(and c (closed? c))
+       (if (and suspect (eq? (car suspect) c) (eqv? (cdr suspect) a))
+           (kill-thread thd)
+           (set! suspect (cons c a)))]
+      [else (set! suspect #f)]))
+
+  (running cust thd enter! (http-poll-set-wake! set) check! (lambda () ending) give-up!))

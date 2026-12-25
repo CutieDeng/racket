@@ -73,5 +73,6 @@
 ;; wait!: ms (-> any) -> n, as poll!, once there is input, or once the procedure, which must be quick,
 ;;   returns a true value, or ms milliseconds later; n may be 0, also earlier than that
 ;; wake!: -> void: makes a wait look at its procedure again; from any thread
+;; add!, remove! and read! may be called in atomic mode, so they raise nothing and use no thread's help
 (struct http-poll-set (key add! remove! poll! ready read! wait! wake!)
   #:sealed)

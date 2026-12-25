@@ -121,7 +121,8 @@
 ;; with the number of requests in a row that `fast` must have answered for a connection before it moves
 ;; to that thread, 16 for #t. Only for a fast-router whose handlers never block: one that waits (for
 ;; a semaphore, a port, a database) stops every connection in the loop, not only its own. Linux and
-;; macOS; elsewhere every connection keeps its thread.
+;; macOS; elsewhere every connection keeps its thread. As in a thread of its own, the custodian of the
+;; connection is current, and shutting it down ends that connection alone.
 ;; loops: with event-loop, #f for that one ordinary thread, or how many such loops to run, each in a
 ;; parallel thread, at best on a processor of its own (README "H20"). Then the handlers of `fast` run
 ;; at the same time as each other and as the rest of the program. Besides never blocking, they must

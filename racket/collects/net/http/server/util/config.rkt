@@ -18,12 +18,18 @@
 ;;   the longest such a connection keeps its socket and its place in the limits
 ;; content-chunk: bytes read at a time from an input port that is a response's content
 ;; accept-retry: seconds to wait after a failed accept (no descriptor left, for one) before the next
+;; loop-restart: seconds until an event loop that failed, or whose thread was killed, is replaced; its
+;;   connections have threads meanwhile
+;; hold-responses?: whether a finished response waits in the output buffer when the next pipelined request
+;;   is there already, and goes out with the next response, in fewer writes. It then waits for the next
+;;   handler too, except when that request's content is not all there. With #f it is sent before the next
+;;   handler runs
 ;; linger, linger-bytes: after the last response of a connection that the server closes, how long, in
 ;;   seconds, and up to how many bytes it reads and drops what the peer still sends, so that the peer
 ;;   gets the response and not a reset (RFC 9112 §9.6). For the listeners that http-serve makes; the
 ;;   server itself does not use them
 (struct http-server-config (conn read-buffer server-header log sweep-interval content-chunk accept-retry
-                                 linger linger-bytes)
+                                 linger linger-bytes loop-restart hold-responses?)
   #:transparent
   #:sealed)
 
@@ -37,7 +43,9 @@
                                  #:content-chunk [content-chunk 16384]
                                  #:accept-retry [accept-retry 0.05]
                                  #:linger [linger 1]
-                                 #:linger-bytes [linger-bytes 262144])
+                                 #:linger-bytes [linger-bytes 262144]
+                                 #:loop-restart [loop-restart 1]
+                                 #:hold-responses? [hold-responses? #t])
   (unless (and (exact-integer? read-buffer) (>= read-buffer 1024))
     (raise-argument-error 'make-http-server-config "exact integer >= 1024" read-buffer))
   (unless (or (not server-header) (and (bytes? server-header) (field-value? server-header)))
@@ -49,14 +57,14 @@
     (raise-argument-error 'make-http-server-config "positive finite real" sweep-interval))
   (unless (exact-positive-integer? content-chunk)
     (raise-argument-error 'make-http-server-config "content-chunk: exact-positive-integer?" content-chunk))
-  (for ([v (list accept-retry linger)] [n '(accept-retry linger)])
+  (for ([v (list accept-retry linger loop-restart)] [n '(accept-retry linger loop-restart)])
     (unless (and (real? v) (<= 0 v) (< v +inf.0))
       (raise-argument-error 'make-http-server-config (format "~a: nonnegative finite real" n) v)))
   (unless (exact-nonnegative-integer? linger-bytes)
     (raise-argument-error 'make-http-server-config "linger-bytes: exact-nonnegative-integer?" linger-bytes))
   (http-server-config (make-http-conn-config #:limits limits #:timeouts timeouts #:body-limit body-limit)
                       read-buffer server-header log sweep-interval content-chunk accept-retry
-                      linger linger-bytes))
+                      linger linger-bytes loop-restart (and hold-responses? #t)))
 
 (define default-http-server-config (make-http-server-config))
 

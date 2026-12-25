@@ -12,7 +12,8 @@
 ;;    A handler takes (v out) for a literal path and (v out s e) for a pattern, [s, e) of
 ;;    (fast-request-bytes v) being the last segment of the path (no "/" in it, not empty). It
 ;;    answers with fast-respond! and returns anything but #f, or returns #f, having written nothing,
-;;    to send the request the full way. Without #:else, a path no clause matches goes the full way.
+;;    to send the request the full way; it is called once for a request. Without #:else, a path no clause
+;;    matches goes the full way.
 ;;  - (define-response-head id status ([name value] ...)) checks the status, names and values when
 ;;    the module is compiled and makes the status line and those fields one bytes value.
 ;; fast-respond! adds the server's fields (Server), Date and Content-Length; no content for HEAD, and
@@ -141,7 +142,8 @@
 
 ;; The request whose head starts at start in bs: when the head is complete and plain HTTP/1.1, keeps
 ;; the connection, and router answers it, adds the response to w and returns the index after the
-;; head; otherwise #f, with w as it was. When router raises, what it added is still in w.
+;; head; otherwise, with w as it was, 'declined when router was asked and did not answer it, or #f.
+;; When router raises, what it added is still in w.
 (define (fast-answer! router v w bs start end limits)
   (define n (wbuf-n w))
   (set-wbuf-mark! w n)
@@ -149,7 +151,7 @@
   (and (fixnum? next) (rview-keep-alive? v) (eq? (rview-version v) 'http/1.1)
        (cond
          [(router v w) next]
-         [else (set-wbuf-n! w n) #f])))
+         [else (set-wbuf-n! w n) 'declined])))
 
 ;; 500 with Connection: close, for a router that raised in fast-answer!, in place of what it added;
 ;; the server closes the connection after it
