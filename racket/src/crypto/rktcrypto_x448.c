@@ -5,7 +5,7 @@
    field multiplies avoid Montgomery reduction entirely. From scratch, no external
    code. */
 
-#include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -70,7 +70,7 @@ static void fe_reduce(fe h){ u128 acc[8]; int i; for(i=0;i<8;i++) acc[i]=h[i]; f
 static void fe_tobytes(unsigned char*s,const fe hh){
   fe h; int i,j; u64 t[8],bb; fe_copy(h,hh); fe_reduce(h);
   bb=0; for(i=0;i<8;i++){ u128 d=(u128)h[i]-P448R[i]-bb; t[i]=(u64)d&M56; bb=(u64)((d>>64)&1); }
-  if(!bb) for(i=0;i<8;i++) h[i]=t[i];               /* h >= p -> subtract p */
+  bb=rktcrypto_ct_barrier((u64)0-bb); for(i=0;i<8;i++) h[i]=t[i]^((h[i]^t[i])&bb);   /* h >= p -> h - p, by mask */
   for(i=0;i<8;i++) for(j=0;j<7;j++) s[7*i+j]=(unsigned char)(h[i]>>(8*j));
 }
 static void fe_cswap(u64 swap,fe a,fe b){ u64 m=0-swap; int i; for(i=0;i<8;i++){ u64 t=m&(a[i]^b[i]); a[i]^=t; b[i]^=t; } }
@@ -104,6 +104,7 @@ int rktcrypto_x448(unsigned char *out, const unsigned char *scalar, const unsign
   }
   fe_cswap(swap,x2,x3); fe_cswap(swap,z2,z3);
   { fe zi,res; fe_invert(zi,z2); fe_mul(res,x2,zi); fe_tobytes(out,res); }
+  RKTCRYPTO_WIPE(e);   /* clearing the ladder's coordinates as well would keep them out of registers */
   { unsigned char z=0; for(i=0;i<56;i++) z|=out[i]; return z!=0; }
 }
 

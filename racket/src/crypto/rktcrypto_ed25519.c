@@ -213,7 +213,7 @@ static void ed_comb_init_tables(void){
   }
 }
 static void ed_comb_init(void){ rktcrypto_once(&ed_comb_inited,ed_comb_init_tables); }
-static void ge_scalarmult_base(ge *r,const unsigned char s[32],const fe d2){
+static void ge_scalarmult_base(ge *r,const unsigned char s[32]){
   int w,d; gec sel;
   ed_comb_init();
   ge_identity(r);
@@ -525,6 +525,7 @@ static void sha512_3(const unsigned char *m1,intptr_t l1,const unsigned char *m2
   if(l2)rktcrypto_sha512_core_update(&c,m2,l2);
   if(l3)rktcrypto_sha512_core_update(&c,m3,l3);
   rktcrypto_sha512_core_final(&c,out,64);
+  RKTCRYPTO_WIPE(c);
 }
 
 
@@ -702,6 +703,7 @@ static int ed25519_pubkey_x86(unsigned char pk[32],const unsigned char seed[32])
   h[0]&=248;h[31]&=127;h[31]|=64;
   ge64_scalarmult_base(&A,h);
   ge64_tobytes(pk,&A);
+  RKTCRYPTO_WIPE(h);
   return 1;
 }
 /* pk_in: the public key when the caller holds it (an expanded key), else NULL */
@@ -718,6 +720,7 @@ static int ed25519_sign_x86(unsigned char sig[64],const unsigned char *msg,intpt
   sha512_3(sig,32,pk,32,msg,msglen,k);
   sc_reduce(k);
   sc_muladd(sig+32,k,a,rr);
+  RKTCRYPTO_WIPE(h); RKTCRYPTO_WIPE(rr); RKTCRYPTO_WIPE(a);
   return 1;
 }
 static int ed25519_verify_x86(const unsigned char sig[64],const unsigned char *msg,intptr_t msglen,const unsigned char pk[32]){
@@ -740,32 +743,32 @@ int rktcrypto_ed25519_pubkey(unsigned char pk[32],const unsigned char seed[32]){
 #if defined(RKTCRYPTO_X86_KERNELS)
   if(ed25519_x86_ready()) return ed25519_pubkey_x86(pk,seed);
 #endif
-  unsigned char h[64]; ge A,B; fe d2;
+  unsigned char h[64]; ge A;
   sha512_3(seed,32,0,0,0,0,h);
   h[0]&=248;h[31]&=127;h[31]|=64;
-  curve_d2(d2); (void)B;
-  ge_scalarmult_base(&A,h,d2);
+  ge_scalarmult_base(&A,h);
   ge_tobytes(pk,&A);
+  RKTCRYPTO_WIPE(h);
   return 1;
 }
 
 static int ed25519_sign_core(unsigned char sig[64],const unsigned char *msg,intptr_t msglen,
                              const unsigned char seed[32],const unsigned char *pk_in){
-  unsigned char h[64],rr[64],k[64],pk[32],a[32]; ge R,A,B; fe d2;
+  unsigned char h[64],rr[64],k[64],pk[32],a[32]; ge R,A;
 #if defined(RKTCRYPTO_X86_KERNELS)
   if(ed25519_x86_ready()) return ed25519_sign_x86(sig,msg,msglen,seed,pk_in);
 #endif
   sha512_3(seed,32,0,0,0,0,h);
   h[0]&=248;h[31]&=127;h[31]|=64;
   memcpy(a,h,32);
-  curve_d2(d2); (void)B;
-  if(pk_in) memcpy(pk,pk_in,32); else { ge_scalarmult_base(&A,a,d2); ge_tobytes(pk,&A); }
+  if(pk_in) memcpy(pk,pk_in,32); else { ge_scalarmult_base(&A,a); ge_tobytes(pk,&A); }
   sha512_3(h+32,32,msg,msglen,0,0,rr);
   sc_reduce(rr);
-  ge_scalarmult_base(&R,rr,d2); ge_tobytes(sig,&R);
+  ge_scalarmult_base(&R,rr); ge_tobytes(sig,&R);
   sha512_3(sig,32,pk,32,msg,msglen,k);
   sc_reduce(k);
   sc_muladd(sig+32,k,a,rr);
+  RKTCRYPTO_WIPE(h); RKTCRYPTO_WIPE(rr); RKTCRYPTO_WIPE(a);
   return 1;
 }
 
@@ -789,7 +792,7 @@ int rktcrypto_ed25519_sign_expanded(unsigned char sig[64],
 int rktcrypto_ed25519_verify(const unsigned char sig[64],
                              const unsigned char *msg,intptr_t msglen,
                              const unsigned char pk[32]){
-  unsigned char h[64],rcheck[32]; ge A,B,R,sB,hA,neg,sBmhA; fe d2; int i,diff=0;
+  unsigned char h[64],rcheck[32]; ge A,R,sB,hA,neg,sBmhA; fe d2; int i,diff=0;
   if(sig[63]&224) return 0;
   /* RFC 8032 §5.1.7: reject non-canonical S (must have 0 <= S < L). The
      sig[63]&224 test only bounds S < 2^253; enforce the full order L here so
@@ -802,12 +805,12 @@ int rktcrypto_ed25519_verify(const unsigned char sig[64],
 #if defined(RKTCRYPTO_X86_KERNELS)
   if(ed25519_x86_ready()) return ed25519_verify_x86(sig,msg,msglen,pk);
 #endif
-  curve_d2(d2); ge_base(&B);
+  curve_d2(d2);
   if(!ge_frombytes(&A,pk)) return 0;
   if(!ge_frombytes(&R,sig)) return 0;
   sha512_3(sig,32,pk,32,msg,msglen,h);
   sc_reduce(h);
-  ge_scalarmult_base(&sB,sig+32,d2); (void)B;
+  ge_scalarmult_base(&sB,sig+32);
   ge_scalarmult_win(&hA,h,&A,d2);
   neg=hA; fe_neg(neg.X,hA.X); fe_neg(neg.T,hA.T);
   ge_add(&sBmhA,&sB,&neg,d2);

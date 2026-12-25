@@ -10,9 +10,6 @@
 
 #if defined(__x86_64__) || defined(__i386__)
 
-void rktcrypto_aes256_block_aesni(const unsigned char rk[240],
-                                  const unsigned char in[16], unsigned char out[16]);
-
 void rktcrypto_ghash_x86(const uint64_t h[2],
                          const unsigned char *aad, intptr_t aad_len,
                          const unsigned char *ct, intptr_t ct_len,

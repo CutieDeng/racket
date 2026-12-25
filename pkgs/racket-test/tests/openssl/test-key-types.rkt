@@ -4,7 +4,7 @@
          openssl
          "local-server.rkt")
 
-;; Identity key types: RSA, P-256, P-384, P-521 and Ed25519 private keys
+;; Identity key types: RSA (2048 and 8192 bits), P-256, P-384, P-521 and Ed25519 private keys
 ;; (PKCS#8 and SEC1 PEM) as the server's identity under TLS 1.3 and 1.2,
 ;; verified by the client (chain + hostname), and as the client's identity
 ;; with a server that asks for a certificate. The identities are signed by
@@ -12,7 +12,7 @@
 
 (define-runtime-path dir ".")
 (define identities
-  (for/list ([kt (in-list '("rsa" "p256" "p384" "p521" "ed25519"))])
+  (for/list ([kt (in-list '("rsa" "rsa8192" "p256" "p384" "p521" "ed25519"))])
     (define base (case kt [("rsa") "server"] [("p256") "server_ec"] [else (string-append "server_" kt)]))
     (list kt (build-path dir (string-append base "_key.pem")) (build-path dir (string-append base "_crt.pem")))))
 

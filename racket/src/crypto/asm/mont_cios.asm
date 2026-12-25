@@ -104,16 +104,18 @@ sub1:
   ldr x.tn, [x.t, x.nl, lsl #3]
   cmp x.tn, #0
   csel x.bor, xzr, x.bor, ne        ; t[nl]!=0 -> bor=0 (keep tmp); else keep bor
-  ;; bor==0 (t>=m) keep r (=t-m); bor==1 (t<m) copy t back over r
-  cbz x.bor, done
+  ;; bor==0 (t>=m) keep r (=t-m); bor==1 (t<m) take t.  Selected limb by limb, so that
+  ;; neither the instructions nor the addresses depend on the comparison.
   mov x.j, #0
-cpy:
+sel:
   ldr x.tj, [x.t, x.j, lsl #3]
-  str x.tj, [x.r, x.j, lsl #3]
+  ldr x.d, [x.r, x.j, lsl #3]
+  cmp x.bor, #0
+  csel x.d, x.d, x.tj, eq
+  str x.d, [x.r, x.j, lsl #3]
   add x.j, x.j, #1
   cmp x.j, x.nl
-  b.lt cpy
-done:
+  b.lt sel
   .restore all
   ret
 .end

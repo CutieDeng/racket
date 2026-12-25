@@ -37,6 +37,9 @@
           (at-source "rktcrypto_bn.h")
           (at-source "rktcrypto_rsa.h")
           (at-source "rktcrypto_cpu.h")
+          (at-source "rktcrypto_arm.h")
+          (at-source "rktcrypto_scalar.h")
+          (at-source "rktcrypto_aes_sbox.h")
           (at-source "rktcrypto_x86.h")
           (at-source "rktcrypto_mlkem_impl.h")
           (at-source "rktcrypto_mldsa_impl.h")))
@@ -116,6 +119,7 @@
       "rktcrypto_mldsa87.c"
       "rktcrypto_slhdsa.c"
       "rktcrypto_bn.c"
+      "rktcrypto_bn_ct.c"
       "rktcrypto_bn_fips.S"
       "rktcrypto_bn_op.S"
       "rktcrypto_bn_sqr.S"

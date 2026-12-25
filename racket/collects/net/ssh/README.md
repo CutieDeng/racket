@@ -12,7 +12,7 @@
 | 密钥交换 | mlkem768x25519-sha256、mlkem768nistp256-sha256、sntrup761x25519-sha512（及 @openssh.com 别名）、curve25519-sha256（及 @libssh.org 别名）、ecdh-sha2-nistp256/384/521、diffie-hellman-group14-sha256、group16-sha512、group18-sha512、group-exchange-sha256（2048–8192 位，服务端用 RFC 3526 的组）；strict KEX；ext-info（server-sig-algs） | RFC 3526、4253 §7–8、4419、5656、8268、8308、8731，draft-ietf-sshm-ntruprime-ssh、draft-kampanakis-curdle-ssh-pq-ke，OpenSSH PROTOCOL |
 | 加密 | chacha20-poly1305@openssh.com、aes128/256-gcm@openssh.com、aes128/192/256-ctr 配 umac-64/128-etm@openssh.com 或 hmac-sha2-256/512-etm@openssh.com | RFC 4344、4418、5647，OpenSSH PROTOCOL |
 | 压缩 | none、zlib@openssh.com（登录之后才启用），默认关 | RFC 1950/1951 |
-| 密钥 | ssh-mldsa44-ed25519、ssh-mldsa87-p384（后量子与椭圆曲线混合签名）；ssh-ed25519、ecdsa-sha2-nistp256/384/521、RSA（rsa-sha2-256/512）、sk-ssh-ed25519、sk-ecdsa-sha2-nistp256/384（含 webauthn-sk-ecdsa-sha2-nistp256/384 的验证）；全部类型的证书形式，服务端的 server-sig-algs 也公告它们；读 OpenSSH 格式（含口令加密）、PKCS#1/8、SEC1 | draft-ietf-sshm-composite-sigs-01，RFC 8332、8709，PROTOCOL.key、PROTOCOL.u2f |
+| 密钥 | ssh-mldsa44-ed25519、ssh-mldsa87-p384（后量子与椭圆曲线混合签名）；ssh-ed25519、ecdsa-sha2-nistp256/384/521、RSA（rsa-sha2-256/512；模数 1024～16384 位，公钥指数不超过 64 位）、sk-ssh-ed25519、sk-ecdsa-sha2-nistp256/384（含 webauthn-sk-ecdsa-sha2-nistp256/384 的验证）；全部类型的证书形式，服务端的 server-sig-algs 也公告它们；读 OpenSSH 格式（含口令加密）、PKCS#1/8、SEC1 | draft-ietf-sshm-composite-sigs-01，RFC 8332、8709，PROTOCOL.key、PROTOCOL.u2f |
 | 证书 | 主机证书与用户证书的校验；known_hosts 的 @cert-authority 与 @revoked | PROTOCOL.certkeys |
 | 登录 | publickey、password、keyboard-interactive、gssapi-with-mic | RFC 4252、4256、4462 |
 | 通道 | session（exec、shell、subsystem、pty-req、env、signal、window-change）、direct-tcpip、forwarded-tcpip、x11、auth-agent@openssh.com、direct-streamlocal@openssh.com | RFC 4254 |

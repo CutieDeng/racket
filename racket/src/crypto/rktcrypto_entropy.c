@@ -19,9 +19,14 @@ int rktcrypto_system_random(unsigned char *buf, intptr_t start, intptr_t end)
 {
   intptr_t len = end - start;
   if (len < 0) return 0;
-  if (len == 0) return 1;
-  return BCRYPT_SUCCESS(BCryptGenRandom(NULL, buf + start, (ULONG)len,
-                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+  buf += start;
+  while (len > 0) {                       /* a ULONG has 32 bits */
+    ULONG n = (len > 0x40000000) ? 0x40000000 : (ULONG)len;
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, buf, n, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return 0;
+    buf += n;
+    len -= (intptr_t)n;
+  }
+  return 1;
 }
 
 #else /* !RKTCRYPTO_OS_WINDOWS */

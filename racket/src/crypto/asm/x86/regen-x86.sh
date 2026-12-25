@@ -39,34 +39,35 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)        # racket/src/crypto
 RKTASM="$ROOT/../rktasm/driver/x86-as.rkt"
 RACKET=${RACKET:-racket}
 CC=${CC:-cc}
-# kernel | .S output | harness | extra harness sources (every kernel .S of the table is linked into every gate,
-# because the dispatchers in rktcrypto_x86.c reference all of them)
+# kernel | .S output | harness. Every gate links its harness with the whole library: all kernels of
+# the table, because the dispatchers in rktcrypto_x86.c reference them, and all rktcrypto_*.c,
+# compiled once by lib_objs, so that no row has to follow a change of the library's own references.
 TABLE='
-sha256|rktcrypto_sha256_x86.S|asm/tests/test_sha256_x86.c|rktcrypto_x86.c rktcrypto_cpu.c
-sha256_avx2|rktcrypto_sha256_avx2.S|asm/tests/test_sha256_x86.c|rktcrypto_x86.c rktcrypto_cpu.c
-aes_ctr_vaes|rktcrypto_aes_ctr_vaes.S|asm/tests/test_aes_ctr_vaes.c|rktcrypto_x86.c rktcrypto_cpu.c
-ghash_vpclmul|rktcrypto_ghash_vpclmul.S|asm/tests/test_ghash_vpclmul.c|rktcrypto_x86.c rktcrypto_cpu.c
-gcm_vaes|rktcrypto_gcm_vaes.S|asm/tests/test_gcm_vaes.c|rktcrypto_x86.c rktcrypto_cpu.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-gcm_aesni|rktcrypto_gcm_aesni.S|asm/tests/test_gcm_vaes.c|rktcrypto_x86.c rktcrypto_cpu.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-gcm_aesni_sse|rktcrypto_gcm_aesni_sse.S|asm/tests/test_gcm_vaes.c|rktcrypto_x86.c rktcrypto_cpu.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-chacha20_avx2|rktcrypto_chacha20_avx2.S|asm/tests/test_chacha20_avx512.c|rktcrypto_chacha20.c rktcrypto_poly1305.c rktcrypto_aead.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-chacha20_ssse3|rktcrypto_chacha20_ssse3.S|asm/tests/test_chacha20_avx512.c|rktcrypto_chacha20.c rktcrypto_poly1305.c rktcrypto_aead.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-chacha20_ssse3_4|rktcrypto_chacha20_ssse3_4.S|asm/tests/test_chacha20_avx512.c|rktcrypto_chacha20.c rktcrypto_poly1305.c rktcrypto_aead.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-chacha20_avx512|rktcrypto_chacha20_avx512.S|asm/tests/test_chacha20_avx512.c|rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_poly1305.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-poly1305_x86|rktcrypto_poly1305_x86.S|asm/tests/test_poly1305_x86.c|rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-chacha20poly1305_x86|rktcrypto_chacha20poly1305_x86.S|asm/tests/test_chacha20poly1305_x86.c|rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-chacha20poly1305_avx2|rktcrypto_chacha20poly1305_avx2.S|asm/tests/test_chacha20poly1305_x86.c|rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-chacha20poly1305_ssse3|rktcrypto_chacha20poly1305_ssse3.S|asm/tests/test_chacha20poly1305_x86.c|rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-p256_mul_x86|rktcrypto_p256_mul_x86.S|asm/tests/test_p256_x86.c|rktcrypto_*.c
-keccak_avx512|rktcrypto_keccak_avx512.S|asm/tests/test_keccak_x86.c|rktcrypto_cpu.c rktcrypto_x86.c
-keccak_scalar|rktcrypto_keccak_scalar.S|asm/tests/test_keccak_x86.c|rktcrypto_cpu.c rktcrypto_x86.c
-sha512_x86|rktcrypto_sha512_x86.S|asm/tests/test_sha512_x86.c|rktcrypto_sha512.c rktcrypto_cpu.c rktcrypto_x86.c
-sha512_avx512|rktcrypto_sha512_avx512.S|asm/tests/test_sha512_x86.c|rktcrypto_sha512.c rktcrypto_cpu.c rktcrypto_x86.c
-ed25519_x86|rktcrypto_x25519_x86.S|asm/tests/test_ed25519_x86.c|rktcrypto_ed25519.c rktcrypto_sha512.c rktcrypto_cpu.c rktcrypto_x86.c|asm/x86/x25519_x86.asm
-x25519_x86|rktcrypto_x25519_x86.S|asm/tests/test_x25519_x86.c|rktcrypto_x25519.c rktcrypto_cpu.c rktcrypto_x86.c
-poly1305_sse2|rktcrypto_poly1305_sse2.S|asm/tests/test_poly1305_x86.c|rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-poly1305_avx2|rktcrypto_poly1305_avx2.S|asm/tests/test_poly1305_x86.c|rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
-poly1305_ifma|rktcrypto_poly1305_ifma.S|asm/tests/test_poly1305_x86.c|rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c
+sha256|rktcrypto_sha256_x86.S|asm/tests/test_sha256_x86.c
+sha256_avx2|rktcrypto_sha256_avx2.S|asm/tests/test_sha256_x86.c
+aes_ctr_vaes|rktcrypto_aes_ctr_vaes.S|asm/tests/test_aes_ctr_vaes.c
+ghash_vpclmul|rktcrypto_ghash_vpclmul.S|asm/tests/test_ghash_vpclmul.c
+gcm_vaes|rktcrypto_gcm_vaes.S|asm/tests/test_gcm_vaes.c
+gcm_aesni|rktcrypto_gcm_aesni.S|asm/tests/test_gcm_vaes.c
+gcm_aesni_sse|rktcrypto_gcm_aesni_sse.S|asm/tests/test_gcm_vaes.c
+chacha20_avx2|rktcrypto_chacha20_avx2.S|asm/tests/test_chacha20_avx512.c
+chacha20_ssse3|rktcrypto_chacha20_ssse3.S|asm/tests/test_chacha20_avx512.c
+chacha20_ssse3_4|rktcrypto_chacha20_ssse3_4.S|asm/tests/test_chacha20_avx512.c
+chacha20_avx512|rktcrypto_chacha20_avx512.S|asm/tests/test_chacha20_avx512.c
+poly1305_x86|rktcrypto_poly1305_x86.S|asm/tests/test_poly1305_x86.c
+chacha20poly1305_x86|rktcrypto_chacha20poly1305_x86.S|asm/tests/test_chacha20poly1305_x86.c
+chacha20poly1305_avx2|rktcrypto_chacha20poly1305_avx2.S|asm/tests/test_chacha20poly1305_x86.c
+chacha20poly1305_ssse3|rktcrypto_chacha20poly1305_ssse3.S|asm/tests/test_chacha20poly1305_x86.c
+p256_mul_x86|rktcrypto_p256_mul_x86.S|asm/tests/test_p256_x86.c
+keccak_avx512|rktcrypto_keccak_avx512.S|asm/tests/test_keccak_x86.c
+keccak_scalar|rktcrypto_keccak_scalar.S|asm/tests/test_keccak_x86.c
+sha512_x86|rktcrypto_sha512_x86.S|asm/tests/test_sha512_x86.c
+sha512_avx512|rktcrypto_sha512_avx512.S|asm/tests/test_sha512_x86.c
+ed25519_x86|rktcrypto_x25519_x86.S|asm/tests/test_ed25519_x86.c|asm/x86/x25519_x86.asm
+x25519_x86|rktcrypto_x25519_x86.S|asm/tests/test_x25519_x86.c
+poly1305_sse2|rktcrypto_poly1305_sse2.S|asm/tests/test_poly1305_x86.c
+poly1305_avx2|rktcrypto_poly1305_avx2.S|asm/tests/test_poly1305_x86.c
+poly1305_ifma|rktcrypto_poly1305_ifma.S|asm/tests/test_poly1305_x86.c
 '
 rows() { echo "$TABLE" | grep -v '^$' | { if [ -n "${1:-}" ]; then grep "^$1|"; else cat; fi; }; }
 NL='
@@ -80,9 +81,12 @@ NL='
 # the sysv variant keeps the action of RKTASM_FLAGS and the data file, and has no such record.
 W64_POLICY="--suspicious-in win64:physical-argument-moved=report"
 VARIANTS=${VARIANTS:---abi sysv --format elf --also win64:coff $W64_POLICY}
-gen() { # $1=kernel $2=out  (a row's fifth column names the .asm when it is not asm/x86/<kernel>.asm)
-  src=$(rows "$1" | head -1 | cut -d'|' -f5); [ -n "$src" ] || src="asm/x86/$1.asm"
+gen() { # $1=kernel $2=out  (a row's fourth column names the .asm when it is not asm/x86/<kernel>.asm)
+  src=$(rows "$1" | head -1 | cut -d'|' -f4); [ -n "$src" ] || src="asm/x86/$1.asm"
   ( cd "$ROOT" && "$RACKET" "$RKTASM" ${RT:+--roundtrip} ${RKTASM_FLAGS:-} $VARIANTS -o "$2" "$src" )
+}
+lib_objs() { # $1=directory for the objects
+  for c in "$ROOT"/rktcrypto_*.c; do b=${c##*/}; ( cd "$ROOT" && $CC -O2 -I. -c -o "$1/${b%.c}.o" "$b" ) || return 1; done
 }
 cmd=${1:-}; k=${2:-}
 # emitted .asm sources: kernel | emitter (run from racket/src/crypto, output path as its argument)
@@ -126,12 +130,13 @@ case "$cmd" in
       *) echo "gate: needs x86-64 Linux or an x86-64 Windows shell (got $(uname -s)-$(uname -m))"; exit 2 ;;
     esac
     rc=0
+    lib=$(mktemp -d "${TMPDIR:-/tmp}/rktasm-x86-lib.XXXXXX")
+    lib_objs "$lib" || { echo "gate: FAIL  the library does not compile"; rm -f "$lib"/*.o; rmdir "$lib"; exit 1; }
     IFS=$NL; for row in $(rows "$k"); do IFS=" 	$NL"
-      kk=$(echo "$row" | cut -d'|' -f1); out=$(echo "$row" | cut -d'|' -f2)
-      h=$(echo "$row" | cut -d'|' -f3); deps=$(echo "$row" | cut -d'|' -f4)
+      kk=$(echo "$row" | cut -d'|' -f1); h=$(echo "$row" | cut -d'|' -f3)
       bin=$(mktemp "${TMPDIR:-/tmp}/rktasm-x86-gate.XXXXXX")
       alls=$(rows | cut -d'|' -f2 | sort -u | tr '\n' ' ')   # two rows may share one .S
-      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin$X" "$h" $alls $deps ${GATE_LIBS:-} ); then
+      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin$X" "$h" $alls "$lib"/*.o ${GATE_LIBS:-} ); then
         hrc=0; "$bin$X" > "$bin.txt" 2>&1 || hrc=$?
         # exit 2 + "no <ISA>": the harnesses' CPU-feature check (test_*_x86.c), not a result
         if [ "$hrc" -eq 0 ]; then
@@ -141,14 +146,14 @@ case "$cmd" in
         else echo "gate($kk): FAIL  exit $hrc"; sed 's/^/  /' "$bin.txt" | tail -8; rc=1; fi
       else echo "gate($kk): FAIL  build"; rc=1; fi
       rm -f "$bin" "$bin.txt" ${X:+"$bin$X"}
-    done; exit $rc ;;
+    done; rm -f "$lib"/*.o; rmdir "$lib"; exit $rc ;;
   gate-win64)
     case "$(uname -s)-$(uname -m)" in Linux-x86_64) ;; *) echo "gate-win64: needs x86-64 Linux (got $(uname -s)-$(uname -m))"; exit 2 ;; esac
     # W64DIR: a directory with the win64-in-ELF variant of every kernel file, named as the
     # committed ones (made where the generator runs: VARIANTS="--abi win64 --format elf" regen-x86.sh win64-elf DIR)
     [ -d "${W64DIR:-}" ] || { echo "gate-win64: set W64DIR to the directory written by regen-x86.sh win64-elf"; exit 2; }
     work=$(mktemp -d "${TMPDIR:-/tmp}/rktasm-x86-w64.XXXXXX")
-    cleanup() { for f in "$work"/*; do rm -f "$f"; done; rmdir "$work"; }
+    cleanup() { for f in "$work"/lib/* "$work"/*; do [ -d "$f" ] || rm -f "$f"; done; [ ! -d "$work/lib" ] || rmdir "$work/lib"; rmdir "$work"; }
     objs=""; : > "$work/thunks.S"
     echo '#include "asm/tests/win64_thunk.S"' >> "$work/thunks.S"
     for s in $(rows | cut -d'|' -f2 | sort -u); do
@@ -171,11 +176,11 @@ case "$cmd" in
        "$bin" > "$bin.txt" 2>&1 && grep -q '^WIN64 registers kept: all' "$bin.txt"; then
       echo "gate-win64(thunk): PASS"; grep -v '^WIN64 [a-z]' "$bin.txt" | grep -v '^PASS' | sed 's/^/  /'
     else echo "gate-win64(thunk): FAIL"; [ -f "$bin.txt" ] && sed 's/^/  /' "$bin.txt" | tail -12; cleanup; exit 1; fi
+    mkdir "$work/lib"; lib_objs "$work/lib" || { echo "gate-win64: FAIL  the library does not compile"; cleanup; exit 1; }
     IFS=$NL; for row in $(rows "$k"); do IFS=" 	$NL"
-      kk=$(echo "$row" | cut -d'|' -f1)
-      h=$(echo "$row" | cut -d'|' -f3); deps=$(echo "$row" | cut -d'|' -f4)
+      kk=$(echo "$row" | cut -d'|' -f1); h=$(echo "$row" | cut -d'|' -f3)
       bin="$work/gate-$kk"
-      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin" "$h" $objs "$work/thunks.o" "$work/report.o" $deps ); then
+      if ( cd "$ROOT" && $CC -O2 -I. -o "$bin" "$h" $objs "$work/thunks.o" "$work/report.o" "$work"/lib/*.o ); then
         hrc=0; "$bin" > "$bin.txt" 2>&1 || hrc=$?
         if [ "$hrc" -eq 0 ] && grep -q '^WIN64 registers kept: all' "$bin.txt"; then
           echo "gate-win64($kk): PASS"; grep '^WIN64\|mismatches' "$bin.txt" | sed 's/^/  /'

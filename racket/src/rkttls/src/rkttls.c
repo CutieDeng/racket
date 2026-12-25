@@ -661,6 +661,7 @@ static size_t cv_content(rkttls *t, uint8_t *out) {
     memset(out, 0x20, 64); memcpy(out + 64, CV_CTX_SERVER, sizeof CV_CTX_SERVER);
     size_t n = 64 + sizeof CV_CTX_SERVER; thash(t, out + n); return n + (size_t)t->hl;
 }
+// sig holds RKTCRYPTO_RSA_MAX_BYTES: an RSA signature is as long as the modulus
 static size_t sign_cv(const cert_slot *s, const uint8_t *content, size_t clen, uint8_t *sig) {
     const priv_key *k = &s->key; uint8_t rs[132];
     switch (k->type) {
@@ -1297,7 +1298,7 @@ static int server_step(rkttls *t) {
                 { buf_t m = { 0 }; put8(&m, HS_CERT); size_t L = m.n; put24(&m, 0); put8(&m, 0); size_t LL = m.n; put24(&m, 0);
                   for (long k = 0; k < t->slot->nchain; k++) { put24(&m, (unsigned)t->slot->chain[k].der_len); buf_put(&m, t->slot->chain[k].der, t->slot->chain[k].der_len); put16(&m, 0); }
                   patch24(&m, LL); patch24(&m, L); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
-                { uint8_t content[64 + sizeof CV_CTX_SERVER + 48]; size_t cl = cv_content(t, content); uint8_t sig[640]; size_t sn = sign_cv(t->slot, content, cl, sig);
+                { uint8_t content[64 + sizeof CV_CTX_SERVER + 48]; size_t cl = cv_content(t, content); uint8_t sig[RKTCRYPTO_RSA_MAX_BYTES]; size_t sn = sign_cv(t->slot, content, cl, sig);
                   if (!sn) return fatal(t, A_INTERNAL_ERROR, "signing failed");
                   buf_t m = { 0 }; put8(&m, HS_CERT_VERIFY); put24(&m, (unsigned)(4 + sn)); put16(&m, (unsigned)t->slot->scheme); put16(&m, (unsigned)sn); buf_put(&m, sig, sn); if (send_hs_free(t, &m) == RKTTLS_ERROR) return RKTTLS_ERROR; }
             }

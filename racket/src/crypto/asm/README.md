@@ -46,14 +46,18 @@ the retired generator's committed `.asm`, layout-independent).
 | P-256 field multiply (interleaved CIOS, mod p) | `mont_mul_p256.asm` (hand-.asm) | `rktcrypto_p256_asm.S` | `mont_mul_p256` — all point arith · **known-drift** |
 | repeated Montgomery square (mod n) | `mont_sqrn.asm` (hand-.asm) | `rktcrypto_p256_asm.S` | `mont_sqrn_asm` |
 | P-256 point-double / mixed-add / 6 field helpers / dedicated sqr(mod p) | `p256_hand.asm` (**.context**, `scope library`) | `rktcrypto_p256_hand.S` | `jac_double_hw` · `mixed_add_hw` · `mont_sqrn_p256` (ECDSA/ECDH) |
-| big-num Montgomery multiply (16-word op-scan) | `mont_mul_op16.asm` (gen `gen/opscan.rkt 16`) | `rktcrypto_bn_op.S` | `bn_montmul` (RSA/DH) |
-| big-num Montgomery multiply (32-word FIPS) | `bn_fips32.asm` (gen `gen/fips.rkt 32`, `.context`-pinned to the retired direct-emit allocation) | `rktcrypto_bn_fips.S` | `bn_montmul` large |
+| big-num Montgomery multiply (16-word op-scan) | `mont_mul_op16.asm` (gen `gen/opscan.rkt 16`) | `rktcrypto_bn_op.S` | `bn_montmul`, `bnc_mul` (RSA/DH) |
+| big-num Montgomery multiply (32-word FIPS) | `bn_fips32.asm` (gen `gen/fips.rkt 32`, `.context`-pinned to the retired direct-emit allocation) | `rktcrypto_bn_fips.S` | `bn_montmul`, `bnc_mul` large |
 | big-num symmetric square (sqrx8x) | **hand-.S** (no asmp source — frame-ptr + variable alloca, needs asmp M3) | `rktcrypto_bn_sqr.S` | `bn_sqr_mont_8w` (RSA verify) |
 | P-384 field multiply + Solinas reduce | `mul_plain6.asm`/`mul_plain9.asm` (gen `gen/mulplain.rkt`), `reduce_p384.asm` (hand-.asm) | `rktcrypto_ecc_asm.S` | `fp_mul` / `fp_reduce` (P-384) |
 | Keccak-f[1600] absorb | `keccak_absorb.asm` (gen `gen/keccak.rkt absorb`) | `rktcrypto_keccak_asm.S` | SHA-3 / SHAKE · **known-drift** |
 | Keccak-f[1600] 2-way | `keccak_f2.asm` (gen `gen/keccak.rkt f2`) | `rktcrypto_keccak_f2_asm.S` | parallel Keccak |
 | MD5 block compression | `md5_blocks.asm` (hand-.asm, semantic names) | `rktcrypto_md5_asm.S` | MD5 |
 | SHA-1 block compression | `sha1_blocks.asm` (gen `gen/sha1.rkt`) | `rktcrypto_sha1_asm.S` | SHA-1 |
+
+One C header is generated as well: `rktcrypto_aes_sbox.h`, the S-box circuits of the
+bitsliced software AES, by `racket asm/gen/aes-sbox.rkt rktcrypto_aes_sbox.h` (`regen.sh
+check` compares it).
 
 *known-drift* = the committed `.S` predates the current asmp allocator, so
 `regen.sh check` reports a benign register-numbering drift (whitelisted; a

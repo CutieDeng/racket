@@ -2,10 +2,7 @@
    the same computation with the BMI2/ADX feature bit cleared is the oracle (the radix-2^26 C
    code, checked against RFC 8439 by the integration suite). Also checks the ChaCha20-Poly1305
    AEAD through the public API. Build (from racket/src/crypto, on BMI2+ADX hardware):
-     gcc -O2 -I. -o /tmp/test_poly1305_x86 asm/tests/test_poly1305_x86.c rktcrypto_poly1305_x86.S \
-         rktcrypto_chacha20_avx512.S rktcrypto_sha256_x86.S rktcrypto_aes_ctr_vaes.S rktcrypto_ghash_vpclmul.S \
-         rktcrypto_gcm_vaes.S rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c \
-         rktcrypto_aead.c rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c */
+     gcc -O2 -I. -o /tmp/test_poly1305_x86 asm/tests/test_poly1305_x86.c rktcrypto_*.S rktcrypto_*.c */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

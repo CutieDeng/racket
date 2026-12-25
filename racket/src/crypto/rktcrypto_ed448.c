@@ -5,7 +5,6 @@
    coordinates with the complete a=1 Edwards addition. From scratch, no
    external code. */
 
-#include "rktcrypto.h"
 #include "rktcrypto_private.h"
 #include "rktcrypto_digest.h"
 #include "rktcrypto_bn.h"
@@ -78,7 +77,7 @@ static void fsqr(u64 *h,const u64 *f){
 static void fe_canon(u64 *h){
   u128 acc[8]; int i; u64 t[8],bb; for(i=0;i<8;i++) acc[i]=h[i]; fe_carry_fold(h,acc);
   bb=0; for(i=0;i<8;i++){ u128 d=(u128)h[i]-P448[i]-bb; t[i]=(u64)d&M56; bb=(u64)((d>>64)&1); }
-  if(!bb) for(i=0;i<8;i++) h[i]=t[i];
+  bb=rktcrypto_ct_barrier((u64)0-bb); for(i=0;i<8;i++) h[i]=t[i]^((h[i]^t[i])&bb);
 }
 static void to_mont(u64 *r,const u64 *a){ fe_copy(r,a); }
 static int fbn_cmp(const u64 *a,const u64 *b){ int i; for(i=7;i>=0;i--){ if(a[i]<b[i])return -1; if(a[i]>b[i])return 1; } return 0; }
@@ -129,6 +128,7 @@ static void limbs_to_le56(unsigned char *s,const u64 *a){ u64 h[8]; int i,j; fe_
 static void shake256(unsigned char *out,size_t outlen,const unsigned char *in,size_t inlen){
   rktcrypto_keccak_ctx_t c; rktcrypto_keccak_core_init(&c,136,0x1f);
   rktcrypto_keccak_core_update(&c,in,(intptr_t)inlen); rktcrypto_keccak_core_final(&c,out,(intptr_t)outlen);
+  RKTCRYPTO_WIPE(c);
 }
 /* dom4(0,"") = "SigEd448" || 0x00 || 0x00 */
 static const unsigned char DOM4[10]={'S','i','g','E','d','4','4','8',0x00,0x00};
@@ -219,7 +219,7 @@ static void pt_madd(ept *r,const ept *p,const cached *q){
 }
 static void cached_cmov(cached *r,const cached *a,u64 b){ u64 m=0-b; int i;
   for(i=0;i<NL;i++){ r->x[i]^=m&(r->x[i]^a->x[i]); r->y[i]^=m&(r->y[i]^a->y[i]); r->dt[i]^=m&(r->dt[i]^a->dt[i]); } }
-static cached ed448_comb[ED448_NWIN][16];
+static cached __attribute__((aligned(64))) ed448_comb[ED448_NWIN][16];   /* the scan of it is up to 3 % slower at some other alignments */
 static rktcrypto_once_t ed448_comb_inited;
 static void ed448_comb_init_tables(void){
   ept base,tmp[16]; u64 gx[NL],gy[NL],one[NL]={1,0,0,0,0,0,0};
@@ -303,28 +303,36 @@ static int pt_decode(ept *P,const unsigned char in[57]){
   return 1;
 }
 
-/* ---- scalar mod L via the in-tree bignum (big-endian) ---- */
-static void sc_reduce_le(unsigned char out57[57],const unsigned char *in_le,int inlen){
-  unsigned char be[114]; BN a,L,r; int i;
-  for(i=0;i<inlen;i++) be[i]=in_le[inlen-1-i];      /* reverse to big-endian */
-  bn_from_be(&a,be,inlen);
-  bn_from_be(&L,L_BE,56);
-  bn_mod(&r,&a,&L);
-  { unsigned char rb[57]; bn_to_be(rb,57,&r); for(i=0;i<57;i++) out57[i]=rb[57-1-i]; }  /* little-endian */
+/* ---- scalar mod L in the fixed-width arithmetic of rktcrypto_bn_ct.c: the scalars of a
+   signature are the nonce and the private key ---- */
+static bnc_mod mod_l;   /* set by ed448_init */
+static int le_to_words(u64 *w,const unsigned char *s,int len){
+  int i,n=(len+7)/8;
+  for(i=0;i<n;i++) w[i]=0;
+  for(i=0;i<len;i++) w[i>>3]|=(u64)s[i]<<(8*(i&7));
+  return n;
 }
-/* out = (a + b*c) mod L, all little-endian 57-byte (a,b,c < L). */
+static void words_to_le57(unsigned char out57[57],const u64 w[7]){ int i; for(i=0;i<56;i++) out57[i]=(unsigned char)(w[i>>3]>>(8*(i&7))); out57[56]=0; }
+static void sc_reduce_le(unsigned char out57[57],const unsigned char *in_le,int inlen){
+  u64 w[15],r[7];
+  bnc_reduce(r,w,le_to_words(w,in_le,inlen),&mod_l); bnc_from_mont(r,r,&mod_l);
+  words_to_le57(out57,r);
+  RKTCRYPTO_WIPE(w); RKTCRYPTO_WIPE(r);
+}
+/* out = (a + b*c) mod L, all little-endian 57-byte; a,b < L. */
 static void sc_muladd_le(unsigned char out57[57],const unsigned char *a_le,const unsigned char *b_le,const unsigned char *c_le){
-  unsigned char abe[57],bbe[57],cbe[57]; BN A,B,C,L,prod,sum,r; int i;
-  for(i=0;i<57;i++){ abe[i]=a_le[56-i]; bbe[i]=b_le[56-i]; cbe[i]=c_le[56-i]; }
-  bn_from_be(&A,abe,57); bn_from_be(&B,bbe,57); bn_from_be(&C,cbe,57); bn_from_be(&L,L_BE,56);
-  bn_mul(&prod,&B,&C); bn_add(&sum,&prod,&A); bn_mod(&r,&sum,&L);
-  { unsigned char rb[57]; bn_to_be(rb,57,&r); for(i=0;i<57;i++) out57[i]=rb[56-i]; }
+  u64 a[8],b[8],c[8],r[7];
+  le_to_words(a,a_le,57); le_to_words(b,b_le,57); le_to_words(c,c_le,57);
+  bnc_reduce(r,c,8,&mod_l); bnc_mul(r,b,r,&mod_l); bnc_add(r,r,a,&mod_l);   /* b * c*R / R */
+  words_to_le57(out57,r);
+  RKTCRYPTO_WIPE(a); RKTCRYPTO_WIPE(c); RKTCRYPTO_WIPE(r);
 }
 
 static void ed448_init_tables(void){
   u64 z[NL],dd[NL]; int i;
   for(i=0;i<8;i++){ z[i]=0; dd[i]=0; } dd[0]=39081;
   fsub(g_dmont,z,dd); fe_canon(g_dmont);   /* d = -39081 mod p */
+  { BN L; bn_from_be(&L,L_BE,56); bnc_mod_init(&mod_l,&L); }
 }
 static void ed448_init(void){ rktcrypto_once(&inited,ed448_init_tables); }
 
@@ -335,7 +343,8 @@ static void ed448_genA(unsigned char A[57],const unsigned char *sk){
   h[0]&=0xfc; h[55]|=0x80; h[56]=0;   /* clamp; low 448 bits = secret scalar s (little-endian) */
   be56_to_limbs(gx,GX_BE); be56_to_limbs(gy,GY_BE);
   to_mont(G.X,gx); to_mont(G.Y,gy); { u64 one[NL]={1,0,0,0,0,0,0}; to_mont(G.Z,one); } fmul(G.T,G.X,G.Y);
-  { unsigned char sbe[57]; int i; for(i=0;i<57;i++) sbe[i]=h[56-i]; pt_scalarmul_base(&R,sbe,57); }
+  { unsigned char sbe[57]; int i; for(i=0;i<57;i++) sbe[i]=h[56-i]; pt_scalarmul_base(&R,sbe,57); RKTCRYPTO_WIPE(sbe); }
+  RKTCRYPTO_WIPE(h);
   pt_encode(A,&R);
 }
 
@@ -349,7 +358,7 @@ int rktcrypto_ed448_sign(unsigned char *sig,const unsigned char *msg,intptr_t ml
   /* r = SHAKE256(dom4 || prefix || M) mod L ; prefix = h[57..113] */
   { rktcrypto_keccak_ctx_t c; rktcrypto_keccak_core_init(&c,136,0x1f);
     rktcrypto_keccak_core_update(&c,DOM4,10); rktcrypto_keccak_core_update(&c,h+57,57);
-    rktcrypto_keccak_core_update(&c,msg,mlen); rktcrypto_keccak_core_final(&c,rbuf,114); }
+    rktcrypto_keccak_core_update(&c,msg,mlen); rktcrypto_keccak_core_final(&c,rbuf,114); RKTCRYPTO_WIPE(c); }
   sc_reduce_le(r57,rbuf,114);
   for(i=0;i<57;i++) sbe[i]=r57[56-i]; pt_scalarmul_base(&Rp,sbe,57);
   /* The public key A is needed only (as bytes) for the k-hash. When the caller
@@ -366,8 +375,9 @@ int rktcrypto_ed448_sign(unsigned char *sig,const unsigned char *msg,intptr_t ml
     rktcrypto_keccak_core_final(&c,kbuf,114); }
   sc_reduce_le(k57,kbuf,114);
   /* S = (r + k*s) mod L ; s = low 57 bytes of h (little-endian, already clamped) */
-  { unsigned char s57[57]; memcpy(s57,h,57); sc_muladd_le(S57,r57,k57,s57); }
+  { unsigned char s57[57]; memcpy(s57,h,57); sc_muladd_le(S57,r57,k57,s57); RKTCRYPTO_WIPE(s57); }
   memcpy(sig,R,57); memcpy(sig+57,S57,57);
+  RKTCRYPTO_WIPE(h); RKTCRYPTO_WIPE(rbuf); RKTCRYPTO_WIPE(r57); RKTCRYPTO_WIPE(sbe);
   return 1;
 }
 int rktcrypto_ed448_verify(const unsigned char *sig,const unsigned char *msg,intptr_t mlen,const unsigned char *pk){

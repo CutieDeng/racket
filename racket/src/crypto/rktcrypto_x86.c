@@ -39,20 +39,7 @@ static const uint32_t rktcrypto_sha256_k[64] = {
   0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
   0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
 
-/* ===================== AES-256 block (AES-NI) ===================== */
-__attribute__((target("aes,sse2")))
-void rktcrypto_aes256_block_aesni(const unsigned char rk[240],
-                                  const unsigned char in[16], unsigned char out[16])
-{
-  __m128i s = _mm_xor_si128(_mm_loadu_si128((const __m128i *)in),
-                            _mm_loadu_si128((const __m128i *)rk));
-  int r;
-  for (r = 1; r < 14; r++)
-    s = _mm_aesenc_si128(s, _mm_loadu_si128((const __m128i *)(rk + 16 * r)));
-  s = _mm_aesenclast_si128(s, _mm_loadu_si128((const __m128i *)(rk + 16 * 14)));
-  _mm_storeu_si128((__m128i *)out, s);
-}
-
+/* ===================== AES blocks (AES-NI) ===================== */
 __attribute__((target("aes,sse2")))
 void rktcrypto_aes_enc_blk2_x86(const unsigned char *rk, int Nr, const unsigned char in0[16], const unsigned char in1[16],
                                 unsigned char out0[16], unsigned char out1[16])
@@ -163,11 +150,11 @@ int rktcrypto_aes_expand_x86(const unsigned char *key, int keylen, unsigned char
 {
   static const uint32_t rcon[15] = {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36,0x6c,0xd8,0xab,0x4d,0x9a};
   int Nk = keylen / 4, Nr = Nk + 6, total = 4 * (Nr + 1), i;
-  uint32_t w[60];
+  uint32_t w, t;                /* the words are formed in rk itself: no copy to clear */
   if (keylen != 16 && keylen != 24 && keylen != 32) { memset(rk, 0, 240); return 10; }
-  memcpy(w, key, (size_t)keylen);
+  memcpy(rk, key, (size_t)keylen);
+  memcpy(&t, rk + 4 * (Nk - 1), 4);
   for (i = Nk; i < total; i++) {
-    uint32_t t = w[i - 1];
     if (i % Nk == 0) {
       __m128i v = _mm_aeskeygenassist_si128(_mm_insert_epi32(_mm_setzero_si128(), (int)t, 1), 0);
       t = (uint32_t)_mm_extract_epi32(v, 1) ^ rcon[i / Nk - 1];
@@ -175,9 +162,10 @@ int rktcrypto_aes_expand_x86(const unsigned char *key, int keylen, unsigned char
       __m128i v = _mm_aeskeygenassist_si128(_mm_insert_epi32(_mm_setzero_si128(), (int)t, 1), 0);
       t = (uint32_t)_mm_extract_epi32(v, 0);
     }
-    w[i] = w[i - Nk] ^ t;
+    memcpy(&w, rk + 4 * (i - Nk), 4);
+    t ^= w;
+    memcpy(rk + 4 * i, &t, 4);
   }
-  memcpy(rk, w, 16 * (size_t)(Nr + 1));
   return Nr;
 }
 

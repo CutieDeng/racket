@@ -1,8 +1,10 @@
-/* Fixed-width big-integer arithmetic for RSA (and future DH/DSA).
+/* Big-integer arithmetic for RSA, DH and DSA, for PUBLIC values: numbers are
+   normalized and the exponentiation skips zero windows, so the time depends on
+   the values. Operations on secrets are in rktcrypto_bn_ct.c.
 
    From-scratch: little-endian 64-bit limbs, Montgomery multiplication (CIOS),
-   4-bit/5-bit fixed-window modular exponentiation. bn_modexp is bit-exact with
-   OpenSSL BN_mod_exp over random 2048-bit inputs. Performance note: the CIOS
+   4-bit/5-bit fixed-window modular exponentiation. bn_modexp_public is bit-exact
+   with OpenSSL BN_mod_exp over random 2048-bit inputs. Performance note: the CIOS
    montmul is portable C; matching OpenSSL's bn_mul_mont throughput needs an
    asm carry-chain kernel (a scoped follow-up, like the P-256 field kernels). */
 #include "rktcrypto_bn.h"
@@ -124,6 +126,14 @@ void bn_mont_rr(BN*rr,const BN*m){   /* R^2 mod m, R = 2^(64*k) */
      k=32, ~170 us); this is ~20x faster and is what a direct bn_modexp() pays.
      (RSA caches RR across ops so its benchmark is unaffected.) */
   int k=m->top; BN R,Rmod,sq;
+  if(2*k>BN_LIMBS){   /* the square of R mod m does not fit a BN: k doublings give the
+       Montgomery form of 2^k, six squarings that of 2^(64k) */
+    uint64_t n0=bn_mont_n0(m); int i;
+    bn_zero(&R); R.d[k]=1; R.top=k+1; bn_mod(rr,&R,m);
+    for(i=0;i<k;i++){ bn_add(&sq,rr,rr); if(bn_cmp(&sq,m)>=0) bn_sub(&sq,&sq,m); bn_copy(rr,&sq); }
+    for(i=0;i<6;i++) bn_montsqr(rr,rr,m,n0);
+    return;
+  }
   bn_zero(&R); R.d[k]=1; R.top=k+1;   /* R = 2^(64*k) */
   bn_mod(&Rmod,&R,m);
   bn_mul(&sq,&Rmod,&Rmod);
@@ -294,7 +304,7 @@ void bn_modexp_pre(BN*r,const BN*base,const BN*exp,const BN*m,uint64_t n0,const 
   }
   bn_montmul(r,&acc,&one,m,n0);
 }
-void bn_modexp(BN*r,const BN*base,const BN*exp,const BN*m){
+void bn_modexp_public(BN*r,const BN*base,const BN*exp,const BN*m){
   uint64_t n0; BN rr; bn_mont_setup(&n0,&rr,m); bn_modexp_pre(r,base,exp,m,n0,&rr);
 }
 

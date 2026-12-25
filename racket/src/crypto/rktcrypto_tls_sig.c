@@ -5,12 +5,12 @@
    rktcrypto TLS backend calls for certificate-chain and CertificateVerify /
    ServerKeyExchange signatures. From scratch, no external code. */
 
-#include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include "rktcrypto_bn.h"
 #include "rktcrypto_rsa.h"
 #include <string.h>
 
-#define RSA_MAX 512   /* modulus bytes: up to RSA-4096 */
+#define RSA_MAX RKTCRYPTO_RSA_MAX_BYTES   /* modulus bytes */
 
 static intptr_t hash_len(int alg)
 {
@@ -141,6 +141,7 @@ static int rsa_pub_from_raw(rsa_key *k, const unsigned char *n, intptr_t nlen,
   while (nlen > 1 && n[0] == 0) { n++; nlen--; }
   while (elen > 1 && e[0] == 0) { e++; elen--; }
   if (nlen < 128 || nlen > RSA_MAX || elen < 1 || elen > 16) return 0;
+  if (nlen > 512 && elen > 8) return 0;           /* bounds the time that a peer's key can cost */
   if (!(n[nlen-1] & 1)) return 0;                 /* even modulus */
   memset(k, 0, sizeof *k);
   k->klen = (int)nlen;
@@ -220,8 +221,8 @@ static int derc_int(derc *d, const unsigned char **cp, intptr_t *len)
   return 1;
 }
 
-/* Parses a PKCS#1 RSAPrivateKey and fills every rsa_key field (Montgomery
-   contexts included). Returns 1 on success. */
+/* Parses a PKCS#1 RSAPrivateKey and fills every rsa_key field (the Montgomery
+   context of n included). Returns 1 on success. */
 static int rsa_priv_from_der(rsa_key *k, const unsigned char *der, intptr_t derlen)
 {
   derc top, seq;
@@ -236,7 +237,7 @@ static int rsa_priv_from_der(rsa_key *k, const unsigned char *der, intptr_t derl
   if (nlen != 1 || np[0] != 0) return 0;
   memset(k, 0, sizeof *k);
   if (!derc_int(&seq, &np, &nlen)) return 0;      /* modulus */
-  if (nlen < 128 || nlen > RSA_MAX) return 0;
+  if (nlen < 128 || nlen > RSA_MAX || !(np[nlen - 1] & 1)) return 0;
   k->klen = (int)nlen;
   bn_from_be(&k->n, np, (int)nlen);
   fields[0].bn = &k->e;  fields[1].bn = &k->d;
@@ -262,25 +263,21 @@ intptr_t rktcrypto_rsa_sign_msg(int pss, int alg,
 {
   rsa_key k;
   unsigned char mHash[64], em[RSA_MAX];
-  intptr_t hlen = hash_len(alg);
+  intptr_t hlen = hash_len(alg), klen = 0;
+  int ok = 0;
   if (!hlen) return 0;
-  if (!rsa_priv_from_der(&k, key_der, key_der_len)) return 0;
+  if (!rsa_priv_from_der(&k, key_der, key_der_len)) goto done;
+  klen = k.klen;
   rktcrypto_digest_oneshot(alg, msg, 0, msglen, mHash, 0, hlen);
   if (pss) {
-    if (!pss_encode(alg, em, k.klen, bn_bits(&k.n), mHash)) return 0;
+    if (!pss_encode(alg, em, k.klen, bn_bits(&k.n), mHash)) goto done;
   } else {
-    if (!pkcs1_v15_encode(em, k.klen, alg, mHash)) return 0;
+    if (!pkcs1_v15_encode(em, k.klen, alg, mHash)) goto done;
   }
-  rsa_private_crt(sig, em, &k);
-  /* verify-after-sign: guards against CRT fault / key inconsistency */
-  {
-    unsigned char m[RSA_MAX];
-    rsa_public(m, sig, &k);
-    if (pss) {
-      if (!pss_verify_em(alg, m, k.klen, bn_bits(&k.n), mHash)) return 0;
-    } else {
-      if (memcmp(m, em, (size_t)k.klen) != 0) return 0;
-    }
-  }
-  return k.klen;
+  /* checks its result with the public exponent: guards against a CRT fault or an
+     inconsistent key */
+  ok = rsa_private_crt(sig, em, &k);
+ done:
+  RKTCRYPTO_WIPE(k);
+  return ok ? klen : 0;
 }

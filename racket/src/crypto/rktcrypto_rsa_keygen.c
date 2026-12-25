@@ -1,7 +1,9 @@
 /* RSA key generation: random probable-prime search (Miller-Rabin) plus the
    bignum division-with-quotient, gcd, and modular inverse needed to derive
    d, dP, dQ, and qInv. Builds on rktcrypto_bn. Produces keys OpenSSL imports
-   and interoperates with. From scratch, no external code. */
+   and interoperates with. From scratch, no external code. The primality test
+   exponentiates in constant time; the rest (division, gcd, inversion) takes
+   time that depends on the new key, once per key. */
 
 #include "rktcrypto.h"
 #include "rktcrypto_bn.h"
@@ -15,7 +17,6 @@ void bn_from_be(BN*,const unsigned char*,int); void bn_to_be(unsigned char*,int,
 int  bn_bits(const BN*); int bn_getbit(const BN*,int);
 void bn_add(BN*,const BN*,const BN*); void bn_sub(BN*,const BN*,const BN*); void bn_mul(BN*,const BN*,const BN*);
 void bn_shl(BN*,const BN*,int); void bn_mod(BN*,const BN*,const BN*);
-void bn_modexp(BN*,const BN*,const BN*,const BN*);
 
 /* q = a / m, r = a % m (m != 0), by shift-and-subtract long division. */
 static void bn_divmod(BN*q,BN*r,const BN*a,const BN*m){
@@ -83,13 +84,13 @@ static int bn_probable_prime(const BN*n,int rounds){
   while(bn_getbit(&d,0)==0){ BN h; bn_divmod(&h,&r,&d,&two); bn_copy(&d,&h); s++; }
   bits=bn_bits(n);
   for(i=0;i<rounds;i++){
-    unsigned char buf[512]; int nb=(bits+7)/8;
+    unsigned char buf[RSA_KEYGEN_MAX_BYTES/2]; int nb=(bits+7)/8;
     /* random base a in [2, n-2] */
     do {
       if(!rktcrypto_random_bytes(buf,0,nb)) return 0;
       bn_from_be(&a,buf,nb); bn_mod(&a,&a,n);
     } while(bn_cmp(&a,&two)<0);
-    bn_modexp(&x,&a,&d,n);
+    if(!bn_modexp_secret(&x,&a,&d,bits,n)) return 0;
     { BN one; bn_set_u64(&one,1); if(bn_cmp(&x,&one)==0 || bn_cmp(&x,&nm1)==0) continue; }
     for(j=0;j<s-1;j++){
       bn_mul(&q,&x,&x); bn_mod(&x,&q,n);
@@ -103,7 +104,7 @@ static int bn_probable_prime(const BN*n,int rounds){
 /* Generate a random probable prime of exactly `bytes` bytes with the top two
    bits set (so the product has the full modulus width) and odd. */
 static int gen_prime(BN*p,int bytes){
-  unsigned char buf[256]; int tries;
+  unsigned char buf[RSA_KEYGEN_MAX_BYTES/2]; int tries;
   for(tries=0; tries<100000; tries++){
     if(!rktcrypto_random_bytes(buf,0,bytes)) return 0;
     buf[0] |= 0xC0; buf[bytes-1] |= 1;
@@ -119,6 +120,7 @@ static int gen_prime(BN*p,int bytes){
 int rsa_keygen(rsa_key*k, int klen, uint64_t e){
   BN one,p1,q1,g,lam,tmp,r,phip,phiq;
   int half=klen/2, attempts;
+  if(klen<64 || klen>RSA_KEYGEN_MAX_BYTES || klen%2) return 0;   /* the products below fit a BN */
   bn_set_u64(&one,1);
   bn_set_u64(&k->e,e);
   k->klen = klen;

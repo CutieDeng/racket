@@ -58,12 +58,20 @@ intptr_t rktcrypto_chacha20poly1305_fused(const unsigned char key[32], const uns
                                           int encrypt, rktcrypto_poly1305_ctx_t *poly);
 #endif
 
-/* ---- AES-256 (FIPS 197), encryption only, constant-time ---- */
-
-void rktcrypto_aes256_expand_key(const unsigned char key[32], unsigned char rk[240]);
-void rktcrypto_aes256_encrypt_block(const unsigned char rk[240],
-                                    const unsigned char in[16],
-                                    unsigned char out[16]);
+/* ---- AES in software (FIPS 197), constant-time (rktcrypto_aes.c) ----
+   For processors without AES instructions; rktcrypto_aes_modes.c decides. The
+   key length is 16, 24 or 32 (not checked here), the schedule has the layout of
+   FIPS 197, and the blocks are independent of each other (in may be out). One
+   block takes as long as eight. */
+int rktcrypto_aes_soft_expand(const unsigned char *key, int keylen, unsigned char rk[240]);   /* the number of rounds */
+void rktcrypto_aes_soft_encrypt(const unsigned char *rk, int Nr, const unsigned char *in,
+                                unsigned char *out, intptr_t nblocks);
+void rktcrypto_aes_soft_decrypt(const unsigned char *rk, int Nr, const unsigned char *in,
+                                unsigned char *out, intptr_t nblocks);
+/* CTR over the software cipher, from the counter block ctr, which is advanced (with
+   inc32 only its last four bytes count, as in GCM). */
+void rktcrypto_aes_soft_ctr(const unsigned char *rk, int Nr, unsigned char ctr[16],
+                            const unsigned char *in, unsigned char *out, intptr_t len, int inc32);
 
 /* ---- AES-256-GCM (SP 800-38D), 12-byte nonce ---- */
 
@@ -104,7 +112,8 @@ int rktcrypto_aes128ccm_open(const unsigned char key[16], const unsigned char no
                              const unsigned char *ct, intptr_t ct_start, intptr_t ct_end,
                              unsigned char *out, intptr_t out_start);
 
-/* ---- AES-CTR / AES-CBC (128/192/256), NIST SP 800-38A ---- */
+/* ---- AES-CTR / AES-CBC (128/192/256), NIST SP 800-38A ----
+   For these and AES-XTS, in and out may be the same (in == out) but must not overlap otherwise. */
 void rktcrypto_aes_ctr(const unsigned char *key, intptr_t keylen, const unsigned char iv[16],
                        const unsigned char *in, unsigned char *out, intptr_t len);
 void rktcrypto_aes_cbc_encrypt(const unsigned char *key, intptr_t keylen, const unsigned char iv[16],
@@ -113,7 +122,7 @@ void rktcrypto_aes_cbc_decrypt(const unsigned char *key, intptr_t keylen, const 
                                const unsigned char *in, unsigned char *out, intptr_t len);
 /* AES-CMAC (SP 800-38B) */
 void rktcrypto_aes_cmac(const unsigned char *key, intptr_t keylen, const unsigned char *msg, intptr_t len, unsigned char tag[16]);
-/* AES-XTS (IEEE 1619). key=key1||key2 each keylen bytes; encrypt!=0 to encrypt. */
+/* AES-XTS (IEEE 1619). key=key1||key2 each keylen bytes; len is at least 16; encrypt!=0 to encrypt. */
 void rktcrypto_aes_xts(const unsigned char *key, intptr_t keylen, const unsigned char iv[16],
                        const unsigned char *in, unsigned char *out, intptr_t len, int encrypt);
 /* General AES key schedule / single-block encrypt (128/192/256). Returns the

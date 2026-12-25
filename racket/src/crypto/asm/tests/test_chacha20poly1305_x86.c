@@ -2,9 +2,7 @@
    through rktcrypto_chacha20poly1305_fused) against the same AEAD with BMI2/ADX cleared on each tier
    (its two-pass path; RFC 8439 checked by the integration suite).
    Build (from racket/src/crypto, on AVX-512 + BMI2/ADX hardware):
-     gcc -O2 -I. -o /tmp/test_chacha20poly1305_x86 asm/tests/test_chacha20poly1305_x86.c rktcrypto_*.S \
-         rktcrypto_poly1305.c rktcrypto_chacha20.c rktcrypto_cpu.c rktcrypto_x86.c rktcrypto_aead.c \
-         rktcrypto_gcm.c rktcrypto_aes_modes.c rktcrypto_ccm.c rktcrypto_ct.c */
+     gcc -O2 -I. -o /tmp/test_chacha20poly1305_x86 asm/tests/test_chacha20poly1305_x86.c rktcrypto_*.S rktcrypto_*.c */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

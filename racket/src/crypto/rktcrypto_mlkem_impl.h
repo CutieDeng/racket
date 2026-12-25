@@ -11,7 +11,7 @@
    here never collide across parameter sets. From scratch, no external
    code. */
 
-#include "rktcrypto.h"
+#include "rktcrypto_private.h"
 #include "rktcrypto_digest.h"
 #include <string.h>
 #include <stdint.h>
@@ -108,10 +108,12 @@ static void sha3_256(unsigned char out[32],const unsigned char *in,size_t inlen)
 static void sha3_512(unsigned char out[64],const unsigned char *in,size_t inlen){
   rktcrypto_keccak_ctx_t c; rktcrypto_keccak_core_init(&c,72,0x06);
   rktcrypto_keccak_core_update(&c,in,(intptr_t)inlen); rktcrypto_keccak_core_final(&c,out,64);
+  RKTCRYPTO_WIPE(c);   /* the permutation can be run backwards */
 }
 static void shake256(unsigned char *out,size_t outlen,const unsigned char *in,size_t inlen){
   rktcrypto_keccak_ctx_t c; rktcrypto_keccak_core_init(&c,136,0x1f);
   rktcrypto_keccak_core_update(&c,in,(intptr_t)inlen); rktcrypto_keccak_core_final(&c,out,(intptr_t)outlen);
+  RKTCRYPTO_WIPE(c);
 }
 static void shake128_abs_sq(unsigned char *out,size_t outlen,const unsigned char *in,size_t inlen){
   rktcrypto_keccak_ctx_t c; rktcrypto_keccak_core_init(&c,168,0x1f);
@@ -168,16 +170,19 @@ static void cbd3(poly *r,const unsigned char buf[192]){
 static void poly_getnoise_eta1(poly *r,const unsigned char seed[32],unsigned char nonce){
   unsigned char extseed[33],buf[192]; memcpy(extseed,seed,32); extseed[32]=nonce;
   shake256(buf,192,extseed,33); cbd3(r,buf);
+  RKTCRYPTO_WIPE(extseed); RKTCRYPTO_WIPE(buf);
 }
 #else
 static void poly_getnoise_eta1(poly *r,const unsigned char seed[32],unsigned char nonce){
   unsigned char extseed[33],buf[128]; memcpy(extseed,seed,32); extseed[32]=nonce;
   shake256(buf,128,extseed,33); cbd2(r,buf);
+  RKTCRYPTO_WIPE(extseed); RKTCRYPTO_WIPE(buf);
 }
 #endif
 static void poly_getnoise_eta2(poly *r,const unsigned char seed[32],unsigned char nonce){
   unsigned char extseed[33],buf[128]; memcpy(extseed,seed,32); extseed[32]=nonce;
   shake256(buf,128,extseed,33); cbd2(r,buf);
+  RKTCRYPTO_WIPE(extseed); RKTCRYPTO_WIPE(buf);
 }
 
 static void poly_tobytes(unsigned char r[384],const poly *a){
@@ -295,7 +300,7 @@ static void polyvec_add(polyvec *r,const polyvec *a,const polyvec *b){ int i; fo
 static void polyvec_basemul_acc(poly *r,const polyvec *a,const polyvec *b){
   int i; poly t; poly_basemul(r,&a->vec[0],&b->vec[0]);
   for(i=1;i<KYBER_K;i++){ poly_basemul(&t,&a->vec[i],&b->vec[i]); poly_add(r,r,&t); }
-  poly_reduce(r);
+  poly_reduce(r); RKTCRYPTO_WIPE(t);
 }
 static void gen_matrix(polyvec a[KYBER_K],const unsigned char rho[32],int transposed){
   poly *dst[KYBER_K*KYBER_K]; unsigned char si[KYBER_K*KYBER_K],sj[KYBER_K*KYBER_K];
@@ -322,6 +327,7 @@ static void indcpa_keypair(unsigned char *pk,unsigned char *sk,const unsigned ch
   polyvec_add(&pkpv,&pkpv,&e); polyvec_reduce(&pkpv); polyvec_reduce(&skpv);
   polyvec_tobytes(sk,&skpv);
   polyvec_tobytes(pk,&pkpv); memcpy(pk+KYBER_POLYVECBYTES,rho,32);
+  RKTCRYPTO_WIPE(buf); RKTCRYPTO_WIPE(inbuf); RKTCRYPTO_WIPE(skpv); RKTCRYPTO_WIPE(e);
 }
 static void indcpa_enc(unsigned char *c,const unsigned char m[32],const unsigned char *pk,const unsigned char coins[32]){
   unsigned char rho[32]; polyvec at[KYBER_K],sp,ep,bp,pkpv; poly v,k,epp; int i; unsigned char nonce=0;
@@ -338,6 +344,7 @@ static void indcpa_enc(unsigned char *c,const unsigned char m[32],const unsigned
   poly_add(&v,&v,&epp); poly_add(&v,&v,&k); poly_reduce(&v);
   polyvec_compress_du(c,&bp);
   poly_compress_dv(c+KYBER_POLYVECCOMPRESSEDBYTES,&v);
+  RKTCRYPTO_WIPE(sp); RKTCRYPTO_WIPE(ep); RKTCRYPTO_WIPE(bp); RKTCRYPTO_WIPE(v); RKTCRYPTO_WIPE(k); RKTCRYPTO_WIPE(epp);
 }
 static void indcpa_dec(unsigned char m[32],const unsigned char *c,const unsigned char *sk){
   polyvec bp,skpv; poly v,mp;
@@ -345,6 +352,7 @@ static void indcpa_dec(unsigned char m[32],const unsigned char *c,const unsigned
   polyvec_frombytes(&skpv,sk); polyvec_ntt(&bp);
   polyvec_basemul_acc(&mp,&skpv,&bp); poly_invntt(&mp);
   poly_sub(&mp,&v,&mp); poly_reduce(&mp); poly_tomsg(m,&mp);
+  RKTCRYPTO_WIPE(skpv); RKTCRYPTO_WIPE(mp);
 }
 
 int MLK_NAME(keypair_derand)(unsigned char *pk,unsigned char *sk,const unsigned char coins[64]){
@@ -357,7 +365,8 @@ int MLK_NAME(keypair_derand)(unsigned char *pk,unsigned char *sk,const unsigned 
 int MLK_NAME(enc_derand)(unsigned char *ct,unsigned char *ss,const unsigned char *pk,const unsigned char m[32]){
   unsigned char buf[64],kr[64];
   memcpy(buf,m,32); sha3_256(buf+32,pk,KYBER_INDCPA_PUBLICKEYBYTES);
-  sha3_512(kr,buf,64); indcpa_enc(ct,m,pk,kr+32); memcpy(ss,kr,32); return 1;
+  sha3_512(kr,buf,64); indcpa_enc(ct,m,pk,kr+32); memcpy(ss,kr,32);
+  RKTCRYPTO_WIPE(buf); RKTCRYPTO_WIPE(kr); return 1;
 }
 int MLK_NAME(decaps)(unsigned char *ss,const unsigned char *ct,const unsigned char *sk){
   unsigned char buf[64],kr[64],cmp[KYBER_CIPHERTEXTBYTES],m[32]; int i; unsigned char fail;
@@ -371,14 +380,16 @@ int MLK_NAME(decaps)(unsigned char *ss,const unsigned char *ct,const unsigned ch
     memcpy(zc,sk+KYBER_SECRETKEYBYTES-KYBER_SYMBYTES,32); memcpy(zc+32,ct,KYBER_CIPHERTEXTBYTES);
     shake256(kfail,32,zc,sizeof(zc));
     for(i=0;i<32;i++) ss[i]=(unsigned char)((kr[i]&~fail)|(kfail[i]&fail));
+    RKTCRYPTO_WIPE(kfail); rktcrypto_wipe(zc,32);
   }
+  RKTCRYPTO_WIPE(buf); RKTCRYPTO_WIPE(kr); RKTCRYPTO_WIPE(m); RKTCRYPTO_WIPE(cmp);
   return 1;
 }
 int MLK_NAME(keypair)(unsigned char *pk,unsigned char *sk){
   unsigned char coins[64]; if(!rktcrypto_random_bytes(coins,0,64)) return 0;
-  return MLK_NAME(keypair_derand)(pk,sk,coins);
+  { int ok=MLK_NAME(keypair_derand)(pk,sk,coins); RKTCRYPTO_WIPE(coins); return ok; }
 }
 int MLK_NAME(encaps)(unsigned char *ct,unsigned char *ss,const unsigned char *pk){
   unsigned char m[32]; if(!rktcrypto_random_bytes(m,0,32)) return 0;
-  return MLK_NAME(enc_derand)(ct,ss,pk,m);
+  { int ok=MLK_NAME(enc_derand)(ct,ss,pk,m); RKTCRYPTO_WIPE(m); return ok; }
 }

@@ -33,6 +33,7 @@ $(RKTC_LIB):
 test: all
 	./$(B)/selftest $(CERTS)/server.crt $(CERTS)/ca.crt $(CERTS)/server.key
 	./$(B)/loopback $(CERTS)/server.crt $(CERTS)/server.key $(CERTS)/ca.crt
+	./$(B)/loopback $(CERTS)/rsa8192.crt $(CERTS)/rsa8192.key $(CERTS)/rsa8192.crt
 # fault injection: a second copy of the library whose allocation and randomness calls go through
 # the hooks in test/faultinject.c (src/rkttls_alloc.h), with ASan/UBSan; see test/faultinject.c
 FI      := $(B)/fi

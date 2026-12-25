@@ -12,6 +12,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "rktcrypto_private.h"
+#include "rktcrypto_scalar.h"
 
 typedef uint64_t p521_u64;
 typedef unsigned __int128 p521_u128;
@@ -71,7 +72,7 @@ static void felem_sum64(felem o,const felem a){ int i; for(i=0;i<9;i++)o[i]+=a[i
 static void felem_scalar(felem o,const felem a,p521_u64 s){ int i; for(i=0;i<9;i++)o[i]=a[i]*s; }
 static void felem_scalar64(felem o,p521_u64 s){ int i; for(i=0;i<9;i++)o[i]*=s; }
 static void felem_scalar128(largefelem o,p521_u64 s){ int i; for(i=0;i<9;i++)o[i]*=s; }
-static void __attribute__((unused)) felem_neg(felem o,const felem a){
+static void felem_neg(felem o,const felem a){
   const p521_u64 t3=(((p521_u64)1)<<62)-(((p521_u64)1)<<5), t2=(((p521_u64)1)<<62)-(((p521_u64)1)<<4);
   o[0]=t3-a[0]; o[1]=t2-a[1]; o[2]=t2-a[2]; o[3]=t2-a[3]; o[4]=t2-a[4];
   o[5]=t2-a[5]; o[6]=t2-a[6]; o[7]=t2-a[7]; o[8]=t2-a[8];
@@ -297,7 +298,7 @@ static const unsigned char P521_GX_BE[66]={0x00,0xc6,0x85,0x8e,0x06,0xb7,0x04,0x
 static const unsigned char P521_GY_BE[66]={0x01,0x18,0x39,0x29,0x6a,0x78,0x9a,0x3b,0xc0,0x04,0x5c,0x8a,0x5f,0xb4,0x2c,0x7d,0x1b,0xd9,0x98,0xf5,0x44,0x49,0x57,0x9b,0x44,0x68,0x17,0xaf,0xbd,0x17,0x27,0x3e,0x66,0x2c,0x97,0xee,0x72,0x99,0x5e,0xf4,0x26,0x40,0xc5,0x50,0xb9,0x01,0x3f,0xad,0x07,0x61,0x35,0x3c,0x70,0x86,0xa2,0x72,0xc2,0x40,0x88,0xbe,0x94,0x76,0x9f,0xd1,0x66,0x50};
 
 #define P521_NWIN 131
-static p521aff p521_comb[P521_NWIN][16];
+static p521aff __attribute__((aligned(64))) p521_comb[P521_NWIN][16];   /* the scan of it is 9 % slower at some other alignments */
 static felem p521_Gx, p521_Gy;
 static rktcrypto_once_t p521_inited;
 
@@ -343,31 +344,40 @@ static void aff_cmov(p521aff *r,const p521aff *a,p521_u64 b){
 static void pt_cmov3(p521pt *r,const p521pt *a,p521_u64 b){
   p521_u64 m=0-b; int i; for(i=0;i<9;i++){ r->X[i]^=m&(r->X[i]^a->X[i]); r->Y[i]^=m&(r->Y[i]^a->Y[i]); r->Z[i]^=m&(r->Z[i]^a->Z[i]); }
 }
+/* the group order; and see rktcrypto_scalar.h for the two scalar forms */
+static const p521_u64 P521_ORDER[9]={0xbb6fb71e91386409ULL,0x3bb5c9b8899c47aeULL,0x7fcc0148f709a5d0ULL,0x51868783bf2f966bULL,0xfffffffffffffffaULL,0xffffffffffffffffULL,0xffffffffffffffffULL,0xffffffffffffffffULL,0x00000000000001ffULL};
 static int nib_at(const p521_u64 k[9],int i){ int b=4*i; return (int)((k[b>>6]>>(b&63))&0xf); }
-/* k*G via comb (fixed base): 131 windows, one masked mixed add each, no doublings */
+/* k*G via comb (fixed base): 131 windows, one masked mixed add each except for the
+   lowest one, whose point is the start value; no doublings */
 static void p521_scalarmult_base(p521pt *R,const p521_u64 k[9]){
-  p521aff sel; p521pt acc,tmp; int i,d; p521_u64 m;
-  p521_set_id(&acc);
-  for(i=0;i<P521_NWIN;i++){
-    int nib=nib_at(k,i);
+  p521aff sel; p521pt acc,tmp; int i,d; p521_u64 m,e[9],even; felem y;
+  even=scalar_odd(e,k,P521_ORDER,9);
+  sel=p521_comb[0][1];
+  for(d=2;d<16;d++) aff_cmov(&sel,&p521_comb[0][d],(p521_u64)(d==nib_at(e,0)));
+  felem_assign(acc.X,sel.x); felem_assign(acc.Y,sel.y); felem_one(acc.Z);
+  for(i=1;i<P521_NWIN;i++){
+    int nib=nib_at(e,i);
     sel=p521_comb[i][1];
     for(d=2;d<16;d++){ m=(p521_u64)((d^nib)==0); aff_cmov(&sel,&p521_comb[i][d],m); }
     { felem one; felem_one(one); p521_point_add(tmp.X,tmp.Y,tmp.Z, acc.X,acc.Y,acc.Z, 1, sel.x,sel.y,one); }
     m=(p521_u64)(nib!=0); pt_cmov3(&acc,&tmp,m);
   }
+  { felem one; felem_one(one); felem_neg(y,acc.Y); felem_mul_reduce(y,y,one); }   /* back within the bounds of the point formulas */
+  p521_copy_conditional(acc.Y,y,even);
   *R=acc;
 }
 /* k*P via width-4 window (variable base) */
 static void p521_scalarmult_var(p521pt *R,const p521_u64 k[9],const felem px,const felem py){
-  p521pt T[16],acc,tmp,sel; int i,d,top; p521_u64 m; felem one; felem_one(one);
+  p521pt T[16],acc,tmp,sel; int i,d; p521_u64 m,e[9]; felem one; felem_one(one);
   p521_set_id(&T[0]);
   felem_assign(T[1].X,px); felem_assign(T[1].Y,py); felem_one(T[1].Z);
   for(i=2;i<16;i++) p521_point_add(T[i].X,T[i].Y,T[i].Z, T[i-1].X,T[i-1].Y,T[i-1].Z, 1, px,py,one);
   p521_batch_affine(&T[1],15);
-  p521_set_id(&acc);
-  top=P521_NWIN-1;
-  for(i=top;i>=0;i--){
-    int nib=nib_at(k,i);
+  scalar_long(e,k,P521_ORDER,9,521);
+  acc=T[1];                                        /* the first digit is 2 or 3 */
+  for(d=2;d<16;d++) pt_cmov3(&acc,&T[d],(p521_u64)(d==nib_at(e,P521_NWIN-1)));
+  for(i=P521_NWIN-2;i>=0;i--){
+    int nib=nib_at(e,i);
     p521_point_double(acc.X,acc.Y,acc.Z, acc.X,acc.Y,acc.Z);
     p521_point_double(acc.X,acc.Y,acc.Z, acc.X,acc.Y,acc.Z);
     p521_point_double(acc.X,acc.Y,acc.Z, acc.X,acc.Y,acc.Z);

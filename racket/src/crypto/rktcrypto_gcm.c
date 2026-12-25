@@ -9,6 +9,7 @@
 
 #include "rktcrypto.h"
 #include "rktcrypto_cipher.h"
+#include "rktcrypto_arm.h"
 #if defined(__x86_64__) || defined(__i386__)
 # include "rktcrypto_cpu.h"
 # include "rktcrypto_x86.h"
@@ -17,8 +18,17 @@
 
 static void inc32(unsigned char ctr[16]);   /* forward decl for the pipelined path */
 
-#if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
-#include <arm_neon.h>
+#define WIPE RKTCRYPTO_WIPE
+
+/* Whether the ARMv8 path below runs: known at build time (rktcrypto_arm.h) or asked */
+#if defined(RKTCRYPTO_ARM_AES_ALWAYS)
+# define GCM_ARM() 1
+#elif defined(RKTCRYPTO_ARM_AES)
+# define GCM_ARM() (rktcrypto_cpu_has(RKTCRYPTO_CPU_ARM_AES) && rktcrypto_cpu_has(RKTCRYPTO_CPU_ARM_PMULL))
+#endif
+
+#if defined(RKTCRYPTO_ARM_AES)
+RKTCRYPTO_ARM_AES_BEGIN
 
 /* Hardware GHASH via ARMv8 PMULL (vmull_p64).
 
@@ -58,52 +68,6 @@ static inline uint64x2_t gcm_clmul_reduce(uint64_t a0, uint64_t a1, uint64_t h0,
   res = vsetq_lane_u64(X0_1 ^ R1, res, 1);
   return res;
 }
-/* Full GHASH: s = GHASH_H(aad || 0* || ct || 0* || len(aad)||len(ct)). */
-static void gcm_ghash_hw(const uint64_t h[2],
-                         const unsigned char *aad, intptr_t aad_len,
-                         const unsigned char *ct, intptr_t ct_len,
-                         unsigned char s[16])
-{
-  unsigned char hb[16], blk[16];
-  uint64x2_t acc;
-  uint64_t h0, h1;
-  int i;
-  for (i = 0; i < 8; i++) { hb[i] = (unsigned char)(h[0] >> (56 - 8*i)); hb[8+i] = (unsigned char)(h[1] >> (56 - 8*i)); }
-  { uint64x2_t hv = vreinterpretq_u64_u8(vrbitq_u8(vld1q_u8(hb)));
-    h0 = vgetq_lane_u64(hv, 0); h1 = vgetq_lane_u64(hv, 1); }
-  acc = vdupq_n_u64(0);
-
-#define GCM_GH_REGION(DATA, LEN) do {                                        \
-    intptr_t _l = (LEN); const unsigned char *_d = (DATA); uint64x2_t _bn;   \
-    while (_l >= 16) {                                                       \
-      _bn = vreinterpretq_u64_u8(vrbitq_u8(vld1q_u8(_d)));                   \
-      acc = veorq_u64(acc, _bn);                                            \
-      acc = gcm_clmul_reduce(vgetq_lane_u64(acc,0), vgetq_lane_u64(acc,1), h0, h1); \
-      _d += 16; _l -= 16;                                                    \
-    }                                                                       \
-    if (_l > 0) {                                                           \
-      memset(blk, 0, 16);                                                   \
-      for (i = 0; i < _l; i++) blk[i] = _d[i];                              \
-      _bn = vreinterpretq_u64_u8(vrbitq_u8(vld1q_u8(blk)));                  \
-      acc = veorq_u64(acc, _bn);                                            \
-      acc = gcm_clmul_reduce(vgetq_lane_u64(acc,0), vgetq_lane_u64(acc,1), h0, h1); \
-    }                                                                       \
-  } while (0)
-
-  GCM_GH_REGION(aad, aad_len);
-  GCM_GH_REGION(ct, ct_len);
-#undef GCM_GH_REGION
-
-  { uint64_t abits = (uint64_t)aad_len << 3, cbits = (uint64_t)ct_len << 3;
-    for (i = 0; i < 8; i++) blk[i]     = (unsigned char)(abits >> (56 - 8*i));
-    for (i = 0; i < 8; i++) blk[8 + i] = (unsigned char)(cbits >> (56 - 8*i)); }
-  { uint64x2_t bn = vreinterpretq_u64_u8(vrbitq_u8(vld1q_u8(blk)));
-    acc = veorq_u64(acc, bn);
-    acc = gcm_clmul_reduce(vgetq_lane_u64(acc,0), vgetq_lane_u64(acc,1), h0, h1); }
-
-  vst1q_u8(s, vrbitq_u8(vreinterpretq_u8_u64(acc)));
-}
-
 /* ---- pipelined AES-GCM: 4-way AES-CTR fused with aggregated GHASH ----
    The GHASH of four blocks c0..c3 with subkey powers H^4..H^1 is
    (acc^c0)*H^4 ^ c1*H^3 ^ c2*H^2 ^ c3*H^1, computed as four
@@ -302,9 +266,9 @@ void gcm_hw(const unsigned char rk[240], const uint64_t h[2],
     unsigned char ks[16], ob[16];
     rktcrypto_aes_enc_block(rk, Nr, ctr, ks);
     for (i = 0; i < n; i++) ob[i] = in[i] ^ ks[i];
-    for (i = 0; i < n; i++) out[i] = ob[i];
-    memset(blk, 0, 16);
+    memset(blk, 0, 16);                      /* before the output, which may overwrite the input */
     for (i = 0; i < n; i++) blk[i] = encrypt ? ob[i] : in[i];
+    for (i = 0; i < n; i++) out[i] = ob[i];
     acc = gcm_ghash1(acc, gcm_revbits(vreinterpretq_u64_u8(vld1q_u8(blk))), h0, h1);
     inc32(ctr);
     in += n; out += n; l -= n;
@@ -321,12 +285,27 @@ void gcm_hw(const unsigned char rk[240], const uint64_t h[2],
   for (i=0;i<16;i++) tag[i] = s[i] ^ ej0[i];
 }
 
+#if defined(RKTCRYPTO_ARM_AES_ALWAYS)
+# define gcm_arm gcm_hw
+#else
+/* gcm_hw cannot be inlined into a function that is not marked for the instructions;
+   the two calls keep the round count a constant */
+static void gcm_arm(const unsigned char rk[240], const uint64_t h[2], const unsigned char nonce[12],
+                    const unsigned char *aad, intptr_t aad_len,
+                    const unsigned char *in, unsigned char *out, intptr_t len,
+                    int encrypt, unsigned char tag[16], int Nr)
+{
+  if (Nr == 14) gcm_hw(rk, h, nonce, aad, aad_len, in, out, len, encrypt, tag, 14);
+  else gcm_hw(rk, h, nonce, aad, aad_len, in, out, len, encrypt, tag, Nr);
+}
+#endif
+
 /* AES-GMAC (SP 800-38D): the GCM authenticator over `msg` treated entirely as
    AAD, with empty plaintext and a 12-byte IV, for AES-128/192/256. Only two
    block encryptions run (H and E(J0)); the cost is the GHASH over msg, which
    reuses the same aggregated hardware path as the AEAD. */
-void rktcrypto_aes_gmac(const unsigned char *key, intptr_t keylen, const unsigned char iv[12],
-                        const unsigned char *msg, intptr_t len, unsigned char tag[16])
+static void gmac_hw(const unsigned char *key, intptr_t keylen, const unsigned char iv[12],
+                    const unsigned char *msg, intptr_t len, unsigned char tag[16])
 {
   unsigned char rk[240], zero[16], hb[16], blk[16], j0[16], ej0[16], s[16];
   uint64x2_t H1, H2, H3, H4, acc;
@@ -365,8 +344,17 @@ void rktcrypto_aes_gmac(const unsigned char *key, intptr_t keylen, const unsigne
   memcpy(j0, iv, 12); j0[12]=0;j0[13]=0;j0[14]=0;j0[15]=1;
   rktcrypto_aes_enc_block(rk, Nr, j0, ej0);
   for (i=0;i<16;i++) tag[i] = s[i] ^ ej0[i];
+  WIPE(rk); WIPE(hb); WIPE(ej0);
 }
+RKTCRYPTO_ARM_AES_END
+#endif
 
+#if defined(RKTCRYPTO_ARM_AES_ALWAYS)
+void rktcrypto_aes_gmac(const unsigned char *key, intptr_t keylen, const unsigned char iv[12],
+                        const unsigned char *msg, intptr_t len, unsigned char tag[16])
+{
+  gmac_hw(key, keylen, iv, msg, len, tag);
+}
 #else  /* portable, constant-time bit-by-bit GHASH */
 
 /* GF(2^128) multiply z = x * h, NIST bit ordering (block byte 0 bit 7
@@ -438,6 +426,9 @@ void rktcrypto_aes_gmac(const unsigned char *key, intptr_t keylen, const unsigne
   unsigned char rk[240], zero[16], hblock[16], lenblock[16], s[16], j0[16], ej0[16];
   uint64_t h[2], acc[2] = {0, 0};
   int Nr, i;
+# if defined(GCM_ARM)
+  if (GCM_ARM()) { gmac_hw(key, keylen, iv, msg, len, tag); return; }
+# endif
   if (keylen != 16 && keylen != 24 && keylen != 32) { memset(tag, 0, 16); return; }
   Nr = rktcrypto_aes_expand_key(key, keylen, rk);
   memset(zero, 0, 16);
@@ -454,10 +445,11 @@ void rktcrypto_aes_gmac(const unsigned char *key, intptr_t keylen, const unsigne
   memcpy(j0, iv, 12); j0[12] = 0; j0[13] = 0; j0[14] = 0; j0[15] = 1;
   rktcrypto_aes_enc_block(rk, Nr, j0, ej0);
   for (i = 0; i < 16; i++) tag[i] = s[i] ^ ej0[i];
+  WIPE(rk); WIPE(hblock); WIPE(h); WIPE(ej0);
 }
 #endif
 
-static void inc32(unsigned char ctr[16])
+static void __attribute__((unused)) inc32(unsigned char ctr[16])
 {
   uint32_t c = ((uint32_t)ctr[12] << 24) | ((uint32_t)ctr[13] << 16)
              | ((uint32_t)ctr[14] << 8) | (uint32_t)ctr[15];
@@ -466,33 +458,38 @@ static void inc32(unsigned char ctr[16])
   ctr[14] = (unsigned char)(c >> 8);  ctr[15] = (unsigned char)c;
 }
 
-/* CTR-mode keystream XOR, starting from counter block `ctr`. The AES
-   block itself uses the hardware path; the CTR latency is not the
-   AES-GCM bottleneck (GHASH's serial reduction and the two-pass memory
-   traffic are), so a wider pipeline here did not help in practice. */
-static void __attribute__((unused))
+#if !defined(RKTCRYPTO_ARM_AES_ALWAYS)
+/* CTR-mode keystream XOR, starting from counter block `ctr`, for a CPU without the
+   instructions of the one-pass paths. */
+static void
 gctr(const unsigned char rk[240], unsigned char ctr[16],
                  const unsigned char *in, unsigned char *out, intptr_t len, int Nr)
 {
-  unsigned char ks[16];
 #if defined(__x86_64__) || defined(__i386__)
   if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_AESNI)) {
     rktcrypto_aes_ctr_x86(rk, Nr, ctr, in, out, len, 1);   /* eight blocks in flight */
     return;
   }
 #endif
-  while (len > 0) {
-    intptr_t n = (len < 16) ? len : 16, i;
-    rktcrypto_aes_enc_block(rk, Nr, ctr, ks);
-    for (i = 0; i < n; i++) out[i] = in[i] ^ ks[i];
-    inc32(ctr);
-    in += n; out += n; len -= n;
+#if defined(RKTCRYPTO_ARM_AES)
+  if (rktcrypto_cpu_has(RKTCRYPTO_CPU_ARM_AES)) {          /* AES without PMULL */
+    unsigned char ks[16];
+    while (len > 0) {
+      intptr_t n = (len < 16) ? len : 16, i;
+      rktcrypto_aes_enc_block(rk, Nr, ctr, ks);
+      for (i = 0; i < n; i++) out[i] = in[i] ^ ks[i];
+      inc32(ctr);
+      in += n; out += n; len -= n;
+    }
+    return;
   }
+#endif
+  rktcrypto_aes_soft_ctr(rk, Nr, ctr, in, out, len, 1);
 }
 
 /* Computes J0 (12-byte nonce only), the GHASH over aad/ct/lens, and the tag. `tag` receives
    16 bytes; ej0_pre = E(J0) when the caller computed it alongside H (NULL: computed here). */
-static void __attribute__((unused))
+static void
 gcm_tag(const unsigned char rk[240], const unsigned char *ej0_pre, const unsigned char nonce[12],
                     const unsigned char *aad, intptr_t aad_len,
                     const unsigned char *ct, intptr_t ct_len,
@@ -509,9 +506,6 @@ gcm_tag(const unsigned char rk[240], const unsigned char *ej0_pre, const unsigne
     rktcrypto_aes_enc_block(rk, Nr, j0, ej0);
   }
 
-#if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
-  gcm_ghash_hw(h, aad, aad_len, ct, ct_len, s);
-#else
 # if defined(__x86_64__) || defined(__i386__)
   if (rktcrypto_cpu_has(RKTCRYPTO_CPU_X86_PCLMUL)) {
     rktcrypto_ghash_x86(h, aad, aad_len, ct, ct_len, s);
@@ -531,10 +525,10 @@ gcm_tag(const unsigned char rk[240], const unsigned char *ej0_pre, const unsigne
     ghash_block(acc, h, lenblock);
     be_store128(s, acc);
   }
-#endif
 
   for (i = 0; i < 16; i++) tag[i] = s[i] ^ ej0[i];
 }
+#endif
 
 /* the schedule, H = AES_K(0^128) and E(J0) = AES_K(nonce || 1) in one go: the two block encryptions
    are independent, so an interleaved pass costs one AES latency instead of two (ej0 may be NULL) */
@@ -554,6 +548,7 @@ static int gcm_setup(const unsigned char *key, intptr_t keylen, const unsigned c
   h[0] = 0; h[1] = 0;
   for (i = 0; i < 8; i++) h[0] = (h[0] << 8) | hblock[i];
   for (i = 8; i < 16; i++) h[1] = (h[1] << 8) | hblock[i];
+  WIPE(hblock);
   return Nr;
 }
 
@@ -626,6 +621,9 @@ static int gcm_x86_fused(const unsigned char rk[240], const uint64_t h[2], const
     for (i = 0; i < 8; i++) lenblock[8 + i] = (unsigned char)(cbits >> (56 - 8 * i)); }
   rktcrypto_ghash_region_x86(htab + 1024, acc, lenblock, 16);
   for (i = 0; i < 16; i++) tag[i] = acc[15 - i] ^ ej0[i];   /* acc is byte-reversed */
+  WIPE(ej0);
+  if (htab == htab_local) WIPE(htab_local);
+  if (tier == 1) WIPE(rk_local);
   return 1;
 }
 #endif
@@ -645,9 +643,13 @@ static int gcm_seal_rk(const unsigned char rk[240], const uint64_t h[2], const u
 
   if (pt_len < 0 || aad_len < 0) return 0;
   (void)htab; (void)ej0;
-#if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
-  gcm_hw(rk, h, nonce, aad + aad_start, aad_len, pt + pt_start, ct, pt_len, 1, ct + pt_len, Nr);
-#else
+#if defined(RKTCRYPTO_ARM_AES)
+  if (GCM_ARM()) {
+    gcm_arm(rk, h, nonce, aad + aad_start, aad_len, pt + pt_start, ct, pt_len, 1, ct + pt_len, Nr);
+    return 1;
+  }
+#endif
+#if !defined(RKTCRYPTO_ARM_AES_ALWAYS)
 # if defined(RKTCRYPTO_X86_KERNELS)
   if (gcm_x86_fused(rk, h, htab, ej0, nonce, aad + aad_start, aad_len, pt + pt_start, ct, pt_len, 1, ct + pt_len, Nr))
     return 1;
@@ -657,8 +659,8 @@ static int gcm_seal_rk(const unsigned char rk[240], const uint64_t h[2], const u
     ctr[12] = 0; ctr[13] = 0; ctr[14] = 0; ctr[15] = 2;
     gctr(rk, ctr, pt + pt_start, ct, pt_len, Nr);
     gcm_tag(rk, ej0, nonce, aad + aad_start, aad_len, ct, pt_len, h, ct + pt_len, Nr); }
-#endif
   return 1;
+#endif
 }
 
 static int gcm_seal_core(const unsigned char *key, intptr_t keylen, const unsigned char nonce[12],
@@ -668,8 +670,11 @@ static int gcm_seal_core(const unsigned char *key, intptr_t keylen, const unsign
 {
   unsigned char rk[240], ej0[16];
   uint64_t h[2];
+  int ok;
   gcm_setup(key, keylen, nonce, rk, h, ej0);
-  return gcm_seal_rk(rk, h, NULL, ej0, nonce, aad, aad_start, aad_end, pt, pt_start, pt_end, out, out_start, Nr);
+  ok = gcm_seal_rk(rk, h, NULL, ej0, nonce, aad, aad_start, aad_end, pt, pt_start, pt_end, out, out_start, Nr);
+  WIPE(rk); WIPE(h); WIPE(ej0);
+  return ok;
 }
 
 static int gcm_open_rk(const unsigned char rk[240], const uint64_t h[2], const unsigned char *htab,
@@ -685,14 +690,17 @@ static int gcm_open_rk(const unsigned char rk[240], const uint64_t h[2], const u
   if (total < 16 || aad_len < 0) return 0;
   ct_len = total - 16;
   (void)htab; (void)ej0;
-#if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
-  gcm_hw(rk, h, nonce, aad + aad_start, aad_len, cbody, out + out_start, ct_len, 0, tag, Nr);
-  if (!rktcrypto_ct_bytes_equal(tag, 0, cbody + ct_len, 0, 16)) {
-    memset(out + out_start, 0, (size_t)ct_len);
-    return 0;
+#if defined(RKTCRYPTO_ARM_AES)
+  if (GCM_ARM()) {
+    gcm_arm(rk, h, nonce, aad + aad_start, aad_len, cbody, out + out_start, ct_len, 0, tag, Nr);
+    if (!rktcrypto_ct_bytes_equal(tag, 0, cbody + ct_len, 0, 16)) {
+      memset(out + out_start, 0, (size_t)ct_len);
+      return 0;
+    }
+    return 1;
   }
-  return 1;
-#else
+#endif
+#if !defined(RKTCRYPTO_ARM_AES_ALWAYS)
 # if defined(RKTCRYPTO_X86_KERNELS)
   if (gcm_x86_fused(rk, h, htab, ej0, nonce, aad + aad_start, aad_len, cbody, out + out_start, ct_len, 0, tag, Nr)) {
     if (!rktcrypto_ct_bytes_equal(tag, 0, cbody + ct_len, 0, 16)) {
@@ -720,8 +728,11 @@ static int gcm_open_core(const unsigned char *key, intptr_t keylen, const unsign
 {
   unsigned char rk[240], ej0[16];
   uint64_t h[2];
+  int ok;
   gcm_setup(key, keylen, nonce, rk, h, ej0);
-  return gcm_open_rk(rk, h, NULL, ej0, nonce, aad, aad_start, aad_end, ct, ct_start, ct_end, out, out_start, Nr);
+  ok = gcm_open_rk(rk, h, NULL, ej0, nonce, aad, aad_start, aad_end, ct, ct_start, ct_end, out, out_start, Nr);
+  WIPE(rk); WIPE(h); WIPE(ej0);
+  return ok;
 }
 
 /* ---- expanded keys: the schedule, the hash key and (x86-64 ELF, fused path available) its table ---- */

@@ -244,6 +244,8 @@
   (define n (+ (bytes-length r) (bytes-length s)))
   (bytes-append (if (< n 128) (bytes #x30 n) (bytes #x30 #x81 n)) r s))   ; long form past 127 (P-521)
 
+(define RSA-MAX-BYTES 2048)   ; RKTCRYPTO_RSA_MAX_BYTES: a signature is as long as the modulus
+
 ;; a signature with `key` under `scheme`; randomness (ECDSA nonce, PSS salt)
 ;; is drawn in C
 (define (sign key scheme content)
@@ -260,7 +262,7 @@
          [(#x0401) (values 0 SHA256)] [(#x0501) (values 0 SHA384)] [(#x0601) (values 0 SHA512)]
          [else (error 'sign "unsupported RSA signature scheme ~x" scheme)]))
      (define kd (cdr key))
-     (define sig (make-bytes 1024))
+     (define sig (make-bytes RSA-MAX-BYTES))
      (define n (rktcrypto_rsa_sign_msg pss alg kd (bytes-length kd) content (bytes-length content) sig))
      (when (zero? n) (error 'sign "RSA signing failed"))
      (subbytes sig 0 n)]

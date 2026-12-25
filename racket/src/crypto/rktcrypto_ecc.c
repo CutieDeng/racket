@@ -5,14 +5,17 @@
    ECDSA. P-256 keeps its dedicated hardware path; these two reuse a
    portable engine. From scratch, no external code. */
 
-#include "rktcrypto.h"
 #include "rktcrypto_private.h"
+#include "rktcrypto_scalar.h"
 #include <string.h>
 #include <stdint.h>
 
 typedef uint64_t u64;
 typedef unsigned __int128 u128;
-#define MAXL 9
+#define MAXL SCALAR_MAXL
+#define INLINE static inline __attribute__((always_inline))
+/* the widths of the curves with their loop counts known to the compiler */
+#define BY_WIDTH(nl,CALL) do{ switch(nl){ case 4: CALL(4); break; case 6: CALL(6); break; case 8: CALL(8); break; default: CALL(9); } }while(0)
 
 typedef struct {
   int nl, nbytes, pbits, nbits;
@@ -31,7 +34,31 @@ static int bn_cmp(const u64 *a,const u64 *b,int nl){ int i; for(i=nl-1;i>=0;i--)
 static int bn_iszero(const u64 *a,int nl){ int i; u64 x=0; for(i=0;i<nl;i++) x|=a[i]; return x==0; }
 static u64 bn_add(u64 *r,const u64 *a,const u64 *b,int nl){ int i; u64 c=0; for(i=0;i<nl;i++){ u128 s=(u128)a[i]+b[i]+c; r[i]=(u64)s; c=(u64)(s>>64); } return c; }
 static u64 bn_sub(u64 *r,const u64 *a,const u64 *b,int nl){ int i; u64 br=0; for(i=0;i<nl;i++){ u128 d=(u128)a[i]-b[i]-br; r[i]=(u64)d; br=(u64)((d>>64)&1); } return br; }
+/* r = (top:s) - m if that is not negative, else s; (top:s) < 2m, no branch on the values */
+INLINE void sub_final(u64 *r,const u64 *s,u64 top,const u64 *m,int nl){
+  u64 t[MAXL],br=0,keep; int i;
+  for(i=0;i<nl;i++) t[i]=subb(s[i],m[i],&br);
+  keep=rktcrypto_ct_barrier((u64)0-(br&(top^1)));
+  for(i=0;i<nl;i++) r[i]=t[i]^((s[i]^t[i])&keep);
+}
+INLINE void add_mod(u64 *r,const u64 *a,const u64 *b,const u64 *m,int nl){
+  u64 s[MAXL],c=0; int i;
+  for(i=0;i<nl;i++) s[i]=addc(a[i],b[i],&c);
+  sub_final(r,s,c,m,nl);
+}
+INLINE void sub_mod(u64 *r,const u64 *a,const u64 *b,const u64 *m,int nl){
+  u64 s[MAXL],c=0,br=0,add; int i;
+  for(i=0;i<nl;i++) s[i]=subb(a[i],b[i],&br);
+  add=rktcrypto_ct_barrier((u64)0-br);
+  for(i=0;i<nl;i++) r[i]=addc(s[i],m[i]&add,&c);
+}
 
+/* 1 when 0 < k < n, without a trace of where k and n differ */
+static int scalar_in_range(const u64 *k,const u64 *n,int nl){
+  u64 br=0,x=0; int i;
+  for(i=0;i<nl;i++){ (void)subb(k[i],n[i],&br); x|=k[i]; }
+  return (int)(br&((x|(0-x))>>63));
+}
 static void bytes_to_limbs(u64 *a,const unsigned char *s,int nbytes,int nl){
   int i; bn_zero(a);
   for(i=0;i<nbytes;i++){ int bit=(nbytes-1-i)*8; a[bit/64]|=(u64)s[i]<<(bit%64); }
@@ -53,24 +80,25 @@ static void montmul(u64 *r,const u64 *a,const u64 *b,const u64 *m,u64 n0,int nl)
   for(k=nl;k<MAXL;k++) r[k]=0;
 }
 #else
-static void montmul(u64 *r,const u64 *a,const u64 *b,const u64 *m,u64 n0,int nl){
-  u64 t[MAXL+2]; int i,j; for(i=0;i<nl+2;i++) t[i]=0;
-  for(i=0;i<nl;i++){
-    u64 c=0; u128 p;
-    for(j=0;j<nl;j++){ p=(u128)a[j]*b[i]+t[j]+c; t[j]=(u64)p; c=(u64)(p>>64); }
-    { u128 s=(u128)t[nl]+c; t[nl]=(u64)s; t[nl+1]=(u64)(s>>64); }
-    { u64 mm=(u64)((u128)t[0]*n0); u64 cc=0;
-      p=(u128)mm*m[0]+t[0]; cc=(u64)(p>>64);
-      for(j=1;j<nl;j++){ p=(u128)mm*m[j]+t[j]+cc; t[j-1]=(u64)p; cc=(u64)(p>>64); }
-      { u128 s=(u128)t[nl]+cc; t[nl-1]=(u64)s; t[nl]=t[nl+1]+(u64)(s>>64); }
+INLINE void montmul_n(u64 *r,const u64 *a,const u64 *b,const u64 *m,u64 n0,int nl){
+  u64 t[MAXL+1]; int i,j; for(i=0;i<=nl;i++) t[i]=0;
+  for(i=0;i<nl;i++){            /* t = (t + a*b[i] + q*m) / 2^64, a carry for each product */
+    u128 x=(u128)a[0]*b[i]+t[0],y; u64 q=(u64)x*n0,c=(u64)(x>>64),d;
+    y=(u128)q*m[0]+(u64)x; d=(u64)(y>>64);
+    for(j=1;j<nl;j++){
+      x=(u128)a[j]*b[i]+t[j]+c; c=(u64)(x>>64);
+      y=(u128)q*m[j]+(u64)x+d; d=(u64)(y>>64);
+      t[j-1]=(u64)y;
     }
+    x=(u128)t[nl]+c+d; t[nl-1]=(u64)x; t[nl]=(u64)(x>>64);
   }
-  { u64 tmp[MAXL]; u64 borrow; int k;
-    borrow=0; for(k=0;k<nl;k++){ u128 d=(u128)t[k]-m[k]-borrow; tmp[k]=(u64)d; borrow=(u64)((d>>64)&1); }
-    borrow = (t[nl]!=0) ? 0 : borrow;   /* if high limb set, definitely >= m */
-    if(borrow==0){ for(k=0;k<nl;k++) r[k]=tmp[k]; } else { for(k=0;k<nl;k++) r[k]=t[k]; }
-    for(k=nl;k<MAXL;k++) r[k]=0;
-  }
+  sub_final(r,t,t[nl],m,nl);
+  for(i=nl;i<MAXL;i++) r[i]=0;
+}
+static void montmul(u64 *r,const u64 *a,const u64 *b,const u64 *m,u64 n0,int nl){
+#define CALL(K) montmul_n(r,a,b,m,n0,K)
+  BY_WIDTH(nl,CALL);
+#undef CALL
 }
 #endif
 static u64 mont_n0(u64 m0){ u64 x=1; int i; for(i=0;i<6;i++) x*=2-m0*x; return (u64)(0-x); }
@@ -92,12 +120,8 @@ extern void mul_plain9(u64 *r,const u64 *a,const u64 *b);
    an independent set of products accumulated into a 3-word register carry
    (c0,c1,c2), which exposes more instruction-level parallelism than the
    row-schoolbook carry chain. */
-static void mul_wide(u64 *prod,const u64 *a,const u64 *b,int nl){
+INLINE void mul_wide_n(u64 *prod,const u64 *a,const u64 *b,int nl){
   u64 c0=0,c1=0,c2=0; int k,i;
-#if defined(__aarch64__)
-  if(nl==6){ mul_plain6(prod,a,b); return; }
-  if(nl==9){ mul_plain9(prod,a,b); return; }
-#endif
   for(k=0;k<2*nl-1;k++){
     int lo=(k<nl)?0:k-nl+1, hi=(k<nl)?k:nl-1;
     for(i=lo;i<=hi;i++){
@@ -108,6 +132,13 @@ static void mul_wide(u64 *prod,const u64 *a,const u64 *b,int nl){
     prod[k]=c0; c0=c1; c1=c2; c2=0;
   }
   prod[2*nl-1]=c0;
+}
+static void mul_wide(u64 *prod,const u64 *a,const u64 *b,int nl){
+#if defined(__aarch64__)
+  if(nl==6){ mul_plain6(prod,a,b); return; }
+  if(nl==9){ mul_plain9(prod,a,b); return; }
+#endif
+  if(nl==6) mul_wide_n(prod,a,b,6); else mul_wide_n(prod,a,b,nl);
 }
 /* P-521 reduction mod 2^521-1 (Mersenne). prod has 18 significant limbs.
    prod = A*2^521 + B, and 2^521 == 1, so result = A + B (mod p). */
@@ -124,40 +155,37 @@ static void reduce_p521(u64 *r,const u64 *prod){
   { u64 c=bn_add(t,t,hi,9);                      /* t = A + B (< 2^522) */
     extra=(t[8]>>9)|(c<<55); t[8]&=0x1ffULL; }   /* fold bits >= 521 back (2^521==1) */
   { u128 s=(u128)t[0]+extra; t[0]=(u64)s; cc=(u64)(s>>64);
-    for(i=1;i<9&&cc;i++){ u128 s2=(u128)t[i]+cc; t[i]=(u64)s2; cc=(u64)(s2>>64); } }
-  if(bn_cmp(t,P521_PL,9)>=0) bn_sub(t,t,P521_PL,9);
+    for(i=1;i<9;i++){ u128 s2=(u128)t[i]+cc; t[i]=(u64)s2; cc=(u64)(s2>>64); } }
+  sub_final(t,t,0,P521_PL,9);
   for(i=0;i<9;i++) r[i]=t[i];
 }
 /* P-384 reduction: p = 2^384 - c, c = 2^128 + 2^96 - 2^32 + 1. Fold hi*c into
    lo, but since c is a sum of powers of two, H*c = H + H<<128 + H<<96 - H<<32 is
-   MULTIPLY-FREE (shift-and-add). Iterate until hi vanishes, then subtract p. */
+   MULTIPLY-FREE (shift-and-add). Fold until the value is below 2p, then subtract p. */
 static const u64 P384_PL[6]={0x00000000ffffffffULL,0xffffffff00000000ULL,0xfffffffffffffffeULL,~0ULL,~0ULL,~0ULL};
 /* Single-pass fold v = lo + hi*c (hi = prod[6..11]) with a signed 128-bit
    accumulator: each output limb sums the *1 / *2^128 / *2^96 / -*2^32
-   contributions of hi at once, then one carry. A couple of tiny folds clear the
-   ~130-bit remainder, then subtract p. */
+   contributions of hi at once, then one carry. A second fold takes the ~130-bit
+   remainder below 2p, then one masked subtraction of p. */
 static void __attribute__((unused)) reduce_p384(u64 *r,const u64 *prod){  /* asm reduce_p384_asm routed on aarch64+apple; kept as oracle + portable fallback */
-  const u64 *hi=prod+6; u64 v[9]; __int128 acc=0; int i,iter;
+  const u64 *hi=prod+6; u64 v[9]; __int128 acc=0; int i;
   for(i=0;i<9;i++){
     if(i<6)           acc += (__int128)prod[i] + (__int128)hi[i] - (__int128)(hi[i]<<32);
     if(i>=2&&i-2<6)   acc += (__int128)hi[i-2] + (__int128)(hi[i-2]>>32);
     if(i>=1&&i-1<6)   acc += (__int128)(hi[i-1]<<32) - (__int128)(hi[i-1]>>32);
     v[i]=(u64)acc; acc>>=64;
   }
-  for(iter=0;iter<3;iter++){
-    u64 H[3]; __int128 a2=0; u64 w[9];
-    if(!(v[6]|v[7]|v[8])) break;
+  { u64 H[3]; __int128 a2=0;                       /* v < 2^514: hi has at most 130 bits */
     for(i=0;i<3;i++) H[i]=v[6+i];
-    for(i=0;i<9;i++){
+    for(i=0;i<7;i++){
       if(i<6)         a2 += (__int128)v[i];
       if(i<3)         a2 += (__int128)H[i] - (__int128)(H[i]<<32);
       if(i>=2&&i-2<3) a2 += (__int128)H[i-2] + (__int128)(H[i-2]>>32);
       if(i>=1&&i-1<3) a2 += (__int128)(H[i-1]<<32) - (__int128)(H[i-1]>>32);
-      w[i]=(u64)a2; a2>>=64;
+      v[i]=(u64)a2; a2>>=64;
     }
-    for(i=0;i<9;i++) v[i]=w[i];
   }
-  for(i=0;i<6;i++){ if(bn_cmp(v,P384_PL,6)>=0) bn_sub(v,v,P384_PL,6); }
+  sub_final(v,v,v[6],P384_PL,6);                   /* v < 2^384 + 2^260 < 2p */
   for(i=0;i<6;i++) r[i]=v[i];
 }
 #if defined(__aarch64__)
@@ -177,8 +205,16 @@ static void fp_reduce(u64 *r,const u64 *prod,const curve *cv){
 }
 
 /* field ops mod p (Montgomery domain for mul; plain reps for add/sub) */
-static void fp_add(u64 *r,const u64 *a,const u64 *b,const curve *cv){ u64 c=bn_add(r,a,b,cv->nl); if(c||bn_cmp(r,cv->p,cv->nl)>=0) bn_sub(r,r,cv->p,cv->nl); }
-static void fp_sub(u64 *r,const u64 *a,const u64 *b,const curve *cv){ u64 br=bn_sub(r,a,b,cv->nl); if(br) bn_add(r,r,cv->p,cv->nl); }
+static void fp_add(u64 *r,const u64 *a,const u64 *b,const curve *cv){
+#define CALL(K) add_mod(r,a,b,cv->p,K)
+  BY_WIDTH(cv->nl,CALL);
+#undef CALL
+}
+static void fp_sub(u64 *r,const u64 *a,const u64 *b,const curve *cv){
+#define CALL(K) sub_mod(r,a,b,cv->p,K)
+  BY_WIDTH(cv->nl,CALL);
+#undef CALL
+}
 static void fp_mul(u64 *r,const u64 *a,const u64 *b,const curve *cv){
   if(cv->fast){ u64 prod[2*MAXL]; mul_wide(prod,a,b,cv->nl); fp_reduce(r,prod,cv); }
   else montmul(r,a,b,cv->p,cv->n0_p,cv->nl);
@@ -212,8 +248,9 @@ static void fp_inv(u64 *r,const u64 *a,const curve *cv){
 /* ---- Jacobian points (X:Y:Z), affine = (X/Z^2, Y/Z^3); identity is Z=0. Same
    non-complete formulas as the P-256 path: jac_double ~4M+4S, mixed_add ~8M+3S
    -- much cheaper than the RCB complete formulas. The addition has the standard
-   P=Q / P=-Q / identity special cases (data-dependent branch: the accepted CT
-   caveat, identical to the P-256 implementation). */
+   P=Q / P=-Q / identity special cases. They are branches, but with the scalars of
+   scalar_odd and scalar_long below a secret scalar meets one only with negligible
+   probability, so which way they go is the same for all secrets. */
 typedef struct { u64 X[MAXL],Y[MAXL],Z[MAXL]; } jpt;
 static void pt_set_id(jpt *R){ bn_zero(R->X); bn_zero(R->Y); bn_zero(R->Z); R->X[0]=1; R->Y[0]=1; }
 static void jac_double(jpt *r,const jpt *p,const curve *cv){   /* dbl-2001-b, a=-3 */
@@ -286,45 +323,53 @@ static void batch_affine(jpt *pts,int n,const curve *cv){
   }
 }
 /* Variable-base k*P: width-4 window. Precompute i*P (i=1..15), batch-normalize
-   to affine, then per window 4 doublings + one cmov-selected mixed_add. */
+   to affine, then per window 4 doublings + one cmov-selected mixed_add. The first
+   digit, which is not 0, is the start value. */
 static void scalar_mul(jpt *R,const u64 *k,const jpt *P,const curve *cv){
-  jpt T[16],acc,sel; int i,j,d,nb=cv->nbits,top;
+  jpt T[16],acc,sel; int i,d,nb=cv->nbits; u64 e[MAXL];
   pt_set_id(&T[0]); T[1]=*P;
   for(i=2;i<16;i++) jac_add(&T[i],&T[i-1],P,cv);
   batch_affine(&T[1],15,cv);                        /* T[1..15] -> affine */
-  pt_set_id(&acc);
-  top=((nb+3)/4)*4;
-  for(i=top-4;i>=0;i-=4){
-    int nib=0; jpt tmp; u64 m;
+  scalar_long(e,k,cv->n,cv->nl,nb);
+  i=nb/4*4;
+  { int nib=(int)((e[i/64]>>(i%64))&15); acc=T[1];
+    for(d=2;d<16;d++) pt_cmov(&acc,&T[d],(u64)(d==nib),cv->nl); }
+  for(i-=4;i>=0;i-=4){
+    int nib=(int)((e[i/64]>>(i%64))&15); jpt tmp; u64 m;
     jac_double(&acc,&acc,cv); jac_double(&acc,&acc,cv);
     jac_double(&acc,&acc,cv); jac_double(&acc,&acc,cv);
-    for(j=3;j>=0;j--){ int bit=(i+j<nb)?(int)((k[(i+j)/64]>>((i+j)%64))&1):0; nib=(nib<<1)|bit; }
     sel=T[1];
     for(d=2;d<16;d++){ m=(u64)((d^nib)==0); pt_cmov(&sel,&T[d],m,cv->nl); }
     mixed_add(&tmp,&acc,&sel,cv);
     m=(u64)(nib!=0); pt_cmov(&acc,&tmp,m,cv->nl);   /* skip add when nibble is 0 */
   }
   *R=acc;
+  RKTCRYPTO_WIPE(acc); RKTCRYPTO_WIPE(sel); RKTCRYPTO_WIPE(e);
 }
 /* Fixed-base comb for k*G: COMB[i][d] = d * 2^(4i) * G, so k*G = sum over
    4-bit windows of COMB[i][nibble_i(k)] with ZERO online doublings. The table
-   is precomputed once per curve at init. Used for the generator-based scalar
+   is precomputed once per curve at init. The scalar is made odd, and the point of its
+   lowest digit is the start value. Used for the generator-based scalar
    mults (pubkey, sign, and verify's u1*G); variable-base stays on scalar_mul. */
 static jpt COMB384[96][16], COMB521[131][16];
 static jpt COMB_BP256[64][16], COMB_BP384[96][16], COMB_BP512[128][16];
 static void scalar_mul_base(jpt *R,const u64 *k,const curve *cv){
   jpt (*comb)[16]=(jpt(*)[16])cv->comb;
-  int nwin=(cv->nbits+3)/4, i,j,d; jpt acc,sel,tmp; u64 m;
-  pt_set_id(&acc);
-  for(i=0;i<nwin;i++){
-    int nib=0;
-    for(j=3;j>=0;j--){ int b=(4*i+j<cv->nbits)?(int)((k[(4*i+j)/64]>>((4*i+j)%64))&1):0; nib=(nib<<1)|b; }
+  int nwin=(cv->nbits+3)/4, i,d; jpt acc,sel,tmp; u64 m,e[MAXL],y[MAXL],even;
+  even=scalar_odd(e,k,cv->n,cv->nl);
+  acc=comb[0][1];
+  for(d=2;d<16;d++) pt_cmov(&acc,&comb[0][d],(u64)(d==(int)(e[0]&15)),cv->nl);
+  for(i=1;i<nwin;i++){
+    int nib=(int)((e[i/16]>>(i%16*4))&15);
     sel=comb[i][1];
     for(d=2;d<16;d++){ m=(u64)((d^nib)==0); pt_cmov(&sel,&comb[i][d],m,cv->nl); }
     mixed_add(&tmp,&acc,&sel,cv);                   /* comb entries are affine */
     m=(u64)(nib!=0); pt_cmov(&acc,&tmp,m,cv->nl);   /* skip add when nibble is 0 */
   }
+  bn_zero(y); fp_sub(y,y,acc.Y,cv);
+  for(i=0;i<cv->nl;i++) acc.Y[i]^=(acc.Y[i]^y[i])&even;
   *R=acc;
+  RKTCRYPTO_WIPE(acc); RKTCRYPTO_WIPE(sel); RKTCRYPTO_WIPE(tmp); RKTCRYPTO_WIPE(e);
 }
 static void pt_to_affine(u64 *x,u64 *y,const jpt *P,const curve *cv){
   u64 zi[MAXL],zi2[MAXL],zi3[MAXL],xm[MAXL],ym[MAXL];
@@ -354,7 +399,7 @@ static void build_comb(const curve *cv){
 
 /* ---- scalar field mod n ---- */
 static void fn_mul(u64 *r,const u64 *a,const u64 *b,const curve *cv){ montmul(r,a,b,cv->n,cv->n0_n,cv->nl); }
-static void fn_add(u64 *r,const u64 *a,const u64 *b,const curve *cv){ u64 c=bn_add(r,a,b,cv->nl); if(c||bn_cmp(r,cv->n,cv->nl)>=0) bn_sub(r,r,cv->n,cv->nl); }
+static void fn_add(u64 *r,const u64 *a,const u64 *b,const curve *cv){ add_mod(r,a,b,cv->n,cv->nl); }
 static void fn_inv(u64 *r,const u64 *a,const curve *cv){   /* a^(n-2) mod n, 4-bit window */
   u64 e[MAXL],tbl[16][MAXL],acc[MAXL],one[MAXL],am[MAXL]; int i,ni,nib,topnib;
   bn_zero(one); one[0]=1; { u64 two[MAXL]; bn_zero(two); two[0]=2; bn_sub(e,cv->n,two,cv->nl); }
@@ -369,6 +414,7 @@ static void fn_inv(u64 *r,const u64 *a,const curve *cv){   /* a^(n-2) mod n, 4-b
     fn_mul(acc,acc,tbl[nib],cv);
   }
   from_mont(r,acc,cv->n,cv->n0_n,cv->nl);
+  RKTCRYPTO_WIPE(am); RKTCRYPTO_WIPE(tbl); RKTCRYPTO_WIPE(acc);
 }
 /* z = leftmost nbits of hash, reduced mod n. */
 static void hash_to_scalar(u64 *z,const unsigned char *h,int hlen,const curve *cv){
@@ -457,10 +503,10 @@ extern int p521rr_double_affine(u64 *x,u64 *y,const u64 *u1,const u64 *u2,const 
 static int ecc_pubkey(const curve *cv,unsigned char *out,const unsigned char *priv){
   u64 d[MAXL],x[MAXL],y[MAXL]; jpt R;
   bytes_to_limbs(d,priv,cv->nbytes,cv->nl);
-  if(bn_iszero(d,cv->nl)||bn_cmp(d,cv->n,cv->nl)>=0) return 0;
-  if(cv->fast==521){ if(!p521rr_base_affine(x,y,d)) return 0;
+  if(!scalar_in_range(d,cv->n,cv->nl)) return 0;
+  if(cv->fast==521){ int ok=p521rr_base_affine(x,y,d); RKTCRYPTO_WIPE(d); if(!ok) return 0;
     out[0]=4; limbs_to_bytes(out+1,x,cv->nbytes); limbs_to_bytes(out+1+cv->nbytes,y,cv->nbytes); return 1; }
-  scalar_mul_base(&R,d,cv);
+  scalar_mul_base(&R,d,cv); RKTCRYPTO_WIPE(d);
   if(bn_iszero(R.Z,cv->nl)) return 0;
   pt_to_affine(x,y,&R,cv);
   out[0]=4; limbs_to_bytes(out+1,x,cv->nbytes); limbs_to_bytes(out+1+cv->nbytes,y,cv->nbytes); return 1;
@@ -481,20 +527,22 @@ static int ecc_ecdh(const curve *cv,unsigned char *out,const unsigned char *scal
   u64 d[MAXL],x[MAXL],y[MAXL]; jpt P,R; u64 one[MAXL];
   if(point[0]!=4) return 0;
   bytes_to_limbs(d,scalar,cv->nbytes,cv->nl);
-  if(bn_iszero(d,cv->nl)||bn_cmp(d,cv->n,cv->nl)>=0) return 0;
+  if(!scalar_in_range(d,cv->n,cv->nl)) return 0;
   bytes_to_limbs(x,point+1,cv->nbytes,cv->nl); bytes_to_limbs(y,point+1+cv->nbytes,cv->nbytes,cv->nl);
   /* the point must lie on the curve: a point off the curve would let a peer run the
      scalar multiplication on a weaker curve and learn bits of the scalar
      (invalid-curve attack) */
-  if(!point_on_curve(cv,x,y)) return 0;
-  if(cv->fast==521){ u64 rx[MAXL],ry[MAXL]; if(!p521rr_var_affine(rx,ry,d,x,y)) return 0;
-    limbs_to_bytes(out,rx,cv->nbytes); return 1; }
+  if(!point_on_curve(cv,x,y)){ RKTCRYPTO_WIPE(d); return 0; }
+  if(cv->fast==521){ u64 rx[MAXL],ry[MAXL]; int ok=p521rr_var_affine(rx,ry,d,x,y);
+    if(ok) limbs_to_bytes(out,rx,cv->nbytes);
+    RKTCRYPTO_WIPE(d); RKTCRYPTO_WIPE(rx); RKTCRYPTO_WIPE(ry); return ok; }
   bn_zero(one); one[0]=1;
   fp_to_mont(P.X,x,cv); fp_to_mont(P.Y,y,cv);
   fp_to_mont(P.Z,one,cv);
-  scalar_mul(&R,d,&P,cv);
+  scalar_mul(&R,d,&P,cv); RKTCRYPTO_WIPE(d);
   if(bn_iszero(R.Z,cv->nl)) return 0;
-  pt_to_affine(x,y,&R,cv); limbs_to_bytes(out,x,cv->nbytes); return 1;
+  pt_to_affine(x,y,&R,cv); limbs_to_bytes(out,x,cv->nbytes);
+  RKTCRYPTO_WIPE(R); RKTCRYPTO_WIPE(x); RKTCRYPTO_WIPE(y); return 1;
 }
 static int ecc_sign(const curve *cv,unsigned char *sig,const unsigned char *msg,intptr_t mlen,const unsigned char *priv){
   unsigned char h[64]; int hlen=(int)rktcrypto_digest_size(cv->hash_alg);
@@ -505,21 +553,22 @@ static int ecc_sign(const curve *cv,unsigned char *sig,const unsigned char *msg,
   bytes_to_limbs(d,priv,cv->nbytes,cv->nl);
   for(tries=0;tries<64;tries++){
     unsigned char kb[66];
-    if(!rktcrypto_random_bytes(kb,0,cv->nbytes)) return 0;
+    if(!rktcrypto_random_bytes(kb,0,cv->nbytes)){ RKTCRYPTO_WIPE(d); return 0; }
     bytes_to_limbs(k,kb,cv->nbytes,cv->nl);
     if(cv->nbits%8){ int excess=8-(cv->nbits%8); k[cv->nl-1]&=(~(u64)0)>>(64-((cv->nbits-1)%64+1)); (void)excess; }
-    if(bn_iszero(k,cv->nl)||bn_cmp(k,cv->n,cv->nl)>=0) continue;
+    if(!scalar_in_range(k,cv->n,cv->nl)) continue;
     if(cv->fast==521){ if(!p521rr_base_affine(x,y,k)) continue; }
     else { scalar_mul_base(&R,k,cv); if(bn_iszero(R.Z,cv->nl)) continue; pt_to_affine(x,y,&R,cv); }
-    bn_cpy(r,x); if(bn_cmp(r,cv->n,cv->nl)>=0) bn_sub(r,r,cv->n,cv->nl);
+    bn_zero(r); sub_final(r,x,0,cv->n,cv->nl);
     if(bn_iszero(r,cv->nl)) continue;
     fn_inv(kinv,k,cv);
     /* tmp = r*d mod n (plain modular multiply via Montgomery round-trip) */
-    { u64 rm[MAXL],dm[MAXL],pm[MAXL]; to_mont(rm,r,cv->n,cv->rr_n,cv->n0_n,cv->nl); to_mont(dm,d,cv->n,cv->rr_n,cv->n0_n,cv->nl); fn_mul(pm,rm,dm,cv); from_mont(tmp,pm,cv->n,cv->n0_n,cv->nl); }
+    { u64 rm[MAXL],dm[MAXL],pm[MAXL]; to_mont(rm,r,cv->n,cv->rr_n,cv->n0_n,cv->nl); to_mont(dm,d,cv->n,cv->rr_n,cv->n0_n,cv->nl); fn_mul(pm,rm,dm,cv); from_mont(tmp,pm,cv->n,cv->n0_n,cv->nl); RKTCRYPTO_WIPE(dm); RKTCRYPTO_WIPE(pm); }
     fn_add(tmp,z,tmp,cv);      /* z + r*d */
-    { u64 km[MAXL],tm[MAXL],pm[MAXL]; to_mont(km,kinv,cv->n,cv->rr_n,cv->n0_n,cv->nl); to_mont(tm,tmp,cv->n,cv->rr_n,cv->n0_n,cv->nl); fn_mul(pm,km,tm,cv); from_mont(s,pm,cv->n,cv->n0_n,cv->nl); }
+    { u64 km[MAXL],tm[MAXL],pm[MAXL]; to_mont(km,kinv,cv->n,cv->rr_n,cv->n0_n,cv->nl); to_mont(tm,tmp,cv->n,cv->rr_n,cv->n0_n,cv->nl); fn_mul(pm,km,tm,cv); from_mont(s,pm,cv->n,cv->n0_n,cv->nl); RKTCRYPTO_WIPE(km); RKTCRYPTO_WIPE(tm); }
     if(bn_iszero(s,cv->nl)) continue;
-    limbs_to_bytes(sig,r,cv->nbytes); limbs_to_bytes(sig+cv->nbytes,s,cv->nbytes); return 1;
+    limbs_to_bytes(sig,r,cv->nbytes); limbs_to_bytes(sig+cv->nbytes,s,cv->nbytes);
+    RKTCRYPTO_WIPE(d); RKTCRYPTO_WIPE(k); RKTCRYPTO_WIPE(kb); RKTCRYPTO_WIPE(kinv); RKTCRYPTO_WIPE(tmp); RKTCRYPTO_WIPE(R); return 1;
   }
   return 0;
 }
