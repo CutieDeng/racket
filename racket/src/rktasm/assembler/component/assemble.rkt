@@ -292,10 +292,7 @@
              (pipeline-result-iterations r)
              (pipeline-result-frame-size r)))
 
-  (define result (regalloc-stage-of plan results opts))
-  (for ([msg (in-list (regalloc-stage-result-warnings result))])
-    (eprintf "警告: ~a\n" msg))
-  result)
+  (regalloc-stage-of plan results))
 
 (define (run-emit-stage results module-items opts)
   (verbose opts "阶段 4: 代码生成\n")

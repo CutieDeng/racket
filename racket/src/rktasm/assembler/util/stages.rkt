@@ -943,26 +943,23 @@
 
 (struct regalloc-stage-result
   (results        ; (listof pipeline-result)
-   warnings       ; (listof string) - 分配之后才看得出的可疑写法
    errors         ; pvector of string
    functions      ; (listof asm-function) — inline 展开后的函数
    abi-info-map   ; hash[fn-name -> function-abi-info]
    module-items)  ; (listof ast-directive) - 函数外模块级指令/数据
   #:transparent)
 
-(define (regalloc-stage-of plan results opts)
-  (define errors
-    (for/fold ([errs (for/pvector ([e (in-list (allocation-plan-frame-errors plan))]) e)])
-              ([r (in-list results)])
-      (for/fold ([e errs])
-                ([err (in-list (pipeline-result-errors r))])
-        (pvector-cons-right e err))))
-  ;; 上下文字段在函数之间的流动: 原先在这里求全部函数的分配结果上的不动点。
-  ;; 那个分析漏检的情形太多 (docs/abi-contract.md 第 9 节), 整件去掉, 按那一节重做。
+;; 上下文字段在函数之间的流动: 原先在这里求全部函数的分配结果上的不动点, 它另外
+;; 产出一组分配之后才看得出的警告。那个分析漏检的情形太多 (docs/abi-contract.md
+;; 第 9 节), 整件去掉, 按那一节重做; 这个阶段又只剩错误, 结构与签名回到父提交的形状。
+(define (regalloc-stage-of plan results)
   (regalloc-stage-result
    results
-   '()
-   errors
+   (for/fold ([errs (for/pvector ([e (in-list (allocation-plan-frame-errors plan))]) e)])
+             ([r (in-list results)])
+     (for/fold ([e errs])
+               ([err (in-list (pipeline-result-errors r))])
+       (pvector-cons-right e err)))
    (allocation-plan-functions plan)
    (allocation-plan-abi-info-map plan)
    (cfg-get-info (allocation-plan-cfg plan) 'module-items '())))

@@ -16,6 +16,7 @@
 ;;   契约: 尾调用、比平台多承诺的寄存器 (pipeline/util/regalloc/contract-check.rkt)
 ;;   符号: .call 的目标与 .inline 展开体里的符号遇到同名标号 (semantic/util/inline.rkt)
 ;;   绑定: 同名不同宽的形参、绑到同一个寄存器的出参 (call-bindings.rkt, schedule.rkt, inline.rkt)
+;;   上下文字段的绑定: 只能是通用寄存器、一个函数里不重叠 (semantic/util/apply-contexts.rkt)
 ;;   以调用结束的块 (codegen/util/emit.rkt)
 ;; ============================================================
 
@@ -315,6 +316,40 @@
                        (format "  mov x.r, ~a" r) "  .restore all" "  ret"))))))
 
 ;; ------------------------------------------------------------
+;; 上下文字段的绑定
+;; ------------------------------------------------------------
+
+;; 跨函数的字段流动分析已整件去掉 (docs/abi-contract.md 第 6、9 节), 它那一组用例随之删掉。
+;; 这两条不靠流动分析, 在这棵树上仍然成立, 所以留下:
+;;   第一条是反向保护 (手写保存恢复、import 上下文的被调方不得被误拒);
+;;   第二条是字段绑定本身的检查 (通用寄存器、一个函数里不重叠), 这棵树修好的那一项。
+(define ctx ".context c (scope library) a=x0 r=x9 k=x19")
+;; import 上下文的导出函数: 保存 k, 参数与返回值就是字段 a
+(define (family-top . body)
+  (fn "f" "export (context c)" "  .save x.k, fp, lr" body "  .restore x.k, fp, lr" "  ret"))
+
+(define context-field-tests
+  (test-suite
+   "上下文字段的绑定"
+
+   (test-case "被调方保存并恢复字段的寄存器, 或 import 上下文: 接受"
+     (check-runs (main-x19 83) ctx (raw "h" "" "  .save x9" "  mov x9, #5" "  add x0, x0, x9" "  .restore x9" "  ret")
+                 (family-top "  mov x.r, #77" "  bl h" "  add x.a, x.a, x.r"))
+     (check-runs (main-x19 81) ctx (fn "h" "(context c)" "  add x.v, x.a, #1" "  mul x.a, x.v, x.v" "  ret")
+                 (family-top "  mov x.r, #77" "  bl h" "  add x.a, x.a, x.r"))
+     (check-runs (main-x19 10) ctx (fn "h" "(context c)" "  add x.r, x.r, x.a" "  ret")
+                 (family-top "  mov x.k, #10" "  mov x.r, #0" "1:" "  bl h" "  subs x.k, x.k, #1" "  b.ne 1b" "  mov x.a, x.r")))
+
+   (test-case "字段只能是通用寄存器, 一个函数里不能重叠"
+     (for ([r (in-list '("d5" "v8" "z5" "p1"))])
+       (check-rejected #rx"上下文字段只支持通用寄存器" (format ".context b f=~a" r)
+                       (fn "f" "export (context b)" "  mov x0, #1" "  ret")))
+     (check-rejected #rx"字段 '[ab]' 与 '[ab]' 是同一个物理寄存器 x9" ".context c1 a=x9" ".context c2 b=x9"
+                     (fn "f" "export (context c1 c2)" "  mov x.a, #1" "  mov x.b, #2" "  add x0, x.a, x.b" "  ret"))
+     (check-runs (main-1 6) ".context c1 a=x9" ".context c2 a=x9 b=x10"
+                 (fn "f" "export (context c1 c2, in: x.p, out: x.q)" "  mov x.a, #5" "  add x.q, x.a, x.p" "  ret")))))
+
+;; ------------------------------------------------------------
 ;; 输出
 ;; ------------------------------------------------------------
 
@@ -340,7 +375,7 @@
      (check-true (regexp-match? #rx"bl Lf[$]L\n" out) out))))
 
 (define default-deny-tests
-  (test-suite "默认拒绝" contract-tests symbol-tests binding-tests emit-tests))
+  (test-suite "默认拒绝" contract-tests symbol-tests binding-tests context-field-tests emit-tests))
 
 (module+ test
   (check-equal? (run-tests default-deny-tests) 0 "default-deny-tests failures"))
