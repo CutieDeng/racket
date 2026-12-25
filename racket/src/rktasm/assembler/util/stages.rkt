@@ -38,7 +38,6 @@
          (only-in "../../pipeline/util/regalloc/call-clobbers.rkt"
                   make-call-contracts abi-arg-pairs abi-return-pairs direct-call-target call-contracts-context-writes
                   contract-of)
-         (only-in "../../pipeline/util/regalloc/context-flow.rkt" context-flow-findings)
          (only-in "../../semantic/util/use-def.rkt"
                   extract-use-def use-def-flat-defs use-def-flat-uses reg-ref-id reg-ref-kind)
          (only-in "../../pipeline/util/regalloc/contract-check.rkt"
@@ -958,31 +957,12 @@
       (for/fold ([e errs])
                 ([err (in-list (pipeline-result-errors r))])
         (pvector-cons-right e err))))
-  ;; 上下文字段在函数之间的流动 (context-flow.rkt): 要全部函数的分配结果
-  (define-values (field-errors field-warnings)
-    (if (pvector-empty? errors)
-        (context-flow-findings
-         (for*/list ([r (in-list results)]
-                     [after (in-value (fn-get-info (pipeline-result-function r) 'allocated-function #f))]
-                     #:when after
-                     [name (in-value (asm-function-name after))]
-                     [before (in-value (for/first ([f (in-list (allocation-plan-functions plan))]
-                                                   #:when (eq? (asm-function-name f) name))
-                                         f))]
-                     #:when before)
-           (cons before after))
-         (allocation-plan-call-contracts plan)
-         (if (eq? (as-options-asm-syntax opts) 'apple)
-             '()
-             (for/list ([fn (in-list (allocation-plan-functions plan))]
-                        #:when (and (fn-get-info fn 'export #f)
-                                    (not (memq (fn-get-info fn 'visibility #f) '(hidden local)))))
-               (asm-function-name fn))))
-        (values '() '())))
+  ;; 上下文字段在函数之间的流动: 原先在这里求全部函数的分配结果上的不动点。
+  ;; 那个分析漏检的情形太多 (docs/abi-contract.md 第 9 节), 整件去掉, 按那一节重做。
   (regalloc-stage-result
    results
-   field-warnings
-   (for/fold ([errs errors]) ([e (in-list field-errors)]) (pvector-cons-right errs e))
+   '()
+   errors
    (allocation-plan-functions plan)
    (allocation-plan-abi-info-map plan)
    (cfg-get-info (allocation-plan-cfg plan) 'module-items '())))

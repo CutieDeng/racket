@@ -30,7 +30,7 @@
 ;; 上下文的字段占用的 GPR 编号 (升序)。没有 import 上下文的函数按物理名字写字段寄存器时
 ;; (族内的 .asmp.function), 它读写的字段按这一项算 (stages.rkt; 复审 r14 R9)。
 ;;
-;; 函数之间的字段检查 (pipeline/util/regalloc/context-flow.rkt) 用的三项:
+;; 函数之间的字段检查用的三项 (那个分析已去掉, 见 docs/abi-contract.md 第 9 节):
 ;;   'context-owners       ((编号 . 上下文名) ...), import 了上下文的函数;
 ;;   'library-saved        它的字段里 callee-saved 且来自 scope=library 上下文的编号;
 ;;   'file-library-saved   文件里全部上下文的这种编号, 每个函数都有。

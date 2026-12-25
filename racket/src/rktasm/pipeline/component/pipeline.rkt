@@ -313,7 +313,7 @@
        (define lowered-fn (lower-frame-spills (lower-frame-locals rewritten-fn sl-context) sl-context))
 
        ;; 有上下文字段的文件: 留下分配之后、展开 .save/.restore 之前的函数, 全部函数分配完之后按它
-       ;; 查字段的值 (context-flow.rkt)
+       ;; 查字段的值 (用它的流动分析已去掉, 见 docs/abi-contract.md 第 9 节)
        (define (with-allocated-function f)
          (if (or (pair? (fn-get-info fn 'file-context-regs '())) (pair? (fn-get-info fn 'context-regs '())))
              (fn-set-info f 'allocated-function rewritten-fn)
