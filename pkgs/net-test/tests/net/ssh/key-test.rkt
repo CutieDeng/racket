@@ -12,7 +12,8 @@
          net/ssh/key/util/authorize net/ssh/key/util/known-hosts
          net/ssh/key/component/file
          net/ssh/wire/util/codec
-         net/ssh/wire/util/error)
+         net/ssh/wire/util/error net/ssh/wire/util/message
+         net/ssh/auth/util/server net/ssh/auth/util/event)
 
 (define-runtime-path keys "keys")
 (define c (make-rktcrypto-ssh-crypto))
@@ -344,3 +345,23 @@
   (check-equal? (authorized-key-options (second es)) '(("no-pty" . #f) ("command" . "echo \"a, b\" c") ("from" . "10.0.0.*")))
   (check-equal? (authorized-key-comment (first es)) "ed25519 test key")
   (check-equal? (authorized-key-options (third es)) '(("cert-authority" . #f))))
+
+(test-case "a key that the library cannot use"
+  ;; a library that takes no RSA key of the size of `rsa`
+  (define limited (struct-copy ssh-crypto c [key-problem (lambda (k) (and (eq? 'rsa (car k)) "RSA keys of 3072 bits are not supported"))]))
+  (define says #rx"3072 bits")
+  (for ([modulus '(#"" #"\3" #"\1\1\1\1\1\1\1\1")] [bits '(0 2 57)])
+    (check-equal? (key-problem c (crypto-key->public (list 'rsa #"\3" modulus))) (format "RSA keys of ~a bits are not supported" bits)))
+  (check-false (key-problem c (pub "rsa.pub"))) (check-false (key-problem limited (pub "ed25519.pub")))
+  (check-exn says (lambda () (read-key-signer limited (file "rsa"))))
+  (check-exn says (lambda () (key-file-signer limited (file "rsa") #f)))
+  (check-exn says (lambda () (key-file-signer limited (file "rsa-enc") (lambda () (error "the passphrase was asked for")))))
+  (check-pred ssh-signer? (key-file-signer limited (file "ed25519") #f))
+  ;; a server says so rather than that it would take the key
+  (define a (make-auth-server (make-auth-policy #:key (lambda (user key) #t)) limited (make-bytes 32 1)))
+  (auth-server-receive! a (encode-message (msg:service-request "ssh-userauth")))
+  (define items (auth-server-receive! a (encode-message (msg:userauth-request "u" "ssh-connection" "publickey"
+                                                                              (bytes-append (bool #f) (sstring "rsa-sha2-256") (sstring (ssh-public-blob (pub "rsa.pub"))))))))
+  (check-equal? (length items) 2) (check-regexp-match says (auth-note-text (car items))) (check-equal? (bytes-ref (cadr items) 0) 51)
+  ;; in certificates: the key itself, or the CA's
+  (check-regexp-match says (certificate-problem limited (pub "host-rsa.cert") 'host "host.example.com" 2026-06)))

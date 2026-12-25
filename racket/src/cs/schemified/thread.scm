@@ -62,6 +62,8 @@
                 (1/fsemaphore? fsemaphore?)
                 (1/future future)
                 (future-block future-block)
+                (future-end-foreign future-end-foreign)
+                (future-start-foreign future-start-foreign)
                 (1/future? future?)
                 (1/futures-enabled? futures-enabled?)
                 (guard-evt guard-evt)
@@ -1375,6 +1377,8 @@
    'call-with-current-continuation-roots
    #f))
 (define fork-pthread (hash-ref (primitive-table '|#%engine|) 'fork-pthread #f))
+(define host:fork-pthread/exit
+  (hash-ref (primitive-table '|#%engine|) 'fork-pthread/exit #f))
 (define pthread? (hash-ref (primitive-table '|#%engine|) 'pthread? #f))
 (define host:call-as-asynchronous-callback
   (hash-ref (primitive-table '|#%engine|) 'call-as-asynchronous-callback #f))
@@ -2808,6 +2812,15 @@
 (define-values
  (impersonator-prop:evt evt-impersonator? evt-impersonator-ref)
  (make-impersonator-property 'evt-impersonator))
+(define evt-impersonator-target
+  (lambda (evt_0)
+    (if (|#%app| evt-impersonator? evt_0)
+      (let ((new-evt_0
+             (call-with-continuation-barrier
+              (lambda ()
+                (|#%app| (|#%app| evt-impersonator-ref evt_0) evt_0)))))
+        (evt-impersonator-target (wrap-evt-evt new-evt_0)))
+      evt_0)))
 (define evt-poll
   (lambda (evt_0 poll-ctx_0)
     (let ((v_0
@@ -2839,13 +2852,17 @@
           (if (poller? v_1)
             (|#%app| (poller-proc v_1) evt_0 poll-ctx_0)
             (if (1/evt? v_1) (values #f v_1) (values #f the-never-evt))))))))
-(define finish_2478
+(define finish_2153
   (make-struct-type-install-properties
    '(delayed-poll)
    1
    0
    #f
-   (list (cons prop:authentic #t))
+   (list
+    (cons prop:authentic #t)
+    (cons
+     1/prop:evt
+     (poller2.1 (lambda (self_0 poll-ctx_0) (values #f self_0)))))
    (current-inspector)
    #f
    '(0)
@@ -2859,7 +2876,7 @@
    #f
    #f
    '(1 . 0)))
-(define effect_2263 (finish_2478 struct:delayed-poll))
+(define effect_2263 (finish_2153 struct:delayed-poll))
 (define delayed-poll12.1
   (|#%name|
    delayed-poll
@@ -6195,7 +6212,9 @@
                         (void)
                         (begin
                           (if (custodian-sync-futures? c31_0)
-                            (|#%app| futures-sync-for-custodian-shutdown)
+                            (|#%app|
+                             futures-sync-for-custodian-shutdown
+                             only-at-exit?29_0)
                             (void))
                           (begin
                             (let ((ht_0 (custodian-children c31_0)))
@@ -7629,7 +7648,7 @@
 (define thread-engine-for-roots (lambda (t_0) #f))
 (define set-thread-engine-for-roots!
   (lambda (thread-engine_0) (set! thread-engine-for-roots thread-engine_0)))
-(define futures-sync-for-custodian-shutdown (lambda () (void)))
+(define futures-sync-for-custodian-shutdown (lambda (process-exit?_0) (void)))
 (define future-scheduler-add-thread-custodian-mapping!
   (lambda (s_0 ht_0) (void)))
 (define set-custodian-future-callbacks!
@@ -10866,6 +10885,22 @@
    make-channel
    (lambda ()
      (let ((app_0 (make-queue))) (channel1.1 app_0 (make-queue) #f #f)))))
+(define post-get-queued
+  (lambda (ch_0)
+    (let ((sema_0 (channel-get-queued-sema ch_0)))
+      (if sema_0
+        (begin
+          (semaphore-post-all/atomic sema_0)
+          (set-channel-get-queued-sema! ch_0 #f))
+        (void)))))
+(define post-put-queued
+  (lambda (ch_0)
+    (let ((sema_0 (channel-put-queued-sema ch_0)))
+      (if sema_0
+        (begin
+          (semaphore-post-all/atomic sema_0)
+          (set-channel-put-queued-sema! ch_0 #f))
+        (void)))))
 (define channel-get
   (lambda (ch_0)
     (begin
@@ -10890,15 +10925,18 @@
                            (if (not pw+v_0)
                              (let ((gq_0 (channel-get-queue ch_0)))
                                (let ((n_0 (queue-add! gq_0 (cons gw_0 b_0))))
-                                 (let ((interrupt-cb_0
-                                        (lambda ()
-                                          (begin
-                                            (queue-remove-node! gq_0 n_0)
-                                            (lambda () (receive_0))))))
-                                   (|#%app|
-                                    (waiter-methods-suspend (waiter-ref gw_0))
-                                    gw_0
-                                    interrupt-cb_0))))
+                                 (begin
+                                   (post-get-queued ch_0)
+                                   (let ((interrupt-cb_0
+                                          (lambda ()
+                                            (begin
+                                              (queue-remove-node! gq_0 n_0)
+                                              (lambda () (receive_0))))))
+                                     (|#%app|
+                                      (waiter-methods-suspend
+                                       (waiter-ref gw_0))
+                                      gw_0
+                                      interrupt-cb_0)))))
                              (begin
                                (set-box! b_0 (cdr pw+v_0))
                                (let ((w_0 (car pw+v_0)))
@@ -10939,44 +10977,33 @@
                           (poll-ctx-select-proc poll-ctx_0)
                           (current-thread/in-racket))))
                     (let ((n_0 (queue-add! gq_0 (cons gw_0 b_0))))
-                      (let ((post-queued_0
-                             (|#%name|
-                              post-queued
-                              (lambda ()
-                                (let ((sema_0 (channel-get-queued-sema ch_0)))
-                                  (if sema_0
-                                    (begin
-                                      (semaphore-post-all/atomic sema_0)
-                                      (set-channel-get-queued-sema! ch_0 #f))
-                                    (void)))))))
-                        (begin
-                          (post-queued_0)
-                          (values
-                           #f
-                           (control-state-evt9.1
-                            the-async-evt
-                            (lambda (v_0) (unbox b_0))
-                            (lambda () (queue-remove-node! gq_0 n_0))
-                            void
-                            (lambda ()
-                              (let ((pw+v_1
-                                     (queue-fremove!
-                                      pq_0
-                                      not-matching-select-waiter)))
-                                (if pw+v_1
-                                  (begin
-                                    (let ((w_0 (car pw+v_1)))
-                                      (|#%app|
-                                       (waiter-methods-resume (waiter-ref w_0))
-                                       w_0
-                                       (void)))
-                                    (set-box! b_0 (cdr pw+v_1))
-                                    (values #t #t))
-                                  (begin
-                                    (set! n_0
-                                      (queue-add! gq_0 (cons gw_0 b_0)))
-                                    (post-queued_0)
-                                    (values #f #f))))))))))))))))))))
+                      (begin
+                        (post-get-queued ch_0)
+                        (values
+                         #f
+                         (control-state-evt9.1
+                          the-async-evt
+                          (lambda (v_0) (unbox b_0))
+                          (lambda () (queue-remove-node! gq_0 n_0))
+                          void
+                          (lambda ()
+                            (let ((pw+v_1
+                                   (queue-fremove!
+                                    pq_0
+                                    not-matching-select-waiter)))
+                              (if pw+v_1
+                                (begin
+                                  (let ((w_0 (car pw+v_1)))
+                                    (|#%app|
+                                     (waiter-methods-resume (waiter-ref w_0))
+                                     w_0
+                                     (void)))
+                                  (set-box! b_0 (cdr pw+v_1))
+                                  (values #t #t))
+                                (begin
+                                  (set! n_0 (queue-add! gq_0 (cons gw_0 b_0)))
+                                  (post-get-queued ch_0)
+                                  (values #f #f)))))))))))))))))))
 (define channel-put
   (lambda (ch_0 v_0)
     (begin
@@ -10994,15 +11021,17 @@
                  (if (not gw+b_0)
                    (let ((pq_0 (channel-put-queue ch_0)))
                      (let ((n_0 (queue-add! pq_0 (cons pw_0 v_0))))
-                       (let ((interrupt-cb_0
-                              (lambda ()
-                                (begin
-                                  (queue-remove-node! pq_0 n_0)
-                                  (lambda () (channel-put ch_0 v_0))))))
-                         (|#%app|
-                          (waiter-methods-suspend (waiter-ref pw_0))
-                          pw_0
-                          interrupt-cb_0))))
+                       (begin
+                         (post-put-queued ch_0)
+                         (let ((interrupt-cb_0
+                                (lambda ()
+                                  (begin
+                                    (queue-remove-node! pq_0 n_0)
+                                    (lambda () (channel-put ch_0 v_0))))))
+                           (|#%app|
+                            (waiter-methods-suspend (waiter-ref pw_0))
+                            pw_0
+                            interrupt-cb_0)))))
                    (begin
                      (set-box! (cdr gw+b_0) v_0)
                      (let ((w_0 (car gw+b_0)))
@@ -11043,43 +11072,33 @@
                         (poll-ctx-select-proc poll-ctx_0)
                         (current-thread/in-racket))))
                   (let ((n_0 (queue-add! pq_0 (cons pw_0 v_0))))
-                    (let ((post-queued_0
-                           (|#%name|
-                            post-queued
-                            (lambda ()
-                              (let ((sema_0 (channel-put-queued-sema ch_0)))
-                                (if sema_0
-                                  (begin
-                                    (semaphore-post-all/atomic sema_0)
-                                    (set-channel-put-queued-sema! ch_0 #f))
-                                  (void)))))))
-                      (begin
-                        (post-queued_0)
-                        (values
-                         #f
-                         (control-state-evt9.1
-                          the-async-evt
-                          (lambda (v_1) self_0)
-                          (lambda () (queue-remove-node! pq_0 n_0))
-                          void
-                          (lambda ()
-                            (let ((gw+b_1
-                                   (queue-fremove!
-                                    gq_0
-                                    not-matching-select-waiter)))
-                              (if gw+b_1
-                                (begin
-                                  (set-box! (cdr gw+b_1) v_0)
-                                  (let ((w_0 (car gw+b_1)))
-                                    (|#%app|
-                                     (waiter-methods-resume (waiter-ref w_0))
-                                     w_0
-                                     v_0))
-                                  (values self_0 #t))
-                                (begin
-                                  (set! n_0 (queue-add! pq_0 (cons pw_0 v_0)))
-                                  (post-queued_0)
-                                  (values #f #f)))))))))))))))))))
+                    (begin
+                      (post-put-queued ch_0)
+                      (values
+                       #f
+                       (control-state-evt9.1
+                        the-async-evt
+                        (lambda (v_1) self_0)
+                        (lambda () (queue-remove-node! pq_0 n_0))
+                        void
+                        (lambda ()
+                          (let ((gw+b_1
+                                 (queue-fremove!
+                                  gq_0
+                                  not-matching-select-waiter)))
+                            (if gw+b_1
+                              (begin
+                                (set-box! (cdr gw+b_1) v_0)
+                                (let ((w_0 (car gw+b_1)))
+                                  (|#%app|
+                                   (waiter-methods-resume (waiter-ref w_0))
+                                   w_0
+                                   v_0))
+                                (values self_0 #t))
+                              (begin
+                                (set! n_0 (queue-add! pq_0 (cons pw_0 v_0)))
+                                (post-put-queued ch_0)
+                                (values #f #f))))))))))))))))))
 (define 1/channel-put-evt
   (|#%name|
    channel-put-evt
@@ -12473,6 +12492,9 @@
                                        success-k20_0))
                                     (if (delayed-poll? new-evt_0)
                                       (begin
+                                        (if fast-only?22_0
+                                          (set-syncer-evt! sr_0 new-evt_0)
+                                          (void))
                                         (end-atomic/no-barrier-exit)
                                         (if fast-only?22_0
                                           (|#%app|
@@ -12480,26 +12502,35 @@
                                            sched-info_0
                                            #f
                                            #f)
-                                          (let ((new-evt_1
-                                                 (|#%app|
-                                                  (delayed-poll-resume
-                                                   new-evt_0))))
-                                            (begin
-                                              (start-atomic)
-                                              (begin0
-                                                (begin
-                                                  (if (syncing-selected s34_0)
-                                                    (void)
-                                                    (set-syncer-evt!
-                                                     sr_0
-                                                     new-evt_1))
-                                                  (void))
-                                                (end-atomic/no-barrier-exit))
-                                              (loop_0
-                                               sr_0
-                                               (add1 retries_0)
-                                               polled-all-so-far?_0
-                                               #f)))))
+                                          (begin
+                                            (if (eq?
+                                                 new-evt_0
+                                                 (syncer-evt sr_0))
+                                              (set-schedule-info-did-work?!
+                                               sched-info_0
+                                               #t)
+                                              (void))
+                                            (let ((new-evt_1
+                                                   (|#%app|
+                                                    (delayed-poll-resume
+                                                     new-evt_0))))
+                                              (begin
+                                                (start-atomic)
+                                                (begin0
+                                                  (begin
+                                                    (if (syncing-selected
+                                                         s34_0)
+                                                      (void)
+                                                      (set-syncer-evt!
+                                                       sr_0
+                                                       new-evt_1))
+                                                    (void))
+                                                  (end-atomic/no-barrier-exit))
+                                                (loop_0
+                                                 sr_0
+                                                 (add1 retries_0)
+                                                 polled-all-so-far?_0
+                                                 #f))))))
                                       (if (choice-evt? new-evt_0)
                                         (begin
                                           (if (let ((or-part_0
@@ -13397,10 +13428,10 @@
        (wrap-evt7.1 (unsafe-place-local-ref cell.1$6) void)))))
 (define TICKS 100000)
 (define set-schedule-quantum! (lambda (n_0) (set! TICKS n_0)))
-(define finish_2409
+(define finish_2351
   (make-struct-type-install-properties
    '(future)
-   13
+   14
    0
    #f
    (list (cons prop:authentic #t))
@@ -13416,8 +13447,8 @@
    (|#%nongenerative-uid| future)
    #f
    #f
-   '(13 . 8184)))
-(define effect_2258 (finish_2409 struct:future*))
+   '(14 . 16376)))
+(define effect_2258 (finish_2351 struct:future*))
 (define future*1.1
   (|#%name|
    future*
@@ -13445,6 +13476,8 @@
   (|#%name| future-suspend-pthread-id (record-accessor struct:future* 11)))
 (define future*-suspend-timestamp
   (|#%name| future-suspend-timestamp (record-accessor struct:future* 12)))
+(define future*-worker
+  (|#%name| future-worker (record-accessor struct:future* 13)))
 (define set-future*-parallel!
   (|#%name| set-future-parallel! (record-mutator struct:future* 3)))
 (define set-future*-kind!
@@ -13465,6 +13498,8 @@
   (|#%name| set-future-suspend-pthread-id! (record-mutator struct:future* 11)))
 (define set-future*-suspend-timestamp!
   (|#%name| set-future-suspend-timestamp! (record-mutator struct:future* 12)))
+(define set-future*-worker!
+  (|#%name| set-future-worker! (record-mutator struct:future* 13)))
 (define finish_2033
   (make-struct-type-install-properties
    '(parallel-thread-pool)
@@ -14109,6 +14144,7 @@
          #f
          hash2610
          #f
+         #f
          #f)))))
 (define 1/future? (|#%name| future? (lambda (v_0) (future*? v_0))))
 (define current-future-in-future-thread
@@ -14155,48 +14191,48 @@
                    (let ((prim-name_0
                           (continuation-current-primitive* thunk_0)))
                      (begin
-                       (let ((temp37_0 (if as-unblock?3_0 'sync 'block)))
-                         (let ((temp38_0 (future*-id f6_0)))
-                           (let ((temp39_0
+                       (let ((temp42_0 (if as-unblock?3_0 'sync 'block)))
+                         (let ((temp43_0 (future*-id f6_0)))
+                           (let ((temp44_0
                                   (if (future*-kind f6_0)
                                     (current-inexact-milliseconds)
                                     (future*-suspend-timestamp f6_0))))
-                             (let ((temp40_0
+                             (let ((temp45_0
                                     (if (not (future*-kind f6_0))
                                       (future*-suspend-pthread-id f6_0)
                                       #f)))
-                               (let ((temp39_1 temp39_0)
-                                     (temp38_1 temp38_0)
-                                     (temp37_1 temp37_0))
+                               (let ((temp44_1 temp44_0)
+                                     (temp43_1 temp43_0)
+                                     (temp42_1 temp42_0))
                                  (log-future.1
                                   #f
                                   prim-name_0
-                                  temp40_0
-                                  temp39_1
-                                  temp37_1
-                                  temp38_1))))))
-                       (let ((temp42_0 (if as-unblock?3_0 'sync 'result)))
-                         (let ((temp43_0 (future*-id f6_0)))
+                                  temp45_0
+                                  temp44_1
+                                  temp42_1
+                                  temp43_1))))))
+                       (let ((temp47_0 (if as-unblock?3_0 'sync 'result)))
+                         (let ((temp48_0 (future*-id f6_0)))
                            (log-future.1
                             #f
                             prim-name_0
                             #f
                             unsafe-undefined
-                            temp42_0
-                            temp43_0)))))
+                            temp47_0
+                            temp48_0)))))
                    (void))
                  (void))
                (begin
                  (if (eq? (future*-kind f6_0) 'was)
                    (void)
-                   (let ((temp46_0 (future*-id f6_0)))
+                   (let ((temp51_0 (future*-id f6_0)))
                      (log-future.1
                       #f
                       #f
                       #f
                       unsafe-undefined
                       'start-work
-                      temp46_0)))
+                      temp51_0)))
                  (let ((finish!_0
                         (|#%name|
                          finish!
@@ -14220,14 +14256,14 @@
                                          (future-notify-dependents deps_0)
                                          (wakeup-racket-thread f6_0)
                                          (end-atomic/no-barrier-exit)
-                                         (let ((temp48_0 (future*-id f6_0)))
+                                         (let ((temp53_0 (future*-id f6_0)))
                                            (log-future.1
                                             #f
                                             #f
                                             #f
                                             unsafe-undefined
                                             'complete
-                                            temp48_0)))))))))))))
+                                            temp53_0)))))))))))))
                    (if (current-future-in-future-thread)
                      (let ((p_0 (future*-parallel f6_0)))
                        (begin
@@ -14274,14 +14310,14 @@
                             (if (eq? (future*-state f6_0) 'running)
                               (begin
                                 (finish!_0 results_0 'done)
-                                (let ((temp50_0 (future*-id f6_0)))
+                                (let ((temp55_0 (future*-id f6_0)))
                                   (log-future.1
                                    #f
                                    #f
                                    #f
                                    unsafe-undefined
                                    'end-work
-                                   temp50_0)))
+                                   temp55_0)))
                               (void))))
                          (dynamic-wind
                           (lambda () (void))
@@ -14298,14 +14334,14 @@
                               (if (eq? (future*-state f6_0) 'done)
                                 (void)
                                 (finish!_0 #f 'aborted))
-                              (let ((temp52_0 (future*-id f6_0)))
+                              (let ((temp57_0 (future*-id f6_0)))
                                 (log-future.1
                                  #f
                                  #f
                                  #f
                                  unsafe-undefined
                                  'end-work
-                                 temp52_0))))))))))))))))))
+                                 temp57_0))))))))))))))))))
 (define 1/future
   (|#%name|
    future
@@ -14328,7 +14364,7 @@
                (begin
                  (if (if cust_0
                        (let ((or-part_0 (not me-f_0)))
-                         (if or-part_0 or-part_0 (future*-parallel me-f_0)))
+                         (if or-part_0 or-part_0 (in-racket-thread?)))
                        #f)
                    (begin
                      (maybe-start-scheduler)
@@ -14541,13 +14577,13 @@
                                  (create-future thunk-in-prompt_0 #f #f)))
                             (call-with-values
                              (lambda ()
-                               (let ((with-handlers-predicate58_0
+                               (let ((with-handlers-predicate63_0
                                       (|#%name|
-                                       with-handlers-predicate58
+                                       with-handlers-predicate63
                                        (lambda (e_0) (eq? pool-in9_0 'own)))))
-                                 (let ((with-handlers-handler59_0
+                                 (let ((with-handlers-handler64_0
                                         (|#%name|
-                                         with-handlers-handler59
+                                         with-handlers-handler64
                                          (lambda (e_0)
                                            (begin
                                              (start-atomic)
@@ -14568,12 +14604,12 @@
                                          bpz_0
                                          (list
                                           (cons
-                                           with-handlers-predicate58_0
-                                           with-handlers-handler59_0))))
+                                           with-handlers-predicate63_0
+                                           with-handlers-handler64_0))))
                                       (lambda ()
-                                        (let ((temp61_0
+                                        (let ((temp66_0
                                                (object-name thunk11_0)))
-                                          (let ((temp67_0
+                                          (let ((temp72_0
                                                  (lambda ()
                                                    (letrec*
                                                     ((loop_0
@@ -14588,19 +14624,19 @@
                                                           (lambda args_0
                                                             (loop_0)))))))
                                                     (loop_0)))))
-                                            (let ((temp61_1 temp61_0))
+                                            (let ((temp66_1 temp66_0))
                                               (do-make-thread.1
                                                #f
                                                parallel-break-disabled-cell
                                                cust_0
                                                #f
                                                keep-result?10_0
-                                               temp61_1
+                                               temp66_1
                                                #t
                                                #f
                                                #f
                                                'thread
-                                               temp67_0))))))))))
+                                               temp72_0))))))))))
                              (lambda (th_0 cells_0)
                                (begin
                                  (set-future*-parallel!
@@ -14690,6 +14726,9 @@
                    (set-future*-parallel!
                     me-f_0
                     (parallel*3.1 pool_0 #f #f #f #t))
+                   (set-future*-dependents!
+                    me-f_0
+                    (hash-set (future*-dependents me-f_0) 'place #t))
                    me-f_0)))
              (1/would-be-future thunk_0))))
       (dynamic-wind
@@ -14794,23 +14833,23 @@
                             f_0
                             (hash-set (future*-dependents f_0) 'place #t))
                            (lock-release (future*-lock f_0))
-                           (let ((temp77_0 (future*-id f_0)))
+                           (let ((temp82_0 (future*-id f_0)))
                              (log-future.1
                               #f
                               #f
                               #f
                               unsafe-undefined
                               'touch-pause
-                              temp77_0))
+                              temp82_0))
                            (1/sync (future-evt1.1 f_0 #f))
-                           (let ((temp79_0 (future*-id f_0)))
+                           (let ((temp84_0 (future*-id f_0)))
                              (log-future.1
                               #f
                               #f
                               #f
                               unsafe-undefined
                               'touch-resume
-                              temp79_0))
+                              temp84_0))
                            (1/touch f_0)))
                        (if (future*? s_0)
                          (if (current-future-in-future-thread)
@@ -14824,24 +14863,27 @@
                            (if (current-future-in-future-thread)
                              (dependent-on-future f_0)
                              (begin
+                               (set-future*-dependents!
+                                f_0
+                                (hash-set (future*-dependents f_0) 'place #t))
                                (lock-release (future*-lock f_0))
-                               (let ((temp81_0 (future*-id f_0)))
+                               (let ((temp86_0 (future*-id f_0)))
                                  (log-future.1
                                   #f
                                   #f
                                   #f
                                   unsafe-undefined
                                   'touch-pause
-                                  temp81_0))
+                                  temp86_0))
                                (1/sync (future-evt1.1 f_0 #f))
-                               (let ((temp83_0 (future*-id f_0)))
+                               (let ((temp88_0 (future*-id f_0)))
                                  (log-future.1
                                   #f
                                   #f
                                   #f
                                   unsafe-undefined
                                   'touch-resume
-                                  temp83_0))
+                                  temp88_0))
                                (1/touch f_0)))
                            (begin
                              (lock-release (future*-lock f_0))
@@ -14863,11 +14905,11 @@
               (begin (lock-release (future*-lock f_0)) #f)
               (begin
                 (|#%app|
-                 (let ((temp88_0
+                 (let ((temp93_0
                         (lambda () (lock-release (future*-lock f_0)))))
-                   (let ((temp89_0 (current-thread/in-racket)))
-                     (let ((temp88_1 temp88_0))
-                       (thread-deschedule!.1 temp88_1 temp89_0 #f 'future)))))
+                   (let ((temp94_0 (current-thread/in-racket)))
+                     (let ((temp93_1 temp93_0))
+                       (thread-deschedule!.1 temp93_1 temp94_0 #f 'future)))))
                 (touch-blocked f_0)))))))))
 (define dependent-on-future
   (lambda (f_0)
@@ -14906,14 +14948,14 @@
              authentic
              break-enabled-key
              parallel-break-disabled-cell
-             (let ((temp94_0
+             (let ((temp99_0
                     (lambda ()
                       (begin
                         (1/current-future #f)
                         (unsafe-abort-current-continuation/no-wind
                          future-start-prompt-tag
                          (void))))))
-               (future-suspend.1 temp94_0 #t #f))))
+               (future-suspend.1 temp99_0 #t #f))))
           (void)))
       (void))))
 (define future-suspend.1
@@ -14956,24 +14998,24 @@
                   (if (in-racket-thread?) (void) (flush-end-atomic-callbacks!))
                   (lock-release (future*-lock me-f_0))
                   (if touching-f16_0
-                    (let ((temp97_0 (future*-id me-f_0)))
-                      (let ((temp98_0 (future*-id touching-f16_0)))
-                        (let ((temp99_0
+                    (let ((temp102_0 (future*-id me-f_0)))
+                      (let ((temp103_0 (future*-id touching-f16_0)))
+                        (let ((temp104_0
                                (if timestamp_0
                                  timestamp_0
                                  (current-inexact-milliseconds))))
-                          (let ((temp98_1 temp98_0) (temp97_1 temp97_0))
+                          (let ((temp103_1 temp103_0) (temp102_1 temp102_0))
                             (log-future.1
-                             temp98_1
+                             temp103_1
                              #f
                              #f
-                             temp99_0
+                             temp104_0
                              'touch
-                             temp97_1)))))
+                             temp102_1)))))
                     (void))
                   (if timestamp_0
-                    (let ((temp101_0 (future*-id me-f_0)))
-                      (log-future.1 #f #f #f timestamp_0 'suspend temp101_0))
+                    (let ((temp106_0 (future*-id me-f_0)))
+                      (log-future.1 #f #f #f timestamp_0 'suspend temp106_0))
                     (void))
                   (if reschedule13_0
                     (|#%app| reschedule13_0)
@@ -15046,7 +15088,7 @@
                         (void)
                         (begin
                           (drain-async-callbacks$1)
-                          (|#%app| sleep-this-place)
+                          (|#%app| sleep-this-place #f)
                           (lock-acquire (future*-lock f_0))
                           (loop_0)))))))))
              (loop_0)))))
@@ -15140,16 +15182,16 @@
   (|#%name| set-scheduler-round-robin! (record-mutator struct:scheduler 5)))
 (define set-scheduler-capacity!
   (|#%name| set-scheduler-capacity! (record-mutator struct:scheduler 6)))
-(define finish_2503
+(define finish_2843
   (make-struct-type-install-properties
    '(worker)
-   5
+   6
    0
    #f
    (list (cons prop:authentic #t))
    (current-inspector)
    #f
-   '(0 2)
+   '(0 2 4)
    #f
    'worker))
 (define struct:worker
@@ -15159,8 +15201,8 @@
    (|#%nongenerative-uid| worker)
    #f
    #f
-   '(5 . 26)))
-(define effect_2821 (finish_2503 struct:worker))
+   '(6 . 42)))
+(define effect_2821 (finish_2843 struct:worker))
 (define worker19.1
   (|#%name|
    worker
@@ -15173,13 +15215,22 @@
 (define worker-current-future-box
   (|#%name| worker-current-future-box (record-accessor struct:worker 2)))
 (define worker-state (|#%name| worker-state (record-accessor struct:worker 3)))
-(define worker-ping (|#%name| worker-ping (record-accessor struct:worker 4)))
+(define worker-status-vec
+  (|#%name| worker-status-vec (record-accessor struct:worker 4)))
+(define worker-exit (|#%name| worker-exit (record-accessor struct:worker 5)))
 (define set-worker-pthread!
   (|#%name| set-worker-pthread! (record-mutator struct:worker 1)))
 (define set-worker-state!
   (|#%name| set-worker-state! (record-mutator struct:worker 3)))
-(define set-worker-ping!
-  (|#%name| set-worker-ping! (record-mutator struct:worker 4)))
+(define set-worker-exit!
+  (|#%name| set-worker-exit! (record-mutator struct:worker 5)))
+(define FOREIGN 1)
+(define FOREIGN+PING 2)
+(define ABANDONED 3)
+(define STATUS-VEC-LEN 34)
+(define PING-POS 16)
+(define FOREIGN-POS 17)
+(define FOREIGN-POLL-INTERVAL 1.0)
 (define current-scheduler
   (case-lambda
    (() (place-future-scheduler (unsafe-place-local-ref cell.1$2)))
@@ -15191,16 +15242,18 @@
       (if p_0
         (parallel-thread-pool-scheduler (parallel*-pool p_0))
         (current-scheduler)))))
-(define make-worker (lambda (id_0) (worker19.1 id_0 #f (box #f) #f (box #f))))
+(define make-worker
+  (lambda (id_0)
+    (let ((app_0 (box #f)))
+      (worker19.1 id_0 #f app_0 #f (make-vector 34 #f) #f))))
 (define maybe-start-scheduler
   (lambda ()
     (begin
-      (start-atomic)
-      (begin0
-        (if (current-scheduler)
-          (void)
-          (current-scheduler (start-scheduler pthread-count #f)))
-        (end-atomic/no-barrier-exit)))))
+      (start-uninterruptible)
+      (if (current-scheduler)
+        (void)
+        (current-scheduler (start-scheduler pthread-count #f)))
+      (end-atomic/no-barrier-exit))))
 (define start-scheduler
   (lambda (pthread-count_0 round-robin?_0)
     (begin
@@ -15262,7 +15315,7 @@
   (|#%name|
    kill-future-scheduler
    (lambda (for-parallel?20_0 s22_0)
-     (scheduler-sync-for-shutdown s22_0 'exit-request))))
+     (scheduler-sync-for-shutdown.1 #t s22_0 'exit-request))))
 (define commit-future-to-pool!
   (lambda (f_0)
     (begin
@@ -15408,11 +15461,17 @@
             (begin (lock-release (future*-lock f_0)) #f)
             (begin
               (set-future*-state! f_0 #f)
-              (if (future*-kind f_0) (void) (schedule-future!.1 #f #t f_0))
-              (lock-release (future*-lock f_0))
-              (on-transition-to-unfinished)
-              (if (future*-kind f_0) (|#%app| wakeup-this-place) (void))
-              #t))))
+              (begin
+                (if (future*-kind f_0) (void) (schedule-future!.1 #f #t f_0))
+                (let ((touched?_0
+                       (hash-ref (future*-dependents f_0) 'place #f)))
+                  (begin
+                    (lock-release (future*-lock f_0))
+                    (on-transition-to-unfinished)
+                    (if (if touched?_0 touched?_0 (future*-kind f_0))
+                      (|#%app| wakeup-this-place)
+                      (void))
+                    #t)))))))
       (not (eq? (future*-state f_0) 'stop)))))
 (define thread-pool-departure
   (lambda (pool_0 delta_0)
@@ -15439,11 +15498,12 @@
   (lambda (w_0 s_0)
     (let ((th_0
            (|#%app|
-            fork-pthread
-            (lambda ()
+            host:fork-pthread/exit
+            (lambda (exit_0)
               (begin
                 (current-thread/in-racket #f)
                 (1/current-future 'worker)
+                (set-worker-exit! w_0 exit_0)
                 (mutex-acquire (scheduler-mutex s_0))
                 (letrec*
                  ((loop_0
@@ -15453,12 +15513,15 @@
                       (if (eq? (worker-state w_0) 'exit-request)
                         (begin
                           (set-worker-state! w_0 'exited)
-                          (mutex-release (scheduler-mutex s_0))
-                          (|#%app| wakeup-this-place))
+                          (|#%app| wakeup-this-place)
+                          (mutex-release (scheduler-mutex s_0)))
                         (let ((cond-val_0 (scheduler-futures-head s_0)))
                           (if cond-val_0
                             (begin
                               (worker-check-in w_0)
+                              (set-box!
+                               (worker-current-future-box w_0)
+                               cond-val_0)
                               (mutex-release (scheduler-mutex s_0))
                               (lock-acquire (future*-lock cond-val_0))
                               (if (try-deschedule-future?.1 #f cond-val_0)
@@ -15470,6 +15533,7 @@
                                    cond-val_0
                                    w_0
                                    s_0)
+                                  (set-box! (worker-current-future-box w_0) #f)
                                   (mutex-acquire (scheduler-mutex s_0))
                                   (set-scheduler-capacity!
                                    s_0
@@ -15477,6 +15541,7 @@
                                   (loop_0))
                                 (begin
                                   (lock-release (future*-lock cond-val_0))
+                                  (set-box! (worker-current-future-box w_0) #f)
                                   (mutex-acquire (scheduler-mutex s_0))
                                   (loop_0))))
                             (begin
@@ -15508,7 +15573,7 @@
     (begin
       (1/current-future f_0)
       (begin
-        (set-box! (worker-current-future-box w_0) f_0)
+        (set-future*-worker! f_0 w_0)
         (let ((memory-region_0 (future-memory-region f_0)))
           (begin
             (if (eqv? memory-region_0 0)
@@ -15559,10 +15624,9 @@
                 (if (eqv? memory-region_0 0)
                   (void)
                   (|#%app| host:set-allocation-region! 0))
-                (let ((temp116_0 (future*-id f_0)))
-                  (log-future.1 #f #f #f unsafe-undefined 'end-work temp116_0))
+                (let ((temp123_0 (future*-id f_0)))
+                  (log-future.1 #f #f #f unsafe-undefined 'end-work temp123_0))
                 (1/current-future 'worker)
-                (set-box! (worker-current-future-box w_0) #f)
                 (if (scheduler-round-robin s_0)
                   (set-scheduler-round-robin! s_0 'round)
                   (void))))))))))
@@ -15581,7 +15645,7 @@
   (lambda (f_0 w_0 s_0)
     (call-with-values
      (lambda ()
-       (if (worker-pinged? w_0)
+       (if (unsafe-vector*-ref (worker-status-vec w_0) 16)
          (begin
            (mutex-acquire (scheduler-mutex s_0))
            (let ((exit?_0 (eq? (worker-state w_0) 'exit-request)))
@@ -15624,8 +15688,8 @@
                          (let ((stop?_0 (future-stop? f_0)))
                            (begin
                              (set-future*-state! f_0 #f)
-                             (let ((temp118_0 (not stop?_0)))
-                               (let ((temp119_0
+                             (let ((temp125_0 (not stop?_0)))
+                               (let ((temp126_0
                                       (lambda ()
                                         (begin
                                           (|#%app|
@@ -15634,115 +15698,197 @@
                                           (unsafe-abort-current-continuation/no-wind
                                            future-scheduler-prompt-tag
                                            (void))))))
-                                 (future-suspend.1 temp119_0 temp118_0 #f)))
+                                 (future-suspend.1 temp126_0 temp125_0 #f)))
                              (void)))))
                      (void))))))
            (void)))))))
-(define scheduler-sync-for-shutdown
+(define scheduler-sync-for-shutdown.1
+  (|#%name|
+   scheduler-sync-for-shutdown
+   (lambda (wait?34_0 s36_0 request37_0)
+     (begin
+       (mutex-acquire (scheduler-mutex s36_0))
+       (let ((lst_0 (scheduler-workers s36_0)))
+         (letrec*
+          ((for-loop_0
+            (|#%name|
+             for-loop
+             (lambda (lst_1)
+               (if (pair? lst_1)
+                 (let ((w_0 (unsafe-car lst_1)))
+                   (let ((rest_0 (unsafe-cdr lst_1)))
+                     (begin
+                       (if (eq? (worker-state w_0) 'exited)
+                         (void)
+                         (begin
+                           (if (eq? (worker-state w_0) 'exit-request)
+                             (void)
+                             (set-worker-state! w_0 request37_0))
+                           (unsafe-vector*-set!
+                            (worker-status-vec w_0)
+                            16
+                            #t)))
+                       (for-loop_0 rest_0))))
+                 (values))))))
+          (for-loop_0 lst_0)))
+       (void)
+       (condition-broadcast (scheduler-cond s36_0))
+       (mutex-release (scheduler-mutex s36_0))
+       (if wait?34_0 (wait-for-workers s36_0 request37_0) (void))))))
+(define wait-for-workers
   (lambda (s_0 request_0)
-    (begin
-      (mutex-acquire (scheduler-mutex s_0))
-      (let ((lst_0 (scheduler-workers s_0)))
-        (letrec*
-         ((for-loop_0
-           (|#%name|
-            for-loop
-            (lambda (lst_1)
-              (if (pair? lst_1)
-                (let ((w_0 (unsafe-car lst_1)))
-                  (let ((rest_0 (unsafe-cdr lst_1)))
-                    (begin
-                      (if (eq? (worker-state w_0) 'exited)
-                        (void)
-                        (begin
-                          (set-worker-state! w_0 request_0)
-                          (letrec*
-                           ((retry_0
-                             (|#%name|
-                              retry
-                              (lambda ()
-                                (if (let ((or-part_0
-                                           (unsafe-box*-cas!
-                                            (worker-ping w_0)
-                                            #f
-                                            #t)))
-                                      (if or-part_0
-                                        or-part_0
-                                        (unsafe-box*-cas!
-                                         (worker-ping w_0)
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda ()
+          (begin
+            (mutex-acquire (scheduler-mutex s_0))
+            (let ((done?_0
+                   (let ((lst_0 (scheduler-workers s_0)))
+                     (letrec*
+                      ((for-loop_0
+                        (|#%name|
+                         for-loop
+                         (lambda (result_0 lst_1)
+                           (if (pair? lst_1)
+                             (let ((w_0 (unsafe-car lst_1)))
+                               (let ((rest_0 (unsafe-cdr lst_1)))
+                                 (let ((result_1
+                                        (let ((result_1
+                                               (if (eq?
+                                                    (worker-state w_0)
+                                                    'exited)
+                                                 #t
+                                                 (if (eq?
+                                                      request_0
+                                                      'cust-request)
+                                                   (let ((or-part_0
+                                                          (eq?
+                                                           (worker-state w_0)
+                                                           'cust)))
+                                                     (if or-part_0
+                                                       or-part_0
+                                                       (let ((or-part_1
+                                                              (not
+                                                               (worker-in-shut-down-custodian?
+                                                                w_0))))
+                                                         (if or-part_1
+                                                           or-part_1
+                                                           (tell-worker-in-foreign!
+                                                            w_0
+                                                            2)))))
+                                                   (tell-worker-in-foreign!
+                                                    w_0
+                                                    3)))))
+                                          (values result_1))))
+                                   (if (if (not
+                                            (let ((x_0 (list w_0)))
+                                              (not result_1)))
                                          #t
-                                         #t)))
-                                  (void)
-                                  (retry_0))))))
-                           (retry_0))))
-                      (for-loop_0 rest_0))))
-                (values))))))
-         (for-loop_0 lst_0)))
-      (void)
-      (condition-broadcast (scheduler-cond s_0))
-      (mutex-release (scheduler-mutex s_0))
-      (letrec*
-       ((loop_0
-         (|#%name|
-          loop
-          (lambda ()
-            (begin
-              (mutex-acquire (scheduler-mutex s_0))
-              (let ((done?_0
-                     (let ((lst_0 (scheduler-workers s_0)))
-                       (letrec*
-                        ((for-loop_0
-                          (|#%name|
-                           for-loop
-                           (lambda (result_0 lst_1)
-                             (if (pair? lst_1)
-                               (let ((w_0 (unsafe-car lst_1)))
-                                 (let ((rest_0 (unsafe-cdr lst_1)))
-                                   (let ((result_1
-                                          (let ((result_1
-                                                 (memq
-                                                  (worker-state w_0)
-                                                  (if (eq?
-                                                       request_0
-                                                       'cust-request)
-                                                    '(exited cust)
-                                                    '(exited)))))
-                                            (values result_1))))
-                                     (if (if (not
-                                              (let ((x_0 (list w_0)))
-                                                result_1))
-                                           #t
-                                           #f)
-                                       (for-loop_0 result_1 rest_0)
-                                       result_1))))
-                               result_0)))))
-                        (for-loop_0 #f lst_0)))))
-                (begin
-                  (mutex-release (scheduler-mutex s_0))
-                  (if done?_0
-                    (void)
-                    (begin
-                      (drain-async-callbacks$1)
-                      (|#%app| sleep-this-place)
-                      (loop_0))))))))))
-       (loop_0)))))
-(define futures-sync-for-shutdown
-  (lambda ()
-    (if (current-scheduler)
-      (scheduler-sync-for-shutdown (current-scheduler) 'cust-request)
-      (void))))
-(define worker-pinged?
+                                         #f)
+                                     (for-loop_0 result_1 rest_0)
+                                     result_1))))
+                             result_0)))))
+                      (for-loop_0 #t lst_0)))))
+              (begin
+                (memory-order-acquire)
+                (mutex-release (scheduler-mutex s_0))
+                (if done?_0
+                  (void)
+                  (begin
+                    (drain-async-callbacks$1)
+                    (let ((app_0 sleep-this-place))
+                      (|#%app|
+                       app_0
+                       (+ (current-inexact-monotonic-milliseconds) 1.0)))
+                    (loop_0))))))))))
+     (loop_0))))
+(define worker-in-shut-down-custodian?
   (lambda (w_0)
-    (if (unsafe-box*-cas! (worker-ping w_0) #t #t)
-      #t
-      (if (unsafe-box*-cas! (worker-ping w_0) #f #f)
+    (let ((f_0 (unbox (worker-current-future-box w_0))))
+      (if f_0
+        (custodian-shut-down?/other-pthread* (future*-custodian f_0))
+        #f))))
+(define futures-sync-for-shutdown
+  (lambda (process-exit?_0)
+    (if (current-scheduler)
+      (let ((temp127_0 (current-scheduler)))
+        (let ((temp129_0 (not process-exit?_0)))
+          (let ((temp127_1 temp127_0))
+            (scheduler-sync-for-shutdown.1
+             temp129_0
+             temp127_1
+             'cust-request))))
+      (void))))
+(define tell-worker-in-foreign!
+  (lambda (w_0 new-state_0)
+    (let ((state_0 (unsafe-vector*-ref (worker-status-vec w_0) 17)))
+      (if (not state_0)
         #f
-        (worker-pinged? w_0)))))
+        (if (let ((or-part_0 (eqv? state_0 new-state_0)))
+              (if or-part_0 or-part_0 (eqv? state_0 3)))
+          #t
+          (if (unsafe-vector*-cas!
+               (worker-status-vec w_0)
+               17
+               state_0
+               new-state_0)
+            #t
+            (tell-worker-in-foreign! w_0 new-state_0)))))))
+(define future-start-foreign
+  (lambda ()
+    (let ((f_0 (1/current-future)))
+      (if (if (future*? f_0)
+            (if (not (future*-parallel f_0)) (in-future-thread?) #f)
+            #f)
+        (let ((w_0 (future*-worker f_0)))
+          (begin
+            (start-uninterruptible)
+            (memory-order-release)
+            (unsafe-vector*-set! (worker-status-vec w_0) 17 1)
+            w_0))
+        #f))))
+(define future-end-foreign
+  (lambda (w_0)
+    (begin
+      (if (unsafe-vector*-cas! (worker-status-vec w_0) 17 1 #f)
+        (void)
+        (future-end-foreign/slow w_0 void))
+      (end-atomic/no-barrier-exit))))
+(define future-end-foreign/slow
+  (lambda (w_0 before-exit_0)
+    (if (unsafe-vector*-cas! (worker-status-vec w_0) 17 1 #f)
+      (void)
+      (if (unsafe-vector*-cas! (worker-status-vec w_0) 17 2 #f)
+        (add-end-atomic-callback! expire-future-engine)
+        (if (eqv? 3 (unsafe-vector*-ref (worker-status-vec w_0) 17))
+          (begin
+            (|#%app| before-exit_0)
+            (|#%app| host:set-allocation-region! 0)
+            (|#%app| (worker-exit w_0)))
+          (future-end-foreign/slow w_0 before-exit_0))))))
+(define mutex-acquire/shutdown-continues
+  (lambda (m_0)
+    (if (mutex-acquire m_0 #f)
+      (void)
+      (let ((w_0 (future-start-foreign)))
+        (begin
+          (mutex-acquire m_0)
+          (if w_0
+            (begin
+              (if (unsafe-vector*-cas! (worker-status-vec w_0) 17 1 #f)
+                (void)
+                (future-end-foreign/slow w_0 (lambda () (mutex-release m_0))))
+              (end-atomic/no-barrier-exit))
+            (void)))))))
 (define worker-check-in
   (lambda (w_0)
-    (if (eq? (worker-state w_0) 'cust-request)
-      (begin (set-worker-state! w_0 'cust) (|#%app| wakeup-this-place))
-      (void))))
+    (begin
+      (unsafe-vector*-set! (worker-status-vec w_0) 16 #f)
+      (if (eq? (worker-state w_0) 'cust-request)
+        (begin (set-worker-state! w_0 'cust) (|#%app| wakeup-this-place))
+        (void)))))
 (define drain-async-callbacks$1
   (|#%name|
    drain-async-callbacks
@@ -15839,7 +15985,7 @@
         (|#%app| wakeup-this-place)
         (void)))))
 (define wakeup-this-place (lambda () (void)))
-(define sleep-this-place (lambda () (void)))
+(define sleep-this-place (lambda (timeout-at_0) (void)))
 (define ensure-place-wakeup-handle (lambda () (void)))
 (define set-place-future-procs!
   (lambda (wakeup_0 sleep*_0 ensure_0)
@@ -17027,7 +17173,7 @@
    (lambda (m_0)
      (begin
        (start-uninterruptible)
-       (if (threaded?) (mutex-acquire m_0) (void))))))
+       (if (threaded?) (mutex-acquire/shutdown-continues m_0) (void))))))
 (define 1/unsafe-uninterruptible-lock-release
   (|#%name|
    unsafe-uninterruptible-lock-release
@@ -17070,6 +17216,8 @@
   (hasheq
    'thread
    make-thread
+   'unsafe-thread-at-root
+   1/unsafe-thread-at-root
    'thread-suspend-evt
    1/thread-suspend-evt
    'thread-dead-evt
@@ -17112,6 +17260,8 @@
    1/evt?
    'sync-atomic-poll-evt?
    sync-atomic-poll-evt?
+   'evt-impersonator-target
+   evt-impersonator-target
    'prop:evt
    1/prop:evt
    'prop:secondary-evt
@@ -17716,7 +17866,12 @@
         (let ((h_0 (place-wakeup-handle p_0)))
           (|#%app| (sandman-do-wakeup the-sandman) h_0))))))
 (define place-wait-activity
-  (lambda (p_0) (|#%app| (sandman-do-sleep the-sandman) #f)))
+  (lambda (p_0 timeout-at_0)
+    (let ((exts_0
+           (if timeout-at_0
+             (|#%app| (sandman-do-merge-timeout the-sandman) #f timeout-at_0)
+             #f)))
+      (|#%app| (sandman-do-sleep the-sandman) exts_0))))
 (define effect_2528
   (begin
     (void
@@ -18446,14 +18601,13 @@
       (lambda () (wakeup-initial-place))
       (lambda (pl_0) (wakeup-waiting pl_0))))
     (void)))
-(define effect_2307
+(define effect_2059
   (begin
     (void
      (set-place-future-procs!
       (lambda () (place-has-activity! (unsafe-place-local-ref cell.1$2)))
-      (lambda ()
-        (let ((p_0 (unsafe-place-local-ref cell.1$2)))
-          (|#%app| (sandman-do-sleep the-sandman) #f)))
+      (lambda (timeout-at_0)
+        (place-wait-activity (unsafe-place-local-ref cell.1$2) timeout-at_0))
       (lambda () (ensure-wakeup-handle!))))
     (void)))
 (define finish_2299
@@ -18699,23 +18853,26 @@
        (if (os-semaphore? s_0)
          (void)
          (raise-argument-error 'unsafe-os-semaphore-wait "os-semaphore?" s_0))
-       (mutex-acquire (os-semaphore-mutex s_0))
-       (letrec*
-        ((loop_0
-          (|#%name|
-           loop
-           (lambda ()
-             (if (zero? (os-semaphore-count s_0))
-               (begin
-                 (condition-wait
-                  (os-semaphore-condition s_0)
-                  (os-semaphore-mutex s_0))
-                 (loop_0))
-               (set-os-semaphore-count!
-                s_0
-                (sub1 (os-semaphore-count s_0))))))))
-        (loop_0))
-       (mutex-release (os-semaphore-mutex s_0))))))
+       (let ((foreign_0 (future-start-foreign)))
+         (begin
+           (mutex-acquire (os-semaphore-mutex s_0))
+           (letrec*
+            ((loop_0
+              (|#%name|
+               loop
+               (lambda ()
+                 (if (zero? (os-semaphore-count s_0))
+                   (begin
+                     (condition-wait
+                      (os-semaphore-condition s_0)
+                      (os-semaphore-mutex s_0))
+                     (loop_0))
+                   (set-os-semaphore-count!
+                    s_0
+                    (sub1 (os-semaphore-count s_0))))))))
+            (loop_0))
+           (mutex-release (os-semaphore-mutex s_0))
+           (if foreign_0 (future-end-foreign foreign_0) (void))))))))
 (define raise-unsupported
   (lambda (who_0)
     (raise

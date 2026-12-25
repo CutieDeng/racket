@@ -246,13 +246,13 @@
                (progress!))
              v])])))]
 
-  ;; with lock held, and in atomic mode if `progress-evt`
+  ;; with lock held
   [peek-in
    (lambda (dest-bstr start end skip progress-evt copy? will-wait?)
      (let try-again ()
        (cond
          [(and progress-evt
-               (sync/timeout 0 progress-evt))
+               (progress-made? progress-evt))
           #f]
          [else
           (define b buffer)
@@ -322,7 +322,7 @@
          ;; requrire atomic mode
          (lambda ()
            (with-lock this
-             (let ([amt (fxmin amt (fx- end-pos pos))])
+             (let ([amt (min amt (fx- end-pos pos))])
                (cond
                  [(fx= 0 amt)
                   (finish #"")]

@@ -25,6 +25,7 @@
          handshake-keys-available!
          handshake-confirmed!
          set-amplification-limited!
+         set-crypto-waiting!
          set-peer-max-ack-delay!
          set-app-limited!
          set-max-datagram-size!
@@ -135,6 +136,7 @@
                   [pto-count #:mutable]
                   [handshake-keys? #:mutable] [handshake-confirmed? #:mutable] [handshake-acked? #:mutable]
                   [amplification-limited? #:mutable]
+                  [crypto-waiting #:mutable]            ; see set-crypto-waiting!
                   [timer #:mutable]                     ; the loss detection timer: #f or a time
                   [max-datagram-size #:mutable]
                   [bytes-in-flight #:mutable]
@@ -153,7 +155,7 @@
 (define (make-recovery #:server? server? #:max-datagram-size [mds 1200] #:ecn? [ecn? #t])
   (recovery server? (make-space) (make-space) (make-space)
             0 INITIAL-RTT (/ INITIAL-RTT 2) 0 #f
-            25 0 #f #f #f #f #f
+            25 0 #f #f #f #f #f #f
             mds 0 (initial-window mds) +inf.0 #f #f
             (initial-window mds) #f
             (if ecn? 'testing 'failed) 0 0 (if ecn? #f '(disabled))))
@@ -165,11 +167,24 @@
     [(app) (recovery-app r)]
     [else (raise-argument-error 'recovery "(or/c 'initial 'handshake 'app)" name)]))
 
-(define (no-ack-eliciting-in-flight? r)
-  (for/and ([n (in-list space-names)]) (zero? (space-ack-eliciting-in-flight (space-of r n)))))
-
 (define (peer-completed-address-validation? r)
   (or (recovery-server? r) (recovery-handshake-acked? r) (recovery-handshake-confirmed? r)))
+
+;; Until the handshake is confirmed, packets of application data (0-RTT, 1-RTT) have no PTO (RFC 9002
+;; §6.2.1). When they are lost and fill the congestion window, CRYPTO data cannot be sent and nothing
+;; would ever change that. So with no ack-eliciting Initial or Handshake packet in flight, whatever is
+;; in flight in the application space, there is still a PTO, and its probe, which the window does not
+;; hold back (§7.5), carries the CRYPTO data:
+;;  - while CRYPTO data waits to be sent (either side; see set-crypto-waiting!);
+;;  - for a client, until the server is known to have validated its address, also with nothing to send
+;;    (§6.2.2.1: the server may be waiting for bytes that raise its anti-amplification limit).
+;; The space to probe, or #f. (The pseudocode in A.8 asks for nothing in flight in any space.)
+(define (idle-handshake-probe r)
+  (and (zero? (space-ack-eliciting-in-flight (recovery-initial r)))
+       (zero? (space-ack-eliciting-in-flight (recovery-handshake r)))
+       (or (recovery-crypto-waiting r)
+           (and (not (peer-completed-address-validation? r))
+                (if (recovery-handshake-keys? r) 'handshake 'initial)))))
 
 ;; ---- sending (A.5)
 
@@ -343,12 +358,11 @@
     (define lt (space-loss-time (space-of r n)))
     (if (and lt (or (not t) (< lt t))) (values lt n) (values t name))))
 
+;; (values time space), time #f when no space has a PTO
 (define (pto-time-and-space r now)
   (define duration (* (pto-duration r) (expt 2 (recovery-pto-count r))))
   (cond
-    [(no-ack-eliciting-in-flight? r)
-     ;; the client's anti-deadlock timer (only reached before the peer validated the address)
-     (values (+ now duration) (if (recovery-handshake-keys? r) 'handshake 'initial))]
+    [(idle-handshake-probe r) => (lambda (n) (values (+ now duration) n))]
     [else
      (let loop ([names space-names] [t #f] [best 'initial])
        (cond
@@ -371,7 +385,6 @@
    (cond
      [lt lt]
      [(recovery-amplification-limited? r) #f]   ; the server cannot send: no timer (§6.2.2.1)
-     [(and (no-ack-eliciting-in-flight? r) (peer-completed-address-validation? r)) #f]
      [else (let-values ([(t n) (pto-time-and-space r now)]) t)])))
 
 (define (loss-detection-timer r) (recovery-timer r))
@@ -390,7 +403,7 @@
     [else
      (define probe
        (cond
-         [(no-ack-eliciting-in-flight? r) (cons (if (recovery-handshake-keys? r) 'handshake 'initial) 1)]
+         [(idle-handshake-probe r) => (lambda (n) (cons n 1))]
          [else (let-values ([(t n) (pto-time-and-space r now)]) (cons n 2))]))
      (set-recovery-pto-count! r (add1 (recovery-pto-count r)))
      (set-loss-detection-timer! r now)
@@ -517,10 +530,21 @@
   (set-recovery-handshake-confirmed?! r #t)
   (set-loss-detection-timer! r now))
 
+;; The next two are called whenever the connection looks for something to send. Only a change sets the
+;; timer: the PTO of idle-handshake-probe counts from the time it is set, and would never come if
+;; each call set it again.
+
 ;; server: blocked by the anti-amplification limit (RFC 9000 §8.1)
 (define (set-amplification-limited! r limited? now)
-  (set-recovery-amplification-limited?! r limited?)
-  (set-loss-detection-timer! r now))
+  (unless (eq? limited? (recovery-amplification-limited? r))
+    (set-recovery-amplification-limited?! r limited?)
+    (set-loss-detection-timer! r now)))
+
+;; the space ('initial or 'handshake) with CRYPTO data that the congestion window or pacing holds back, or #f
+(define (set-crypto-waiting! r name now)
+  (unless (eq? name (recovery-crypto-waiting r))
+    (set-recovery-crypto-waiting! r name)
+    (set-loss-detection-timer! r now)))
 
 ;; the peer's max_ack_delay transport parameter, ms
 (define (set-peer-max-ack-delay! r ms) (set-recovery-max-ack-delay! r ms))
@@ -533,7 +557,7 @@
 
 ;; RFC 9000 §9.4: a new path: congestion controller and RTT estimator back to initial values, ECN
 ;; validated again
-(define (reset-path! r #:ecn? [ecn? #t])
+(define (reset-path! r now #:ecn? [ecn? #t])
   (define mds (recovery-max-datagram-size r))
   (set-recovery-congestion-window! r (initial-window mds))
   (set-recovery-ssthresh! r +inf.0)
@@ -548,4 +572,5 @@
   (set-recovery-ecn-state! r (if ecn? 'testing 'failed))
   (set-recovery-ecn-failure! r (if ecn? #f '(disabled)))
   (set-recovery-ecn-testing-sent! r 0)
-  (set-recovery-ecn-testing-lost! r 0))
+  (set-recovery-ecn-testing-lost! r 0)
+  (set-loss-detection-timer! r now))

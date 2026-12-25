@@ -31,6 +31,19 @@
 (define (connect #:user [user "me"] #:keys [keys '("me")] #:new [new 'add] #:kh [kh kh] #:pass [pass #f] #:password [password #f] #:through [through #f] #:port [port port])
   (ssh-connect "127.0.0.1" #:port port #:user user #:identities (map path keys) #:agent #f #:known-hosts (list kh) #:new-host new #:passphrase pass #:password password #:through through))
 
+(test-case "RSA keys larger than the library takes"
+  ;; the numbers need not fit together: such a key is refused before it is used
+  (define (tlv tag b) (define n (bytes-length b)) (bytes-append (bytes tag) (if (< n 128) (bytes n) (bytes-append (bytes #x84) (u32 n))) b))
+  (define modulus (make-bytes 4096 255)) (define key (path "large"))
+  (define der (tlv 48 (apply bytes-append (for/list ([b (list #"\0" (bytes-append #"\0" modulus) #"\1\0\1" #"\3" #"\3" #"\5" #"\1" #"\1" #"\1")]) (tlv 2 b)))))
+  (call-with-output-file key (lambda (o) (fprintf o "-----BEGIN RSA PRIVATE KEY-----\n~a\n-----END RSA PRIVATE KEY-----\n" (base64 der))))
+  (define refused #rx"RSA keys of 32768 bits are not supported")
+  (check-exn refused (lambda () (ssh-server-stop! (ssh-serve #:port 0 #:host-keys (list key) #:password (lambda (u p) #f) #:session void))))
+  ;; a client goes on with its next key
+  (authorized! (line me)) (define notes '())
+  (define cl (ssh-connect "127.0.0.1" #:port port #:user "me" #:identities (list key (path "me")) #:agent #f #:known-hosts '() #:new-host 'once #:on-note (lambda (t) (set! notes (cons t notes)))))
+  (check-equal? (length notes) 1) (check-true (ormap (lambda (n) (regexp-match? refused n)) notes)) (ssh-client-close! cl))
+
 (test-case "keys that are written"
   (for ([type '(ed25519 p256 p384 p521 mldsa44-ed25519 mldsa87-p384)] #:when #t [pass '(#f #"word")])
     (define k (generate-private-key c type "a comment"))
@@ -275,5 +288,20 @@
     ((ssh-stream-close (ssh-client-connect-to cl2 (cons "127.0.0.1" port))))
     (check-exn exn:fail:ssh:open? (lambda () (ssh-client-connect-to cl2 (cons "127.0.0.1" (add1 port)))))
     (ssh-client-close! cl2)))
+(when unix?
+  (test-case "limits on files that SFTP sessions have open"
+    (call-with-output-file (path "some file") void)
+    (define s (ssh-serve #:port 0 #:host-keys (list (path "host")) #:password (lambda (u p) #t) #:sftp (lambda (user info) (make-local-fs #:root dir)) #:max-sftp-handles 3 #:max-connection-sftp-handles 5))
+    (define (client) (connect #:port (cdr (ssh-server-address s)) #:keys '() #:password "x" #:kh (path "known/hosts2")))
+    ;; -> how many it could open
+    (define (fill sftp) (let loop ([n 0]) (if (and (< n 10) (with-handlers ([exn:fail:sftp? (lambda (e) #f)]) (sftp-open sftp "/some file" '(read)))) (loop (add1 n)) n)))
+    (define c1 (client)) (define c2 (client))
+    (define first-session (ssh-open-sftp c1))
+    (check-equal? (list (fill first-session) (fill (ssh-open-sftp c1)) (fill (ssh-open-sftp c1))) '(3 2 0))
+    (check-equal? (fill (ssh-open-sftp c2)) 3 "another connection has its own")
+    (sftp-close! first-session)
+    (check-true (let loop ([n 50]) (or (= 3 (fill (ssh-open-sftp c1))) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))))
+    (ssh-client-close! c1) (ssh-client-close! c2) (ssh-server-stop! s)
+    (check-exn exn:fail:contract? (lambda () (ssh-serve #:port 0 #:host-keys (list (path "host")) #:password (lambda (u p) #t) #:max-sftp-handles 0)))))
 (ssh-server-stop! s)
 (delete-directory/files dir)

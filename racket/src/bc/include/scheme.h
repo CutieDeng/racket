@@ -1605,6 +1605,7 @@ struct Scheme_Input_Port
 #ifdef WINDOWS_FILE_HANDLES
   char *bufwidths; /* to track CRLF => LF conversions in the buffer */
 #endif
+  int kept_changes; /* counts changes to peeked or ungotten bytes and `pending_eof` */
 };
 
 #define SCHEME_INPORT_VAL(i) (((Scheme_Input_Port *)i)->port_data)

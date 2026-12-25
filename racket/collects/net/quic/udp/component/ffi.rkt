@@ -56,17 +56,19 @@
   (define addr (or ip (make-bytes (if (= family 4) 4 16) 0)))
   (unless (= (bytes-length addr) (if (= family 4) 4 16)) (raise-argument-error 'open "an address of the family" ip))
   (define st (state #f family (make-bytes 65536) 0 #f))
-  (call-as-atomic
-   (lambda ()
-     (define fd (rkttls_udp_open family addr port))
-     (when (>= fd 0)
-       (set-state-fd! st fd)
-       (register-finalizer-and-custodian-shutdown
-        st (lambda (st) (close!/atomic st))
-        #:custodian-available (lambda (unregister) (set-state-unregister! st unregister))))))
-  (unless (state-fd st)
+  (define result   ; the descriptor, or the error
+    (call-as-atomic
+     (lambda ()
+       (define fd (rkttls_udp_open family addr port))
+       (when (>= fd 0)
+         (set-state-fd! st fd)
+         (register-finalizer-and-custodian-shutdown
+          st (lambda (st) (close!/atomic st))
+          #:custodian-available (lambda (unregister) (set-state-unregister! st unregister))))
+       fd)))
+  (unless (>= result 0)
     (net-error 'udp-open "cannot open a socket on ~a: ~a" (udp-address->string (udp-address addr port))
-               (c-string (rkttls_udp_strerror (rkttls_udp_open family addr port)))))
+               (c-string (rkttls_udp_strerror result))))
   (udp-socket (lambda (bs to ecn) (send st bs to ecn))
               (lambda () (receive st))
               (lambda () (ready-evt st))

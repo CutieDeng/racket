@@ -2,7 +2,8 @@
 ;; net/ssh when peers and threads end at the wrong moment: connections that are reset, channels that are closed while
 ;; something runs behind them, threads and custodians that are killed. What is shared must go on, and nothing may stay.
 
-(require rackunit racket/file racket/list racket/port racket/string racket/system racket/tcp ffi/unsafe ffi/unsafe/port
+(require rackunit racket/file racket/list racket/port racket/string racket/system racket/tcp ffi/unsafe ffi/unsafe/atomic ffi/unsafe/port
+         net/ssh/program/util/interface net/ssh/session/component/program
          net/ssh net/ssh/session/component/client net/ssh/session/component/connection net/ssh/session/component/relay net/ssh/session/component/server net/ssh/session/util/error
          net/ssh/sock/component/tcp net/ssh/sock/component/unix net/ssh/sock/util/interface net/ssh/sftp/util/interface
          net/ssh/fido/component/authenticator net/ssh/fido/util/interface net/ssh/key/util/public net/ssh/key/util/signer)
@@ -16,7 +17,7 @@
   (ssh-serve #:port 0 #:listener listener #:host-keys (list (path "host")) #:password (lambda (u p) (equal? p "right")) #:session session #:shell (and (not session) "/bin/sh") #:environment env
              #:sftp sftp #:connect #t #:listen #t #:agent? #t #:x11? #t #:config config))
 (define (port-of s) (cdr (ssh-server-address s)))
-(define (connect s) (ssh-connect "127.0.0.1" #:port (port-of s) #:user "u" #:identities '() #:agent #f #:known-hosts '() #:new-host 'once #:password "right"))
+(define (connect s #:config [config (make-session-config)]) (ssh-connect "127.0.0.1" #:port (port-of s) #:user "u" #:identities '() #:agent #f #:known-hosts '() #:new-host 'once #:password "right" #:config config))
 (define (descriptors) (length (directory-list "/dev/fd")))
 ;; waits until ok? holds -> whether it did
 (define (soon ok? [seconds 10]) (let loop ([n (* 20 seconds)]) (or (and (ok?) #t) (and (positive? n) (begin (sleep 0.05) (loop (sub1 n)))))))
@@ -96,6 +97,148 @@
   (check-pred exn:fail? (within 10 (ssh-shell c2 "yes" #:in (open-input-bytes #"") #:out po #:err (open-output-nowhere))))
   (ssh-client-close! c2) (ssh-server-stop! s2))
 
+(test-case "many channels with much output"
+  ;; What the applications have ready is far more than what may wait for the network, in a transport that exchanges its keys
+  ;; again and again; none of the channels is left out
+  (define block (make-bytes 65536 7)) (define n 40)
+  (define s (start #:session (lambda (s) (define out (ssh-session-out s)) (read-byte (ssh-session-in s)) (for ([i 32]) (write-bytes block out)) 0) #:config (make-session-config #:output-limit 65536)))
+  (define c (connect s))
+  (define l (for/list ([i n]) (ssh-client-run c '(exec "x"))))
+  (define seen (make-vector n 0))
+  (define readers (for/list ([p l] [i (in-naturals)])
+                    (thread (lambda () (define b (make-bytes 65536)) (with-handlers ([exn:fail? void]) (let loop () (define k (read-bytes-avail! b (ssh-process-out p))) (unless (eof-object? k) (vector-set! seen i (+ k (vector-ref seen i))) (loop))))))))
+  (for ([p l]) (write-bytes #"x" (ssh-process-in p)) (flush-output (ssh-process-in p)))
+  (define exchanges (thread (lambda () (let loop () (ssh-client-rekey! c) (sleep 0.02) (loop)))))
+  ;; when the first is done, the others have come far, too
+  (void (apply sync readers))
+  (define least (apply min (vector->list seen)))
+  (define end (alarm-evt (+ (current-inexact-milliseconds) 30000)))
+  (check-true (for/and ([r readers]) (and (sync r (wrap-evt end (lambda (_) #f))) #t)))
+  (check-equal? (vector->list seen) (for/list ([i n]) (* 32 65536)))
+  (check-true (> least (* 8 65536)) (format "the least that a channel had got: ~a" least))
+  (check-equal? (for/list ([p l]) (within 5 (ssh-process-wait p))) (for/list ([i n]) 0))
+  (kill-thread exchanges)
+  (ssh-client-close! c) (ssh-server-stop! s))
+
+(test-case "a channel that ends when a round of output is cut short"
+  ;; its window is used up, so nothing but its turn shows that it has ended; the others' output fills what may wait
+  (define s (start #:session (lambda (s) (sync (ssh-session-closed-evt s)) 0) #:config (make-session-config #:window 32768)))
+  (define c (connect s #:config (make-session-config #:output-limit 65536)))
+  (define block (make-bytes 32768 7))
+  (for* ([i 5] [position 3])
+    (define l (for/list ([j 3]) (ssh-client-run c '(exec "x"))))
+    (define x (list-ref l position))
+    (write-bytes block (ssh-process-in x)) (sleep 0.05)
+    (for ([p l] #:unless (eq? p x)) (write-bytes block (ssh-process-in p)))
+    (channel-close! (ssh-process-channel x))
+    (check-not-false (sync/timeout 3 (channel-closed-evt (ssh-process-channel x))) (format "channel ~a" position))
+    (for ([p l] #:unless (eq? p x)) (channel-close! (ssh-process-channel p) #:now? #t)))
+  (ssh-client-close! c) (ssh-server-stop! s))
+
+(test-case "a forwarding whose custodian is shut down"
+  ;; it gives back its places and channels, and the client goes on
+  (define echo (echo-listener)) (define target (cons "127.0.0.1" (cdr (ssh-listener-address echo))))
+  (define s (start #:config (make-session-config #:max-channels 3 #:max-forwarded 3))) (define c (connect s #:config (make-session-config #:max-forwarded 3)))
+  (define (port l) (cdr (ssh-listener-address l)))
+  (define (refused? l) (soon (lambda () (with-handlers ([exn:fail:network? (lambda (e) #t)]) (define-values (i o) (tcp-connect "127.0.0.1" (port l))) (close-input-port i) (close-output-port o) #f)) 5))
+  ;; at once
+  (for ([forward (list ssh-forward-local ssh-forward-remote)])
+    (define cust (make-custodian)) (define l (parameterize ([current-custodian cust]) (forward c '("127.0.0.1" . 0) target)))
+    (custodian-shutdown-all cust) (check-true (refused? l) (format "~a" (object-name forward))))
+  (for* ([forward (list ssh-forward-local ssh-forward-remote)] [i 8])
+    (define cust (make-custodian))
+    (define l (parameterize ([current-custodian cust]) (forward c '("127.0.0.1" . 0) target)))
+    ;; a relay that runs, and connections that are being made
+    (define-values (in out) (tcp-connect "127.0.0.1" (port l))) (write-bytes #"x" out) (flush-output out)
+    (check-equal? (within 5 (read-byte in)) 120 (format "~a ~a" (object-name forward) i))
+    (define more (for/list ([j (modulo i 4)]) (define-values (i o) (tcp-connect "127.0.0.1" (port l))) (cons i o)))
+    (custodian-shutdown-all cust)
+    (check-pred (lambda (r) (or (eof-object? r) (exn:fail? r))) (within 5 (read-byte in)))
+    (check-true (refused? l) "nobody listens any more")
+    (for ([p (cons (cons in out) more)]) (close-input-port (car p)) (close-output-port (cdr p))))
+  (define l (ssh-forward-local c '("127.0.0.1" . 0) target)) (check-equal? (within 10 (through (port l))) #"ping")
+  (define r (ssh-forward-remote c '("127.0.0.1" . 0) target)) (check-equal? (within 10 (through (port r))) #"ping")
+  ;; the same address in the server again, right after the shutdown
+  (define again (cons "127.0.0.1" (port r))) ((ssh-listener-close r))
+  (for ([i 12])
+    (define cust (make-custodian))
+    (parameterize ([current-custodian cust]) (ssh-forward-remote c again target))
+    (check-equal? (within 10 (through (cdr again))) #"ping")
+    (custodian-shutdown-all cust))
+  (ssh-client-close! c) (ssh-server-stop! s) ((ssh-listener-close echo)))
+
+(test-case "connections to a forwarding's listener"
+  (define l (tcp-listen 0 100 #t "127.0.0.1")) (define-values (a target b d) (tcp-addresses l #t)) (define reached '())
+  (define taker (thread (lambda () (let loop () (define-values (i o) (tcp-accept l)) (set! reached (cons (cons i o) reached)) (loop)))))
+  (define (dial listener) (define-values (i o) (tcp-connect "127.0.0.1" (cdr (ssh-listener-address listener)))) (cons i o))
+  (define (hang-up p) (close-input-port (car p)) (close-output-port (cdr p)))
+  (define (reached? n) (and (soon (lambda () (= n (length reached))) 5) (begin (sleep 0.3) (= n (length reached)))))
+  (define (output c) (within 5 (let-values ([(st o e) (ssh-run c "echo in")]) o)))
+  ;; they take none of the client's channels
+  (define s1 (start #:config (make-session-config #:max-channels 2))) (define c1 (connect s1))
+  (define r1 (ssh-forward-remote c1 '("127.0.0.1" . 0) (cons "127.0.0.1" target)))
+  (define five (for/list ([i 5]) (dial r1))) (check-true (reached? 5)) (check-equal? (output c1) #"in\n")
+  (for-each hang-up (append five reached)) (set! reached '()) (ssh-client-close! c1) (ssh-server-stop! s1)
+  ;; and have a limit of their own
+  (define s (start #:config (make-session-config #:max-channels 2 #:max-forwarded 4))) (define c (connect s))
+  (define remote (ssh-forward-remote c '("127.0.0.1" . 0) (cons "127.0.0.1" target)))
+  (define remote2 (ssh-forward-remote c '("127.0.0.1" . 0) (cons "127.0.0.1" target)))
+  (define outside (append (for/list ([i 5]) (dial remote)) (for/list ([i 2]) (dial remote2))))
+  (check-true (reached? 4) (format "~a connections" (length reached)))
+  (check-equal? (output c) #"in\n")
+  ;; one that ends makes place for the next
+  (for-each hang-up outside) (check-true (soon (lambda () (for-each hang-up reached) (= 7 (length reached)))) "all have come through")
+  (set! reached '())
+  (define again (dial remote)) (check-true (reached? 1)) (hang-up again) (for-each hang-up reached) (set! reached '())
+  (ssh-client-close! c)
+  ;; at the client
+  (define c2 (connect s #:config (make-session-config #:max-forwarded 1)))
+  (define local (ssh-forward-local c2 '("127.0.0.1" . 0) (cons "127.0.0.1" target)))
+  (define two (list (dial local) (dial local))) (check-true (reached? 1)) (hang-up (car two)) (for-each hang-up reached) (check-true (reached? 2))
+  ;; a connection that still waits is given up with its listener
+  (define waiting (dial local)) (sleep 0.2) ((ssh-listener-close local)) (check-pred (lambda (r) (or (eof-object? r) (exn:fail? r))) (within 5 (read-byte (car waiting))))
+  (hang-up waiting) (hang-up (cadr two)) (for-each hang-up reached) (kill-thread taker) (tcp-close l)
+  (ssh-client-close! c2) (ssh-server-stop! s))
+
+(test-case "requests while the application's procedure for them blocks"
+  (define go (make-semaphore 0)) (define handled '())
+  (define (handle name) (sync (semaphore-peek-evt go)) (set! handled (cons name handled)))
+  (define (session s) (set-ssh-session-on-signal! s handle) (write-bytes #"." (ssh-session-out s)) (sync (ssh-session-closed-evt s)) 0)
+  (define names (for/list ([i 60]) (format "~a~a" (make-string 1000 #\a) i)))
+  ;; -> requests that the server has looked at while the first one was being handled
+  (define (run config)
+    (set! go (make-semaphore 0)) (set! handled '())
+    (define s (start #:session session #:config config)) (define c (connect s)) (define p (ssh-client-run c 'shell)) (read-byte (ssh-process-out p))
+    (define (packets) (ssh-traffic-received-packets (ssh-details-traffic (connection-details (car (ssh-server-connections s))))))
+    (define before (packets))
+    (for ([n names]) (ssh-process-signal! p n))
+    (sleep 0.5) (define after (packets)) (check-equal? handled '())
+    (semaphore-post go)
+    (check-true (soon (lambda () (= 60 (length handled))))) (check-equal? (reverse handled) names "all of them, in order")
+    (ssh-client-close! c) (ssh-server-stop! s)
+    (- after before))
+  (check-equal? (run (make-session-config)) 60)
+  (check-true (<= 5 (run (make-session-config #:max-requests 5)) 6))
+  (check-true (<= 5 (run (make-session-config #:max-request-bytes 5000)) 6))
+  ;; a peer that goes away meanwhile is noticed
+  (define s (start #:session session #:config (make-session-config #:max-requests 1))) (set! go (make-semaphore 0))
+  (define c (connect s)) (define p (ssh-client-run c 'shell)) (read-byte (ssh-process-out p)) (for ([n names]) (ssh-process-signal! p n)) (sleep 0.2)
+  (ssh-client-close! c) (check-true (soon (lambda () (null? (ssh-server-connections s))) 5)) (ssh-server-stop! s)
+  ;; also when more of its input waits than the server reads
+  (define (send p n) (void (thread (lambda () (with-handlers ([void void]) (write-bytes (make-bytes n 1) (ssh-process-in p)))))))
+  (define s2 (start #:session session #:config (make-session-config #:max-requests 1 #:request-timeout 1)))
+  (define c2 (connect s2)) (define p2 (ssh-client-run c2 'shell)) (read-byte (ssh-process-out p2))
+  (ssh-process-signal! p2 "HUP") (send p2 1500000) (sleep 0.5) (check-equal? (length (ssh-server-connections s2)) 1)
+  (ssh-client-close! c2) (check-true (soon (lambda () (null? (ssh-server-connections s2))) 10)) (ssh-server-stop! s2)
+  ;; while requests are being done, the connection stays; that nothing is read does not count for keepalive
+  (define (slow s) (set-ssh-session-on-signal! s (lambda (n) (sleep 1.2) (set! handled (cons n handled)))) (write-bytes #"." (ssh-session-out s)) (sync (ssh-session-closed-evt s)) 0)
+  (define s3 (start #:session slow #:config (make-session-config #:max-requests 1 #:request-timeout 2 #:keepalive 0.3 #:keepalive-count 2)))
+  (set! handled '())
+  (define c3 (connect s3)) (define p3 (ssh-client-run c3 'shell)) (read-byte (ssh-process-out p3))
+  (for ([i 3]) (ssh-process-signal! p3 (number->string i))) (send p3 100000)
+  (check-true (soon (lambda () (= 3 (length handled))) 20) (format "~a done" (length handled))) (sleep 1.5) (check-equal? (length (ssh-server-connections s3)) 1)
+  (ssh-client-close! c3) (ssh-server-stop! s3))
+
 (test-case "the end of a channel is told when its custodian is gone"
   (set! sessions '())
   (define s (start #:session (lambda (s) (set! sessions (cons s sessions)) (sync never-evt))))
@@ -127,6 +270,41 @@
   (define t (thread (lambda () (relay-listener l (lambda (s) (set! given (cons s given)) #f) (lambda (m) (set! messages (cons m messages)))))))
   (check-true (soon (lambda () (= 1 (length given))) 3)) (check-equal? messages '("no descriptors"))
   ((ssh-listener-close l)) (check-not-false (sync/timeout 3 t)))
+
+(test-case "a stream that is accepted as the custodian is shut down"
+  (define queue (make-channel)) (define closed (make-semaphore 0)) (define abandoned (make-semaphore 0))
+  (define-values (in out) (make-pipe))
+  (define l (ssh-listener queue (lambda () (semaphore-post closed)) #f (semaphore-peek-evt closed)))
+  (define places (make-semaphore 1)) (define cust (make-custodian))
+  (define end (parameterize ([current-custodian cust]) (start-relay-listener l (lambda (s) (error "no")) #:places places)))
+  (sleep 0.1)
+  ;; the listener's side has taken it, but not run since
+  (channel-put queue (ssh-stream in out void (lambda () (semaphore-post abandoned)) #f)) (custodian-shutdown-all cust)
+  (check-not-false (sync/timeout 5 abandoned)) (check-not-false (sync/timeout 5 places)) (check-not-false (sync/timeout 5 closed)) (check-not-false (sync/timeout 5 end)))
+
+(test-case "the last output of a terminal whose program has ended"
+  ;; a program whose output is a pipe here; it ends when `end` is posted
+  (define end #f) (define to #f)
+  (define (spawn pty path arguments env)
+    (define-values (in out) (make-pipe)) (set! to out) (set! end (make-semaphore 0))
+    (program (open-output-nowhere) in #f (lambda () (semaphore-wait end) 6) void void))
+  (define (server #:linger [linger 0.2]) (start #:session (make-program-session #:spawn spawn #:shell "x" #:environment (lambda (s) '()) #:os 'linux #:terminal-linger linger) #:config (make-session-config #:output-buffer 1000)))
+  (define s (server)) (define c (connect s #:config (make-session-config #:window 32768)))
+  (define (begin! c) (set! to #f) (begin0 (ssh-client-run c 'shell #:pty (make-pty-spec)) (check-true (soon (lambda () to)))))
+  ;; the process does not run for longer than the time that the session waits
+  (for ([i 10])
+    (define p (begin! c)) (semaphore-post end) (sleep 0.1)
+    (start-atomic) (write-bytes #"last" to) (let ([t (+ 300 (current-inexact-milliseconds))]) (let loop () (when (< (current-inexact-milliseconds) t) (loop)))) (end-atomic)
+    (check-equal? (within 10 (port->bytes (ssh-process-out p) #:close? #f)) #"last") (check-equal? (within 10 (ssh-process-wait p)) 6))
+  ;; the client does not read for longer than that
+  (define p (begin! c)) (write-bytes (make-bytes 33800 97) to) (sleep 0.3) (write-bytes (make-bytes 1000 98) to) (semaphore-post end) (sleep 0.7)
+  (check-equal? (bytes-length (within 10 (port->bytes (ssh-process-out p) #:close? #f))) 34800) (check-equal? (within 10 (ssh-process-wait p)) 6)
+  (ssh-client-close! c) (ssh-server-stop! s)
+  ;; the time is the caller's
+  (define s2 (server #:linger 1)) (define c2 (connect s2))
+  (define p2 (begin! c2)) (define from (current-inexact-milliseconds)) (semaphore-post end) (sleep 0.6) (write-bytes #"late" to)
+  (check-equal? (within 10 (port->bytes (ssh-process-out p2) #:close? #f)) #"late") (check-true (>= (- (current-inexact-milliseconds) from) 1500))
+  (ssh-client-close! c2) (ssh-server-stop! s2))
 
 (test-case "what runs behind a closed channel"
   (define s (start #:config (make-session-config #:max-channels 3))) (define c (connect s))

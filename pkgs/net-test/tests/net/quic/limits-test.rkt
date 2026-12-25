@@ -32,6 +32,8 @@
          net/quic/tls/util/interface
          net/quic/tls/component/rkttls
          net/quic/stream/util/recv-buffer
+         net/quic/stream/util/streams
+         net/quic/wire/util/transport-params
          net/quic/udp/util/interface
          net/quic/udp/component/ffi
          net/quic/conn/util/config
@@ -845,4 +847,720 @@
   ;; an Initial without a token makes a connection (with the count stuck at 12 it would get a Retry)
   (inject! (udp-address (ip4 10 0 0 99) 4000) server (fake-initial))
   (check-true (wait-until (lambda () (= 1 (conn-count srv))) 2) "taken without a Retry")
+  (quic-endpoint-close srv))
+
+;; ---- third round: memory for received data, connections and streams that wait, errors that stay
+;; in one connection, address validation tokens
+
+;; bytes that (make) allocates and its result holds
+(define (held-by make)
+  (define (mem) (collect-garbage) (collect-garbage) (current-memory-use))
+  (define m0 (mem))
+  (define v (make))
+  (begin0 (- (mem) m0) (set! keep v) (set! keep #f)))
+(define keep #f)
+
+(test-case "received data not read costs at most reassembly-factor (default 4) times the connection window"
+  (define tp (quic-config-params default-quic-config))
+  (define window (transport-params-initial-max-data tp))
+  (check-equal? window (* 1024 1024))
+  (define (fill offsets)
+    (define m (make-streams #:server? #t #:local-params tp))
+    (for* ([id '(0 4 8 12)] [off offsets]) (streams-handle-frame! m (stream-frame id off #"x" #f)))
+    m)
+  ;; 32 MB and 48 MB when each byte was kept as a chunk
+  (for ([what '("one-byte frames at every other offset" "one-byte frames in order")]
+        [offsets (list (in-range 1 (* 256 1024) 2) (in-range 0 (* 256 1024)))])
+    (define held (held-by (lambda () (fill offsets))))
+    (check-true (< held (* 4 window)) (format "~a: ~a bytes held" what held)))
+  ;; many streams with little on each
+  (define many
+    (held-by (lambda ()
+               (define m (make-streams #:server? #t #:local-params tp))
+               (for* ([i 100] [off (in-range 1 (quotient window 100) 2)]) (streams-handle-frame! m (stream-frame (* 4 i) off #"x" #f)))
+               m)))
+  (check-true (< many (* 4 window)) (format "100 streams: ~a bytes held" many)))
+
+(test-case "the reassembly buffer keeps its cost within the factor and its contents right (random, small pieces)"
+  (define make-recv-buffer* (dynamic-require '(lib "net/quic/stream/util/recv-buffer.rkt") 'make-recv-buffer))
+  (define recv-buffer-cost (dynamic-require '(lib "net/quic/stream/util/recv-buffer.rkt") 'recv-buffer-cost))   ; an error before the fix
+  (define recv-buffer-ring (eval 'recv-buffer-ring (module->namespace '(lib "net/quic/stream/util/recv-buffer.rkt"))))
+  (define rings 0)
+  (define bad 0)
+  (define (check what ok?) (unless ok? (set! bad (add1 bad)) (when (= bad 1) (check-true #f what))))
+  (for ([seed 80])
+    (random-seed (+ 9000 seed))
+    (define size (+ 600 (random 3000)))
+    (define factor (if (odd? seed) 3 4))
+    (define max-len (list-ref '(1 2 7 50) (modulo seed 4)))
+    (define data (make-bytes size 0))
+    (define have (make-vector size #f))
+    (define b (make-recv-buffer* #:reassembly-factor factor))
+    (define pos 0)
+    (for ([i 400])
+      (cond
+        [(zero? (random 6))
+         (define n (random (if (zero? (random 4)) size 40)))
+         (define got (recv-buffer-read! b n))
+         (define k (let loop ([k 0]) (if (and (< k n) (< (+ pos k) size) (vector-ref have (+ pos k))) (loop (add1 k)) k)))
+         (check (format "seed ~a op ~a: read" seed i) (equal? got (subbytes data pos (+ pos k))))
+         (set! pos (+ pos k))]
+        [else
+         (define off (min (sub1 size) (+ (max 0 (- pos 5)) (random 400))))
+         (define bs (rnd (min (- size off) (add1 (random max-len)))))
+         (recv-buffer-insert! b off bs #f)
+         (for ([x (in-bytes bs)] [j (in-naturals off)])
+           (unless (or (< j pos) (vector-ref have j))   ; the first copy stays
+             (vector-set! have j #t)
+             (bytes-set! data j x)))])
+      (when (recv-buffer-ring b) (set! rings (add1 rings)))
+      (define readable (let loop ([j pos]) (if (and (< j size) (vector-ref have j)) (loop (add1 j)) (- j pos))))
+      (define buffered (for/sum ([j (in-range pos size)]) (if (vector-ref have j) 1 0)))
+      (define span (- (recv-buffer-max-offset b) pos))
+      (check (format "seed ~a op ~a: readable" seed i) (= (recv-buffer-readable b) readable))
+      (check (format "seed ~a op ~a: buffered" seed i) (= (recv-buffer-buffered b) buffered))
+      (check (format "seed ~a op ~a: ~a for a span of ~a" seed i (recv-buffer-cost b) span)
+             (<= (recv-buffer-cost b) (max 1024 (* factor span))))))
+  (check-true (> rings 5000) "the ring is in use for a good part of it"))
+
+(test-case "the reassembly buffer: a FIN far ahead without data, a reset, and the way back from the ring"
+  (define b (make-recv-buffer))
+  (for ([i 100]) (recv-buffer-insert! b (+ 1 (* 2 i)) (bytes i) #f))
+  (recv-buffer-insert! b 5000 #"" #t)
+  (for ([i 100]) (recv-buffer-insert! b (* 2 i) (bytes (- 255 i)) #f))
+  (check-equal? (recv-buffer-read! b 1000) (apply bytes (append* (for/list ([i 100]) (list (- 255 i) i)))))
+  (recv-buffer-insert! b 200 (make-bytes 4800 7) #t)
+  (check-true (recv-buffer-complete? b))
+  (check-equal? (recv-buffer-read! b 10000) (make-bytes 4800 7))
+  (check-true (recv-buffer-finished? b))
+  (define b2 (make-recv-buffer))
+  (for ([i 1000]) (recv-buffer-insert! b2 (+ 1 (* 2 i)) #"x" #f))
+  (recv-buffer-discard! b2)
+  (check-equal? (recv-buffer-buffered b2) 0)
+  (check-equal? (recv-buffer-insert! b2 2100 #"yy" #f) 102))
+
+(test-case "CRYPTO data past a gap in one-byte pieces costs no more than the factor allows"
+  (define recv-buffer-cost (dynamic-require '(lib "net/quic/stream/util/recv-buffer.rkt") 'recv-buffer-cost))   ; an error before the fix
+  (define c (make-client-conn #:crypto crypto #:tls (client-tls) #:server-name "localhost" #:address 'server #:now 0))
+  (define-values (ch a e) (conn-next-datagram! c 0))
+  (define-values (dcid scid token) (initial-packet-info ch))
+  (define srv (make-server-conn #:crypto crypto #:tls server-tls #:original-dcid dcid #:client-scid scid #:address 'client #:now 0))
+  (define-values (ck sk) (initial-keys crypto dcid))
+  (for ([i 90])
+    (define frames (for/list ([j 200]) (crypto-frame (+ 1 (* 2 (+ j (* 200 i)))) #"x")))
+    (define payload (frames->bytes frames))
+    (define padded (bytes-append payload (make-bytes (max 0 (- 1200 (bytes-length payload))) 0)))
+    (define-values (h off) (build-long-header 'initial dcid scid i 4 (+ (bytes-length padded) 16)))
+    (conn-receive! srv (protect-packet crypto ck h off i padded) 0 #:from 'client))
+  (check-equal? (conn-state srv) 'handshake)
+  (define in ((internal 'pspace-crypto-in) ((internal 'conn-initial) srv)))
+  (check-equal? (recv-buffer-buffered in) 18000)
+  (check-true (<= (recv-buffer-cost in) (* 4 36000)) (format "~a bytes" (recv-buffer-cost in))))
+
+;; ---- connections and the backlog
+
+;; as make-server, without a thread that accepts
+(define (make-quiet-server udp ip . kws+args)
+  (define cust (make-custodian))
+  (define srv
+    (parameterize ([current-custodian cust])
+      (define-values (required allowed) (procedure-keywords make-quic-endpoint))
+      (define given (sort (filter (lambda (p) (memq (car p) allowed))
+                                  (list* (cons '#:udp udp) (cons '#:crypto crypto) (cons '#:tls server-tls) (cons '#:server? #t)
+                                         (cons '#:family 4) (cons '#:ip ip)
+                                         (let loop ([l kws+args]) (if (null? l) '() (cons (cons (car l) (cadr l)) (loop (cddr l)))))))
+                          keyword<? #:key car))
+      (keyword-apply make-quic-endpoint (map car given) (map cdr given) '())))
+  (values srv cust))
+(define sup (current-custodian))
+(define (threads-of cust) (count thread? (custodian-managed-list cust sup)))
+
+;; a client endpoint and its connection to `server`, or the error message
+(define (open-from udp ip server #:tls [tls (client-tls)] #:timeout [timeout 3])
+  (define cl (make-quic-endpoint #:udp udp #:crypto crypto #:tls tls #:family 4 #:ip ip))
+  (values cl (with-handlers ([exn:fail? exn-message])
+               (quic-connect cl (udp-address->string* (udp-address-ip server)) (udp-address-port server) #:server-name "localhost" #:timeout timeout))))
+(define (port->bytes* in)
+  (define o (open-output-bytes))
+  (let loop ()
+    (define b (read-bytes 4096 in))
+    (unless (eof-object? b) (write-bytes b o) (loop)))
+  (get-output-bytes o))
+(define (refused? qc)
+  (if (string? qc)
+      (regexp-match? #rx"\\(transport 2 " qc)
+      (and (sync/timeout 5 (quic-connection-closed-evt qc))
+           (let ([e (quic-connection-error qc)]) (and (pair? e) (equal? (take e 2) (list 'transport CONNECTION_REFUSED)))))))
+
+(test-case "#:max-connections: a client beyond it is refused at once; a connection that ends makes room"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip '#:max-connections 3 '#:accept-backlog 10))
+  (define server (quic-endpoint-local-address srv))
+  (define acceptor (thread (lambda () (let loop () (quic-accept srv) (loop)))))
+  (define cs (for/list ([i 3]) (define-values (cl qc) (open-from udp (ip4 10 0 0 (+ 10 i)) server)) (check-true (quic-connection? qc)) (cons cl qc)))
+  (define t0 (current-inexact-milliseconds))
+  (define-values (cl4 qc4) (open-from udp (ip4 10 0 0 20) server))
+  (check-true (refused? qc4) (format "~a" qc4))
+  (check-true (< (- (current-inexact-milliseconds) t0) 2000) "told, not left to time out")
+  (check-equal? (conn-count srv) 3)
+  (quic-connection-close (cdar cs))
+  (check-true (wait-until (lambda () (= 2 (conn-count srv)))) "closed")
+  (define-values (cl5 qc5) (open-from udp (ip4 10 0 0 21) server))
+  (check-true (quic-connection? qc5) (format "~a" qc5))
+  (for ([cl (list* cl4 cl5 (map car cs))]) (quic-endpoint-close cl))
+  (kill-thread acceptor)
+  (quic-endpoint-close srv))
+
+(test-case "#:accept-backlog: connections nobody accepts are bounded; accepting makes room; order is kept"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip '#:accept-backlog 3))
+  (define server (quic-endpoint-local-address srv))
+  (define cs (for/list ([i 3]) (define-values (cl qc) (open-from udp (ip4 10 0 0 (+ 10 i)) server)) (check-true (quic-connection? qc)) cl))
+  (check-true (wait-until (lambda () (= 3 (conn-count srv)))))
+  (check-true (<= (threads-of cust) 1) (format "~a threads for 3 connections nobody accepted" (threads-of cust)))
+  ;; a client that comes now is not answered, costs nothing, and gives up after its own timeout
+  (define-values (cl4 qc4) (open-from udp (ip4 10 0 0 20) server #:timeout 0.5))
+  (check-true (and (string? qc4) (regexp-match? #rx"timed out" qc4)) (format "~a" qc4))
+  (check-equal? (conn-count srv) 3)
+  ;; or gets in when it sends its Initial again and there is room by then
+  (define ch (make-channel))
+  (void (thread (lambda () (define-values (cl qc) (open-from udp (ip4 10 0 0 21) server #:timeout 20)) (channel-put ch (cons cl qc)))))
+  (check-false (sync/timeout 0.3 ch))
+  (check-equal? (conn-count srv) 3)
+  (check-equal? (udp-address-ip (quic-connection-peer (quic-accept srv))) (ip4 10 0 0 10))
+  (define c5 (sync/timeout 20 ch))
+  (check-true (quic-connection? (cdr c5)) (format "~a" (cdr c5)))
+  (check-equal? (for/list ([i 3]) (udp-address-ip (quic-connection-peer (sync/timeout 5 (quic-accept-evt srv)))))
+                (list (ip4 10 0 0 11) (ip4 10 0 0 12) (ip4 10 0 0 21)))
+  (check-false (sync/timeout 0.2 (quic-accept-evt srv)))
+  (for ([cl (list* cl4 (car c5) cs)]) (quic-endpoint-close cl))
+  (quic-endpoint-close srv))
+
+;; Nothing answers its first flight, an Initial and 0-RTT packets that fill the congestion window.
+(test-case "#:accept-backlog: a client with much 0-RTT data gets in when it sends its Initial again"
+  (define-values (udp inject!) (make-memory-net))
+  (define cfg (make-quic-config #:early-data? #t))
+  (define-values (srv cust) (make-quiet-server udp server-ip '#:accept-backlog 1 '#:config cfg))
+  (define server (quic-endpoint-local-address srv))
+  (define cl (make-quic-endpoint #:udp udp #:crypto crypto #:tls (client-tls) #:config cfg #:family 4 #:ip (ip4 10 0 0 10)))
+  (define (connect! wait?) (quic-connect cl "10.0.0.1" (udp-address-port server) #:server-name "localhost" #:wait? wait?))
+  (connect! #t)
+  (check-true (quic-connection? (sync/timeout 5 (quic-accept-evt srv))))
+  (sleep 0.3)   ; the ticket
+  (define-values (cl2 qc2) (open-from udp (ip4 10 0 0 11) server))
+  (check-true (wait-until (lambda () (= 2 (conn-count srv)))) "the backlog is full")
+  (define qc (connect! #f))
+  (check-equal? (conn-early-state (quic-connection-engine qc)) 'offered)
+  (define-values (in out) (quic-connection-open-stream qc))
+  (write-bytes (make-bytes 100000 65) out)
+  (close-output-port out)
+  (sleep 0.3)
+  (check-equal? (conn-count srv) 2 "not answered")
+  (check-true (quic-connection? (sync/timeout 5 (quic-accept-evt srv))))
+  (define sqc (sync/timeout 10 (quic-accept-evt srv)))
+  (check-true (quic-connection? sqc) (format "~a" (quic-connection-error qc)))
+  (check-equal? (and sqc (bytes-length (with-timeout 10 (let-values ([(in out) (quic-connection-accept-stream sqc)]) (port->bytes* in)))))
+                100000)
+  (for ([ep (list cl cl2 srv)]) (quic-endpoint-close ep)))
+
+;; The first Initials of all clients are on the server's socket before it makes a step (the lock is held).
+(define (connect-at-once udp server srv n)
+  (define ch (make-channel))
+  (quic-endpoint-call
+   srv
+   (lambda ()
+     (for ([i n])
+       (thread (lambda () (define-values (cl qc) (open-from udp (ip4 10 0 0 (+ 10 i)) server #:timeout 20)) (channel-put ch (cons cl qc)))))
+     (sleep 0.5)))
+  (for/list ([i n]) (channel-get ch)))
+
+(test-case "handshakes under way when the backlog fills complete and wait; none is refused"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip '#:accept-backlog 2))
+  (define server (quic-endpoint-local-address srv))
+  (define results (connect-at-once udp server srv 12))
+  (sleep 0.5)
+  (check-equal? (map (lambda (r) (if (string? (cdr r)) (cdr r) (quic-connection-error (cdr r)))) results) (make-list 12 #f))
+  (check-equal? (conn-count srv) 12)
+  ;; with more than the backlog waiting nobody else gets in
+  (define-values (cl qc) (open-from udp (ip4 10 0 0 40) server #:timeout 0.5))
+  (check-true (string? qc))
+  (check-equal? (conn-count srv) 12)
+  (check-equal? (length (remove-duplicates (for/list ([i 12]) (sync/timeout 5 (quic-accept-evt srv))) eq?)) 12)
+  (for ([cl (cons cl (map car results))]) (quic-endpoint-close cl))
+  (quic-endpoint-close srv))
+
+(test-case "closing an endpoint leaves no thread behind for connections and streams nobody accepted"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip))
+  (define server (quic-endpoint-local-address srv))
+  (define cs
+    (for/list ([i 5])
+      (define-values (cl qc) (open-from udp (ip4 10 0 0 (+ 10 i)) server))
+      (for ([j 4])
+        (define-values (in out) (quic-connection-open-stream qc))
+        (write-bytes #"hello" out)
+        (close-output-port out))
+      cl))
+  (sleep 0.5)
+  (check-equal? (threads-of cust) 1 "the endpoint's own")
+  (quic-endpoint-close srv)
+  (check-true (wait-until (lambda () (zero? (threads-of cust))) 2) (format "~a threads left" (threads-of cust)))
+  (for ([cl cs]) (quic-endpoint-close cl)))
+
+(test-case "accept-stream: what arrived before the connection closed, then the error; waiting for the close still works"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip))
+  (define-values (cl qc) (open-from udp (ip4 10 0 0 10) (quic-endpoint-local-address srv)))
+  (define sqc (quic-accept srv))
+  (for ([i 3])
+    (define-values (in out) (quic-connection-open-stream qc))
+    (write-bytes (bytes (+ 65 i)) out)
+    (close-output-port out))
+  (sleep 0.3)
+  (quic-connection-close qc)
+  (check-not-false (sync/timeout 5 (quic-connection-closed-evt sqc)))
+  (define got (for/list ([i 3]) (define-values (in out) (quic-connection-accept-stream sqc)) (read-byte in)))
+  (check-equal? got '(65 66 67))
+  (for ([i 2])
+    (check-exn #rx"connection closed" (lambda () (with-timeout 5 (quic-connection-accept-stream sqc)))))
+  (check-not-false (sync/timeout 1 (quic-connection-closed-evt sqc)) "still closed")
+  ;; several threads waiting for streams: each gets one, and all see the end
+  (define-values (cl2 qc2) (open-from udp (ip4 10 0 0 11) (quic-endpoint-local-address srv)))
+  (define sqc2 (quic-accept srv))
+  (define out-ch (make-channel))
+  (for ([i 5])
+    (thread (lambda ()
+              (channel-put out-ch (with-handlers ([exn:fail:network? (lambda (e) 'end)])
+                                    (define-values (in out) (quic-connection-accept-stream sqc2)) (read-byte in))))))
+  (for ([i 3])
+    (define-values (in out) (quic-connection-open-stream qc2))
+    (write-bytes (bytes (+ 65 i)) out)
+    (flush-output out))
+  (check-equal? (sort (for/list ([i 3]) (sync/timeout 5 out-ch)) <) '(65 66 67))
+  (quic-connection-close qc2)
+  (check-equal? (for/list ([i 2]) (sync/timeout 5 out-ch)) '(end end))
+  (quic-endpoint-close cl)
+  (quic-endpoint-close cl2)
+  (quic-endpoint-close srv))
+
+(test-case "quic-accept-evt: polling takes every waiting connection, in order, also while the endpoint is busy"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip))
+  (define server (quic-endpoint-local-address srv))
+  (define cs (for/list ([i 10]) (define-values (cl qc) (open-from udp (ip4 10 0 0 (+ 10 i)) server)) cl))
+  (check-true (wait-until (lambda () (= 10 (conn-count srv)))))
+  (sleep 0.1)
+  (define (poll)
+    (define qc (sync/timeout 0 (quic-accept-evt srv)))
+    (and qc (bytes-ref (udp-address-ip (conn-peer-address (quic-connection-engine qc))) 3)))
+  ;; the endpoint thread cannot make a step meanwhile: the lock is held
+  (check-equal? (quic-endpoint-call srv (lambda () (for/list ([i 6]) (poll)))) '(10 11 12 13 14 15))
+  (check-equal? (for/list ([i 5]) (poll)) '(16 17 18 19 #f))
+  (for ([cl cs]) (quic-endpoint-close cl))
+  (quic-endpoint-close srv))
+
+(test-case "quic-accept-evt: threads that give up, are killed, or choose something else lose no connection"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip))
+  (define server (quic-endpoint-local-address srv))
+  (define got (make-channel))
+  ;; waiters that go away before anything arrives
+  (define waiters (for/list ([i 5]) (thread (lambda () (quic-accept srv)))))
+  (define broken (for/list ([i 5]) (thread (lambda () (with-handlers ([exn:break? void]) (quic-accept srv))))))
+  (check-false (sync/timeout 0.05 (quic-accept-evt srv)))
+  (for-each kill-thread waiters)
+  (for-each break-thread broken)
+  (for-each thread-wait broken)
+  ;; and waiters that stay, some of which prefer or also wait for something else
+  (define others (make-semaphore 0))
+  (define stay
+    (for/list ([i 6])
+      (thread (lambda ()
+                (let loop ()
+                  (define r (sync (quic-accept-evt srv) (wrap-evt others (lambda (_) 'other)) (alarm-evt (+ (current-inexact-milliseconds) 3))))
+                  (when (quic-connection? r) (channel-put got r))
+                  (loop))))))
+  (define feeder (thread (lambda () (let loop () (semaphore-post others) (sleep 0.001) (loop)))))
+  (define cs (for/list ([i 30]) (define-values (cl qc) (open-from udp (ip4 10 0 0 (+ 10 i)) server)) (check-true (quic-connection? qc)) cl))
+  (define accepted (for/list ([i 30]) (sync/timeout 5 got)))
+  (check-equal? (length (remove-duplicates accepted eq?)) 30 "each once")
+  (check-true (andmap quic-connection? accepted))
+  (check-false (sync/timeout 0.1 got))
+  (for-each kill-thread (cons feeder stay))
+  (for ([cl cs]) (quic-endpoint-close cl))
+  (quic-endpoint-close srv))
+
+;; More connections than the backlog holds complete at about the same time; the application takes them
+;; as fast as it runs. Whichever thread does so and however late, no client may be refused.
+(define (check-nobody-refused how start-acceptor)
+  (test-case (format "a server that accepts eagerly refuses nobody, though the backlog is smaller than the burst (~a)" how)
+    (define-values (udp inject!) (make-memory-net))
+    (define-values (srv cust) (make-quiet-server udp server-ip '#:accept-backlog 5))
+    (define server (quic-endpoint-local-address srv))
+    (define taken (make-semaphore 0))
+    (define threads (start-acceptor srv (lambda () (semaphore-post taken))))
+    (define (check-all results)
+      (sleep 0.3)
+      (check-equal? (filter values (map (lambda (r) (if (string? (cdr r)) (cdr r) (quic-connection-error (cdr r)))) results)) '())
+      (for ([r results]) (check-not-false (sync/timeout 5 taken) "accepted"))
+      (for ([r results]) (quic-endpoint-close (car r))))
+    (check-all (connect-at-once udp server srv 60))
+    ;; and when they come one after another, so that first Initials meet a full backlog
+    (define ch (make-channel))
+    (for ([i 60])
+      (thread (lambda ()
+                (sleep (* i 0.001))
+                (define-values (cl qc) (open-from udp (ip4 10 0 1 (+ 10 i)) server #:timeout 30))
+                (channel-put ch (cons cl qc)))))
+    (check-all (for/list ([i 60]) (channel-get ch)))
+    (for-each kill-thread threads)
+    (quic-endpoint-close srv)))
+
+(check-nobody-refused "a thread"
+                      (lambda (srv taken!) (list (thread (lambda () (let loop () (quic-accept srv) (taken!) (loop)))))))
+(check-nobody-refused "a parallel thread"
+                      (lambda (srv taken!) (list (thread #:pool 'own (lambda () (let loop () (quic-accept srv) (taken!) (loop)))))))
+(check-nobody-refused "a thread that hands each to a worker"
+                      (lambda (srv taken!)
+                        (define work (make-channel))
+                        (cons (thread (lambda () (let loop () (channel-put work (quic-accept srv)) (loop))))
+                              (for/list ([i 4]) (thread (lambda () (let loop () (channel-get work) (taken!) (loop))))))))
+
+;; ---- custodians
+
+;; a network whose datagrams arrive `ms` later
+(define (delayed-udp udp ms)
+  (quic-udp (lambda (#:family [family 4] #:ip [ip #f] #:port [port 0])
+              (define s ((quic-udp-open udp) #:family family #:ip ip #:port port))
+              (struct-copy udp-socket s
+                           [send (lambda (bs to ecn)
+                                   (define t (+ (current-inexact-milliseconds) ms))
+                                   (thread (lambda ()
+                                             (sync (alarm-evt t))
+                                             (with-handlers ([exn:fail? void]) ((udp-socket-send s) bs to ecn))))
+                                   #t)]))
+            (quic-udp-resolve udp)))
+
+(test-case "a connection outlives the custodian of the thread that opened it"
+  (define-values (udp0 inject!) (make-memory-net))
+  (define udp (delayed-udp udp0 30))
+  (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls server-tls #:server? #t #:family 4 #:ip server-ip))
+  (define cl (make-quic-endpoint #:udp udp #:crypto crypto #:tls (client-tls) #:family 4 #:ip (ip4 10 0 0 10)))
+  (define cust (make-custodian))
+  (define qc (parameterize ([current-custodian cust])
+               (quic-connect cl "10.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+  ;; the server's tickets (CRYPTO data) are still on their way
+  (custodian-shutdown-all cust)
+  (define sqc (with-timeout 5 (quic-accept srv)))
+  (sleep 0.3)
+  (check-false (quic-connection-error qc))
+  (define (say-hi)
+    (define-values (in out) (quic-connection-open-stream qc))
+    (write-bytes #"hi" out)
+    (close-output-port out)
+    (check-equal? (with-timeout 5 (let-values ([(in out) (quic-connection-accept-stream sqc)]) (read-bytes 2 in))) #"hi"))
+  (say-hi)
+  ;; as does a socket opened for a migration
+  (define cust2 (make-custodian))
+  (parameterize ([current-custodian cust2]) (quic-connection-migrate qc))
+  (custodian-shutdown-all cust2)
+  (say-hi)
+  (check-false (quic-connection-error qc))
+  (quic-endpoint-close cl)
+  (quic-endpoint-close srv))
+
+;; ---- streams as ports
+
+;; copy-port and other callers of write-bytes-avail wait for room without using the processor, and
+;; go on when there is some; the non-blocking calls return at once.
+(test-case "write-bytes-avail on a stream whose peer does not read waits without spinning"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip))
+  (define-values (cl qc) (open-from udp (ip4 10 0 0 10) (quic-endpoint-local-address srv)))
+  (define sqc (quic-accept srv))
+  (define-values (in out) (quic-connection-open-stream qc))
+  (define data (make-bytes 50000 65))
+  (define total 0)
+  (define (fill) (define n (write-bytes-avail* data out)) (unless (eqv? n 0) (set! total (+ total n)) (fill)))
+  (fill) (sleep 0.3) (fill)
+  (check-equal? (write-bytes-avail* data out) 0)
+  (define w (thread (lambda () (set! total (+ total (write-bytes-avail data out))))))
+  (sleep 1)
+  (check-false (sync/timeout 0 w) "waits")
+  (check-true (< (current-process-milliseconds w) 100) (format "~a ms of processor time while it waits" (current-process-milliseconds w)))
+  ;; the peer reads: the write goes on
+  (define ch (make-channel))
+  (void (thread (lambda () (define-values (in out) (quic-connection-accept-stream sqc)) (channel-put ch (port->bytes* in)))))
+  (check-not-false (sync/timeout 10 w) "the write ends once there is room")
+  (close-output-port out)
+  (check-equal? (bytes-length (sync/timeout 10 ch)) total)
+  (quic-endpoint-close cl)
+  (quic-endpoint-close srv))
+
+;; Several threads may wait on one stream, or for a stream. Whatever ends the wait ends it for all.
+
+;; a connection both ways, its server side, and a stream `in`/`out` with `sin`/`sout` at the server;
+;; out is full: the server does not read. No other bidirectional stream can be opened.
+(define one-stream-config
+  (make-quic-config #:params (struct-copy transport-params (quic-config-params default-quic-config) [initial-max-streams-bidi 1])))
+(define (full-stream)
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip '#:config one-stream-config))
+  (define-values (cl qc) (open-from udp (ip4 10 0 0 10) (quic-endpoint-local-address srv)))
+  (define sqc (quic-accept srv))
+  (define-values (in out) (quic-connection-open-stream qc))
+  (define (fill) (unless (eqv? 0 (write-bytes-avail* (make-bytes 50000 65) out)) (fill)))
+  (fill)
+  (define-values (sin sout) (quic-connection-accept-stream sqc))
+  (check-true (wait-until (lambda () (fill) (sleep 0.1) (eqv? 0 (write-bytes-avail* #"x" out)))))
+  (values srv cl qc sqc in out sin sout))
+
+;; k threads for each of the procedures; what each ended with: a value or 'error
+(define (start-waiters k . procs)
+  (define ch (make-channel))
+  (define threads
+    (for*/list ([p procs] [i k])
+      (thread (lambda () (define r (with-handlers ([exn:fail:network? (lambda (e) 'error)]) (p))) (channel-put ch r)))))
+  (sleep 0.5)
+  (check-false (sync/timeout 0 ch) "all wait")
+  (lambda ()
+    (define deadline (+ (current-inexact-milliseconds) 5000))
+    (begin0 (for/list ([t threads]) (sync ch (wrap-evt (alarm-evt deadline) (lambda (_) 'still-waiting))))
+            (for-each kill-thread threads))))
+
+(for ([(how end!) (in-hash (hash "closed here" (lambda (cl qc sqc) (quic-connection-close qc))
+                                 "closed by the peer" (lambda (cl qc sqc) (quic-connection-close sqc))
+                                 "the endpoint closed" (lambda (cl qc sqc) (quic-endpoint-close cl))
+                                 "the endpoint abandoned" (lambda (cl qc sqc) (quic-endpoint-abandon cl))))])
+  (test-case (format "every thread that waits on a stream, or for one, gets the error when the connection ends: ~a" how)
+    (define-values (srv cl qc sqc in out sin sout) (full-stream))
+    (define results
+      (start-waiters 3
+                     (lambda () (write-bytes-avail #"hello" out))
+                     (lambda () (write-bytes (make-bytes 100 66) out))
+                     (lambda () (read-byte in))
+                     (lambda () (quic-connection-open-stream qc))))
+    (end! cl qc sqc)
+    (check-equal? (results) (make-list 12 'error))
+    (quic-endpoint-close cl)
+    (quic-endpoint-close srv)))
+
+(test-case "every writer gets the error when the peer stops the stream; every reader the end of the stream"
+  (define-values (srv cl qc sqc in out sin sout) (full-stream))
+  (define writers (start-waiters 3 (lambda () (write-bytes-avail #"hello" out)) (lambda () (write-bytes #"hello" out))))
+  (close-input-port sin)
+  (check-equal? (writers) (make-list 6 'error))
+  (define readers (start-waiters 4 (lambda () (read-byte in))))
+  (write-bytes #"abc" sout)
+  (close-output-port sout)
+  (check-equal? (sort (map (lambda (r) (if (eof-object? r) 0 r)) (readers)) <) '(0 97 98 99))
+  (quic-endpoint-close cl)
+  (quic-endpoint-close srv))
+
+(test-case "closing a stream's port ends the wait of the threads that use it"
+  (define-values (srv cl qc sqc in out sin sout) (full-stream))
+  (define ((closed p) . args) (with-handlers ([exn:fail? (lambda (e) 'error)]) (apply p args)))
+  (define writers (start-waiters 3 (lambda () ((closed write-bytes-avail) #"hello" out)) (lambda () ((closed write-bytes) #"hello" out))))
+  (close-output-port out)
+  (check-equal? (writers) (make-list 6 'error))
+  (define readers (start-waiters 3 (lambda () (define r ((closed read-byte) in)) (if (eof-object? r) 'error r))))
+  (close-input-port in)
+  (check-equal? (readers) (make-list 3 'error))
+  (quic-endpoint-close cl)
+  (quic-endpoint-close srv))
+
+;; The engine hands a reset out once and then may forget the stream: no reader may take that for the
+;; end of the data. Threads of their own pools run at the same time and get to the engine together.
+(test-case "every reader gets the error when the peer resets the stream, never an end of file"
+  (define-values (udp inject!) (make-memory-net))
+  (define-values (srv cust) (make-quiet-server udp server-ip))
+  (define-values (cl qc) (open-from udp (ip4 10 0 0 10) (quic-endpoint-local-address srv)))
+  (define sqc (quic-accept srv))
+  (define (read-end in)
+    (with-handlers ([exn:fail:network? (lambda (e) (if (regexp-match? #rx"reset by the peer \\(code 7\\)" (exn-message e)) 'reset (exn-message e)))])
+      (define b (read-byte in))
+      (if (eof-object? b) 'eof b)))
+  (define results
+    (for*/list ([pool '(#f own)] [bidi? '(#f #t)] [i 10])
+      (define index (+ i (if pool 10 0)))
+      (define-values (in out) (quic-connection-open-stream qc #:bidi? bidi?))
+      (write-bytes #"x" out)
+      (define-values (sin sout) (quic-connection-accept-stream sqc))
+      (check-equal? (read-byte sin) 120)
+      (when sout (close-output-port sout))
+      (define got (box '()))
+      (define readers
+        (for/list ([k 3])
+          (thread #:pool pool
+                  (lambda ()
+                   (define r (read-end sin))
+                   (let loop () (define l (unbox got)) (unless (box-cas! got l (cons r l)) (loop)))))))
+      (sleep 0.02)
+      (quic-endpoint-call cl #:connection qc
+                          (lambda () (conn-reset-stream! (quic-connection-engine qc) (+ (* 4 index) (if bidi? 0 2)) 7)))
+      (define deadline (alarm-evt (+ (current-inexact-milliseconds) 5000)))
+      (for ([t readers]) (sync t deadline) (kill-thread t))
+      (append (unbox got) (list (read-end sin)))))   ; and a later read
+  (check-equal? results (make-list 40 (make-list 4 'reset)))
+  (quic-endpoint-close cl)
+  (quic-endpoint-close srv))
+
+(test-case "several threads wait for a stream: each gets one as the peer allows more"
+  (define-values (srv cl qc sqc in out sin sout) (full-stream))
+  (define openers
+    (start-waiters 4 (lambda ()
+                       (define-values (in out) (quic-connection-open-stream qc))
+                       (close-output-port out)
+                       (read-byte in))))
+  ;; the server finishes each stream, which allows the next one
+  (define server
+    (thread (lambda ()
+              (close-output-port sout)
+              (port->bytes* sin)
+              (let loop ()
+                (define-values (in out) (quic-connection-accept-stream sqc))
+                (write-bytes #"z" out)
+                (close-output-port out)
+                (port->bytes* in)
+                (loop)))))
+  (close-output-port out)
+  (check-true (eof-object? (read-byte in)))
+  (check-equal? (openers) (make-list 4 122))
+  (kill-thread server)
+  (quic-endpoint-close cl)
+  (quic-endpoint-close srv))
+
+;; ---- errors
+
+;; TLS whose first session fails with an error that is not the peer's doing when input arrives
+(define (failing-first-tls tls closed)
+  (define n 0)
+  (quic-tls (quic-tls-role tls)
+            (make-keyword-procedure
+             (lambda (kws kw-args)
+               (define ss (keyword-apply (quic-tls-new-session tls) kws kw-args '()))
+               (define first? (zero? n))
+               (set! n (add1 n))
+               (struct-copy tls-session ss
+                            [input (lambda (level bs) (if first? (error "a bug in this session") ((tls-session-input ss) level bs)))]
+                            [close (lambda () (set-box! closed (add1 (unbox closed))) ((tls-session-close ss)))])))))
+
+(test-case "an error in one connection's engine closes that connection with INTERNAL_ERROR and no other"
+  (define-values (udp inject!) (make-memory-net))
+  (define closed (box 0))
+  (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls (failing-first-tls server-tls closed) #:server? #t #:family 4 #:ip server-ip))
+  (define server (quic-endpoint-local-address srv))
+  (define-values (cl qc) (open-from udp (ip4 10 0 0 10) server))
+  (check-regexp-match #rx"\\(transport 1 " (if (string? qc) qc "connected") "the client is told")
+  (define-values (cl2 qc2) (open-from udp (ip4 10 0 0 11) server))
+  (check-true (quic-connection? qc2) (format "~a" qc2))
+  (check-true (wait-until (lambda () (= 1 (conn-count srv)))) "the failed one is gone")
+  (check-equal? (unbox closed) 1 "and its TLS session is freed")
+  (quic-endpoint-close cl)
+  (quic-endpoint-close cl2)
+  (quic-endpoint-close srv)
+  (check-equal? (unbox closed) 2))
+
+(test-case "a connection given up after the handshake timeout frees its TLS session"
+  (define-values (udp inject!) (make-memory-net))
+  (define closed (box 0))
+  (define n 0)
+  (define tls (quic-tls 'server
+                        (make-keyword-procedure
+                         (lambda (kws kw-args)
+                           (define ss (keyword-apply (quic-tls-new-session server-tls) kws kw-args '()))
+                           (set! n (add1 n))
+                           (struct-copy tls-session ss [close (lambda () (set-box! closed (add1 (unbox closed))) ((tls-session-close ss)))])))))
+  (define srv (make-quic-endpoint #:udp udp #:crypto crypto #:tls tls #:server? #t #:family 4 #:ip server-ip #:handshake-timeout 0.3))
+  (stuck-clients! udp (ip4 10 0 0 12) (quic-endpoint-local-address srv) 5)
+  (check-true (wait-until (lambda () (zero? (conn-count srv)))))
+  (check-equal? n 5)
+  (check-equal? (unbox closed) 5)
+  (quic-endpoint-close srv))
+
+;; ---- NEW_TOKEN (RFC 9000 8.1.3)
+
+;; the address a client gets a Retry at, seen in the datagrams it receives
+(define (counting-udp udp retries)
+  (quic-udp (lambda (#:family [family 4] #:ip [ip #f] #:port [port 0])
+              (define s ((quic-udp-open udp) #:family family #:ip ip #:port port))
+              (struct-copy udp-socket s
+                           [receive (lambda ()
+                                      (define-values (bs from ecn) ((udp-socket-receive s)))
+                                      (when (and bs (= #xf0 (bitwise-and #xf0 (bytes-ref bs 0)))) (set-box! retries (add1 (unbox retries))))
+                                      (values bs from ecn))]))
+            (quic-udp-resolve udp)))
+
+(test-case "a client sends the token of an earlier connection, once; the server takes it from any port of that address"
+  (define-values (udp0 inject!) (make-memory-net))
+  (define retries (box 0))
+  (define udp (counting-udp udp0 retries))
+  (define srv (make-server udp server-ip '#:retry? #t))
+  (define server (quic-endpoint-local-address srv))
+  (define cl (make-quic-endpoint #:udp udp #:crypto crypto #:tls (client-tls) #:family 4 #:ip (ip4 10 0 0 10)))
+  (define (connect! #:server-name [name "localhost"])
+    (define qc (with-timeout 5 (quic-connect cl "10.0.0.1" (udp-address-port server) #:server-name name)))
+    (sleep 0.2)
+    qc)
+  (define q1 (connect!))
+  (check-equal? (unbox retries) 1 "the first connection answers a Retry")
+  (define q2 (connect!))
+  (check-equal? (unbox retries) 1 "the second brings a token")
+  (define tokens (quic-endpoint-call cl (lambda () ((eval 'endpoint-tokens ep-ns) cl))))
+  (check-equal? (length tokens) 1 "used once: the first token is gone, the second connection brought another")
+  (define token (cdar tokens))
+  ;; the same token from another port of that address, and from another address
+  (define (try ip)
+    (define sock ((quic-udp-open udp0) #:family 4 #:ip ip))
+    (define c (make-client-conn #:crypto crypto #:tls (client-tls) #:server-name "localhost" #:address 'x #:now 0 #:token token))
+    (define-values (bs a e) (conn-next-datagram! c 0))
+    ((udp-socket-send sock) bs server #f)
+    (define answer (let loop ([n 200]) (define l (take-all! sock)) (cond [(pair? l) (car l)] [(zero? n) #f] [else (sleep 0.01) (loop (sub1 n))])))
+    (and answer (if (= #xf0 (bitwise-and #xf0 (bytes-ref answer 0))) 'retry 'handshake)))
+  (check-equal? (try (ip4 10 0 0 10)) 'handshake)
+  (check-equal? (try (ip4 10 0 0 11)) 'retry)
+  (quic-endpoint-close cl)
+  (quic-endpoint-close srv))
+
+(test-case "the tokens a client keeps are bounded by #:token-cache-size"
+  (define remember! (eval 'remember-token! ep-ns))   ; an error before the fix
+  (define take! (eval 'take-token! ep-ns))
+  (define endpoint-tokens (eval 'endpoint-tokens ep-ns))
+  (define-values (udp inject!) (make-memory-net))
+  (define srv (make-server udp server-ip))
+  (define (check-size size expected)
+    (define cl (make-quic-endpoint #:udp udp #:crypto crypto #:tls (client-tls) #:family 4 #:ip (ip4 10 0 0 10) #:token-cache-size size))
+    (define qcs (for/list ([i 2]) (quic-connect cl "10.0.0.1" (udp-address-port (quic-endpoint-local-address srv)) #:server-name "localhost")))
+    (sleep 0.2)   ; the server's own tokens
+    (quic-endpoint-call cl (lambda ()
+                             (for ([qc qcs] [k '(0 100)])
+                               (remember! cl qc (make-bytes 1100 7))   ; no room in an Initial
+                               (for ([i 20]) (remember! cl qc (bytes (+ k i)))))
+                             (check-equal? (map cdr (endpoint-tokens cl)) expected)))
+    (quic-endpoint-close cl))
+  ;; from one connection as many as the cache holds, the server's own included; of all, the newest
+  (check-size 3 (list (bytes 101) (bytes 100) (bytes 1)))
+  (check-size 0 '())
+  (quic-endpoint-close srv))
+
+(test-case "a NEW_TOKEN frame that comes again brings no second token, also when the first was used"
+  (define remember! (eval 'remember-token! ep-ns))
+  (define take! (eval 'take-token! ep-ns))
+  (define endpoint-tokens (eval 'endpoint-tokens ep-ns))
+  (define connection-server (eval 'connection-server ep-ns))
+  (define-values (udp inject!) (make-memory-net))
+  (define srv (make-server udp server-ip))
+  (define-values (cl qc) (open-from udp (ip4 10 0 0 10) (quic-endpoint-local-address srv)))
+  (check-true (wait-until (lambda () (= 1 (length (endpoint-tokens cl))))))
+  (quic-endpoint-call cl (lambda ()
+                           (define token (cdar (endpoint-tokens cl)))
+                           (remember! cl qc token)
+                           (check-equal? (map cdr (endpoint-tokens cl)) (list token) "kept once")
+                           (check-equal? (take! cl (connection-server qc)) token)
+                           (remember! cl qc token)
+                           (check-equal? (endpoint-tokens cl) '() "used once")
+                           (remember! cl qc #"another")
+                           (check-equal? (map cdr (endpoint-tokens cl)) '(#"another"))))
+  (quic-endpoint-close cl)
   (quic-endpoint-close srv))

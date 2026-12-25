@@ -46,12 +46,15 @@
          dconn-channel-binding
          dconn-request-key-update
          dconn-request-client-auth!
+         dconn-status
          dconn-alpn dconn-protocol dconn-peer-certs dconn-verified? dconn-verify-result
          ;; staged
          dconn-staged-pending?
          dconn-staged-info
          dconn-staged-continue!
          dconn-staged-abort!
+         default-client-auth-limit
+         default-handshake-limit
          ;; config construction and the trust policy
          make-config-from
          make-policy)
@@ -59,7 +62,7 @@
 ;; established connection facts, filled once the handshake opens. result is
 ;; #f (no peer certificate) or a box for the path-validation result of
 ;; peer-certs (peer-path-result): until someone asks for it, the box holds a
-;; vector #(certs anchors purpose seconds) of what to compute it from (see
+;; vector #(certs anchors purpose seconds signature-checks) of what to compute it from (see
 ;; dconn-verify-result). A resumed session shares the box of the handshake
 ;; that authenticated the chain.
 (struct conn-facts (version suite alpn server-name resumed? verified? peer-certs binding result) #:mutable)
@@ -91,9 +94,11 @@
                ;; carrying both the queued chunks and the `room` wakeup semaphore in
                ;; one immutable struct updated by `box-cas!` inside an atomic region
                rq
-               [read-closed? #:mutable] [write-closed? #:mutable]
+               [read-closed? #:mutable]    ; no more input: 'close-notify, 'eof (the transport ended first), #t (an error), or #f
+               [write-closed? #:mutable]
                policy               ; (info -> decision): the context's trust policy
                anchors              ; the trust anchors that policy validates a chain against
+               path-limits          ; the bounds on building a certification path (opts-path-limits)
                [auth-req #:mutable] ; active (cons policy anchors) for dconn-request-client-auth!, or #f
                results         ; the context's result cache ((purpose . certs) -> box, see pending-result), or #f
                keylog          ; (string -> void) or #f
@@ -260,15 +265,23 @@
       (apply sync/enable-break evts)
       (apply sync evts)))
 
-;; map an exn:tls:verify / exn:fail into the alert to send on a rejection
+;; the alert to send for a certificate that verify-chain does not accept, by
+;; the code of its exception (exn:tls:verify); the choices follow libssl's
+;; table (ssl_x509err2alert)
 (define (verify-failure-alert e)
-  (define m (exn-message e))
-  (cond
-    [(regexp-match? #rx"revoked" m) 44]
-    [(regexp-match? #rx"anchor|unknown_ca|chain" m) 48]
-    [(regexp-match? #rx"expired|not yet valid" m) 45]
-    [(regexp-match? #rx"hostname|name" m) 42]
-    [else 42]))
+  (case (and (exn:tls:verify? e) (exn:tls:verify-code e))
+    [(expired not-yet-valid) 45]                                      ; certificate_expired
+    [(revoked) 44]                                                    ; certificate_revoked
+    [(unknown-issuer bad-signature chain-too-long not-ca path-length) 48] ; unknown_ca
+    [(extended-key-usage key-usage issuer-key-usage critical-extension) 43] ; unsupported_certificate
+    [(too-complex) 46]                                                ; certificate_unknown
+    [else 42]))                                                       ; bad_certificate
+
+;; the bounds on building the peer's certification path, from the settings:
+;; (cons signature-checks steps), see default-path-steps
+(define (opts-path-limits opts)
+  (cons (hash-ref opts 'path-signature-checks default-path-signature-checks)
+        (hash-ref opts 'path-steps default-path-steps)))
 
 ;; =====================================================================
 ;; Config from a context hash (the mzssl layer passes its settings)
@@ -299,6 +312,8 @@
                    (and k (pair? c) (cons c k)))
       #:session (hash-ref opts 'offer-session #f)
       #:ocsp-request? (hash-ref opts 'check-revocation #f)
+      #:client-auth-limit (hash-ref opts 'client-auth-limit default-client-auth-limit)
+      #:handshake-limit (hash-ref opts 'handshake-limit default-handshake-limit)
       #:keylog? (and keylog #t))]
     [else
      (make-tls-config
@@ -315,6 +330,7 @@
                           [(hash-ref opts 'request-client-cert #f) 'request]
                           [else #f])
       #:client-ca-names (hash-ref opts 'client-ca-names '())
+      #:handshake-limit (hash-ref opts 'handshake-limit default-handshake-limit)
       #:keylog? (and keylog #t))]))
 ;; order a default suite list by an ssl-set-ciphers! policy (a list of allowed
 ;; ids, or #f/'none); the policy is over both versions, so filter per version
@@ -346,6 +362,7 @@
   (define anchors (hash-ref opts 'trust-anchors '()))
   (define host (hash-ref opts 'host #f))
   (define cache (hash-ref opts 'verify-cache #f))
+  (define path-limits (opts-path-limits opts))
   (let/ec reject
     (cond
       [(null? certs)
@@ -355,7 +372,7 @@
          [else (tls-accept #f)])]
       [else
        ;; chain: a failure here is fatal when we verify at all
-       (define outcome (validate-chain cache certs anchors purpose))   ; #t, or (cons alert message)
+       (define outcome (validate-chain cache certs anchors purpose path-limits))   ; #t, or (cons alert message)
        (define chain-ok?
          (cond
            [(eq? outcome #t) #t]
@@ -377,20 +394,22 @@
 
 ;; verify-chain's verdict for a chain against anchors: #t or (cons alert
 ;; message). The context's cache is a box of immutable tables (anchors ->
-;; ((purpose . certs) -> (expiry . verdict))), updated by compare-and-swap
+;; ((purpose path-limits . certs) -> (expiry . verdict))), updated by compare-and-swap
 ;; so concurrent handshakes sharing a context never race on a mutable hash
 ;; or leave a lock held on thread kill.
 (define VERDICT-TTL-MS 60000.0)
 (define VERDICT-CACHE-SIZE 64)
 (define VERDICT-ANCHORS-MAX 8)
-(define (validate-chain cache certs anchors purpose)
+(define (validate-chain cache certs anchors purpose path-limits)
   (define (compute)
     (with-handlers ([exn:fail? (lambda (e) (cons (verify-failure-alert e) (exn-message e)))])
-      (verify-chain certs anchors #:purpose purpose) #t))
+      (verify-chain certs anchors #:purpose purpose
+                    #:path-signature-checks (car path-limits) #:path-steps (cdr path-limits))
+      #t))
   (cond
     [(not (box? cache)) (compute)]
     [else
-     (define key (cons purpose certs))
+     (define key (list* purpose path-limits certs))
      (define now (current-inexact-milliseconds))
      (define per-anchors (hash-ref (unbox cache) anchors #f))
      (define hit (and per-anchors (hash-ref per-anchors key #f)))
@@ -434,8 +453,7 @@
   (when (and (tls-input-send? input) (not (dconn-nonblock? d)) (not (machine-closed? d)))
     (write-all! d #"" #:until-writable? (eq? (machine-phase (current-machine d)) 'open)))
   (cond
-    [(and (tls-input-send? input) (machine-closed? d))
-     (when committed? (set-box! committed? #t))]
+    [(and (tls-input-send? input) (machine-closed? d)) (raise-closed d)]
     [else
      (define-values (m* out evs) (tls-step (current-machine d) input))
      (commit-machine! d m*)
@@ -560,7 +578,7 @@
      (define purpose (if (eq? (dconn-role d) 'client) 'server 'client))
      (define cache (dconn-results d))
      (define key (cons purpose certs))
-     (define (fresh) (box (vector certs anchors purpose (current-seconds))))
+     (define (fresh) (box (vector certs anchors purpose (current-seconds) (car (dconn-path-limits d)))))
      (cond
        [(not cache) (fresh)]
        [(and resumed? (hash-ref (unbox cache) key #f)) => values]
@@ -571,6 +589,10 @@
           (define t* (hash-set (if (>= (hash-count t) RESULT-CACHE-SIZE) (hash) t) key b))
           (unless (box-cas! cache t t*) (loop)))
         b])]))
+
+;; the end of the input: the first reason noted stands
+(define (note-read-end! d how)
+  (unless (dconn-read-closed? d) (set-dconn-read-closed?! d how)))
 
 (define (handle-event! d e)
   (cond
@@ -584,13 +606,13 @@
                                      (tls-established-peer-certs e) (tls-established-binding e)
                                      (pending-result d (tls-established-peer-certs e) (tls-established-resumed? e))))]
     [(tls-session-ticket? e) (when (dconn-on-session d) ((dconn-on-session d) (tls-session-ticket-session e)))]
-    [(tls-peer-closed? e) (set-dconn-read-closed?! d #t) (semaphore-post (dconn-wake d))]
+    [(tls-peer-closed? e) (note-read-end! d 'close-notify) (semaphore-post (dconn-wake d))]
     [(tls-keylog? e) (when (dconn-keylog d) ((dconn-keylog d) (tls-keylog-line e)))]
     [(tls-fatal? e)
      ;; a fatal alert ends the connection; the machine is now closed. Surface
-     ;; it as an exn:tls so the caller's network-retry logic applies. The write
-     ;; direction is left as is: a later write becomes a silent no-op (the old
-     ;; engine left the port writable after a fatal alert).
+     ;; it as an exn:tls so the caller's network-retry logic applies. Later
+     ;; reads (after the data already queued) and writes raise the same
+     ;; exception; flushing and closing the port stay silent.
      (set-dconn-read-closed?! d #t)
      (define x (tls-alert (tls-fatal-alert e) (tls-fatal-message e)))
      (set-dconn-fatal! d x)
@@ -658,7 +680,7 @@
          [(eof-object? g)
           ;; transport closed for reading: notify concurrent readers and
           ;; handshake waiters immediately, then wait only on `out`
-          (set-dconn-read-closed?! d #t)
+          (note-read-end! d 'eof)
           (semaphore-post (dconn-wake d))
           (note-step! d)
           (values bs off #f)]
@@ -713,7 +735,7 @@
   (define g (with-transport-errors (read-bytes-avail!* tmp (dconn-in d))))
   (cond
     [(eof-object? g)
-     (set-dconn-read-closed?! d #t)
+     (note-read-end! d 'eof)
      (semaphore-post (dconn-wake d))
      (note-step! d)
      'eof]
@@ -797,6 +819,7 @@
                    #f #f
                    (make-policy role opts)
                    (hash-ref opts 'trust-anchors '())
+                   (opts-path-limits opts)
                    #f
                    (hash-ref opts 'result-cache #f)
                    keylog
@@ -854,7 +877,8 @@
 ;; and yielding #f so that the caller retries. When `committed?` (a box) is
 ;; supplied for a blocking write, it is set to #t at the exact point `bs`
 ;; enters the TLS machine so the port layer knows whether a break happened
-;; before or after `bs` was accepted.
+;; before or after `bs` was accepted. After a fatal alert, sent or received,
+;; a write raises, so that the caller does not take the data for delivered.
 (define (dconn-write-bytes d bs #:block? [block? #t] #:breakable? [breakable? #f] #:committed? [committed? #f])
   (define (retry-after evt) (wrap-evt evt (lambda (_) #f)))
   ;; a non-blocking write while a handshake runs on the open connection:
@@ -871,7 +895,7 @@
        (define snap0 (unbox (dconn-mbox d)))
        (cond
          [(dconn-broken? d) (raise-broken d)]
-         [(machine-closed? d) (bytes-length bs)]   ; a fatal alert fired; writes go nowhere but do not raise
+         [(machine-closed? d) (raise-closed d)]
          [(dconn-write-closed? d) (raise (tls-error "write after the TLS write direction was closed"))]
          ;; a client answering a HelloRequest: the handshake must finish first; a
          ;; non-blocking caller gets to wait for the peer's next flight, or for
@@ -883,9 +907,9 @@
                       snap1)))
           => (lambda (snap1)
                (if (machine-closed? d)
-                   (bytes-length bs)
+                   (raise-closed d)
                    (retry-after (choice-evt (dconn-in d) (semaphore-peek-evt (msnap-stepped snap1))))))]
-         [(machine-closed? d) (bytes-length bs)]
+         [(machine-closed? d) (raise-closed d)]
          ;; leftovers of an earlier write go before anything new, and the
          ;; transport must have space before sealing new records
          [(or (not (dconn-flush/nonblock! d))
@@ -900,9 +924,7 @@
      (with-lock (dconn-wlock d)
        (cond
          [(dconn-broken? d) (raise-broken d)]
-         [(machine-closed? d)
-          (when committed? (set-box! committed? #t))
-          (bytes-length bs)]
+         [(machine-closed? d) (raise-closed d)]
          [(dconn-write-closed? d)
           (raise (tls-error "write after the TLS write direction was closed"))]
          [else
@@ -938,18 +960,38 @@
         [(dconn-pending-out d)
          (with-breakable-waits breakable? (write-all! d #""))]))))
 
-(define (dconn-close-notify d)
+;; End our side of the connection. The peer's close_notify ends only its own
+;; side (RFC 8446 §6.1): the peer may still be reading, and needs our alert to
+;; know that it has everything, so with `after-peer?` the alert is sent after
+;; the peer's too. But the peer may also have stopped reading, so this alert
+;; is offered to the transport once and never waited for: what the transport
+;; does not take is dropped (the peer then sees the end of the transport
+;; only), and a transport that is gone is no failure of this side.
+;; Nothing is sent when the input ended without the alert or by an error.
+(define (dconn-close-notify d #:after-peer? after-peer?)
   (with-lock (dconn-wlock d)
     (unless (dconn-write-closed? d)
       (set-dconn-write-closed?! d #t)
-      (unless (or (dconn-read-closed? d) (machine-closed? d))
-        (feed! d (tls-input-close))))))
+      (unless (machine-closed? d)
+        (case (dconn-read-closed? d)
+          [(#f) (feed! d (tls-input-close))]
+          [(close-notify)
+           (when after-peer?
+             (with-handlers ([exn:fail? void])
+               (dynamic-wind (lambda () (set-dconn-nonblock?! d #t))
+                             (lambda () (feed! d (tls-input-close)))
+                             (lambda () (set-dconn-nonblock?! d #f)))))]
+          [else (void)])))))
 
 (define (dconn-abandon-write! d)
   (with-lock (dconn-wlock d)
     (set-dconn-write-closed?! d #t)))
 
+;; the machine closes only by a fatal alert, sent or received; the event that
+;; records it (dconn-fatal) may still be on its way in another thread
 (define (machine-closed? d) (eq? (machine-phase (current-machine d)) 'closed))
+(define (raise-closed d)
+  (raise (or (dconn-fatal d) (tls-error "the connection was ended by a fatal alert"))))
 
 (define (dconn-request-key-update d)
   (with-lock (dconn-wlock d)
@@ -966,14 +1008,15 @@
 ;; client's answer has been decided by the policy for this request (require?
 ;; and the given anchors) and the connection is open again; a peer that
 ;; declines, or the connection closing, raises.
-(define (dconn-request-client-auth! d require? anchors)
+(define (dconn-request-client-auth! d require? anchors [path-limits (dconn-path-limits d)])
   ;; only requests are serialized: other threads keep reading and writing
   ;; the port meanwhile (application data flows during a renegotiation), and
   ;; whichever thread feeds the client's answer decides it with this
   ;; request's policy
   (with-lock (dconn-auth-lock d) (let ()
      (define req-policy
-       (make-policy 'server (hasheq 'require-client-cert require? 'request-client-cert #t 'trust-anchors anchors)))
+       (make-policy 'server (hasheq 'require-client-cert require? 'request-client-cert #t 'trust-anchors anchors
+                                      'path-signature-checks (car path-limits) 'path-steps (cdr path-limits))))
      (define decisions (dconn-decisions d))
      (define (answered? m)
        (or (dconn-declined d) (eq? (machine-phase m) 'closed)
@@ -999,6 +1042,15 @@
 ;; Accessors
 ;; =====================================================================
 (define (dconn-alpn d) (and (dconn-facts d) (conn-facts-alpn (dconn-facts d))))
+;; how the peer's side of the connection stands: 'open; 'close-notify, the
+;; peer ended it with a close_notify alert; 'eof, the transport ended without
+;; one, so data may be missing (RFC 8446 §6.1); 'error, a fatal alert was sent
+;; or received, or the connection is unusable
+(define (dconn-status d)
+  (define end (dconn-read-closed? d))
+  (cond [(or (dconn-fatal d) (dconn-broken? d) (eq? end #t)) 'error]
+        [end end]
+        [else 'open]))
 (define (dconn-protocol d) (and (dconn-facts d) (conn-facts-version (dconn-facts d))))
 (define (dconn-peer-certs d) (if (dconn-facts d) (conn-facts-peer-certs (dconn-facts d)) '()))
 (define (dconn-verified? d) (and (dconn-facts d) (conn-facts-verified? (dconn-facts d)) #t))
@@ -1010,7 +1062,8 @@
   (define r (and b (unbox b)))
   (cond
     [(vector? r)
-     (define v (peer-path-result (vector-ref r 0) (vector-ref r 1) (vector-ref r 2) (vector-ref r 3)))
+     (define v (peer-path-result (vector-ref r 0) (vector-ref r 1) (vector-ref r 2) (vector-ref r 3)
+                                 #:path-signature-checks (vector-ref r 4)))
      ;; the first result stands, so every connection sharing the box
      ;; reports one object (box-cas! can fail spuriously: retry while the
      ;; box still holds the vector)

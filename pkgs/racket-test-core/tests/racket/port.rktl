@@ -93,6 +93,109 @@
   (test #t byte-ready? r)
   (test #f char-ready? r))
 
+;; Reading a byte that was peeked before is progress, no matter whether
+;; the port keeps one peeked byte or more, and how the byte is read:
+(call-in-temporary-directory
+ (lambda ()
+   (with-output-to-file "tmp8"
+     (lambda () (write-string "hello")))
+   (for* ([peek-n (in-list '(1 3))]
+          [read-one (in-list (list read-byte
+                                   read-char
+                                   (lambda (p) (read-bytes 1 p))
+                                   (lambda (p) (read-bytes-avail!* (make-bytes 1) p))))])
+     (define p (open-input-file "tmp8"))
+     (peek-bytes peek-n 0 p)
+     (define e (port-progress-evt p))
+     (test #f sync/timeout 0 e)
+     (read-one p)
+     (test e sync/timeout 0 e)
+     (test #f port-commit-peeked 1 e always-evt p)
+     (test #"ello" read-bytes 10 p)
+     (close-input-port p))
+   (delete-file "tmp8")))
+
+;; Threads that peek and read the same port: each byte is delivered once,
+;; even if a thread is swapped out while it gets bytes that were peeked
+;; before. The thread switches are not under the control of the test, so
+;; it repeats for a while.
+(call-in-temporary-directory
+ (lambda ()
+   (define len 24)
+   (define total (* len 100000))
+   (with-output-to-file "tmp8"
+     (lambda () (write-bytes (make-bytes total 97))))
+   (define end (+ (current-inexact-milliseconds) 3000))
+   (define (try)
+     (define p (open-input-file "tmp8"))
+     (define counts (make-vector 4 0))
+     (define ts
+       (for/list ([i (in-range 4)])
+         (thread
+          (lambda ()
+            (define peeked (make-bytes len))
+            (let loop ()
+              (define bstr (make-bytes len 0))
+              (peek-bytes-avail! peeked 0 #f p)
+              (define n (read-bytes-avail! bstr p))
+              (unless (eof-object? n)
+                ;; bytes that are not from the port are not counted
+                (define got (if (and (= n len) (eqv? 97 (bytes-ref bstr (sub1 n))))
+                                n
+                                (for/sum ([b (in-bytes bstr)]) (if (eqv? b 97) 1 0))))
+                (vector-set! counts i (+ got (vector-ref counts i)))
+                (loop)))))))
+     (define done? (for/and ([t (in-list ts)]) (and (sync/timeout 20 t) #t)))
+     (for-each kill-thread ts)
+     (close-input-port p)
+     (list done? (for/sum ([c (in-vector counts)]) c)))
+   (define result
+     (let loop ()
+       (define r (try))
+       (if (and (equal? r (list #t total))
+                (< (current-inexact-milliseconds) end))
+           (loop)
+           r)))
+   (test (list #t total) values result)
+   (delete-file "tmp8")))
+
+;; Threads that peek a special from the same port, where other threads
+;; run while the port's progress evt or location is checked
+(let ()
+  (define (special src line col pos) 'special)
+  (define (make-in read-in peek-in get-location)
+    (define in
+      (make-input-port 'special read-in peek-in void
+                       (lambda () (guard-evt (lambda () (sleep 0) never-evt)))
+                       (lambda (n evt target) #f)
+                       get-location))
+    (when get-location (port-count-lines! in))
+    in)
+  (define direct (list (lambda (bstr) special)
+                       (lambda (bstr skip evt) special)))
+  (define other (apply make-input-port 'other (append direct (list void))))
+  (define (peek-one in evt) (peek-byte-or-special in 0 evt))
+  (define (peek-avail in evt)
+    (define v (peek-bytes-avail! (make-bytes 4) 0 evt in))
+    (if (procedure? v) (v #f #f #f #f) v))
+  (for* ([procs (in-list (list (list other other) direct))]
+         [get-location (in-list (list #f (lambda () (sleep 0) (values 1 0 1))))]
+         [peeks (in-list (list (list peek-one peek-one)
+                               (list peek-avail peek-avail)
+                               (list peek-one peek-avail)))])
+    (define in (make-in (car procs) (cadr procs) get-location))
+    (define results (make-vector (length peeks) #f))
+    (define ts
+      (for/list ([peek (in-list peeks)]
+                 [i (in-naturals)])
+        (thread (lambda ()
+                  (define evt (port-progress-evt in))
+                  (vector-set! results i
+                               (for/and ([j (in-range 20)])
+                                 (eq? 'special (peek in evt))))))))
+    (for ([t (in-list ts)]) (sync t))
+    (test '#(#t #t) values results)))
+
 ;; Progress evts for a closed port should start out ready:
 (let ()
   (define-values (i o) (make-pipe))
@@ -1292,7 +1395,8 @@
     (when (and (memq (system-type) '(unix macosx))
                (file-exists? "/bin/sleep"))
       (define-values (sp stdout-in stdin-out stderr-in) (subprocess #f #f #f "/bin/sleep" "10"))
-      (define chunk (make-bytes (* 256 1024) 0))
+      ;; more than a pipe can hold; the capacity depends on the page size
+      (define chunk (make-bytes (* 4 1024 1024) 0))
       (define result 'none)
       (define t (thread (lambda ()
                           (set! result
@@ -2712,6 +2816,1142 @@
   (when (eq? 'chez-scheme (system-type 'vm))
     (define t (thread #:pool 'own (lambda () (tcp-close (tcp-listen 0 5 #t "127.0.0.1")))))
     (test t sync/timeout 10 t)))
+
+;; ----------------------------------------
+;; A progress event from a user's procedure is polled without holding
+;; the port's lock, so the event can raise an exception, escape, wait,
+;; and use the port
+
+;; BC leaves such an event to the port's peek procedure
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define (poll-with which p-box)
+    (case which
+      [(raise-wrap) (wrap-evt always-evt (lambda (v) (error "oops from event")))]
+      [(raise-guard) (guard-evt (lambda () (error "oops from event")))]
+      [(use-wrap) (wrap-evt always-evt (lambda (v) (port-closed? (unbox p-box))))]
+      [(use-guard) (guard-evt (lambda ()
+                                (port-closed? (unbox p-box))
+                                (file-position (unbox p-box))
+                                never-evt))]
+      [(sleep-wrap) (wrap-evt always-evt (lambda (v) (sleep 0.001) v))]
+      [(sleep-guard) (guard-evt (lambda () (sleep 0.001) never-evt))]
+      [(multiple) (wrap-evt always-evt (lambda (v) (values 1 2)))]
+      [(false) (wrap-evt always-evt (lambda (v) #f))]
+      [(always) always-evt]
+      [(semaphore) (make-semaphore)]
+      [(channel) (make-channel)]
+      [(never) never-evt]))
+  ;; each result is a port that starts with an "h" and uses `get-evt`,
+  ;; where `get-evt` is used after the first peek
+  (define (make-custom mode get-evt)
+    (define (custom rd pk)
+      (make-input-port 'custom rd pk void get-evt (lambda (amt progress-evt evt) #t)))
+    (define (make-hello-pipe)
+      (define-values (i o) (make-pipe))
+      (write-bytes #"hello" o)
+      i)
+    (case mode
+      [(procedures) (custom (lambda (bstr) (bytes-set! bstr 0 (char->integer #\h)) 1)
+                            (lambda (bstr skip progress-evt)
+                              (bytes-set! bstr 0 (char->integer #\h))
+                              1))]
+      [(returns-pipe) (let ([i (make-hello-pipe)])
+                        (custom (lambda (bstr) i)
+                                (lambda (bstr skip progress-evt) i)))]
+      [(bytes-port) (let ([i (open-input-bytes #"hello")])
+                      (custom i i))]
+      [(pipe-port) (let ([i (make-hello-pipe)])
+                     (custom i i))]
+      [(no-peek-port) (let* ([i (open-input-bytes #"hello")]
+                             [i (make-input-port 'no-peek (lambda (bstr) (read-bytes-avail! bstr i)) #f void)])
+                        (custom i i))]))
+
+  (define (check-progress-evt parallel? mode which)
+    (define p-box (box #f))
+    (define p (make-custom mode (lambda () (poll-with which p-box))))
+    (set-box! p-box p)
+    (define (try thunk)
+      (with-handlers ([exn:fail? (lambda (exn)
+                                   (and (regexp-match? #rx"oops from event" (exn-message exn))
+                                        'raised))])
+        (thunk)))
+    (define (go)
+      (define bstr (make-bytes 1))
+      (define first-byte (peek-byte p))
+      (define pe (port-progress-evt p))
+      (list first-byte
+            (try (lambda () (peek-bytes-avail! bstr 0 pe p)))
+            (try (lambda () (peek-bytes-avail!* bstr 0 pe p)))
+            (try (lambda () (peek-byte-or-special p 0 pe)))
+            ;; the port must still work
+            (peek-byte p)
+            (read-byte p)
+            (port-closed? p)))
+    (define result #f)
+    (define t (if parallel?
+                  (thread #:pool 'own (lambda () (set! result (go))))
+                  (thread (lambda () (set! result (go))))))
+    (test t (list 'check-progress-evt mode which parallel?) (sync/timeout 10 t))
+    (define peek-results
+      (case which
+        [(raise-wrap raise-guard) '(raised raised raised)]
+        [(use-guard sleep-guard never semaphore channel) '(1 1 104)]
+        [else '(0 0 0)]))
+    (test (append '(104) peek-results '(104 104 #f))
+          (list 'progress-evt mode which parallel?)
+          result))
+
+  (for* ([parallel? '(#f #t)]
+         [mode '(procedures returns-pipe bytes-port pipe-port no-peek-port)]
+         [which '(raise-wrap raise-guard use-wrap use-guard sleep-wrap sleep-guard
+                             multiple false always semaphore channel never)])
+    (check-progress-evt parallel? mode which)))
+
+;; A progress event that has become ready is checked correctly, even
+;; though the port's lock may no longer need atomic mode
+(let ()
+  (define (check make-port parallel?)
+    (define p (make-port))
+    (define pe (port-progress-evt p))
+    (define result #f)
+    (define (go)
+      (define bstr (make-bytes 1))
+      (define before (peek-bytes-avail! bstr 0 pe p))
+      (define before-special (peek-byte-or-special p 0 pe))
+      (define ready-before? (and (sync/timeout 0 pe) #t))
+      (read-byte p)
+      (define after (peek-bytes-avail! bstr 0 pe p))
+      (define after-special (peek-byte-or-special p 0 pe))
+      (define ready-after? (and (sync/timeout 0 pe) #t))
+      (define pe2 (port-progress-evt p))
+      (define again (peek-bytes-avail! bstr 0 pe2 p))
+      (define stale-commit (port-commit-peeked 1 pe always-evt p))
+      (define commit (port-commit-peeked 1 pe2 always-evt p))
+      (define after-commit (peek-bytes-avail! bstr 0 pe2 p))
+      (define next (read-byte p))
+      (close-input-port p)
+      (set! result (list before before-special ready-before?
+                         after after-special ready-after?
+                         again stale-commit commit after-commit next
+                         (peek-bytes-avail! bstr 0 pe2 p))))
+    (define t (if parallel? (thread #:pool 'own go) (thread go)))
+    (test t (list 'stale-progress-evt make-port parallel?) (sync/timeout 10 t))
+    (test (list 1 104 #f 0 0 #t 1 #f #t 0 108 0)
+          (list 'stale-progress-evt make-port parallel?)
+          result))
+  (define file (make-temporary-file))
+  (call-with-output-file file #:exists 'truncate (lambda (o) (write-bytes #"hello" o)))
+  (define (make-bytes-port) (open-input-bytes #"hello"))
+  (define (make-file-port) (open-input-file file))
+  (define (make-pipe-port)
+    (define-values (i o) (make-pipe))
+    (write-bytes #"hello" o)
+    i)
+  (define (make-no-peek-port)
+    (define i (make-bytes-port))
+    (make-input-port 'no-peek (lambda (bstr) (read-bytes-avail! bstr i)) #f void))
+  (define (make-limited-port)
+    (make-limited-input-port (make-bytes-port) 100))
+  (case (system-type 'vm)
+    [(chez-scheme)
+     (for* ([parallel? '(#f #t)]
+            [make-port (list make-bytes-port make-file-port make-pipe-port
+                             make-no-peek-port make-limited-port)])
+       (check make-port parallel?))]
+    [else
+     (check make-bytes-port #f)
+     (check make-pipe-port #f)])
+  (delete-file file))
+
+;; Parallel threads that peek and commit through a custom port
+;; get every byte once
+(when (eq? 'chez-scheme (system-type 'vm))
+  (define len 5000)
+  (define data (apply bytes (for/list ([i (in-range len)]) (modulo i 251))))
+  (define (check make-custom)
+    (define p (make-custom (open-input-bytes data)))
+    (define pieces (make-vector 3 #f))
+    (define ts
+      (for/list ([i (in-range 3)])
+        (thread #:pool 'own
+                (lambda ()
+                  (define bstr (make-bytes 50))
+                  (vector-set!
+                   pieces i
+                   (let loop ([accum null])
+                     (define pe (port-progress-evt p))
+                     (define n (peek-bytes-avail! bstr 0 pe p))
+                     (cond
+                       [(eof-object? n) accum]
+                       [(and (not (eqv? n 0))
+                             (port-commit-peeked n pe always-evt p))
+                        (loop (cons (subbytes bstr 0 n) accum))]
+                       [else (loop accum)])))))))
+    (for ([t (in-list ts)])
+      (test t (list 'parallel-commit make-custom) (sync/timeout 60 t)))
+    (define all (apply append (map (lambda (v) (or v null)) (vector->list pieces))))
+    (test len (list 'parallel-commit make-custom) (apply + (map bytes-length all)))
+    (test (sort (bytes->list data) <) sort (bytes->list (apply bytes-append all)) <)
+    (test #t andmap
+          (lambda (piece)
+            (for/and ([a (in-bytes piece)] [b (in-bytes piece 1)])
+              (= b (modulo (add1 a) 251))))
+          all))
+  (check (lambda (i) (make-limited-input-port i (* 2 len))))
+  (check (lambda (i)
+           (make-input-port 'redirect i i void
+                            (lambda () (port-progress-evt i))
+                            (lambda (amt pe evt) (port-commit-peeked amt pe evt i))))))
+
+;; ----------------------------------------
+;; The amount in a commit can be larger than any byte string
+
+(let ()
+  (define (check amt count?)
+    (define p (make-input-port 'big
+                               (lambda (bstr) (bytes-set! bstr 0 65) 1)
+                               (lambda (bstr skip progress-evt) (bytes-set! bstr 0 65) 1)
+                               void
+                               (lambda () never-evt)
+                               (lambda (amt progress-evt evt) #t)))
+    (when count? (port-count-lines! p))
+    (test 65 peek-byte p)
+    (test #t port-commit-peeked amt (port-progress-evt p) always-evt p)
+    (test amt file-position p)
+    (test-values (if count?
+                     (list 1 amt (add1 amt))
+                     (list #f #f (add1 amt)))
+                 (lambda () (port-next-location p)))
+    (test 65 read-byte p)
+    (test (add1 amt) file-position p))
+  (for* ([amt (if (eq? 'chez-scheme (system-type 'vm))
+                  (list 1 2 1000 (expt 2 40) (expt 2 59) (expt 2 70) (expt 10 100))
+                  (list 1 2 1000))]
+         [count? '(#f #t)])
+    (check amt count?)))
+
+;; committed bytes that have no content are counted like non-newline characters,
+;; including when they follow a return or complete a pending UTF-8 decoding
+(let ()
+  ;; commits the elements of `commits`, where each is a byte string or a number
+  ;; of bytes, and returns the file position and location after each commit
+  (define (commit-all commits as-bytes? init-position)
+    (define content #f)
+    (define p (make-input-port 'pending
+                               (lambda (bstr) 0)
+                               (lambda (bstr skip progress-evt) 0)
+                               void
+                               (lambda () never-evt)
+                               (lambda (amt progress-evt evt) content)
+                               #f
+                               void
+                               init-position))
+    (port-count-lines! p)
+    (for/list ([c (in-list commits)])
+      (define amt (if (bytes? c) (bytes-length c) c))
+      (set! content (cond
+                      [(bytes? c) c]
+                      [as-bytes? (make-bytes amt (char->integer #\x))]
+                      [else #t]))
+      ;; BC doesn't allow a commit of 0 bytes
+      (unless (or (and (eqv? amt 0) (not (eq? 'chez-scheme (system-type 'vm))))
+                  (port-commit-peeked amt (port-progress-evt p) always-evt p))
+        (error "commit failed"))
+      (define-values (line col pos) (port-next-location p))
+      (list (file-position p) line col pos)))
+  (test '((1 1 1 2) (4 1 4 5)) commit-all '(#"\316" 3) #f 1)
+  (test '((2 2 0 3) (5 2 3 6) (6 2 4 7)) commit-all '(#"a\r" 3 1) #f 1)
+  (for* ([before '(#"" #"a" #"\r" #"\n" #"\t" #"a\r" #"\316" #"\360\237" #"\360\237\230" #"\377" #"\r\316")]
+         [amt '(0 1 2 5)]
+         [after '(#"\n" #"\273" #"\r" 1)]
+         [init-position '(1 11)])
+    (define commits (list before amt after amt))
+    (test (commit-all commits #t init-position) commit-all commits #f init-position)))
+
+(let ()
+  (define file (make-temporary-file))
+  (call-with-output-file file #:exists 'truncate (lambda (o) (write-bytes #"hello" o)))
+  (define f (open-input-file file))
+  (for ([p (list (open-input-bytes #"hello")
+                 f
+                 (let-values ([(i o) (make-pipe)])
+                   (write-bytes #"hello" o)
+                   (close-output-port o)
+                   i))])
+    (test #"hello" peek-bytes 5 0 p)
+    (test #t port-commit-peeked (expt 10 100) (port-progress-evt p) always-evt p)
+    (test 5 file-position p)
+    (test eof read-byte p))
+  (close-input-port f)
+  (delete-file file))
+
+;; ----------------------------------------
+;; Operations on closed ports and on structures that act as ports
+
+(let ()
+  (struct in (port a b) #:property prop:input-port 0)
+  (struct out (port a b) #:property prop:output-port 0)
+  (struct in+out (i o a) #:property prop:input-port 0 #:property prop:output-port 1)
+  (define file (make-temporary-file))
+  (call-with-output-file file #:exists 'truncate (lambda (o) (write-bytes #"hello" o)))
+
+  ;; the values of the other fields don't matter
+  (for ([v (list #f #t 0 'atomic)])
+    (define-values (i o) (make-pipe))
+    (write-bytes #"abc" o)
+    (test 3 pipe-content-length (in i v v))
+    (test 3 pipe-content-length (out o v v))
+    (test #"abc" read-bytes 3 i)
+    (test 0 pipe-content-length (in i v v))
+    (err/rt-test (pipe-content-length (in (open-input-bytes #"") v v)) exn:fail:contract?)
+
+    (define fo (open-output-file file #:exists 'truncate))
+    (define w (out fo v v))
+    (write-bytes #"0123456789" w)
+    (test (void) file-truncate w 5)
+    (test 5 file-size file)
+    (close-output-port w)
+    (err/rt-test (file-truncate w 1) exn:fail? #rx"closed|error|failed")
+    (test 5 file-size file))
+
+  ;; only the input side is a file stream
+  (let ([i (open-input-file file)]
+        [o (open-output-bytes)])
+    (define io (in+out i o #f))
+    (with-handlers ([exn:fail:contract? void])
+      (file-truncate io 0))
+    (test 5 file-size file)
+    (test 1 write-bytes #"x" o)
+    (test #"x" get-output-bytes o)
+    (test (char->integer #\0) read-byte i)
+    (close-input-port i))
+  (err/rt-test (file-truncate (open-output-bytes) 0) exn:fail:contract?)
+
+  (define (check-usable who)
+    (define p (open-input-file file))
+    (test (char->integer #\0) who (read-byte p))
+    (close-input-port p))
+  (let ([i (open-input-file file)]
+        [o (open-output-file file #:exists 'append)])
+    (define (lock/unlock i o)
+      (case (system-type)
+        [(windows) (void)]
+        [else
+         (test #t port-try-file-lock? i 'shared)
+         (test (void) port-file-unlock i)
+         (test #t port-try-file-lock? o 'exclusive)
+         (test (void) port-file-unlock o)]))
+    (lock/unlock i o)
+    (when (eq? 'chez-scheme (system-type 'vm))
+      (lock/unlock (in i #f #f) (out o #f #f)))
+    (close-input-port i)
+    (close-output-port o)
+    (define closed-rx (if (eq? 'chez-scheme (system-type 'vm))
+                          #rx"port is closed"
+                          #rx"expected: file-stream-port[?]"))
+    (for ([i (list i (in i #f #f))]
+          [o (list o (out o #f #f))])
+      (err/rt-test (port-try-file-lock? i 'shared) exn:fail? closed-rx)
+      (err/rt-test (port-file-unlock i) exn:fail? closed-rx)
+      (err/rt-test (port-try-file-lock? o 'exclusive) exn:fail? closed-rx)
+      (err/rt-test (port-file-unlock o) exn:fail? closed-rx)
+      (check-usable 'after-closed-lock)))
+
+  (let ()
+    (define l (tcp-listen 0 5 #t "127.0.0.1"))
+    (define-values (h port h2 p2) (tcp-addresses l #t))
+    (define-values (i o) (tcp-connect "127.0.0.1" port))
+    (define-values (i2 o2) (tcp-accept l))
+    (test (void) tcp-abandon-port (out o #f #f))
+    (test #t port-closed? o)
+    (test (void) tcp-abandon-port (in i #f #f))
+    (test #t port-closed? i)
+    (close-input-port i2)
+    (close-output-port o2)
+    (tcp-close l))
+
+  ;; a chaperone's procedure is not called with the port's lock held
+  (when (eq? 'chez-scheme (system-type 'vm))
+    (for ([act (list (lambda (p) (error "oops from accessor"))
+                     (lambda (p) (port-closed? p))
+                     (lambda (p) (sleep 0.001)))])
+      (define-values (pi po) (make-pipe))
+      (write-bytes #"hello" po)
+      (define calls 0)
+      (define ip
+        (make-input-port 'i
+                         (lambda (bstr) 0)
+                         (lambda (bstr skip progress-evt)
+                           (set! calls (add1 calls))
+                           (cond
+                             [(= calls 1)
+                              (chaperone-struct (in pi #f #f) in-port
+                                                (lambda (s v) (act ip) v))]
+                             [else
+                              (bytes-set! bstr 0 65)
+                              1]))
+                         void))
+      (define op
+        (make-output-port 'o
+                          always-evt
+                          (lambda (bstr start end non-block? breakable?)
+                            (set! calls (add1 calls))
+                            (if (= calls 1)
+                                (chaperone-struct (out po #f #f) out-port
+                                                  (lambda (s v) (act op) v))
+                                (- end start)))
+                          void))
+      (define (check-returns thunk p)
+        (define t (thread (lambda ()
+                            (with-handlers ([exn:fail? void])
+                              (thunk)))))
+        ;; some of the calls wait for the port that the structure contains
+        (sync/timeout 0.1 t)
+        (kill-thread t)
+        (test #f port-closed? p))
+      (check-returns (lambda () (peek-byte ip)) ip)
+      (set! calls 0)
+      (check-returns (lambda () (write-bytes-avail #"x" op)) op)))
+
+  (delete-file file))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When a `write-special` procedure returns an event, the port isn't
+;; locked while the event is synchronized, and it must be locked again
+;; to handle the event's result
+
+(let ()
+  (define (ready v) (wrap-evt always-evt (lambda (_) v)))
+  (define (make get-result)
+    (define calls 0)
+    (make-output-port 'o
+                      always-evt
+                      (lambda (bstr start end non-block? breakable?) (- end start))
+                      void
+                      (lambda (v non-block? breakable?)
+                        (set! calls (add1 calls))
+                        (get-result calls))))
+  (define (redirect o)
+    (make-output-port 'r always-evt o void o))
+  ;; the port must be usable by other threads after `write-special`
+  (define (check-usable p pos)
+    (define done (thread (lambda () (write-bytes #"abc" p))))
+    (test #t `(usable ,pos) (and (sync/timeout 10 done) #t))
+    (test (+ pos 3) file-position p))
+
+  (for* ([wrap (list values redirect)]
+         [prepare (list void
+                        ;; makes the lock require atomic mode
+                        (lambda (p) (sync/timeout 0 (port-closed-evt p)))
+                        ;; makes the lock contended
+                        (lambda (p)
+                          (for-each sync
+                                    (for/list ([i 3])
+                                      (thread #:pool 'own
+                                              (lambda ()
+                                                (for ([j 300]) (port-closed? p))))))))]
+         [start (list thread
+                      (lambda (thunk) (thread #:pool 'own thunk)))]
+         [get-result (list (lambda (calls) (ready #t))
+                           (lambda (calls) (ready 0))
+                           (lambda (calls) (ready (ready (ready 'done))))
+                           (lambda (calls)
+                             (wrap-evt (alarm-evt (+ 5 (current-inexact-milliseconds)))
+                                       (lambda (_) #t))))])
+    (define p (wrap (make get-result)))
+    (port-count-lines! p)
+    (prepare p)
+    (define result #f)
+    (define t (start (lambda ()
+                       (set! result
+                             (with-handlers ([void values])
+                               (list (write-special 'x p) (write-special 'y p)))))))
+    (test #t `(write-special finishes) (and (sync/timeout 10 t) #t))
+    (test '(#t #t) `(write-special event) result)
+    (test-values '(1 2 3) (lambda () (port-next-location p)))
+    (test #f write-special-avail* 'z p)
+    (check-usable p 2))
+
+  ;; a #f result means that the special wasn't written; BC doesn't try again
+  (let ([p (make (lambda (calls) (if (calls . < . 3) (ready #f) #t)))])
+    (define written? (eq? 'chez-scheme (system-type 'vm)))
+    (test written? write-special 'x p)
+    (check-usable p (if written? 1 0)))
+
+  ;; an exception, break, or kill while waiting for the event
+  (let ([p (make (lambda (calls) (wrap-evt always-evt (lambda (_) (raise 'oops)))))])
+    (test 'oops 'write-special-exn (with-handlers ([symbol? values]) (write-special 'x p)))
+    (check-usable p 0))
+  (for ([stop (list break-thread kill-thread)])
+    (define waiting (make-semaphore))
+    (define p (make (lambda (calls)
+                      (guard-evt (lambda () (semaphore-post waiting) never-evt)))))
+    (define t (thread (lambda ()
+                        (with-handlers ([exn:break? void])
+                          (write-special 'x p)))))
+    (sync waiting)
+    (check-usable p 0)
+    (stop t)
+    (test #t `(stopped) (and (sync/timeout 10 t) #t))
+    (test 3 file-position p))
+
+  ;; the port is closed while waiting for the event
+  (let ()
+    (define waiting (make-semaphore))
+    (define continue (make-semaphore))
+    (define p (make (lambda (calls)
+                      (guard-evt (lambda ()
+                                   (semaphore-post waiting)
+                                   (wrap-evt continue (lambda (_) #t)))))))
+    (define result #f)
+    (define t (thread (lambda () (set! result (write-special 'x p)))))
+    (sync waiting)
+    (close-output-port p)
+    (semaphore-post continue)
+    (test #t `(write-special finishes) (and (sync/timeout 10 t) #t))
+    (test #t `(write-special closed) result)
+    (test #t port-closed? p)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A custom port's procedure can get a byte string that is shorter than
+;; the one supplied to the read or peek, and a result count that is too
+;; large for the procedure's byte string is an error
+
+(for* ([evt? '(#f #t)]
+       [start '(0 1)])
+  (define (too-many bstr)
+    (define n (add1 (bytes-length bstr)))
+    (if evt? (wrap-evt always-evt (lambda (_) n)) n))
+  (define p (make-input-port 'too-many
+                             too-many
+                             (lambda (bstr skip progress-evt) (too-many bstr))
+                             void))
+  (define bstr (make-bytes 10000 7))
+  (err/rt-test (read-bytes-avail! bstr p start) exn:fail:contract? #rx"larger than the supplied")
+  (err/rt-test (peek-bytes-avail! bstr 0 #f p start) exn:fail:contract? #rx"larger than the supplied")
+  (test 7 bytes-ref bstr 9999))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Helpers for waits that must end: `(waiting thunk)` runs `thunk` in a
+;; thread, and calling the result waits for the thread's result
+
+(define port-test-cs? (eq? 'chez-scheme (system-type 'vm)))
+
+(define (waiting thunk #:start [start thread])
+  (define result 'stuck)
+  (define t (start (lambda ()
+                     (set! result (with-handlers ([(lambda (x) (not (exn:break? x))) values])
+                                    (thunk))))))
+  (sync/timeout 0.05 t)
+  (lambda ()
+    (define r (if (sync/timeout 20 t) result 'stuck))
+    (kill-thread t)
+    r))
+
+(define (closed-exn? v)
+  (and (exn:fail? v)
+       (regexp-match? #rx"port is closed" (exn-message v))))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A port's commits can still be served after the custodian of a thread
+;; that committed is shut down, and when the current custodian is shut
+;; down
+
+(for ([make (list (lambda () (open-input-bytes #"abcdef"))
+                  (lambda ()
+                    (define-values (i o) (make-pipe))
+                    (write-bytes #"abcdef" o)
+                    i))])
+  (define p (make))
+  (define c (make-custodian))
+  (define dead (make-custodian))
+  (custodian-shutdown-all dead)
+  (parameterize ([current-custodian c])
+    (waiting (lambda ()
+               (port-commit-peeked 1 (port-progress-evt p) (make-semaphore) p))))
+  (custodian-shutdown-all c)
+  (for ([cust (list (current-custodian) dead)])
+    (define s (make-semaphore))
+    (define get (waiting (lambda ()
+                           (define evt (port-progress-evt p))
+                           (parameterize ([current-custodian cust])
+                             (port-commit-peeked 1 evt s p)))))
+    (semaphore-post s)
+    (test #t get))
+  (test #"cdef" peek-bytes 4 0 p)
+  ;; progress was made already
+  (define evt (port-progress-evt p))
+  (test (char->integer #\c) read-byte p)
+  (test #f (lambda ()
+             (parameterize ([current-custodian dead])
+               (port-commit-peeked 1 evt always-evt p))))
+  (test #"def" read-bytes 3 p))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When the thread of a waiting commit ends or escapes, the commit's
+;; event must not retain the port
+
+(when port-test-cs?
+  (define s (make-semaphore))
+  (for* ([make (list (lambda () (open-input-bytes #"abcdef"))
+                     (lambda ()
+                       (define-values (i o) (make-pipe))
+                       (write-bytes #"abcdef" o)
+                       i))]
+         [end (list (lambda (c t) (custodian-shutdown-all c))
+                    (lambda (c t) (kill-thread t))
+                    (lambda (c t) (break-thread t))
+                    (lambda (c t) (thread-suspend t) (custodian-shutdown-all c)))])
+    (define N 20)
+    (define ports
+      (for/list ([k N])
+        (define c (make-custodian))
+        (define p (make))
+        (define t (parameterize ([current-custodian c])
+                    (thread (lambda ()
+                              (with-handlers ([exn:break? void])
+                                (port-commit-peeked 1 (port-progress-evt p) s p))))))
+        (sync (system-idle-evt))
+        (test #t thread-running? t)
+        (end c t)
+        (thread-wait t)
+        (make-weak-box p)))
+    (sync (system-idle-evt))
+    (for ([k 3]) (collect-garbage))
+    (define alive (for/sum ([p (in-list ports)]) (if (weak-box-value p) 1 0)))
+    (test #t < alive (quotient N 4)))
+  ;; none of the commits completes later
+  (semaphore-post s)
+  (sync (system-idle-evt))
+  (test #t semaphore-try-wait? s))
+
+;; A thread made with `thread/suspend-to-kill` is only suspended when its
+;; custodian is shut down; without a custodian it can be collected, and its
+;; waiting commit must not retain it or the port. Resumed with a
+;; benefactor, it can still complete the commit.
+(when port-test-cs?
+  (define s (make-semaphore))
+  (define (make-port pipe?)
+    (cond
+      [pipe?
+       (define-values (i o) (make-pipe))
+       (write-bytes #"abcdef" o)
+       i]
+      [else (open-input-bytes #"abcdef")]))
+  (define (start-commit p)
+    (define c (make-custodian))
+    (define result (box 'none))
+    (define t (parameterize ([current-custodian c])
+                (thread/suspend-to-kill
+                 (lambda ()
+                   (set-box! result (port-commit-peeked 1 (port-progress-evt p) s p))))))
+    (sync (system-idle-evt))
+    (custodian-shutdown-all c)
+    (sync (system-idle-evt))
+    (test #f thread-running? t)
+    (values t result))
+  (for ([pipe? '(#f #t)])
+    (define N 20)
+    (define ports
+      (for/list ([k N])
+        (define p (make-port pipe?))
+        (start-commit p)
+        (make-weak-box p)))
+    (sync (system-idle-evt))
+    (for ([k 3]) (collect-garbage))
+    (define alive (for/sum ([p (in-list ports)]) (if (weak-box-value p) 1 0)))
+    (test #t < alive (quotient N 4))
+    (define p (make-port pipe?))
+    (define-values (t result) (start-commit p))
+    (thread-resume t (current-thread))
+    (semaphore-post s)
+    (test t sync/timeout 10 t)
+    (test #t unbox result)
+    (test (char->integer #\b) read-byte p)))
+
+;; The same when the port stays reachable and its commits are also
+;; served for a thread that keeps running: the suspended threads can
+;; still be collected
+(when port-test-cs?
+  (for ([pipe? '(#f #t)])
+    (define s (make-semaphore))
+    (define p (if pipe?
+                  (let-values ([(i o) (make-pipe)]) (write-bytes #"abcdef" o) i)
+                  (open-input-bytes #"abcdef")))
+    (define live-s (make-semaphore))
+    (define live (waiting (lambda () (port-commit-peeked 1 (port-progress-evt p) live-s p))))
+    (define N 20)
+    (define threads
+      (for/list ([k N])
+        (define c (make-custodian))
+        (define t (parameterize ([current-custodian c])
+                    (thread/suspend-to-kill
+                     (lambda () (port-commit-peeked 1 (port-progress-evt p) s p)))))
+        (sync (system-idle-evt))
+        (custodian-shutdown-all c)
+        (make-weak-box t)))
+    (sync (system-idle-evt))
+    (for ([k 3]) (collect-garbage))
+    (define alive (for/sum ([t (in-list threads)]) (if (weak-box-value t) 1 0)))
+    (test #t < alive (quotient N 4))
+    (semaphore-post live-s)
+    (test #t live)
+    (test (char->integer #\b) read-byte p)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; The value of a channel that is the event for a commit doesn't matter
+
+(let ()
+  (define p (open-input-bytes #"abcdef"))
+  (define ch (make-channel))
+  (define put (waiting (lambda () (channel-put ch #f) 'put)))
+  (test #t port-commit-peeked 1 (port-progress-evt p) ch p)
+  (test 'put put)
+  (define get (waiting (lambda () (channel-get ch))))
+  (test #t port-commit-peeked 1 (port-progress-evt p) (channel-put-evt ch #f) p)
+  (test #f get)
+  (test #"cdef" read-bytes 10 p))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; The other side of a channel can arrive while a commit waits, and a
+;; plain `channel-get` or `channel-put` must wake the commit
+
+(for ([make-evt (list values (lambda (ch) (channel-put-evt ch 'v)))]
+      [others (list (list (lambda (ch) (channel-put ch 'v) 'done)
+                          (lambda (ch) (sync (channel-put-evt ch 'v) (make-semaphore)) 'done))
+                    (list (lambda (ch) (channel-get ch) 'done)
+                          (lambda (ch) (sync ch (make-semaphore)) 'done)))])
+  (for ([other (in-list others)])
+    (define p (open-input-bytes #"abcdef"))
+    (define ch (make-channel))
+    (define commit (waiting (lambda ()
+                              (port-commit-peeked 1 (port-progress-evt p) (make-evt ch) p))))
+    (define peer (waiting (lambda () (other ch))))
+    (test #t commit)
+    (test 'done peer)
+    (test (char->integer #\b) read-byte p)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; An impersonator's procedures for a commit's event are called without
+;; the port lock and not in atomic mode; BC doesn't allow impersonators
+
+(when port-test-cs?
+  (define (use-port p)
+    (test 0 file-position p)
+    (sync/timeout 0.01 never-evt))
+  (for ([wait? '(#f #t)])
+    (define p (open-input-bytes #"abcdef"))
+    (define ch (make-channel))
+    (define calls 0)
+    (define (peer)
+      (waiting (lambda () (channel-put ch 'v) 'done)))
+    (define (wrap ch get)
+      (chaperone-channel ch
+                         (lambda (ch) (set! calls (add1 calls)) (get) (values ch values))
+                         (lambda (ch v) v)))
+    ;; nested impersonators
+    (define evt (wrap (wrap ch (lambda () (use-port p))) (lambda () (use-port p))))
+    (define peer1 (and (not wait?) (peer)))
+    (define commit (waiting (lambda ()
+                              (port-commit-peeked 1 (port-progress-evt p) evt p))))
+    (define peer2 (and wait? (peer)))
+    (test #t commit)
+    (test 'done (or peer1 peer2))
+    (test 2 values calls)
+    ;; an exception goes to the committing thread
+    (define r
+      (with-handlers ([symbol? values])
+        (port-commit-peeked 1 (port-progress-evt p) (wrap ch (lambda () (raise 'oops))) p)))
+    (test 'oops values r)
+    (sleep)
+    (test #"bcdef" read-bytes 10 p)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A waiting commit ends without a commit when the port is closed, and
+;; then its event isn't chosen. In BC, the commit waits for its event.
+
+(when port-test-cs?
+  (define path (make-temporary-file "commitclose~a"))
+  (call-with-output-file path #:exists 'truncate (lambda (o) (write-bytes #"abcdef" o)))
+  (for* ([make (list (lambda () (open-input-bytes #"abcdef"))
+                     (lambda ()
+                       (define-values (i o) (make-pipe))
+                       (write-bytes #"abcdef" o)
+                       i)
+                     (lambda () (make-limited-input-port (open-input-bytes #"abcdef") 5))
+                     (lambda () (open-input-file path)))]
+         [how '(close shutdown)]
+         [start (list thread (lambda (thunk) (thread #:pool 'own thunk)))])
+    (define c (make-custodian))
+    (define p (parameterize ([current-custodian c]) (make)))
+    (test (char->integer #\a) peek-byte p)
+    (define evt (port-progress-evt p))
+    (define s (make-semaphore))
+    (define commit (waiting #:start start (lambda () (port-commit-peeked 1 evt s p))))
+    (define progress (waiting #:start start (lambda () (sync evt) 'progress)))
+    (cond
+      [(eq? how 'close) (close-input-port p)]
+      [else (custodian-shutdown-all c)])
+    (cond
+      [(port-closed? p)
+       (test #f commit)
+       (test 'progress progress)
+       (semaphore-post s)
+       (test #t semaphore-try-wait? s)]
+      [else
+       ;; the port isn't managed by a custodian
+       (test 'shutdown values how)
+       (semaphore-post s)
+       (test #t commit)
+       (test 'progress progress)]))
+  (delete-file path))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A commit makes room in a pipe in the same way as a read
+
+(let ()
+  (define-values (i o) (make-pipe 4))
+  (write-bytes #"abcd" o)
+  (define write (waiting (lambda () (write-bytes #"efgh" o))))
+  (test #"abcd" peek-bytes 4 0 i)
+  (test #t port-commit-peeked 4 (port-progress-evt i) always-evt i)
+  (test 4 write)
+  (test #"efgh" read-bytes 4 i))
+
+;; a peeked byte allows one more, but only until it's consumed
+(for ([consume (list (lambda (n i) (read-bytes n i))
+                     (lambda (n i) (port-commit-peeked n (port-progress-evt i) always-evt i)))])
+  (define-values (i o) (make-pipe 4))
+  (write-bytes #"abcd" o)
+  (test #"abcd" peek-bytes 4 0 i)
+  (consume 4 i)
+  ;; a single write can take less than there is room for
+  (test 4 (lambda ()
+            (let loop ([n 0])
+              (define k (write-bytes-avail* #"efghijkl" o))
+              (if (zero? k) n (loop (+ n k))))))
+  (test 4 pipe-content-length i))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When a read produces an EOF while another read makes the port use a
+;; pipe, the EOF comes after the pipe's content
+
+(for* ([evt? '(#f #t)]
+       [peek? '(#f #t)])
+  (define-values (i o) (make-pipe))
+  (define calls 0)
+  (define gos (list (make-semaphore) (make-semaphore)))
+  (define (result v) (if evt? (wrap-evt always-evt (lambda (_) v)) v))
+  (define p (make-input-port 'eof-after-pipe
+                             (lambda (bstr)
+                               (define n calls)
+                               (set! calls (add1 calls))
+                               (when (n . < . 2)
+                                 (semaphore-wait (list-ref gos n)))
+                               (case n
+                                 [(0) (write-bytes #"abcd" o) (result i)]
+                                 [else (result eof)]))
+                             (and peek?
+                                  (lambda (bstr skip progress-evt) (result eof)))
+                             void))
+  (when (and port-test-cs? (not peek?))
+    (file-stream-buffer-mode p 'none))
+  (define r1 (waiting (lambda () (read-byte p))))
+  (define r2 (waiting (lambda () (read-byte p))))
+  (semaphore-post (car gos))
+  (define b1 (r1))
+  (semaphore-post (cadr gos))
+  (define b2 (r2))
+  (when port-test-cs?
+    (test 100 peek-byte p 1)
+    (test eof peek-byte p 2))
+  (define rest (for/list ([k 4]) (read-byte p)))
+  (when port-test-cs?
+    (test (list 97 98 99 100 eof eof) values (list* b1 b2 rest))))
+
+;; an EOF for a peek is dropped if a read makes the port use a pipe
+;; that has content at the peek's position
+(when port-test-cs?
+  (for* ([evt? '(#f #t)]
+         [commit? '(#f #t)]
+         [skip '(0 2 3)])
+    (define-values (i o) (make-pipe))
+    (write-bytes #"abcd" o)
+    (define peeking (make-semaphore))
+    (define go (make-semaphore))
+    (define got-pipe? #f)
+    (define (result v) (if evt? (wrap-evt always-evt (lambda (_) v)) v))
+    (define p (make-input-port 'peek-eof-after-pipe
+                               (lambda (bstr)
+                                 (cond
+                                   [got-pipe? eof]
+                                   [else (set! got-pipe? #t) i]))
+                               (lambda (bstr skip progress-evt)
+                                 (cond
+                                   [(semaphore-try-wait? peeking)
+                                    (semaphore-wait go)
+                                    (result eof)]
+                                   [else eof]))
+                               void
+                               (and commit? (lambda () (port-progress-evt i)))
+                               (and commit? (lambda (amt progress evt)
+                                              (port-commit-peeked amt progress evt i)))))
+    (semaphore-post peeking)
+    (define peek (waiting (lambda () (peek-byte p skip))))
+    (test (char->integer #\a) read-byte p)
+    (semaphore-post go)
+    (test (if (= skip 3) eof (+ (char->integer #\b) skip)) peek)
+    ;; the EOF was not held back
+    (when (skip . < . 3)
+      (test #"bcd" peek-bytes 3 0 p)
+      (test #"bcd" read-bytes 4 p))))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A structure that is a pipe through a port property works as a pipe
+;; result for a custom port
+
+(let ()
+  (struct in (p) #:property prop:input-port 0)
+  (struct out (p) #:property prop:output-port 0)
+  (define (ready v) (wrap-evt always-evt (lambda (_) v)))
+  (for ([result (list values ready)])
+    (let ()
+      (define-values (i o) (make-pipe))
+      (write-bytes #"abc" o)
+      (define p (make-input-port 'in (lambda (bstr) (result (in i))) #f void))
+      (test #"abc" (waiting (lambda () (read-bytes 3 p)))))
+    (let ()
+      (define-values (i o) (make-pipe))
+      (write-bytes #"abc" o)
+      (define p (make-input-port 'in
+                                 (lambda (bstr) (result (in i)))
+                                 (lambda (bstr skip evt) (result (in i)))
+                                 void))
+      (test #"bc" (waiting (lambda () (peek-bytes 2 1 p))))
+      (test #"abc" (waiting (lambda () (read-bytes 3 p)))))
+    (let ()
+      (define-values (i o) (make-pipe))
+      (define p (make-output-port 'out always-evt
+                                  (lambda (bstr start end non-block? breakable?) (result (out o)))
+                                  void))
+      (test 3 (waiting (lambda () (write-bytes #"abc" p))))
+      (test 2 (waiting (lambda () (write-bytes #"de" p))))
+      (test #"abcde" read-bytes 5 i)))
+  ;; the event of a write procedure can produce a pipe
+  (let ()
+    (define-values (i o) (make-pipe))
+    (define p (make-output-port 'out always-evt
+                                (lambda (bstr start end non-block? breakable?) (ready o))
+                                void))
+    (test 3 (waiting (lambda () (write-bytes #"abc" p))))
+    (test #"abc" read-bytes 3 i)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Each result of a `get-location` procedure can be #f by itself
+
+(for ([loc '((1 #f #f) (1 0 #f) (#f #f 5) (#f 3 #f) (#f #f #f) (4 5 6))])
+  (define p (make-input-port 'loc (lambda (bstr) eof) #f void #f #f
+                             (lambda () (apply values loc))))
+  (port-count-lines! p)
+  (test loc call-with-values (lambda () (port-next-location p)) list))
+(when port-test-cs?
+  (for ([loc '((#f bad 1) (#f 0 bad) (bad 0 1) (#f -1 1) (#f 0 0))])
+    (define p (make-input-port 'loc (lambda (bstr) eof) #f void #f #f
+                               (lambda () (apply values loc))))
+    (port-count-lines! p)
+    (err/rt-test (port-next-location p) exn:fail:contract?)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Counting for a special value after a pending carriage return or an
+;; incomplete UTF-8 sequence
+
+(for ([pre (list #"a\r" #"a\316" #"a\347\225" #"a")]
+      [loc (list '(2 1 4) '(1 3 4) '(1 4 5) '(1 2 3))])
+  (define count 0)
+  (define p (make-input-port 'special
+                             (lambda (bstr)
+                               (define n count)
+                               (set! count (add1 count))
+                               (cond
+                                 [(n . < . (bytes-length pre)) (bytes-set! bstr 0 (bytes-ref pre n)) 1]
+                                 [(= n (bytes-length pre)) (lambda (src line col pos) 'special)]
+                                 [else eof]))
+                             (lambda (bstr skip evt) 0)
+                             void))
+  (port-count-lines! p)
+  (test pre read-bytes (bytes-length pre) p)
+  (test 'special read-byte-or-special p)
+  (define done (waiting (lambda () (call-with-values (lambda () (port-next-location p)) list))))
+  (test loc done))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Moving the position of a byte-string port past the end fills with 0
+;; and keeps the content that was after the old position
+
+(for ([size '(16 40 100 256 4096 100000)])
+  (define o (open-output-bytes))
+  (write-bytes #"0123456789abcdef" o)
+  (file-position o 2)
+  (file-position o size)
+  (test size file-position o)
+  (define content (bytes-append #"0123456789abcdef" (make-bytes (- size 16))))
+  (test content get-output-bytes o)
+  (write-bytes #"xyz" o)
+  (test (bytes-append content #"xyz") get-output-bytes o)
+  (file-position o 1)
+  (write-bytes #"!" o)
+  (test (bytes-append #"0!23456789abcdef" (make-bytes (- size 16)) #"xyz") get-output-bytes o))
+(for ([i 200])
+  (define o (open-output-bytes))
+  (file-position o 300)
+  (unless (equal? (make-bytes 300) (get-output-bytes o))
+    (test 'zeros values 'other)))
+;; an allocation that a custodian's limit rejects leaves the port usable
+(when (and port-test-cs?
+           (custodian-memory-accounting-available?))
+  (define c (make-custodian))
+  (custodian-limit-memory c (* 256 1024 1024))
+  (define o (open-output-bytes))
+  (write-bytes #"abc" o)
+  (test #t exn:fail:out-of-memory?
+        ((parameterize ([current-custodian c])
+           (waiting (lambda () (file-position o (expt 2 40)))))))
+  (test 1 (waiting (lambda () (write-bytes #"d" o))))
+  (test #"abcd" get-output-bytes o))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; An event for writing is ready with an error after the port is closed
+
+(for ([make (list (lambda ()
+                    (define-values (i o) (make-pipe 4))
+                    (values o (lambda () (test eof read-bytes 1 i))))
+                  (lambda ()
+                    (define-values (i o) (make-pipe 4))
+                    (write-bytes #"abcd" o)
+                    (values o (lambda () (test #"abcd" read-bytes 10 i))))
+                  (lambda ()
+                    (define o (open-output-bytes))
+                    (values o (lambda () (test #"" get-output-bytes o)))))])
+  (define-values (o check) (make))
+  (define evt (write-bytes-avail-evt #"xy" o))
+  (close-output-port o)
+  (test #t closed-exn? ((waiting (lambda () (sync evt)))))
+  (check))
+(let ()
+  (define-values (i o) (make-pipe 4))
+  (write-bytes #"abcd" o)
+  (define write (waiting (lambda () (sync (write-bytes-avail-evt #"xy" o)))))
+  (close-output-port o)
+  (test #t closed-exn? (write)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; When a `write-bytes*` waits, writes by other threads and the vectored
+;; write must agree on the port's position
+
+(let ([write-bytes* (namespace-variable-value 'write-bytes* #t (lambda () #f))])
+  (when (and write-bytes*
+             (memq (system-type) '(unix macosx))
+             (file-exists? "/bin/cat"))
+    (define-values (sp i o e) (subprocess #f #f #f "/bin/cat"))
+    (define size (* 4 1024 1024))
+    (define write (waiting (lambda ()
+                             (write-bytes* (for/list ([k 4]) (make-bytes size 65)) o))))
+    (test 10 write-bytes #"0123456789" o)
+    (define received (waiting (lambda ()
+                                (define buf (make-bytes 65536))
+                                (let loop ([n 0])
+                                  (define k (read-bytes-avail! buf i))
+                                  (if (eof-object? k) n (loop (+ n k)))))))
+    (test (* 4 size) write)
+    (test (+ 10 (* 4 size)) file-position o)
+    (close-output-port o)
+    (test (+ 10 (* 4 size)) received)
+    (subprocess-wait sp)
+    (close-input-port i)
+    (close-input-port e)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; The file descriptor of a closed port is not available
+
+(let ([unsafe-port->file-descriptor
+       (dynamic-require 'ffi/unsafe/port 'unsafe-port->file-descriptor)])
+  (define path (make-temporary-file "fdclosed~a"))
+  (struct in (p) #:property prop:input-port 0)
+  (define i (open-input-file path))
+  (define o (open-output-file path #:exists 'truncate))
+  (when port-test-cs?
+    (test (unsafe-port->file-descriptor i) unsafe-port->file-descriptor (in i)))
+  (test #f not (unsafe-port->file-descriptor i))
+  (test #f not (unsafe-port->file-descriptor o))
+  (close-input-port i)
+  (close-output-port o)
+  (test #f unsafe-port->file-descriptor i)
+  (test #f unsafe-port->file-descriptor o)
+  (test #f unsafe-port->file-descriptor (open-input-bytes #""))
+  (delete-file path))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; A progress event ends a peek that waits for more input, even when no
+;; input arrives; BC's peeks don't check the event while they wait
+
+(when port-test-cs?
+  (define (pipe-in)
+    (define-values (i o) (make-pipe))
+    (values i i o))
+  (define (forward-to make)
+    (lambda ()
+      (define-values (i o) (make-pipe))
+      (values (make i) i o)))
+  (define (commit-to in)
+    (lambda (n pe target) (port-commit-peeked n (port-progress-evt in) target in)))
+  (define (redirect in)
+    (make-input-port 'redirect in in void
+                     (lambda () (port-progress-evt in))
+                     (commit-to in)))
+  ;; the other port doesn't know this event
+  (define (redirect/own-evt in)
+    (make-input-port 'redirect in in void
+                     (lambda () (wrap-evt (port-progress-evt in) void))
+                     (commit-to in)))
+  ;; checks that the event that it gets is its own
+  (define (call in)
+    (make-input-port 'call
+                     (lambda (bstr) (read-bytes-avail!* bstr in))
+                     (lambda (bstr skip pe)
+                       (define n (peek-bytes-avail!* bstr skip pe in))
+                       (cond
+                         [(not (eqv? n 0)) n]
+                         [(and pe (sync/timeout 0 pe)) #f]
+                         [else (wrap-evt (peek-bytes-evt 1 skip #f in) (lambda (v) 0))]))
+                     void
+                     (lambda () (port-progress-evt in))
+                     (commit-to in)))
+  (for* ([make (in-list (list pipe-in
+                              (forward-to redirect)
+                              (forward-to redirect/own-evt)
+                              (forward-to call)
+                              (forward-to (lambda (in) (redirect (call in))))
+                              (forward-to (lambda (in) (redirect/own-evt (call in))))
+                              (forward-to (lambda (in) (redirect (redirect (call in)))))))]
+         [peek (in-list (list (lambda (skip pe in)
+                                (peek-bytes-avail! (make-bytes 4) skip pe in))
+                              (lambda (skip pe in)
+                                (peek-bytes-avail!/enable-break (make-bytes 4) skip pe in))
+                              (lambda (skip pe in)
+                                (peek-byte-or-special in skip pe))))]
+         [progress (in-list (list (lambda (in inner) (read-byte in))
+                                  (lambda (in inner) (read-byte inner))
+                                  (lambda (in inner)
+                                    (port-commit-peeked 1 (port-progress-evt inner) always-evt inner))
+                                  (lambda (in inner) (close-input-port inner))))])
+    (define-values (in inner out) (make))
+    (write-bytes #"ab" out)
+    (define pe (port-progress-evt in))
+    (test #t exact-positive-integer? (peek 1 pe in))
+    (define get (waiting (lambda () (peek 2 pe in))))
+    (progress in inner)
+    (test 0 get)
+    (test 0 peek 0 pe in)))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

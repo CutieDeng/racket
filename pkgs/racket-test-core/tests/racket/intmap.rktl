@@ -1146,3 +1146,170 @@
     (err/rt-test (intmap-graph-read str) exn:fail:read?))
   (parameterize ([read-accept-intmap-unordered #t])
     (test (list 5 (intmap 5 'b 6 'a)) intmap-graph-read "(#0=5 #intmap((6 . a) (#0# . b)))")))
+
+;; ---------------------------------------------------------------------------
+;; Randomized comparison of the runtime's intmap and of the pure-Racket
+;; implementation with a sorted association list. The seed is fixed, the keys
+;; include both ends of the fixnum range and bignums, and each step checks
+;; every observer. The result is #f, or a description of the first difference.
+
+(require racket/list
+         (only-in racket/fixnum most-positive-fixnum most-negative-fixnum)
+         (only-in racket/fasl s-exp->fasl fasl->s-exp))
+
+(define (intmap-differential impl seed rounds steps literals?)
+  (define (op name) (hash-ref impl name))
+  (define MF (most-positive-fixnum))
+  (define mf (most-negative-fixnum))
+  (define special (list 0 1 -1 MF (sub1 MF) (add1 MF) mf (add1 mf) (sub1 mf)
+                        (expt 2 64) (- (expt 2 64)) (add1 (expt 2 64)) (expt 2 100) (- (expt 2 100))))
+  (define g (make-pseudo-random-generator))
+  (parameterize ([current-pseudo-random-generator g])
+    (random-seed seed)
+    (let/ec return
+      (define last-op #f)
+      (define (check what got want)
+        (unless (equal? got want)
+          (return (list 'seed seed 'op last-op what 'got got 'want want))))
+      (for ([round rounds])
+        ;; narrow key ranges give many hits, wide ones give large maps
+        (define width (list-ref '(8 40 1000) (random 3)))
+        (define (random-key)
+          (if (zero? (random 4))
+              (list-ref special (random (length special)))
+              (- (random (* 2 width)) width)))
+        (define (alist-set l k v)
+          (let loop ([l l])
+            (cond
+              [(or (null? l) (< k (caar l))) (cons (cons k v) l)]
+              [(= k (caar l)) (cons (cons k v) (cdr l))]
+              [else (cons (car l) (loop (cdr l)))])))
+        (define (alist-remove l k) (filter (lambda (p) (not (= (car p) k))) l))
+        (for/fold ([m (op 'empty)] [l '()] #:result (void)) ([step steps])
+          (define k (random-key))
+          (define old (assv k l))
+          ;; sometimes a value that is equal? but not eq? to the old one
+          (define v (if (and old (zero? (random 2))) (list (cadr old)) (list (random 10))))
+          (define r (list 'r))
+          (define kind (random 12))
+          (set! last-op (list 'round round 'step step 'kind kind 'key k))
+          (define (conditional name m2 done? l2 want-done?)
+            (check name done? want-done?)
+            (unless want-done? (check (list name 'eq?) (eq? m m2) #t))
+            (values m2 (if want-done? l2 l)))
+          (define-values (m2 l2)
+            (case kind
+              [(0 1 2 3) (values ((op 'set) m k v) (alist-set l k v))]
+              [(4 5) (values ((op 'remove) m k) (alist-remove l k))]
+              [(6) (define new (if old (cons 'x (cdr old)) '(new)))
+                   (values ((op 'update) m k
+                                         (lambda () (and (not old) new))
+                                         (lambda (v) (and old (eq? v (cdr old)) new)))
+                           (alist-set l k new))]
+              [(7) (let-values ([(m2 done?) ((op 'set/absent) m k v)])
+                     (conditional 'set/absent m2 done? (alist-set l k v) (not old)))]
+              [(8) (let-values ([(m2 done?) ((op 'replace) m k v)])
+                     (conditional 'replace m2 done? (alist-set l k v) (and old #t)))]
+              [(9) (let*-values ([(expected) (if (and old (zero? (random 2))) (cdr old) v)]
+                                 [(m2 done?) ((op 'replace/eq) m k expected r)])
+                     (conditional 'replace/eq m2 done? (alist-set l k r)
+                                  (and old (eq? (cdr old) expected))))]
+              [(10) (let-values ([(m2 done?) ((op 'replace/equal) m k v r)])
+                      (conditional 'replace/equal m2 done? (alist-set l k r)
+                                   (and old (equal? (cdr old) v))))]
+              [else (let*-values ([(name) (if (zero? (random 2)) 'remove/eq 'remove/equal)]
+                                  [(m2 done?) ((op name) m k v)])
+                      (conditional name m2 done? (alist-remove l k)
+                                   (and old (if (eq? name 'remove/eq)
+                                                (eq? (cdr old) v)
+                                                (equal? (cdr old) v)))))]))
+          (define q (random-key))
+          (define q2 (random-key))
+          (define lo (min q q2))
+          (define hi (max q q2))
+          (check 'old-version ((op 'range->list) m #f #f #t #t) l)
+          (check 'content ((op 'range->list) m2 #f #f #t #t) l2)
+          (check 'count ((op 'count) m2) (length l2))
+          (check 'empty? ((op 'empty?) m2) (null? l2))
+          (check 'ref ((op 'ref) m2 q 'none) (let ([p (assv q l2)]) (if p (cdr p) 'none)))
+          (check 'identity (for/and ([p (in-list l2)]) (eq? (cdr p) ((op 'ref) m2 (car p)))) #t)
+          (check 'has-key? ((op 'has-key?) m2 q) (and (assv q l2) #t))
+          (check 'min ((op 'min-entry) m2 #f) (and (pair? l2) (first l2)))
+          (check 'max ((op 'max-entry) m2 #f) (and (pair? l2) (last l2)))
+          (for ([name (in-list '(entry< entry<= entry> entry>=))]
+                [compare (in-list (list < <= > >=))])
+            (define candidates (filter (lambda (p) (compare (car p) q)) l2))
+            (check name ((op name) m2 q 'none)
+                   (cond
+                     [(null? candidates) 'none]
+                     [(memq name '(entry< entry<=)) (last candidates)]
+                     [else (first candidates)])))
+          (for* ([lo (in-list (list lo #f))]
+                 [hi (in-list (list hi #f))]
+                 [in-lo? (in-list '(#t #f))]
+                 [in-hi? (in-list '(#t #f))])
+            (check (list 'range->list lo hi in-lo? in-hi?)
+                   ((op 'range->list) m2 lo hi in-lo? in-hi?)
+                   (filter (lambda (p)
+                             (and (or (not lo) ((if in-lo? >= >) (car p) lo))
+                                  (or (not hi) ((if in-hi? <= <) (car p) hi))))
+                           l2)))
+          (define half-open (filter (lambda (p) (and (>= (car p) lo) (< (car p) hi))) l2))
+          (for ([reverse? (in-list '(#f #t))])
+            (define (maybe-reverse l) (if reverse? (reverse l) l))
+            (check 'in-intmap
+                   (for/list ([(k v) ((op 'in-intmap) m2 #:reverse? reverse?)]) (cons k v))
+                   (maybe-reverse l2))
+            (check 'in-intmap-keys
+                   (for/list ([k ((op 'in-intmap-keys) m2 #:reverse? reverse?)]) k)
+                   (maybe-reverse (map car l2)))
+            (check 'in-intmap-range
+                   (for/list ([(k v) ((op 'in-intmap-range) m2 lo hi #:reverse? reverse?)]) (cons k v))
+                   (maybe-reverse half-open))
+            (check 'in-intmap-range-values
+                   (for/list ([v ((op 'in-intmap-range-values) m2 lo hi #:reverse? reverse?)]) v)
+                   (maybe-reverse (map cdr half-open))))
+          ;; the same content, built in one step
+          (define built ((op 'sorted-list->intmap) l2))
+          (check 'equal? (equal? built m2) #t)
+          (check 'equal-hash (equal-hash-code built) (equal-hash-code m2))
+          (check 'not-equal? (equal? m m2) (equal? l l2))
+          (when literals?
+            (check 'fasl (equal? (fasl->s-exp (s-exp->fasl m2)) m2) #t)
+            (check 'literal
+                   (equal? m2 (read (open-input-string
+                                     (let ([o (open-output-string)]) (write m2 o) (get-output-string o)))))
+                   #t))
+          (values m2 l2)))
+      #f)))
+
+(define intmap-implementation
+  (hash 'empty intmap-empty 'empty? intmap-empty? 'count intmap-count
+        'ref intmap-ref 'has-key? intmap-has-key?
+        'set intmap-set 'remove intmap-remove 'update intmap-update
+        'set/absent intmap-set/absent 'replace intmap-replace
+        'replace/eq intmap-replace/eq 'replace/equal intmap-replace/equal
+        'remove/eq intmap-remove/eq 'remove/equal intmap-remove/equal
+        'entry< intmap-entry< 'entry<= intmap-entry<= 'entry> intmap-entry> 'entry>= intmap-entry>=
+        'min-entry intmap-min-entry 'max-entry intmap-max-entry
+        'range->list intmap-range->list
+        'in-intmap (lambda (m #:reverse? r?) (in-intmap m #:reverse? r?))
+        'in-intmap-keys (lambda (m #:reverse? r?) (in-intmap-keys m #:reverse? r?))
+        'in-intmap-range (lambda (m lo hi #:reverse? r?) (in-intmap-range m lo hi #:reverse? r?))
+        'in-intmap-range-values
+        (lambda (m lo hi #:reverse? r?) (in-intmap-range-values m lo hi #:reverse? r?))
+        'sorted-list->intmap sorted-list->intmap))
+
+(define fallback-intmap-implementation
+  (for/hash ([name (in-hash-keys intmap-implementation)])
+    (define s (symbol->string name))
+    (define full (cond
+                   [(regexp-match? #rx"intmap" s) name]
+                   [else (string->symbol (string-append "intmap-" s))]))
+    (values name (dynamic-require 'racket/private/intmap full))))
+
+(for ([seed (in-list '(1 2 3 4))])
+  (test #f intmap-differential intmap-implementation seed 40 60 intmap-literals?)
+  (test #f intmap-differential fallback-intmap-implementation seed 40 60 #f))
+
+(report-errs)

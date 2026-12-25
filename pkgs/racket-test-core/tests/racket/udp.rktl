@@ -5,6 +5,10 @@
 
 (Section 'udp)
 
+(require (only-in ffi/unsafe
+                  get-ffi-obj _fun _list _int ->)
+         ffi/unsafe/port)
+
 ;; more type tests in udp.rktl, where we have UDP socket values
 (err/rt-test (udp-close 5))
 (err/rt-test (udp-bound? 5))
@@ -434,6 +438,137 @@
     (test #"hello" subbytes buf 0 5))
   (udp-close s)
   (udp-close r))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; An empty datagram is sent once, and the function that sends it returns
+
+(let ()
+  (define buf (make-bytes 10 0))
+  (define (check who connected? send result)
+    (define r (udp-open-socket "127.0.0.1"))
+    (define s (udp-open-socket "127.0.0.1"))
+    (udp-bind! r "127.0.0.1" 0)
+    (define-values (la lp pa pp) (udp-addresses r #t))
+    (when connected? (udp-connect! s "127.0.0.1" lp))
+    (for ([args (in-list '((#"") (#"abc" 1 1)))])
+      (define done 'timeout)
+      (define t (thread (lambda () (set! done (send s lp args)))))
+      (sync/timeout 5 t)
+      (kill-thread t)
+      (test result (lambda (who) done) who)
+      ;; exactly one datagram arrives before the one that follows it
+      (if connected?
+          (udp-send s #"end")
+          (udp-send-to s "127.0.0.1" lp #"end"))
+      (test '(0 3) (lambda (who)
+                     (let loop ([limit 5])
+                       (define v (sync/timeout 5 (udp-receive!-evt r buf)))
+                       (cond
+                         [(not v) '()]
+                         [(eqv? (car v) 3) '(3)]
+                         [(eqv? limit 0) '(more)]
+                         [else (cons (car v) (loop (sub1 limit)))])))
+            who))
+    (udp-close s)
+    (udp-close r))
+  (define-syntax-rule (check-to id result)
+    (check 'id #f (lambda (s lp args) (apply id s "127.0.0.1" lp args)) result))
+  (define-syntax-rule (check-connected id result)
+    (check 'id #t (lambda (s lp args) (apply id s args)) result))
+  (check-to udp-send-to (void))
+  (check-to udp-send-to* #t)
+  (check-to udp-send-to/enable-break (void))
+  (check 'udp-send-to-evt #f
+         (lambda (s lp args) (sync (apply udp-send-to-evt s "127.0.0.1" lp args)))
+         (void))
+  (check-connected udp-send (void))
+  (check-connected udp-send* #t)
+  (check-connected udp-send/enable-break (void))
+  (check 'udp-send-evt #t
+         (lambda (s lp args) (sync (apply udp-send-evt s args)))
+         (void)))
+
+;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Waiting until a datagram can be sent. The network normally accepts a
+;; datagram at once, so the test replaces the OS-level socket of a UDP
+;; socket by one end of a pair of local sockets, which can be full. A
+;; separate process empties the other end, so that nothing but the
+;; socket's state can end the wait.
+
+(when (and (memq (system-type) '(unix macosx))
+           (file-exists? "/bin/sh"))
+  (define os-dup (get-ffi-obj "dup" #f (_fun _int -> _int)))
+  (define os-dup2 (get-ffi-obj "dup2" #f (_fun _int _int -> _int)))
+  (define os-close (get-ffi-obj "close" #f (_fun _int -> _int)))
+  (define os-fcntl (get-ffi-obj "fcntl" #f (_fun #:varargs-after 2 _int _int _int -> _int)))
+  (define os-socketpair (get-ffi-obj "socketpair" #f
+                                     (_fun _int _int _int (v : (_list o _int 2)) -> (r : _int)
+                                           -> (and (zero? r) v))))
+  (define AF_UNIX 1)
+  (define SOCK_STREAM 1)
+  (define SOCK_DGRAM 2)
+  (define F_GETFD 1)
+  (define F_SETFL 4)
+  (define O_NONBLOCK (if (eq? 'linux (system-type 'os*)) #o4000 4))
+
+  ;; `send` gets the socket and returns an event or the result
+  (define (check-blocked who type msg send)
+    (define peer (udp-open-socket "127.0.0.1"))
+    (udp-bind! peer "127.0.0.1" 0)
+    (define-values (la lp pa pp) (udp-addresses peer #t))
+    ;; the next descriptor is normally the lowest one that is free
+    (define fd (os-dup 0))
+    (os-close fd)
+    (define s (udp-open-socket "127.0.0.1"))
+    (define pair (os-socketpair AF_UNIX type 0))
+    (when (and pair (not (eqv? -1 (os-fcntl fd F_GETFD 0))))
+      (udp-connect! s "127.0.0.1" lp)
+      (os-fcntl (car pair) F_SETFL O_NONBLOCK)
+      (test fd os-dup2 (car pair) fd)
+      (os-close (car pair))
+      (test #t (lambda (who)
+                 (let loop ([n 0])
+                   (cond
+                     [(udp-send* s #"x") (and (n . < . 1000000) (loop (add1 n)))]
+                     [else (positive? n)])))
+            who)
+      ;; doesn't count as sent
+      (test #f udp-send* s msg)
+      (test #f sync/timeout 0 (udp-send-evt s msg))
+      (define in (unsafe-file-descriptor->port (cadr pair) 'peer '(read)))
+      (define-values (sp sp-out sp-in sp-err)
+        (subprocess #f in #f
+                    "/bin/sh" "-c" "sleep 0.3; exec cat > /dev/null"))
+      (close-input-port in)
+      (define start (current-inexact-monotonic-milliseconds))
+      (define done 'timeout)
+      (define t (thread (lambda () (set! done (send s)))))
+      (sync/timeout 10 t)
+      (test (list (void) #t)
+            (lambda (who)
+              (list done
+                    ;; not only because the time limit ended the wait
+                    ((- (current-inexact-monotonic-milliseconds) start) . < . 9000)))
+            who)
+      (kill-thread t)
+      (subprocess-kill sp #t)
+      (sync sp)
+      (for ([p (in-list (list sp-out sp-err))])
+        (when p (close-input-port p))))
+    (udp-close s)
+    (udp-close peer))
+
+  (define (check-all-blocked type msg)
+    (check-blocked 'udp-send type msg (lambda (s) (udp-send s msg)))
+    (check-blocked 'udp-send/enable-break type msg (lambda (s) (udp-send/enable-break s msg)))
+    (check-blocked 'udp-send-evt type msg (lambda (s) (sync (udp-send-evt s msg)))))
+
+  (check-all-blocked SOCK_STREAM #"x")
+  ;; elsewhere, a full local socket is an error instead of making the
+  ;; sender wait
+  (when (eq? 'linux (system-type 'os*))
+    (check-all-blocked SOCK_DGRAM #"x")
+    (check-all-blocked SOCK_DGRAM #"")))
 
 ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

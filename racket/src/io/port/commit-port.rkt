@@ -6,11 +6,13 @@
          "lock.rkt"
          "commit-manager.rkt")
 
-(provide commit-input-port)
+(provide commit-input-port
+         commit-input-port?)
 
 (class commit-input-port #:extends core-input-port
   #:field
   [progress-sema #f]
+  [pending-progress-evt #f] ; the event for `progress-sema`, #f if there's no `progress-sema`
   [commit-manager #f]
 
   #:static
@@ -21,7 +23,16 @@
      (when progress-sema
        (semaphore-post progress-sema)
        (set! progress-sema #f)
+       (set! pending-progress-evt #f)
        (send commit-input-port this no-more-atomic-for-progress)))]
+
+  ;; with lock held
+  ;; Checks whether `evt`, which must be a result of `get-progress-evt`
+  ;; for this port, is ready. Unlike a `sync`, this check doesn't need
+  ;; atomic mode, which the lock no longer requires after progress.
+  [progress-made?
+   (lambda (evt)
+     (not (eq? evt pending-progress-evt)))]
 
   #:public
   ;; with lock held
@@ -63,10 +74,10 @@
      (merely-atomically
       this
       (cond
+        [(sync/timeout 0 progress-evt) #f]
         [(and (not commit-manager)
               ;; Try shortcut:
-              (not (sync/timeout 0 progress-evt))
-              (sync/timeout 0 ext-evt))
+              (list? (poll-commit-evt ext-evt)))
          (finish)
          #t]
         [else
@@ -81,5 +92,6 @@
    (lambda ()
      (unless progress-sema
        (set! progress-sema (make-semaphore))
+       (set! pending-progress-evt (semaphore-peek-evt progress-sema))
        (port-lock-require-atomic! this #t))
-     (semaphore-peek-evt progress-sema))])
+     pending-progress-evt)])

@@ -6,7 +6,7 @@
 // a record cut short by end of input, input back-pressure (at most two records held), and contract C1
 // (rkttls_write before the handshake completes fails with RKTTLS_E_STATE and sends nothing).
 // R3: trust anchors handed over as PEM or DER bytes, none at all, unparsable ones counted, and the
-// context refusing changes once a connection exists.
+// context refusing changes once a connection exists. A handshake message over the limit of the context.
 // usage: engine server.crt server.key ca.crt
 #include "rkttls.h"
 #include "rktcrypto.h"
@@ -84,12 +84,27 @@ static int st_pass(void) { return 0; }
 static int st_step1(void) { return 1; }
 static int st_step12(void) { return 12; }
 
+// a ClientHello whose header names 2^24 - 1 bytes, sent for as long as the server takes it
+static void handshake_limit_case(const char *cert, const char *key) {
+    rkttls_ctx *sc = rkttls_ctx_new_server(cert, key, NULL); rkttls *s = rkttls_new_engine(sc, NULL); char why[120] = "";
+    static uint8_t rec[5 + 16384]; rec[0] = 22; rec[1] = 3; rec[2] = 1; rec[3] = 0x40; size_t sent = 0; int r = RKTTLS_WANT_READ;
+    for (int i = 0; i < 1000 && r == RKTTLS_WANT_READ; i++) {
+        memset(rec + 5, 0, 4); if (!i) { rec[5] = 1; rec[6] = rec[7] = rec[8] = 0xff; }
+        for (size_t at = 0; at < sizeof rec && r == RKTTLS_WANT_READ; r = rkttls_handshake(s)) { long k = rkttls_input(s, rec + at, sizeof rec - at); if (k < 0) break; at += (size_t)k; sent += (size_t)k; }
+    }
+    if (r != RKTTLS_ERROR || rkttls_alert_sent(s) != 50) snprintf(why, sizeof why, "rc %d, alert %d after %zu bytes", r, rkttls_alert_sent(s), sent);
+    else if (sent > sizeof rec) snprintf(why, sizeof why, "refused only after %zu bytes", sent);
+    result("ClientHello of 2^24 - 1 bytes -> decode_error with its first record", why[0] ? why : NULL, NULL);
+    rkttls_free(s); rkttls_ctx_free(sc);
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage: engine server.crt server.key ca.crt\n"); return 2; }
     rkttls_ctx *sc = rkttls_ctx_new_server(argv[1], argv[2], "h1"), *cc = rkttls_ctx_new_client(argv[3], 1, "h1"), *cq = rkttls_ctx_new_client(argv[3], 1, "h1");
     if (rkttls_ctx_error(sc) || rkttls_ctx_error(cc) || rkttls_ctx_error(cq)) { fprintf(stderr, "ctx error\n"); return 2; }
     rkttls_ctx_set_pq_eager(cq, 1);
     link_t k; char d[200]; static char d_[200];
+    handshake_limit_case(argv[1], argv[2]);
 
     if (!link_open(&k, sc, cc, 1)) result("handshake, one byte per rkttls_input", rkttls_error_string(k.c)[0] ? rkttls_error_string(k.c) : rkttls_error_string(k.s), NULL);
     else {

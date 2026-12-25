@@ -154,9 +154,12 @@
   (define sigalgs (let ([b (find-ext (certificate-request13-extensions cr) EXT-SIGNATURE-ALGORITHMS)])
                     (if b (parse-signature-algorithms b)
                         (tls-fail ALERT-MISSING-EXTENSION "CertificateRequest without signature_algorithms"))))
+  (define signs?
+    (let ([identity (tls-config-identity (machine-cfg m))])
+      (and identity (pair? (car identity)) (choose-sig-scheme/maybe (cdr identity) 'tls13 sigalgs))))
   (define tr (transcript-add (conn13-hs-transcript c) raw))
   (define-values (m1 tr1)
-    (client-certificate-flight m tr (certificate-request13-context cr) sigalgs
+    (client-certificate-flight (if signs? (count-client-auth m) m) tr (certificate-request13-context cr) sigalgs
                                (conn13-write-secret c) (suite13-hash (conn13-suite c))))
   m1)
 

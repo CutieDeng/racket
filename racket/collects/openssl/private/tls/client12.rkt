@@ -25,9 +25,10 @@
          client12-renegotiate)
 
 ;; what the ServerHello settled, carried through the 1.2 states; reneg: the
-;; open connection's conn12 when this handshake is a renegotiation, else #f
-(struct hs12c (suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg
-               peer-ders ske cert-sigalgs                 ; collected during the server flight
+;; open connection's conn12 when this handshake is a renegotiation, else #f;
+;; status?: we asked for the certificate's status and the server took it up
+(struct hs12c (suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg status?
+               peer-ders staple ske cert-sigalgs          ; collected during the server flight
                group server-pub kx                        ; from the ServerKeyExchange
                master keys first-finished verified?)      ; after the client flight; verified? = the caller's verdict
   #:transparent)
@@ -75,6 +76,9 @@
      (when (and ri (positive? (bytes-length ri)))
        (tls-fail ALERT-HANDSHAKE-FAILURE "non-empty renegotiation_info in the initial ServerHello"))])
   (define secure-reneg? (and ri #t))
+  ;; RFC 6066 §8: with status_request in its ServerHello the server may send
+  ;; CertificateStatus. Our renegotiation ClientHello does not ask for it.
+  (define status? (and (not reneg) (tls-config-ocsp-request? cfg) (has-ext? exts EXT-STATUS-REQUEST)))
   (define offered (tls-config-session cfg))
   (define resuming?
     (and (tls-session12? offered)
@@ -85,8 +89,8 @@
   (define m1 (struct-copy machine (add-transcript (struct-copy machine m [version 'tls12] [transcript (transcript-with-alg (machine-transcript m) (suite12-prf suite))]) raw)
                           [reader (reader-with-mode (machine-reader m) 'tls12)]))
   (define server-random (server-hello-random sh))
-  (define hs (hs12c suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg
-                    '() #f #f #f #f #f #f #f #f #f))
+  (define hs (hs12c suite client-random server-random ems? etm? alpn resuming? secure-reneg? reneg status?
+                    '() #f #f #f #f #f #f #f #f #f #f))
   (cond
     [resuming?
      (unless (= (suite12-id suite) (tls-session12-suite offered))
@@ -99,39 +103,88 @@
      (define m2 (arm-read-cipher (struct-copy machine m1 [hs (struct-copy hs12c hs [master (tls-session12-master offered)] [keys keys]
                                                                        [peer-ders (tls-session12-peer-certs offered)])])
                                  (make-cipher12 suite keys 'server etm?)))
-     (transition m2 'wait-server-finished-resume on-server-finished-resume)]
-    [else (transition (struct-copy machine m1 [hs hs]) 'wait-server-flight on-server-flight)]))
+     (transition m2 'wait-server-finished-resume on-ticket-or-finished-resume)]
+    [else (transition (struct-copy machine m1 [hs hs]) 'wait-server-certificate on-server-certificate)]))
+
+;; the client answers this handshake's CertificateRequest with a certificate
+;; and a signature: the server asked, and we have an identity
+(define (client-signs? m hs)
+  (define identity (tls-config-identity (machine-cfg m)))
+  (and (hs12c-cert-sigalgs hs) identity (pair? (car identity))))
 
 ;; =====================================================================
 ;; full handshake: the server flight
 ;; =====================================================================
-(define (on-server-flight m raw)
+;; One state per message, in the order of RFC 5246 §7.3 and RFC 6066 §8:
+;; Certificate, an optional CertificateStatus (when both sides agreed on it),
+;; ServerKeyExchange, an optional CertificateRequest, ServerHelloDone. No
+;; message can come twice, so what is kept of the flight before the server is
+;; authenticated is bounded by the handshake limit on each message.
+(define (on-server-certificate m raw)
   (define type (handshake-type raw))
-  (define hs (machine-hs m))
-  (define m1 (add-transcript m raw))
   (cond
     [(= type HS-CERTIFICATE)
      (define certs (certificate12-ders (decode-certificate12 (handshake-body raw))))
-     (transition (struct-copy machine m1 [hs (struct-copy hs12c hs [peer-ders certs])]) 'wait-server-flight on-server-flight)]
+     (when (null? certs) (tls-fail ALERT-HANDSHAKE-FAILURE "server sent no certificate"))
+     (define hs (machine-hs m))
+     (define m1 (server-flight-add m raw (struct-copy hs12c hs [peer-ders certs])))
+     (if (hs12c-status? hs)
+         (transition m1 'wait-certificate-status-or-key-exchange on-certificate-status-or-key-exchange)
+         (transition m1 'wait-server-key-exchange on-server-key-exchange))]
+    [else (other-than m type "Certificate")]))
+
+;; the server may leave CertificateStatus out although it agreed to it
+(define (on-certificate-status-or-key-exchange m raw)
+  (define type (handshake-type raw))
+  (cond
+    [(= type HS-CERTIFICATE-STATUS)
+     (define staple (certificate-status-ocsp (decode-certificate-status (handshake-body raw))))
+     (transition (server-flight-add m raw (struct-copy hs12c (machine-hs m) [staple staple]))
+                 'wait-server-key-exchange on-server-key-exchange)]
+    [else (on-server-key-exchange m raw)]))
+
+(define (on-server-key-exchange m raw)
+  (define type (handshake-type raw))
+  (cond
     [(= type HS-SERVER-KEY-EXCHANGE)
-     (transition (struct-copy machine m1 [hs (struct-copy hs12c hs [ske raw])]) 'wait-server-flight on-server-flight)]
+     (transition (server-flight-add m raw (struct-copy hs12c (machine-hs m) [ske raw]))
+                 'wait-certificate-request-or-done on-certificate-request-or-done)]
+    [else (other-than m type "ServerKeyExchange")]))
+
+(define (on-certificate-request-or-done m raw)
+  (define type (handshake-type raw))
+  (cond
     [(= type HS-CERTIFICATE-REQUEST)
      (define cr (decode-certificate-request12 (handshake-body raw)))
-     (transition (struct-copy machine m1 [hs (struct-copy hs12c hs [cert-sigalgs (certificate-request12-sigalgs cr)])]) 'wait-server-flight on-server-flight)]
+     (transition (server-flight-add m raw (struct-copy hs12c (machine-hs m) [cert-sigalgs (certificate-request12-sigalgs cr)]))
+                 'wait-server-hello-done on-server-hello-done)]
+    [else (on-server-hello-done m raw)]))
+
+(define (on-server-hello-done m raw)
+  (define type (handshake-type raw))
+  (cond
     [(= type HS-SERVER-HELLO-DONE)
      (check-empty-body (handshake-body raw) "ServerHelloDone")
-     (server-hello-done m1)]
-    ;; RFC 5246 §7.4.1.1: a HelloRequest during a handshake is ignored (and
-    ;; never enters the transcript)
-    [(= type HS-HELLO-REQUEST) (transition m 'wait-server-flight on-server-flight)]
-    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "unexpected 1.2 handshake message ~a" type))]))
+     (server-hello-done (add-transcript m raw))]
+    [else (other-than m type "ServerHelloDone")]))
 
-(define (server-hello-done m)
-  (define hs (machine-hs m))
+(define (server-flight-add m raw hs)
+  (struct-copy machine (add-transcript m raw) [hs hs]))
+
+;; a message other than the one the state is for: RFC 5246 §7.4.1.1 has a
+;; HelloRequest during a handshake ignored (it never enters the transcript);
+;; anything else is an error
+(define (other-than m type expected)
+  (cond
+    [(= type HS-HELLO-REQUEST) m]
+    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected ~a, got handshake message ~a" expected type))]))
+
+(define (server-hello-done m0)
+  (define hs (machine-hs m0))
+  ;; before any work on the server's flight
+  (define m (if (and (hs12c-reneg hs) (client-signs? m0 hs)) (count-client-auth m0) m0))
   (define cfg (machine-cfg m))
   (define suite (hs12c-suite hs))
-  (when (null? (hs12c-peer-ders hs)) (tls-fail ALERT-HANDSHAKE-FAILURE "server sent no certificate"))
-  (unless (hs12c-ske hs) (tls-fail ALERT-UNEXPECTED-MESSAGE "missing ServerKeyExchange"))
   (define kx (suite12-kx suite))
   (define ske (decode-server-key-exchange (handshake-body (hs12c-ske hs)) kx))
   (define params (server-key-exchange-params ske))
@@ -159,7 +212,7 @@
     (tls-fail ALERT-DECRYPT-ERROR "ServerKeyExchange signature invalid"))
   (define m1 (struct-copy machine m [hs (struct-copy hs12c hs [group group] [server-pub server-pub] [kx kx])]))
   (await-decision m1
-                  (tls-peer-identity 'client 'tls12 (hs12c-peer-ders hs) #f (tls-config-server-name cfg) #f (hs12c-when hs))
+                  (tls-peer-identity 'client 'tls12 (hs12c-peer-ders hs) #f (tls-config-server-name cfg) (hs12c-staple hs) (hs12c-when hs))
                   on-decision-full))
 
 ;; =====================================================================
@@ -183,7 +236,7 @@
                      (dh-shared group priv (hs12c-server-pub hs))))
      ;; client Certificate (empty list when we have none) only if asked
      (define send-cert? (and (hs12c-cert-sigalgs hs) #t))
-     (define have-cert? (and send-cert? identity (pair? (car identity))))
+     (define have-cert? (client-signs? m hs))
      (define m1
        (if send-cert?
            (send-handshake m (encode-certificate12 (certificate12 (if identity (car identity) '()))))
@@ -214,7 +267,7 @@
      (define m6 (arm-read-cipher (struct-copy machine m5 [hs (struct-copy hs12c hs [master master] [keys keys] [first-finished cfin]
                                                                    [verified? (tls-accept-verified? decision)])])
                                  (make-cipher12 suite keys 'server (hs12c-etm? hs))))
-     (transition m6 'wait-server-finished on-server-finished)]))
+     (transition m6 'wait-server-finished on-ticket-or-finished)]))
 
 ;; =====================================================================
 ;; full handshake: the server's [NewSessionTicket] + Finished
@@ -231,26 +284,32 @@
               (tls-session12 (new-session-ticket12-ticket nst) (hs12c-master hs) (suite12-id (hs12c-suite hs))
                              (hs12c-ems? hs) (hs12c-alpn hs) (tls-config-server-name (machine-cfg m)) (hs12c-peer-ders hs))))]))
 
+;; at most one NewSessionTicket comes before the Finished (RFC 5077 §3.3)
+(define (on-ticket-or-finished m raw)
+  (if (= (handshake-type raw) HS-NEW-SESSION-TICKET)
+      (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished on-server-finished)
+      (on-server-finished m raw)))
 (define (on-server-finished m raw)
   (define type (handshake-type raw))
   (cond
-    [(= type HS-NEW-SESSION-TICKET)
-     (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished on-server-finished)]
     [(= type HS-FINISHED)
      (expect-ccs-done m)
      (finish-client m raw #f)]
-    [(= type HS-HELLO-REQUEST) (transition m 'wait-server-finished on-server-finished)]   ; RFC 5246 §7.4.1.1: ignored
-    [else (tls-fail ALERT-UNEXPECTED-MESSAGE (format "expected server Finished, got ~a" type))]))
+    [else (other-than m type "server Finished")]))
 
 ;; =====================================================================
 ;; resumption: the server flight first
 ;; =====================================================================
+;; a server that resumes normally does not renew the ticket, but may (RFC 5077
+;; §3.3): one NewSessionTicket, read before the server has shown that it knows
+;; the session's keys
+(define (on-ticket-or-finished-resume m raw)
+  (if (= (handshake-type raw) HS-NEW-SESSION-TICKET)
+      (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished-resume on-server-finished-resume)
+      (on-server-finished-resume m raw)))
 (define (on-server-finished-resume m raw)
   (define type (handshake-type raw))
   (cond
-    [(= type HS-NEW-SESSION-TICKET)
-     ;; a server that resumes normally does not renew the ticket, but tolerate it
-     (transition (emit-ticket12 (add-transcript m raw) raw) 'wait-server-finished-resume on-server-finished-resume)]
     [(= type HS-FINISHED)
      (expect-ccs-done m)
      (define hs (machine-hs m))

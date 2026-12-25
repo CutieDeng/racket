@@ -2,7 +2,7 @@
 
 ;; racket/intset — 大端 Patricia trie 整数集合, hash-consing, 节点即 intset (无 wrapper)
 ;;
-;; 每节点缓存 Merkle 结构 hash; 所有节点经线程安全、可缩容弱内插表构造 (mk-tip/mk-bin),
+;; 每节点缓存 Merkle 结构 hash 与内插表用的编号; 所有节点经线程安全、可缩容弱内插表构造 (mk-tip/mk-bin),
 ;; 结构相等的节点复用同一对象。Patricia canonical (同集合同树形) + 内插 (同树形同对象) ⟹
 ;; **同一集合恒为同一节点对象** ⟹ Patricia 节点自身就是公开的 intset (无外层
 ;; wrapper): eq? ⟺ 相同集合 (零额外表), equal? = eq?, hasheq 亦 O(1) 可作 memo 键。
@@ -56,7 +56,7 @@
   (fprintf port "#<intset:~a>" (tree->list s)))
 
 (define (node-hash1 s _rec)
-  (node-hash s))
+  (node-alw-hash s))
 
 (define node-equal+hash
   (list (lambda (a b _rec) (eq? a b))
@@ -72,13 +72,16 @@
   #:property prop:custom-write node-write
   #:property prop:sequence node-seq)
 
-(struct pt-tip (key hash)
+;; codes 的低 30 位是结构 hash (equal-hash-code 的结果, 只取决于集合内容), 以上各位是
+;; 节点编号 (不对外可见): 叶节点为键的桶 hash, 内部节点为创建时的序号。合在一个字段里,
+;; 节点不变大。
+(struct pt-tip (key codes)
   #:authentic
   #:property prop:equal+hash node-equal+hash
   #:property prop:custom-write node-write
   #:property prop:sequence node-seq)
 
-(struct pt-bin (prefix mask left right hash)
+(struct pt-bin (prefix mask left right codes)
   #:authentic
   #:property prop:equal+hash node-equal+hash
   #:property prop:custom-write node-write
@@ -90,32 +93,59 @@
 (define (intset? x)
   (or (pt-nil? x) (pt-tip? x) (pt-bin? x)))
 
-(define (node-hash t)
+(define (node-codes t)
   (cond
-    [(pt-bin? t) (pt-bin-hash t)]
-    [(pt-tip? t) (pt-tip-hash t)]
+    [(pt-bin? t) (pt-bin-codes t)]
+    [(pt-tip? t) (pt-tip-codes t)]
     [else 0]))
+
+(define-syntax-rule (codes-hash c) (bitwise-and c HMASK))
+(define-syntax-rule (codes-id c) (arithmetic-shift c -30))
+(define-syntax-rule (make-codes hash id)
+  (bitwise-ior hash (arithmetic-shift id 30)))
+
+(define (node-alw-hash t) (codes-hash (node-codes t)))
+
+;; 供 racket/ipmap 计算以 intset 为值的节点的桶 hash: 不同的集合几乎总是得到不同的编号,
+;; 并且不能事先构造相同的。
+(module* intern-id #f
+  (provide intset-intern-id)
+  (define (intset-intern-id s) (codes-id (node-codes s))))
 
 ;; ---- 弱内插表 (private/weak-intern-table.rkt) ----
 ;; 渐进式重散列: 每次内插在一个原子区内完成, 顺带迁移固定数目的旧桶; 线程在任何
 ;; 时刻被 kill、suspend 或 break 都不会让表停在需要它本人完成的状态。
-(define the-table (make-weak-intern-table node-hash))
+;; 桶 hash 由键 (叶) 或两个子节点的编号 (内部节点; 前缀与分支位由子节点决定) 算出,
+;; 不用公开的结构 hash: 后者相同的键可以成批构造。
+(define-syntax-rule (children-intern-hash lc rc)
+  (intern-hash-pair (codes-id lc) (codes-id rc)))
+
+(define (node-intern-hash t)
+  (if (pt-bin? t)
+      (children-intern-hash (node-codes (pt-bin-left t)) (node-codes (pt-bin-right t)))
+      (codes-id (pt-tip-codes t))))
+
+(define the-table (make-weak-intern-table node-intern-hash))
 
 (define (mk-tip k)
-  (define h (tip-hash k))
+  (define h (intern-hash-key k))
   (intern-fast the-table h (n)
                (and (pt-tip? n) (= (pt-tip-key n) k))
-               (pt-tip k h)))
+               (pt-tip k (make-codes (tip-hash k) h))))
 
 (define (mk-bin p m l r)
-  (define h (bin-hash p m (node-hash l) (node-hash r)))
+  (define lc (node-codes l))
+  (define rc (node-codes r))
+  (define h (children-intern-hash lc rc))
   (intern-fast the-table h (n)
                (and (pt-bin? n)
                     (= (pt-bin-prefix n) p)
                     (= (pt-bin-mask n) m)
                     (eq? (pt-bin-left n) l)
                     (eq? (pt-bin-right n) r))
-               (pt-bin p m l r h)))
+               (pt-bin p m l r
+                       (make-codes (bin-hash p m (codes-hash lc) (codes-hash rc))
+                                   (intern-next-id! the-table)))))
 
 ;; 完成一次完整迁移 (清除已死节点) 并返回存活节点数; 耗时 O(表大小), 但每个
 ;; 原子区只做固定量的工作。

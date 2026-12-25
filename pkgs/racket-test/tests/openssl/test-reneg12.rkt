@@ -39,7 +39,8 @@
                            (define first (read-line in))
                            (define vr (with-handlers ([exn:fail? (lambda (e) (list 'verify-exn (exn-message e)))])
                                         (verify! in #t) 'ok))
-                           (write-bytes #"after\n" out) (flush-output out)
+                           ;; a failed authentication ended the connection
+                           (when (eq? vr 'ok) (write-bytes #"after\n" out) (flush-output out))
                            (begin0 (list first vr (ssl-peer-verified? in) (ssl-peer-subject-name in))
                              (close-output-port out) (close-input-port in) (ssl-close l))))))
   (define cctx (ssl-make-client-context 'tls12))

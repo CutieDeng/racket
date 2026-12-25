@@ -4,15 +4,19 @@
 ;; client brings back in its Initial. Computation only; keys and randomness come in through the
 ;; quic-crypto interface and the endpoint's own keys.
 ;;
-;; address: the client's address as bytes (the endpoint encodes it, e.g. IP and port); tokens are
+;; address: the client's address as bytes (the endpoint encodes it: IP and port for a Retry token,
+;; the IP alone for a NEW_TOKEN one, which is for later connections from other ports); tokens are
 ;; bound to it.
 
 (require "../../wire/util/packet.rkt"
+         "../../wire/util/frame.rkt"
+         "../../wire/util/error.rkt"
          "../../crypto/util/interface.rkt"
          "../../crypto/util/protection.rkt")
 
 (provide version-negotiation-datagram
          retry-datagram
+         refusal-datagram
          make-new-token
          check-token
          check-token*
@@ -27,6 +31,16 @@
   (define grease (bitwise-ior #x0a0a0a0a (* #x10101010 (bitwise-and (bytes-ref r 0) #x0f))))
   (build-version-negotiation client-scid client-dcid (list QUIC-V1 grease)
                              #:unused (bitwise-and (bytes-ref r 1) #x7f)))
+
+;; For a client's Initial (DCID dcid, SCID client-scid) that a server does not take: an Initial packet
+;; with CONNECTION_CLOSE, code CONNECTION_REFUSED (§5.2.2). Much smaller than the Initial it answers.
+(define (refusal-datagram crypto dcid client-scid)
+  (define-values (client-keys server-keys) (initial-keys crypto dcid))
+  (define payload (frames->bytes (list (connection-close #f CONNECTION_REFUSED 0 #""))))
+  (define-values (header pn-offset)
+    (build-long-header 'initial client-scid ((quic-crypto-random-bytes crypto) 8) 0 1
+                       (+ (bytes-length payload) 16)))   ; 16: the AEAD tag
+  (protect-packet crypto server-keys header pn-offset 0 payload))
 
 ;; ---- tokens: 1 byte kind ('R' for Retry, 'N' for NEW_TOKEN), 8 bytes issue time (ms), and for a
 ;; Retry token the original Destination Connection ID; sealed under the endpoint's token key with

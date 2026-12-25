@@ -26,7 +26,8 @@
                  [state #:mutable]  ; #f (could run), 'running, 'blocked, 'done, 'aborted, 'fsema or box, or future waiting on
                  [dependents #:mutable] ; futures that are blocked on this one
                  [suspend-pthread-id #:mutable] ; for delayed logging
-                 [suspend-timestamp #:mutable]) ; got delayed logging
+                 [suspend-timestamp #:mutable] ; got delayed logging
+                 [worker #:mutable]) ; most recent worker to run the future; only that worker uses it
   #:authentic
   #:reflection-name 'future)
 

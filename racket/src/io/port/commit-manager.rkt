@@ -6,33 +6,41 @@
 
 (provide make-commit-manager
          commit-manager-pause         
-         commit-manager-wait)
+         commit-manager-wait
+         poll-commit-evt)
 
 (struct commit-manager (pause-channel commit-channel thread)
   #:authentic)
 
-(struct commit-request (ext-evt progress-evt abandon-evt finish result-ch thread)
-  #:authentic)
-(struct commit-response (abandon-evt result-put-evt)
+;; The manager keeps a request only while the requesting thread runs;
+;; it answers by setting `result` and posting `done`, and it never
+;; waits for the requesting thread
+(struct commit-request (ext-evt progress-evt abandon-evt finish done thread
+                                [result #:mutable])
   #:authentic)
 
+;; in atomic mode
+(define (answer! req v)
+  (set-commit-request-result! req v)
+  (semaphore-post (commit-request-done req)))
+
+;; The manager thread serves every thread that uses the port, so it must
+;; not end with the custodian of the thread that needed it first. It never
+;; runs a user's procedure, and it holds nothing for a thread that is
+;; suspended, so it can be garbage collected with the port.
 (define (make-commit-manager)
   (define pause-ch (make-channel))
   (define commit-ch (make-channel))
   (commit-manager
    pause-ch
    commit-ch
-   (thread
+   (unsafe-thread-at-root
     (lambda ()
-      (let loop ([reqs '()] [resps '()])
-        ;; Poll progress and abandon evts:
-        (define-values (live-reqs new-resps)
-          (poll-commit-liveness reqs resps))
-        ;; Drop abandoned responses, too:
-        (define live-resps
-          (drop-abandoned new-resps))
-        (define-values (req-peek-evts remain-reqs all-resps)
-          (for/fold ([req-peek-evts null] [reqs null] [resps live-resps]) ([req (in-list live-reqs)])
+      (let loop ([reqs '()])
+        ;; Poll abandon evts:
+        (define live-reqs (poll-commit-liveness reqs))
+        (define-values (req-peek-evts remain-reqs)
+          (for/fold ([req-peek-evts null] [reqs null]) ([req (in-list live-reqs)])
             ;; need to atomically succeed synchronizing and calling finish,
             ;; or gether a peek-style event that will tell us when it's worth
             ;; trying again
@@ -40,58 +48,30 @@
              (cond
                [(sync/timeout 0 (commit-request-progress-evt req))
                 ;; commit fails due to progress
-                (values req-peek-evts
-                        reqs
-                        (cons (commit-response
-                               (commit-request-abandon-evt req)
-                               (channel-put-evt
-                                (commit-request-result-ch req)
-                                #f))
-                              resps))]
+                (answer! req #f)
+                (values req-peek-evts reqs)]
                [(not (thread-running? (commit-request-thread req)))
                 ;; a suspended thread should not complete a commit;
-                ;; wake up and try again when the thread resumes
-                (values (cons (thread-resume-evt (commit-request-thread req))
-                              req-peek-evts)
-                        (cons req reqs)
-                        resps)]
+                ;; it sends the request again when it resumes
+                (answer! req 'retry)
+                (values req-peek-evts reqs)]
                [else
-                (define evt (commit-request-ext-evt req))
-                (define results-or-peeking-evt
-                  (cond
-                    [(semaphore? evt)
-                     (if (sync/timeout 0 evt)
-                         null
-                         (semaphore-peek-evt evt))]
-                    [(channel? evt)
-                     (channel-get-poll-or-semaphore evt)]
-                    [(channel-put-evt? evt)
-                     (channel-put-poll-or-semaphore evt)]
-                    [else
-                     ;; anything else can be polled or `sync`ed multiple times
-                     (if (sync/timeout 0 evt)
-                         null
-                         evt)]))
+                (define results-or-peeking-evt (poll-commit-evt (commit-request-ext-evt req)))
                 (cond
-                  [(or (pair? results-or-peeking-evt)
-                       (null? results-or-peeking-evt))
+                  [(list? results-or-peeking-evt)
                    ;; success, so call finishing function while
                    ;; still in atomic mode; note that this may
                    ;; cause some other requests to see progress
                    ((commit-request-finish req))
-                   (values req-peek-evts
-                           reqs
-                           (cons (commit-response
-                                  (commit-request-abandon-evt req)
-                                  (channel-put-evt
-                                   (commit-request-result-ch req)
-                                   #t))
-                                 resps))]
+                   (answer! req #t)
+                   (values req-peek-evts reqs)]
                   [else
-                   ;; wake up and try again when the peeking evt is ready
-                   (values (cons results-or-peeking-evt req-peek-evts)
-                           (cons req reqs)
-                           resps)])]))))
+                   ;; wake up and try again when the peeking evt is ready,
+                   ;; or when the committing thread is suspended
+                   (values (list* results-or-peeking-evt
+                                  (thread-suspend-evt (commit-request-thread req))
+                                  req-peek-evts)
+                           (cons req reqs))])]))))
         (apply
          sync
          (handle-evt pause-ch
@@ -100,38 +80,53 @@
                        ;; threads only while the manager thread is
                        ;; right here, before the `sync` completes:
                        (sync evt)
-                       (loop remain-reqs all-resps)))
+                       (loop remain-reqs)))
          (handle-evt commit-ch
                      (lambda (req)
-                       (loop (cons req remain-reqs) all-resps)))
+                       (loop (cons req remain-reqs))))
          (append
           (for/list ([req-peek-evt (in-list req-peek-evts)])
             (handle-evt req-peek-evt
                         (lambda (v)
                           ;; loop to poll requests, since the corresponding
                           ;; request may now succeed
-                          (loop remain-reqs all-resps))))
-          (for/list ([resp (in-list all-resps)])
-            (handle-evt (commit-response-result-put-evt resp)
-                        (lambda (ignored)
-                          ;; response delivered
-                          (loop remain-reqs
-                                (remq resp all-resps))))))))))))
+                          (loop remain-reqs))))
+          ;; progress is normally made after `commit-manager-pause`,
+          ;; but not when the port is closed; an abandoned request must
+          ;; not keep this thread waiting, because that would retain the
+          ;; port as long as the request's event is reachable
+          (for/list ([req (in-list remain-reqs)])
+            (handle-evt (choice-evt (list (commit-request-progress-evt req)
+                                          (commit-request-abandon-evt req)))
+                        (lambda (v)
+                          (loop remain-reqs)))))))))))
 
-(define (poll-commit-liveness reqs resps)
-  (let loop ([reqs reqs] [live-reqs '()] [resps resps])
-    (cond
-      [(null? reqs) (values live-reqs resps)]
-      [(sync/timeout 0 (commit-request-abandon-evt (car reqs)))
-       ;; request abandoned
-       (loop (cdr reqs) live-reqs resps)]
-      [else
-       (loop (cdr reqs) (cons (car reqs) live-reqs) resps)])))
+;; in atomic mode
+;; Returns a list if `evt` is ready, and `evt` is chosen in that case;
+;; otherwise, returns an event that is ready when it's worth trying again.
+;; The argument is constrained by `sync-atomic-poll-evt?`, and it is not
+;; an impersonator, so no user's procedure is called. The list holds a
+;; result of a channel, which can be #f.
+(define (poll-commit-evt evt)
+  (cond
+    [(semaphore? evt)
+     (if (sync/timeout 0 evt)
+         null
+         (semaphore-peek-evt evt))]
+    [(channel? evt)
+     (channel-get-poll-or-semaphore evt)]
+    [(channel-put-evt? evt)
+     (channel-put-poll-or-semaphore evt)]
+    [else
+     ;; anything else can be polled or `sync`ed multiple times
+     (if (sync/timeout 0 evt)
+         null
+         evt)]))
 
-(define (drop-abandoned resps)
-  (for/list ([resp (in-list resps)]
-             #:unless (sync/timeout 0 (commit-response-abandon-evt resp)))
-    resp))
+(define (poll-commit-liveness reqs)
+  (for/list ([req (in-list reqs)]
+             #:unless (sync/timeout 0 (commit-request-abandon-evt req)))
+    req))
 
 ;; in atomic mode; can leave it and return
 ;;  After this function returns, the committing thread
@@ -167,21 +162,27 @@
 
 ;; in atomic mode; can leave it and return
 (define (commit-manager-wait mgr progress-evt ext-evt finish)
-  (define result-ch (make-channel))
   (define abandon-evt (make-semaphore))
   (dynamic-wind
    void
    (lambda ()
      (non-atomically
-      (sync
-       (channel-put-evt (commit-manager-commit-channel mgr)
-                        (commit-request ext-evt
-                                        progress-evt
-                                        (choice-evt (list abandon-evt
-                                                          (thread-dead-evt (current-thread))))
-                                        finish
-                                        result-ch
-                                         (current-thread))))
-      (sync result-ch)))
+      (let retry ()
+        (define req (commit-request ext-evt
+                                    progress-evt
+                                    ;; stays ready, so it can be checked again
+                                    ;; after it wakes the manager
+                                    (choice-evt (list (semaphore-peek-evt abandon-evt)
+                                                      (thread-dead-evt (current-thread))))
+                                    finish
+                                    (make-semaphore)
+                                    (current-thread)
+                                    #f))
+        (sync (channel-put-evt (commit-manager-commit-channel mgr) req))
+        (sync (commit-request-done req))
+        (define result (commit-request-result req))
+        (if (eq? result 'retry)
+            (retry)
+            result))))
    (lambda ()
      (semaphore-post abandon-evt))))

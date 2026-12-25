@@ -162,11 +162,16 @@
                         (rktio_udp_sendto_addr_bytes rktio (udp-s u) addr (bytes-length addr) bstr start end)
                         (rktio_udp_sendto_in rktio (udp-s u) addr bstr start end)))
           (cond
-            [(rktio-error? r)
+            [(and (rktio-error? r)
+                  (not (racket-error? r RKTIO_ERROR_TRY_AGAIN)))
              (handle-error
               (lambda ()
                 (raise-network-error who r "send failed")))]
-            [(eqv? r 0)
+            [(if (eqv? start end)
+                 ;; 0 means that an empty datagram was sent
+                 (rktio-error? r)
+                 (eqv? r 0))
+             ;; sending would block
              (cond
                [(not wait?)
                 (end-rktio)
@@ -224,7 +229,7 @@
          poll-ctx
          ;; in atomic and in rktio-sleep-relevant (not rktio), must not start nested rktio
          (lambda (ps)
-           (rktio_poll_add rktio (udp-s (udp-sending-evt-u self)) ps RKTIO_POLL_READ)))
+           (rktio_poll_add rktio (udp-s (udp-sending-evt-u self)) ps RKTIO_POLL_WRITE)))
         (values #f self)])))
   #:reflection-name 'udp-send-evt
   #:authentic)

@@ -26,27 +26,30 @@
   (ssh-dialer
    (lambda (address)
      (unless (pair? address) (raise-argument-error 'tcp-dialer "(cons host port)" address))
-     (define-values (in out)
-       (cond
-         [timeout
-          ;; the ports must belong to the caller's custodian, and none may leak at the timeout
-          (define cust (make-custodian))
-          (define result (box #f))
-          (define t (parameterize ([current-custodian cust])
-                      (thread (lambda ()
-                                (set-box! result (with-handlers ([exn:fail? values])
-                                                   (define-values (i o) (tcp-connect (car address) (cdr address)))
-                                                   (cons i o)))))))
-          (dynamic-wind
-           void
-           (lambda () (sync/timeout/enable-break timeout t))
-           (lambda () (unless (pair? (unbox result)) (custodian-shutdown-all cust))))
-          (define r (unbox result))
-          (cond [(pair? r) (values (car r) (cdr r))]
-                [r (raise r)]
-                [else (raise (exn:fail:network (format "tcp-dialer: no connection to ~a port ~a within ~a s" (car address) (cdr address) timeout) (current-continuation-marks)))])]
-         [else (tcp-connect (car address) (cdr address))]))
-     (make-stream in out))))
+     (cond
+       [timeout
+        ;; the ports must belong to the caller's custodian, and none may leak at the timeout or a break
+        (define cust (make-custodian))
+        (define result (box #f))
+        (define stream #f)
+        (dynamic-wind
+         void
+         (lambda ()
+           (define t (parameterize ([current-custodian cust])
+                       (thread (lambda ()
+                                 (set-box! result (with-handlers ([exn:fail? values])
+                                                    (define-values (i o) (tcp-connect (car address) (cdr address)))
+                                                    (cons i o)))))))
+           (sync/timeout/enable-break timeout t)
+           (define r (unbox result))
+           (cond [(pair? r) (set! stream (make-stream (car r) (cdr r)))]
+                 [r (raise r)]
+                 [else (raise (exn:fail:network (format "tcp-dialer: no connection to ~a port ~a within ~a s" (car address) (cdr address) timeout) (current-continuation-marks)))]))
+         (lambda () (unless stream (custodian-shutdown-all cust))))
+        stream]
+       [else
+        (define-values (in out) (tcp-connect (car address) (cdr address)))
+        (make-stream in out)]))))
 
 (define (make-tcp-listener port #:host [host #f] #:backlog [backlog 128] #:reuse? [reuse? #t])
   (define l (tcp-listen port backlog reuse? host))

@@ -1499,5 +1499,142 @@
     (close-output-port o1)))
 
 ;; --------------------------------------------------
+;; An event for input doesn't become a busy loop when the port is closed,
+;; which includes the case that the port reads from a closed port
+
+(let ()
+  (define path (make-temporary-file "closedevt~a"))
+  (define-values (evts)
+    (list (cons 'read-bytes (lambda (p) (read-bytes-evt 3 p)))
+          (cons 'read-avail (lambda (p) (read-bytes-avail!-evt (make-bytes 3) p)))
+          (cons 'peek-bytes (lambda (p) (peek-bytes-evt 3 0 #f p)))
+          (cons 'read-string (lambda (p) (read-string-evt 3 p)))
+          (cons 'read-line (lambda (p) (read-line-evt p)))
+          (cons 'eof (lambda (p) (eof-evt p)))))
+  (for* ([make (list (lambda ()
+                       (define-values (i o) (make-pipe))
+                       (write-bytes #"a" o)
+                       i)
+                     (lambda () (open-input-bytes #"a"))
+                     (lambda () (open-input-file path)))]
+         [wrap (list values
+                     (lambda (p) (make-limited-input-port p 100))
+                     (lambda (p) (dup-input-port p))
+                     (lambda (p) (relocate-input-port p 1 0 1)))]
+         [evt evts]
+         [timing '(before during poll)])
+    (define inner (make))
+    (define p (wrap inner))
+    (define result 'stuck)
+    (when (memq timing '(before poll))
+      (close-input-port inner))
+    (define t (thread
+               (lambda ()
+                 (set! result
+                       (with-handlers ([exn:fail? exn-message])
+                         (if (eq? timing 'poll)
+                             (sync/timeout 0 ((cdr evt) p))
+                             (sync/timeout 0.2 ((cdr evt) p))))))))
+    (when (eq? timing 'during)
+      (sync (system-idle-evt))
+      (close-input-port inner))
+    (sync/timeout 20 t)
+    (define ok? (or (and (string? result)
+                         (regexp-match? #rx"input port is closed" result))
+                    ;; never ready for a closed port
+                    (and (not result)
+                         (eq? p inner)
+                         (memq (car evt) '(read-line eof)))
+                    ;; done before the port was closed
+                    (and (eq? timing 'during)
+                         (not (eq? result 'stuck))
+                         result)))
+    (unless ok?
+      (test (list inner p (car evt) timing) values result))
+    (kill-thread t))
+  (delete-file path)
+  ;; the threads that were started for events do not keep running
+  (sync (system-idle-evt))
+  (define start-msecs (current-process-milliseconds))
+  (sleep 0.3)
+  (test #t < (- (current-process-milliseconds) start-msecs) 200))
+
+
+;; --------------------------------------------------
+;; An error for writing a buffer's content is reported by an event that
+;; writes more; a message of 3000 bytes is too long for this kind of
+;; socket on Mac OS
+
+(when (eq? (system-type) 'macosx)
+  (define socketpair (get-ffi-obj 'socketpair #f (_fun _int _int _int _pointer -> _int)))
+  (define fds (malloc 'atomic-interior _int 2))
+  (define AF_UNIX 1)
+  (define SOCK_DGRAM 2)
+  (when (zero? (socketpair AF_UNIX SOCK_DGRAM 0 fds))
+    (define i (unsafe-file-descriptor->port (ptr-ref fds _int 0) 'i '(read)))
+    (define o (unsafe-file-descriptor->port (ptr-ref fds _int 1) 'o '(write)))
+    (for ([write-more (list (lambda (o) (sync (write-bytes-avail-evt #"hi" o)))
+                            (lambda (o) (sync (write-bytes-avail-evt #"hi" o) never-evt))
+                            (lambda (o) (sync/timeout 0 (write-bytes-avail-evt #"hi" o))))])
+      ;; `err/rt-test` can evaluate the expression more than once
+      (err/rt-test (begin
+                     (write-bytes (make-bytes 3000 65) o)
+                     (write-more o))
+                   exn:fail?
+                   #rx"error writing"))
+    (test 0 read-bytes-avail!* (make-bytes 10) i)
+    (close-input-port i)
+    (close-output-port o)))
+
+
+;; --------------------------------------------------
+;; A name that isn't a UTF-8 encoding is an error that leaves the
+;; process in a good state
+
+(when (memq (system-type) '(unix macosx))
+  (define socketpair (get-ffi-obj 'socketpair #f (_fun _int _int _int _pointer -> _int)))
+  (define fds (malloc 'atomic-interior _int 2))
+  (when (zero? (socketpair 1 1 0 fds))
+    (when (eq? 'chez-scheme (system-type 'vm)) ; BC converts permissively
+      (err/rt-test (unsafe-socket->port (ptr-ref fds _int 0) #"caf\351" '()) exn:fail:contract?)
+      (sleep))
+    (for ([k 2])
+      (define-values (i o) (unsafe-socket->port (ptr-ref fds _int k) #"ok" '()))
+      (close-input-port i)
+      (close-output-port o))))
+
+
+;; --------------------------------------------------
+;; A read from a socket that keeps message boundaries can be short when
+;; there is more input
+
+(when (eq? (system-type 'os*) 'linux)
+  (define socketpair (get-ffi-obj 'socketpair #f (_fun _int _int _int _pointer -> _int)))
+  (define fds (malloc 'atomic-interior _int 2))
+  (define AF_UNIX 1)
+  (define SOCK_SEQPACKET 5)
+  (define SOCK_NONBLOCK #o4000) ; required by `unsafe-socket->port`
+  (when (zero? (socketpair AF_UNIX (bitwise-ior SOCK_SEQPACKET SOCK_NONBLOCK) 0 fds))
+    (define-values (i1 o1) (unsafe-socket->port (ptr-ref fds _int 0) #"one" '()))
+    (define-values (i2 o2) (unsafe-socket->port (ptr-ref fds _int 1) #"two" '()))
+    (for ([k 3])
+      (define got '())
+      (define t (thread (lambda ()
+                          (for ([j 2])
+                            (define buf (make-bytes 100))
+                            (define n (read-bytes-avail! buf i1))
+                            (set! got (cons (subbytes buf 0 n) got))))))
+      (sync (system-idle-evt))
+      (write-bytes #"abc" o2)
+      (flush-output o2)
+      (write-bytes #"de" o2)
+      (flush-output o2)
+      (test t sync/timeout 10 t)
+      (test '(#"abc" #"de") reverse got)
+      (kill-thread t))
+    (for-each close-input-port (list i1 i2))
+    (for-each close-output-port (list o1 o2))))
+
+;; --------------------------------------------------
 
 (report-errs)

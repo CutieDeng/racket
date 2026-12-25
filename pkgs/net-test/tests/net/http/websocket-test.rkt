@@ -298,6 +298,184 @@
   (check-equal? (ws-closed-code (closed s)) 1006)
   (check-false (websocket-send! s "x")))
 
+(test-case* "custodian: what a pump received before it was shut down is still taken, then the end"
+  (define-values (st ct) (pipe-pair))
+  (define s (start-websocket st))
+  (define cust (make-custodian))
+  (define c (parameterize ([current-custodian cust]) (start-websocket ct #:role 'client #:mask-key mask-key)))
+  (for ([i 20]) (websocket-send! s (number->string i)))
+  (sleep 0.3)
+  (custodian-shutdown-all cust)
+  (for ([i 20]) (check-equal? (recv c) (ws-message 'text (number->string i))))
+  (check-equal? (ws-closed-code (recv c)) 1006)
+  (check-equal? (ws-closed-code (recv c)) 1006))
+
+;; ---- threads killed and stopped by breaks
+;; The masking key is asked for in the middle of a send, with the lock held and the frame begun: a
+;; procedure that waits there stops a thread at that point.
+
+;; (values key arm! entered go): the next call of key after (arm!) posts entered and waits for go
+(define (stopping-mask-key)
+  (define armed? #f)
+  (define entered (make-semaphore 0))
+  (define go (make-semaphore 0))
+  (values (lambda ()
+            (when armed?
+              (set! armed? #f)
+              (semaphore-post entered)
+              (semaphore-wait go))
+            #"\1\2\3\4")
+          (lambda () (set! armed? #t))
+          entered go))
+
+(test-case* "a thread killed inside a send ends its connection, and nobody waits for the lock"
+  (define ended (box #f))
+  (define-values (ct st) (pipe-pair #:ended ended))
+  (define-values (key arm! entered go) (stopping-mask-key))
+  (define s (start-websocket st))
+  (define c (start-websocket ct #:role 'client #:mask-key key))
+  (websocket-send! c "first")
+  (check-equal? (recv s) (ws-message 'text "first"))
+  (arm!)
+  (define t (thread (lambda () (websocket-send! c "never"))))
+  (check-not-false (sync/timeout 5 entered))
+  (define waiting (thread (lambda () (websocket-send! c "after"))))
+  (sleep 0.1)
+  (kill-thread t)
+  (check-not-false (sync/timeout 5 waiting) "a thread that waits for the lock goes on")
+  (define calls (thread (lambda ()
+                          (check-equal? (websocket-send! c "x") #f)
+                          (check-equal? (websocket-state c) 'closed)
+                          (check-equal? (websocket-buffered-amount c) 0)
+                          (websocket-ping! c)
+                          (websocket-close! c))))
+  (check-not-false (sync/timeout 5 calls) "the operations return")
+  (check-equal? (recv c) (ws-closed 1006 "a thread was killed while it used the connection" #f))
+  (check-equal? (closed c) (ws-closed 1006 "a thread was killed while it used the connection" #f))
+  (check-equal? (unbox ended) 'abandon)
+  ;; the peer gets no part of the message
+  (check-equal? (recv s) (ws-closed 1006 "the connection ended without a Close" #f)))
+
+(test-case* "a thread killed inside a send ends its connection also when nobody uses it and the peer is idle"
+  ;; no pings and no idle timeout: only the death of the sender can end the connection
+  (define ended (box #f))
+  (define-values (ct st) (pipe-pair #:ended ended))
+  (define-values (key arm! entered go) (stopping-mask-key))
+  (define s (start-websocket st #:config (cfg #:ping #f #:idle #f)))
+  (define c (start-websocket ct #:role 'client #:mask-key key #:config (cfg #:ping #f #:idle #f)))
+  (websocket-send! c "first")
+  (check-equal? (recv s) (ws-message 'text "first"))
+  (arm!)
+  (define t (thread (lambda () (websocket-send! c "never"))))
+  (check-not-false (sync/timeout 5 entered))
+  (kill-thread t)
+  (check-equal? (recv c) (ws-closed 1006 "a thread was killed while it used the connection" #f))
+  (check-not-false (sync/timeout 5 (websocket-closed-evt c)))
+  (check-equal? (unbox ended) 'abandon))
+
+(test-case* "threads killed before or after they hold the lock leave the connection working"
+  (define-values (st ct) (pipe-pair))
+  (define s (start-websocket st #:config (cfg #:ping #f #:idle #f)))
+  (define c (start-websocket ct #:role 'client #:mask-key mask-key #:config (cfg #:ping #f #:idle #f)))
+  (define reader (thread (lambda () (let loop ([n 0]) (if (ws-message? (websocket-receive s)) (loop (add1 n)) n)))))
+  (for ([i 300])
+    (define t (thread (lambda () (let loop () (websocket-send! c "y") (loop)))))
+    (sleep (if (zero? (modulo i 10)) 0.001 0))
+    (kill-thread t))
+  ;; a kill that fell inside a send ended the connection; otherwise it still works
+  (if (eq? (websocket-state c) 'open)
+      (begin (check-true (websocket-send! c "x")) (websocket-close! c) (check-not-false (sync/timeout 5 reader)))
+      (check-equal? (recv c) (ws-closed 1006 "a thread was killed while it used the connection" #f))))
+
+(test-case* "a thread killed while it only reads the state leaves the connection working"
+  (define-values (st ct) (pipe-pair))
+  (define s (start-websocket st))
+  (define c (start-websocket ct #:role 'client #:mask-key mask-key))
+  (for ([i 200])
+    (define t (thread (lambda () (let loop () (websocket-state c) (websocket-buffered-amount c) (loop)))))
+    (sleep (if (zero? (modulo i 10)) 0.001 0))
+    (kill-thread t))
+  (check-true (websocket-send! c "x"))
+  (check-equal? (recv s) (ws-message 'text "x")))
+
+(test-case* "a break inside a send: the message goes out whole"
+  (define-values (st ct) (pipe-pair))
+  (define-values (key arm! entered go) (stopping-mask-key))
+  (define s (start-websocket st))
+  (define c (start-websocket ct #:role 'client #:mask-key key))
+  (arm!)
+  (define r #f)
+  (define t (thread (lambda () (set! r (with-handlers ([exn:break? (lambda (e) 'break)]) (websocket-send! c "one"))))))
+  (check-not-false (sync/timeout 5 entered))
+  (break-thread t)
+  (sleep 0.1)
+  (semaphore-post go)
+  (check-not-false (sync/timeout 5 t))
+  (check-not-false (memq r '(break #t)))      ; the break may come after the send returned
+  (check-true (websocket-send! c "two"))
+  (check-equal? (recv s) (ws-message 'text "one"))
+  (check-equal? (recv s) (ws-message 'text "two")))
+
+(test-case* "a thread that does nothing but send ends soon after a break"
+  (define-values (st ct) (pipe-pair))
+  (define s (start-websocket st))
+  (define c (start-websocket ct #:role 'client #:mask-key mask-key))
+  (define reader (thread (lambda () (let loop () (unless (ws-closed? (websocket-receive c)) (loop))))))
+  (define data (make-bytes 100 65))
+  (for ([send! (list (lambda () (websocket-send! s data)) (lambda () (websocket-ping! s)))] #:when #t [i 5])
+    (define t (thread (lambda () (with-handlers ([exn:break? void]) (let loop () (send!) (loop))))))
+    (sleep 0.01)
+    (break-thread t)
+    (check-not-false (sync/timeout 2 t))
+    (kill-thread t))
+  (websocket-close! s)
+  (check-not-false (sync/timeout 5 reader)))
+
+(test-case* "a break in a receive loses neither a message nor the end"
+  (define-values (st ct) (pipe-pair))
+  (define-values (key arm! entered go) (stopping-mask-key))
+  (define s (start-websocket st))
+  (define c (start-websocket ct #:role 'client #:mask-key key))
+  (websocket-send! s "one")
+  (sleep 0.2)
+  ;; while another thread holds the lock
+  (arm!)
+  (define sender (thread (lambda () (websocket-send! c "x"))))
+  (check-not-false (sync/timeout 5 entered))
+  (define r #f)
+  (define t (thread (lambda () (set! r (with-handlers ([exn:break? (lambda (e) #f)]) (websocket-receive c))))))
+  (sleep 0.1)
+  (break-thread t)
+  (check-not-false (sync/timeout 5 t))
+  (semaphore-post go)
+  (check-equal? (or r (recv c)) (ws-message 'text "one"))
+  (websocket-close! s)
+  (check-equal? (recv c) (ws-closed 1000 "" #t))
+  (check-equal? (recv c) (ws-closed 1000 "" #t)))
+
+(test-case* "breaks at any time in receives: every message is taken once, in order"
+  (define-values (st ct) (pipe-pair))
+  (define s (start-websocket st))
+  (define c (start-websocket ct #:role 'client #:mask-key mask-key))
+  (define n 3000)
+  (define sender (thread (lambda () (for ([i n]) (websocket-send! s (number->string i))))))
+  (define got '())
+  (let loop ()
+    (define t
+      (thread (lambda ()
+                (with-handlers ([exn:break? void])
+                  (parameterize-break #f
+                    (let receive ()
+                      ;; either the break or the message
+                      (define m (sync/enable-break (websocket-receive-evt c)))
+                      (set! got (cons m got))
+                      (unless (= (length got) n) (receive))))))))
+    (sleep 0.002)
+    (break-thread t)
+    (check-not-false (sync/timeout 5 t))
+    (when (< (length got) n) (loop)))
+  (check-equal? (map ws-message-data (reverse got)) (for/list ([i n]) (number->string i))))
+
 ;; ---- through net/http-server over TCP
 
 ;; connect, send the handshake (and extra bytes in the same write); (values status-line headers in out)
