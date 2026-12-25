@@ -74,10 +74,10 @@
      (merely-atomically
       this
       (cond
+        [(sync/timeout 0 progress-evt) #f]
         [(and (not commit-manager)
               ;; Try shortcut:
-              (not (sync/timeout 0 progress-evt))
-              (sync/timeout 0 ext-evt))
+              (list? (poll-commit-evt ext-evt)))
          (finish)
          #t]
         [else

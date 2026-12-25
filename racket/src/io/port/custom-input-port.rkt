@@ -58,6 +58,13 @@
                            "progress-evt argument" user-get-progress-evt))
   
   (define input-pipe #f) ; `user-read-in` can redirect input
+
+  ;; Set only if `user-commit` is #f: a call of `user-read-in` produced
+  ;; an EOF after an overlapping call installed `input-pipe`, so the EOF
+  ;; comes after the pipe's content. If the port has a commit procedure,
+  ;; then that procedure must agree with the port's EOFs, and it doesn't
+  ;; know about one that is held back here.
+  (define eof-after-pipe? #f)
   
   (define (protect-in who dest-bstr dest-start dest-end copy? user-read-in)
     ;; We don't trust `user-read-in` to refrain from modifying its
@@ -72,13 +79,14 @@
               (not (= len (bytes-length dest-bstr))))
           (make-bytes (min len 8192))
           dest-bstr))
-    (define n (user-read-in user-bstr))
+    (define n (->pipe-input-port (user-read-in user-bstr)))
     (define (copy-result n)
       (cond
         [(pipe-input-port? n) n]
         [(evt? n)
          ;; the event's value can be another event
-         (wrap-evt n copy-result)]
+         (define (copy-evt-result n) (copy-result (->pipe-input-port n)))
+         (wrap-evt n copy-evt-result)]
         [else
          (when (exact-positive-integer? n)
            ;; `user-bstr` can be shorter than the destination range, so
@@ -138,17 +146,42 @@
                            r)]))
 
   ;; possibly with lock held
-  (define (wrap-check-read-evt-result who evt self dest-start dest-end peek? ok-false?)
-    (wrap-evt evt (lambda (r)
-                    ;; in atomic mode
+  ;; For a peek, `peek-skip-k` is the number of bytes to skip; it's #f for a read
+  (define (wrap-check-read-evt-result who evt self dest-start dest-end peek-skip-k ok-false?)
+    (wrap-evt evt (lambda (orig-r)
+                    ;; not in atomic mode
+                    (define r (->pipe-input-port orig-r))
                     (port-lock self)
-                    (check-read-result who r self dest-start dest-end #:peek? peek? #:ok-false? ok-false?)
+                    (check-read-result who r self dest-start dest-end #:peek? (and peek-skip-k #t) #:ok-false? ok-false?)
+                    (define try-again? (or (pipe-input-port? r)
+                                           (and (eof-object? r)
+                                                (if peek-skip-k
+                                                    (pipe-content-after? peek-skip-k)
+                                                    (delay-eof?)))))
                     (port-unlock self)
                     (cond
-                      [(pipe-input-port? r) 0]
+                      [try-again? 0]
                       [(evt? r)
-                       (wrap-check-read-evt-result who r self dest-start dest-end peek? ok-false?)]
+                       (wrap-check-read-evt-result who r self dest-start dest-end peek-skip-k ok-false?)]
                       [else r]))))
+
+  ;; with lock held, which implies in atomic mode if `input-pipe` is a pipe
+  ;; If `user-peek-in` has produced an EOF and the result is true, then an
+  ;; overlapping call installed `input-pipe`, and the peek must be tried
+  ;; again. The EOF is not held back, because a peek doesn't consume it.
+  (define (pipe-content-after? skip-k)
+    (and input-pipe
+         ((pipe-content-length input-pipe) . > . skip-k)))
+
+  ;; with lock held, which implies in atomic mode if `input-pipe` is a pipe
+  ;; Called when `user-read-in` has produced an EOF; if the result is
+  ;; true, then the read must be tried again
+  (define (delay-eof?)
+    (and (not user-commit)
+         (pipe-content-after? 0)
+         (begin
+           (set! eof-after-pipe? #t)
+           #t)))
 
   ;; possibly with lock held
   (define (wrap-procedure-result r)
@@ -178,7 +211,12 @@
        (cond
          [(zero? (pipe-content-length input-pipe))
           (set! input-pipe #f)
-          (read-in self dest-bstr dest-start dest-end copy? will-wait?)]
+          (cond
+            [eof-after-pipe?
+             (set! eof-after-pipe? #f)
+             eof]
+            [else
+             (read-in self dest-bstr dest-start dest-end copy? will-wait?)])]
          [else
           (send core-input-port input-pipe read-in dest-bstr dest-start dest-end copy? will-wait?)])]
       [else
@@ -188,7 +226,9 @@
              (protect-in '|user port read| dest-bstr dest-start dest-end copy? user-read-in))))
        (check-read-result '|user port read| r self dest-start dest-end)
        (cond
-         [(pipe-input-port? r)
+         [(or (pipe-input-port? r)
+              (and (eof-object? r)
+                   (delay-eof?)))
           (read-in self dest-bstr dest-start dest-end copy? will-wait?)]
          [(evt? r)
           (wrap-check-read-evt-result '|user port read| r self dest-start dest-end #f #f)]
@@ -221,6 +261,9 @@
     (cond
       [input-pipe
        (cond
+         [(and eof-after-pipe?
+               ((pipe-content-length input-pipe) . <= . skip-k))
+          eof]
          [((pipe-content-length input-pipe) . <= . skip-k)
           (set! input-pipe #f)
           (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy? will-wait?)]
@@ -242,10 +285,12 @@
                          (lambda (user-bstr) (user-peek-in user-bstr skip-k progress-evt))))))
        (check-read-result '|user port peek| r self dest-start dest-end #:peek? #t #:ok-false? progress-evt)
        (cond
-         [(pipe-input-port? r)
+         [(or (pipe-input-port? r)
+              (and (eof-object? r)
+                   (pipe-content-after? skip-k)))
           (peek-in self dest-bstr dest-start dest-end skip-k progress-evt copy? will-wait?)]
          [(evt? r)
-          (wrap-check-read-evt-result '|user port peek| r self dest-start dest-end #t progress-evt)]
+          (wrap-check-read-evt-result '|user port peek| r self dest-start dest-end skip-k progress-evt)]
          [(procedure? r)
           (wrap-procedure-result r)]
          [else r])]))

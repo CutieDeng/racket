@@ -14,6 +14,8 @@
          make-pipe-ends
          (rename-out [pipe-input-port?* pipe-input-port?]
                      [pipe-output-port?* pipe-output-port?])
+         ->pipe-input-port
+         ->pipe-output-port
          pipe-port?
          pipe-content-length)
 
@@ -30,6 +32,26 @@
 (define pipe-output-port?*
   (let ([pipe-output-port? (lambda (p) (pipe-output-port? p))])
     pipe-output-port?))
+
+;; *not* with a port lock held, because accessing a port property value
+;; can call an arbitrary function
+;; If `v` is a structure whose port property leads to a pipe, returns the
+;; pipe; otherwise, returns `v`
+(define (->pipe-input-port v)
+  (cond
+    [(core-input-port? v) v]
+    [(input-port? v)
+     (define p (->core-input-port v))
+     (if (pipe-input-port? p) p v)]
+    [else v]))
+
+(define (->pipe-output-port v)
+  (cond
+    [(core-output-port? v) v]
+    [(output-port? v)
+     (define p (->core-output-port v))
+     (if (pipe-output-port? p) p v)]
+    [else v]))
 
 (define (pipe-port? p)
   (cond
@@ -304,47 +326,44 @@
      (void))]
 
   [commit
-   ;; Allows `amt` to be zero and #f for other arguments,
-   ;; which is helpful for `open-input-peek-via-read`.
    ;; Must be in atomic mode, since progress-evt is provided
    ;; and since pipes are always atomic mode, anyway
    (lambda (amt progress-evt ext-evt finish)
      ;; `progress-evt` is a `semepahore-peek-evt`, and `ext-evt`
      ;; is constrained; we can send them over to different threads
-     (cond
-       [(zero? amt)
-        (progress!)]
-       [else
-        (wait-commit
-         progress-evt ext-evt
-         ;; in atomic mode, maybe in a different thread;
-         ;; having a progress-evt means that the port lock
-         ;; requires atomic mode
-         (lambda ()
-           (with-lock this
-             (with-object pipe-data d
-               (slow-mode!)
-               (let ([amt (min amt (content-length))])
+     (wait-commit
+      progress-evt ext-evt
+      ;; in atomic mode, maybe in a different thread;
+      ;; having a progress-evt means that the port lock
+      ;; requires atomic mode
+      (lambda ()
+        (with-lock this
+          (with-object pipe-data d
+            (slow-mode!)
+            (let ([amt (min amt (content-length))])
+              (cond
+                [(fx= 0 amt)
+                 ;; There was nothing to commit; claim success for 0 bytes
+                 (finish #"")]
+                [else
+                 (define dest-bstr (make-bytes amt))
+                 (define s start)
+                 (define e end)
                  (cond
-                   [(fx= 0 amt)
-                    ;; There was nothing to commit; claim success for 0 bytes
-                    (finish #"")]
+                   [(s . fx< . e)
+                    (bytes-copy! dest-bstr 0 bstr s (fx+ s amt))]
                    [else
-                    (define dest-bstr (make-bytes amt))
-                    (define s start)
-                    (define e end)
-                    (cond
-                      [(s . fx< . e)
-                       (bytes-copy! dest-bstr 0 bstr s (fx+ s amt))]
-                      [else
-                       (define amt1 (fxmin (fx- len s) amt))
-                       (bytes-copy! dest-bstr 0 bstr s (fx+ s amt1))
-                       (when (amt1 . fx< . amt)
-                         (bytes-copy! dest-bstr amt1 bstr 0 (fx- amt amt1)))])
-                    (set! start (fxmodulo (fx+ s amt) len))
-                    (progress!)
-                    (fast-mode! amt)
-                    (finish dest-bstr)]))))))]))]
+                    (define amt1 (fxmin (fx- len s) amt))
+                    (bytes-copy! dest-bstr 0 bstr s (fx+ s amt1))
+                    (when (amt1 . fx< . amt)
+                      (bytes-copy! dest-bstr amt1 bstr 0 (fx- amt amt1)))])
+                 ;; as for a read, there's now more room for a writer
+                 (check-output-unblocking)
+                 (set! start (fxmodulo (fx+ s amt) len))
+                 (set! peeked-amt (fxmax 0 (fx- peeked-amt amt)))
+                 (progress!)
+                 (fast-mode! amt)
+                 (finish dest-bstr)])))))))]
 
   [count-lines!
    (lambda ()

@@ -55,6 +55,21 @@
 (define (make-channel)
   (channel (make-queue) (make-queue) #f #f))
 
+;; in atomic mode
+;; Every addition to a queue must be followed by one of these, so that a
+;; semaphore result of `channel-get-poll-or-semaphore` or
+;; `channel-put-poll-or-semaphore` is posted
+(define (post-get-queued ch)
+  (define sema (channel-get-queued-sema ch))
+  (when sema
+    (semaphore-post-all/atomic sema)
+    (set-channel-get-queued-sema! ch #f)))
+(define (post-put-queued ch)
+  (define sema (channel-put-queued-sema ch))
+  (when sema
+    (semaphore-post-all/atomic sema)
+    (set-channel-put-queued-sema! ch #f)))
+
 ;; ----------------------------------------
 
 (define/who (channel-get ch)
@@ -73,6 +88,7 @@
            [(not pw+v)
             (define gq (channel-get-queue ch))
             (define n (queue-add! gq (cons gw b)))
+            (post-get-queued ch)
             (waiter-suspend! gw
                              ;; On break/kill/suspend:
                              (lambda ()
@@ -114,12 +130,7 @@
     (define gw (channel-select-waiter (poll-ctx-select-proc poll-ctx)
                                       (current-thread/in-racket)))
     (define n (queue-add! gq (cons gw b)))
-    (define (post-queued)
-      (define sema (channel-get-queued-sema ch))
-      (when sema
-        (semaphore-post-all/atomic sema)
-        (set-channel-get-queued-sema! ch #f)))
-    (post-queued)
+    (post-get-queued ch)
     (values #f
             (control-state-evt async-evt
                                (lambda (v) (unbox b))
@@ -135,7 +146,7 @@
                                     (values #t #t)]
                                    [else
                                     (set! n (queue-add! gq (cons gw b)))
-                                    (post-queued)
+                                    (post-get-queued ch)
                                     (values #f #f)]))))]))
 
 ;; ----------------------------------------
@@ -153,6 +164,7 @@
          [(not gw+b)
           (define pq (channel-put-queue ch))
           (define n (queue-add! pq (cons pw v)))
+          (post-put-queued ch)
           (waiter-suspend! pw
                            ;; On break/kill/suspend:
                            (lambda ()
@@ -195,12 +207,7 @@
     (define pw (channel-select-waiter (poll-ctx-select-proc poll-ctx)
                                       (current-thread/in-racket)))
     (define n (queue-add! pq (cons pw v)))
-    (define (post-queued)
-      (define sema (channel-put-queued-sema ch))
-      (when sema
-        (semaphore-post-all/atomic sema)
-        (set-channel-put-queued-sema! ch #f)))
-    (post-queued)
+    (post-put-queued ch)
     (values #f
             (control-state-evt async-evt
                                (lambda (v) self)
@@ -216,7 +223,7 @@
                                     (values self #t)]
                                    [else
                                     (set! n (queue-add! pq (cons pw v)))
-                                    (post-queued)
+                                    (post-put-queued ch)
                                     (values #f #f)]))))]))
 
 (define/who (channel-put-evt ch v)

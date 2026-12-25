@@ -496,11 +496,20 @@
           ;; `make-result` is responsible for leaving atomic mode
           (make-result sr results success-k)]
          [(delayed-poll? new-evt)
+          (when fast-only?
+            ;; The poll may have had an effect, such as discarding a
+            ;; port's buffer on a write error that `new-evt` reports,
+            ;; so continue with `new-evt` in the next poll
+            (set-syncer-evt! sr new-evt))
           ;; Have to go out of atomic mode to continue:
           (end-atomic/no-barrier-exit)
           (cond
             [fast-only? (none-k sched-info #f #f)]
             [else
+             (when (eq? new-evt (syncer-evt sr))
+               ;; Kept from a fast poll, so `resume` can report its work
+               ;; only to the `sched-info` of that poll
+               (schedule-info-did-work! sched-info))
              (let ([new-evt ((delayed-poll-resume new-evt))])
                ;; Since we left atomic mode, double-check that we're
                ;; still syncing before installing the replacement event:

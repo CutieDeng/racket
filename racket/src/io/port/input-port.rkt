@@ -155,12 +155,22 @@
                                    (lambda (self poll-ctx)
                                      ;; atomic mode
                                      (define v (with-lock i
-                                                 (byte-ready i
-                                                             (lambda ()
-                                                               (schedule-info-did-work! (poll-ctx-sched-info poll-ctx))))))
+                                                 ;; a parallel thread may have closed the port
+                                                 ;; since the check above
+                                                 (or (core-port-closed? i)
+                                                     (byte-ready i
+                                                                 (lambda ()
+                                                                   (schedule-info-did-work! (poll-ctx-sched-info poll-ctx)))))))
                                      (cond
                                        [(evt? v)
-                                        (values #f v)]
+                                        (if (poll-ctx-poll? poll-ctx)
+                                            ;; no wait, and `byte-ready` has just reported
+                                            ;; that the port is not ready
+                                            (values #f self)
+                                            ;; the event can end a wait early, such as when
+                                            ;; another port for the same fd is closed, so
+                                            ;; check again
+                                            (values #f (replace-evt v (lambda args self))))]
                                        [(eq? v #t)
                                         (values (list #t) #f)]
                                        [else
@@ -187,9 +197,13 @@
                   (lambda ()
                     ;; not atomic mode
                     (define v (with-lock i
-                                (byte-ready i
-                                            (lambda ()
-                                              (schedule-info-did-work! (poll-ctx-sched-info poll-ctx))))))
+                                ;; the port may have been closed since the check
+                                ;; in `prop:input-port-evt`, and then its
+                                ;; procedures must not be called
+                                (or (core-port-closed? i)
+                                    (byte-ready i
+                                                (lambda ()
+                                                  (schedule-info-did-work! (poll-ctx-sched-info poll-ctx)))))))
                     (cond
                       [(evt? v) v]
                       [(eq? v #t) always-evt]

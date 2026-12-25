@@ -7,7 +7,8 @@
          "input-port.rkt"
          "count.rkt"
          "check.rkt"
-         "lock.rkt")
+         "lock.rkt"
+         "commit-port.rkt")
 
 (provide (rename-out [progress-evt?* progress-evt?])
          port-provides-progress-evts?
@@ -57,7 +58,13 @@
          evt)
   (check who input-port? in)
   (check-progress-evt who progress-evt in)
-  (let ([in (->core-input-port in)])
+  (let* ([in (->core-input-port in)]
+         ;; A port in the `commit-input-port` family uses the event in
+         ;; atomic mode, so call the procedures of an impersonator here;
+         ;; a user's commit procedure gets the event as it is
+         [evt (if (commit-input-port? in)
+                  (evt-impersonator-target evt)
+                  evt)])
     (with-lock in
      ;; We specially skip a check on whether the port is closed,
      ;; since that's handled as the progress evt becoming ready
