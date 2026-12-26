@@ -18,7 +18,8 @@
 ;; a handler may use its buffer again for its next request, but not from another thread at the moment
 ;; the response is taken.
 
-(require racket/unsafe/ops
+(require racket/fixnum
+         racket/unsafe/ops
          "../../message/util/headers.rkt"
          "../../message/util/message.rkt"
          "../../message/util/syntax.rkt")
@@ -86,12 +87,10 @@
 ;; or none is sent. reason: a string or bytes without control characters, or #f for the registered one.
 (define (http-response status [headers '()] [body #""] #:reason [reason #f] #:length [len #f])
   (define who 'http-response)
-  (unless (and (exact-integer? status) (<= 200 status 999))
+  (unless (and (fixnum? status) (fx<= 200 status 999))
     (raise-argument-error who "status in 200-999" status))
   (when reason (check-reason who reason))
-  (define h (if (http-headers? headers) headers (constant-http-headers headers)))
-  (when (or (http-headers-has? h #"content-length") (http-headers-has? h #"transfer-encoding"))
-    (raise-arguments-error who "Content-Length and Transfer-Encoding are set by the server; use #:length"))
+  (define h (if (http-headers? headers) (check-unframed who headers) (constant-http-headers who headers)))
   (define b (cond
               ;; new bytes, which nobody else has
               [(string? body) (unsafe-bytes->immutable-bytes! (string->bytes/utf-8 body))]
@@ -110,16 +109,22 @@
                (field-value? (if (string? reason) (string->bytes/utf-8 reason) reason)))
     (raise-argument-error who "#:reason: (or/c #f bytes? string?) without control characters" reason)))
 
-;; make-http-headers, remembered for the last list whose names and values cannot change: a handler
-;; that answers with a quoted list gets the same list on every request (README, "H12"). One entry, no
-;; lock: threads that race only make the table again.
-(define last-constant-headers (box (cons #f #f)))
-(define (constant-http-headers l)
+;; h, which has no field that the server sets
+(define (check-unframed who h)
+  (when (or (http-headers-has? h #"content-length") (http-headers-has? h #"transfer-encoding"))
+    (raise-arguments-error who "Content-Length and Transfer-Encoding are set by the server; use #:length"))
+  h)
+
+;; make-http-headers and check-unframed, remembered for the last list whose names and values cannot change:
+;; a handler that answers with a quoted list gets the same list on every request (README, "H12"). One entry,
+;; no lock: threads that race only make the table again.
+(define last-constant-headers (box (cons '() empty-http-headers)))
+(define (constant-http-headers who l)
   (define last (unbox last-constant-headers))
   (cond
     [(eq? (car last) l) (cdr last)]
     [else
-     (define h (make-http-headers l))
+     (define h (check-unframed who (make-http-headers l)))
      (when (for/and ([pr (in-list l)]) (and (unchanging? (car pr)) (unchanging? (cdr pr))))
        (set-box! last-constant-headers (cons l h)))
      h]))

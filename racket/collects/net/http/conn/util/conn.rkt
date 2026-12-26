@@ -472,7 +472,7 @@
   (define who 'http1-conn-respond!)
   (define r (current-req c id who))
   (when (http1-server-conn-resp c) (raise-arguments-error who "a response has already started" "id" id))
-  (unless (and (exact-integer? status) (or (= status 101) (<= 200 status 999)))
+  (unless (and (fixnum? status) (or (fx<= 200 status 999) (fx= status 101)))
     (raise-argument-error who "status 101 or in 200-999" status))
   (unless (or (not date) (bytes? date)) (raise-argument-error who "(or/c #f bytes?)" date))
   (unless (or (not len) (exact-nonnegative-integer? len)) (raise-argument-error who "(or/c #f exact-nonnegative-integer?)" len))
@@ -511,8 +511,7 @@
      (byte-buffer-add-decimal! buf n)
      (byte-buffer-add! buf #"\r\n\r\n")])
   (add-content! c body 0 n n)
-  (set-http1-server-conn-queue! c (cdr (http1-server-conn-queue c)))
-  (settle! c))
+  (response-done! c #f))
 
 ;; After the first response with a key, remembers the key; after the second, also the head, which is in the
 ;; output from start on. Not when it could be another one the next time (its table or its date has bytes that
@@ -592,16 +591,17 @@
     [switch?
      (set-http1-server-conn-queue! c (cdr q))
      (set-http1-server-conn-state! c 'upgraded)]
+    [body
+     ;; a whole response: framing is length, or none when it can have no content
+     (when (eq? framing 'length)
+       (when (and (not close?) (not reason) (eq? h headers) (eq? (http-request-head-version head) 'http/1.1))
+         (remember-head! c method status h date content-length start))
+       (add-content! c body 0 content-length content-length))
+     (response-done! c close?)]
     [else
      (set-http1-server-conn-resp! c framing)
      (set-http1-server-conn-resp-remaining! c content-length)
-     (set-http1-server-conn-resp-close?! c close?)
-     (when body
-       (when (and (eq? framing 'length) (not close?) (not reason) (eq? h headers)
-                  (eq? (http-request-head-version head) 'http/1.1))
-         (remember-head! c method status h date content-length start))
-       (http1-conn-send-body! c body)
-       (http1-conn-finish! c))]))
+     (set-http1-server-conn-resp-close?! c close?)]))
 
 ;; (values framed? close-asked? has-date?) of a response's own fields
 (define (scan-response-fields h)
@@ -661,9 +661,13 @@
     [(chunked) (http1-write-last-chunk! (out c) h)]
     [else (void)])
   (set-http1-server-conn-resp! c #f)
+  (response-done! c (http1-server-conn-resp-close? c)))
+
+;; the oldest request is answered, and no response is in progress
+(define (response-done! c close?)
   (set-http1-server-conn-queue! c (cdr (http1-server-conn-queue c)))
   (cond
-    [(http1-server-conn-resp-close? c)
+    [close?
      (set-http1-server-conn-input! c 'dead)
      (set-http1-server-conn-state! c 'closing)]
     [else (settle! c)]))
@@ -733,7 +737,9 @@
   (when (http1-server-conn-resp-mark c) (set-http1-server-conn-resp-mark! c #f))
   (when (eq? (http1-server-conn-state c) 'closing) (set-http1-server-conn-state! c 'closed)))
 
-(define (http1-conn-output-pending? c) (fx> (byte-buffer-size (out c)) 0))
+(define (http1-conn-output-pending? c)
+  (define b (out c))
+  (or (fx> (byte-buffer-length b) 0) (byte-buffer-parted? b)))
 
 ;; Graceful stop: no new request is read; the requests already received are answered, then the
 ;; connection closes (at once when it is idle).

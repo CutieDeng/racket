@@ -180,8 +180,10 @@
 ;; connection went on to the loop, which then has it although the thread is dead.
 ;; deadline: the clock time when the connection, blocked in an idle read, times out, or #f when it is
 ;; not in one; reason: #f, or why its input was closed ('timeout, 'stop); in: the socket's input port
-;; while the idle read may be used (plaintext TCP, or a borrowed TLS engine), else #f.
-(struct idle-slot ([thread #:mutable] [moved? #:mutable] [deadline #:mutable] [reason #:mutable] [in #:mutable])
+;; while the idle read may be used (plaintext TCP, or a borrowed TLS engine), else #f; reading?: for the
+;; thread itself, whether it is in the read, so that a failure is the read's.
+(struct idle-slot ([thread #:mutable] [moved? #:mutable] [deadline #:mutable] [reason #:mutable] [in #:mutable]
+                                      [reading? #:mutable])
   #:authentic #:sealed)
 
 (define (expire! s reason)
@@ -452,7 +454,7 @@
 ;; Runs (run slot) in a thread of the connection k; its result is true when the connection has gone to
 ;; the loop, otherwise it has ended.
 (define (spawn! srv k run)
-  (define s (idle-slot #f #f #f #f #f))
+  (define s (idle-slot #f #f #f #f #f #f))
   (define (connection-thread)
     (dynamic-wind
      void
@@ -656,8 +658,10 @@
 ;; ---- the connection driver
 
 ;; content of the request being handled: chunks not yet read (the first from pos), then those in added,
-;; newest first; its end, its error
-(struct bstate (id [chunks #:mutable] [added #:mutable] [pos #:mutable] [done? #:mutable] [error #:mutable])
+;; newest first; its end, its error; handling?: whether the handler is being called, so that a failure is the
+;; handler's
+(struct bstate (id [chunks #:mutable] [added #:mutable] [pos #:mutable] [done? #:mutable] [error #:mutable]
+                   [handling? #:mutable])
   #:authentic #:sealed)
 
 ;; The waits of the handler's threads for this content. in-progress: one entry (a box with the thread)
@@ -688,6 +692,10 @@
      (set-bstate-error! st (exn:fail:http (http-conn-body-error-message ev) (current-continuation-marks)
                                           (http-conn-body-error-status ev) (http-conn-body-error-kind ev)))]
     [else (void)]))
+
+;; for a prompt whose aborts are for the next one
+(define (abort-again . args)
+  (apply abort-current-continuation (default-continuation-prompt-tag) args))
 
 ;; slot: the connection's idle-slot, or #f. lc: its loop-conn when it may go to a loop, or #f; after:
 ;; when it may, how many requests in a row the fast lane must have answered here for that.
@@ -913,13 +921,17 @@
            (set-idle-slot-deadline! slot #f)
            (expired!)]
           [else
-           (define n (catch exn:fail? values
-                      (if (borrowed? ln) (read-loan! #t) (read-bytes-avail! buf in bend))))
+           ;; when it raises: the loop around all requests goes on with idle-read-failed! (README, "H24")
+           (set-idle-slot-reading?! slot #t)
+           (define n (if (borrowed? ln) (read-loan! #t) (read-bytes-avail! buf in bend)))
+           (set-idle-slot-reading?! slot #f)
            (set-idle-slot-deadline! slot #f)
            (cond
              [(exact-integer? n) (set! bend (+ bend n)) (feed-buffered!)]
-             [(and (exn? n) (idle-slot-reason slot)) (expired!)]
              [else (dispatch! (http1-conn-eof! e (now)))])]))
+
+      (define (idle-read-failed!)
+        (if (idle-slot-reason slot) (expired!) (dispatch! (http1-conn-eof! e (now)))))
 
       ;; the input was closed by the reaper or the stop, or a stop is seen. A timeout that the
       ;; engine does not find due (the connection served a request after the reaper's decision)
@@ -1218,7 +1230,7 @@
         (set! streak 0)
         (set! served? #t)
         ;; a request without content may come without its end (http1-conn-receive/plain!)
-        (define st (bstate id '() '() 0 (eqv? (http-conn-request-framing ev) 0) #f))
+        (define st (bstate id '() '() 0 (eqv? (http-conn-request-framing ev) 0) #f #f))
         (set! current st)
         (when (pair? queue)
           (set! queue (filter (lambda (x) (cond
@@ -1233,12 +1245,22 @@
         (define body (if (eqv? (http-conn-request-framing ev) 0) #f (make-body-port st)))
         (define req (http-request id (http-conn-request-head ev) (http-transport-peer-host t)
                                   (http-transport-peer-port t) (http-transport-tls t) body))
-        (define result (attempt failure ((ctx-handler c) req)))
+        ;; The handler's escapes and continuations end at a prompt of its own; what it raises and its escapes
+        ;; go to the attempt around all requests, which goes on with (answer! id #f failure). An attempt here
+        ;; costs every request some 700 instructions more (README, "H24").
+        (set-bstate-handling?! st #t)
+        (define result
+          (call-with-continuation-prompt (lambda () ((ctx-handler c) req)) (default-continuation-prompt-tag) abort-again))
+        (set-bstate-handling?! st #f)
+        (answer! id (http-request-head-method (http-conn-request-head ev)) result))
+
+      ;; result: what the handler returned, or a failure
+      (define (answer! id method result)
         (when (and (not stopped?) ((ctx-stopped? c))) (stop!))
         (add! (counters-responses cs) 1)
         (cond
-          [(http-response? result) (send-response! id (http-request-head-method (http-conn-request-head ev)) result)]
-          [(http-upgrade? result) (upgrade! id (http-request-head-method (http-conn-request-head ev)) result)]
+          [(http-response? result) (send-response! id method result)]
+          [(http-upgrade? result) (upgrade! id method result)]
           [else (answer-failure! id result)])
         (set! current #f)
         ;; responses to pipelined requests go out together, up to output-limit, and unless the next
@@ -1270,10 +1292,17 @@
       (when (and lc (loop-conn-declined? lc))
         (set-loop-conn-declined?! lc #f)
         (feed-engine!))
-      ;; one exception handler around all requests, not one per request
-      (let resume ()
+      ;; one exception handler around all requests, not one per request; first: what is left to do for the one
+      ;; that failed. In a variable that is cleared before it runs: the attempt lasts as long as the connection
+      ;; stays here, and must not keep what a handler raised.
+      (define left-over void)
+      (let resume ([first void])
+        (set! left-over first)
         (define failed
-          (attempt failure
+          (attempt/current current failure
+            (let ([first left-over])
+              (set! left-over void)
+              (first))
             (let loop ()
               (define ev (next-request!))
               (when ev
@@ -1281,8 +1310,19 @@
                 (loop)))
             #f))
         (when failed
-          (recover! failed)
-          (resume)))
+          (define st current)
+          (cond
+            [(and st (bstate-handling? st))
+             (set-bstate-handling?! st #f)
+             (resume (lambda () (answer! (bstate-id st) #f failed)))]
+            ;; also when http-records-open! of an application's own transport escapes to the default prompt
+            [(and slot (idle-slot-reading? slot) (exn:fail? failed))
+             (set-idle-slot-reading?! slot #f)
+             (set-idle-slot-deadline! slot #f)
+             (resume idle-read-failed!)]
+            [else
+             (recover! failed)
+             (resume void)])))
       (flush!)
       'done))
 

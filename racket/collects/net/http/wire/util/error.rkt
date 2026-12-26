@@ -9,6 +9,7 @@
          raise-http-error
          catch
          attempt
+         attempt/current
          shown
          raised-text)
 
@@ -29,26 +30,34 @@
 ;; not return one value. x is what it raised, or an exn:fail when it escaped to the default continuation
 ;; prompt, which would otherwise end the connection's thread or an event loop. As with catch, handler runs
 ;; after the escape. A break is not for the handler: it goes on as without attempt.
-(define-syntax-rule (attempt handler body ...)
-  (let ([r (call-application (lambda () (let ([v (let () body ...)]) v)))])
+(define-syntax-rule (attempt handler body ...) (attempt/current #t handler body ...))
+
+;; attempt for a body that does one thing after another, each of them in a default continuation prompt of its
+;; own that aborts again to the next one. current: an expression whose value (by eq?) tells what it is doing.
+;; A break that something took in the end counts only while current has the value that it had then: an escape
+;; at another value is not the break's.
+(define-syntax-rule (attempt/current current handler body ...)
+  (let ([r (call-application (lambda () (let ([v (let () body ...)]) v)) (lambda () current))])
     (if (caught? r) (handler (caught-exn r)) r)))
 
-(define (call-application thunk)
-  ;; whether a break got here that nothing in thunk took: then the default error escape follows, and is
-  ;; the break's
-  (define broken? #f)
+(define no-break (string->uninterned-symbol "no-break"))
+
+(define (call-application thunk current)
+  ;; the value of current when a break got here that nothing in thunk took: then the default error escape
+  ;; follows, and is the break's
+  (define broken no-break)
   (let/ec k
     (call-with-continuation-prompt
      (lambda ()
        (call-with-exception-handler
         (lambda (x)
           (cond
-            [(exn:break? x) (set! broken? #t) x]
+            [(exn:break? x) (set! broken (current)) x]
             [else (k (caught x))]))
         thunk))
      (default-continuation-prompt-tag)
      (lambda args
-       (if broken?
+       (if (eq? broken (current))
            (apply abort-current-continuation (default-continuation-prompt-tag) args)
            (caught (exn:fail "escaped to the default continuation prompt" (current-continuation-marks))))))))
 

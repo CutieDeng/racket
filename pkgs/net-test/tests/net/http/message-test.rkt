@@ -286,3 +286,27 @@
 (test-case "status: which responses end HTTP on the connection"
   (for ([c '((#"GET" 101 #t) (#"GET" 200 #f) (#"CONNECT" 200 #t) (#"CONNECT" 299 #t) (#"CONNECT" 300 #f) (#"CONNECT" 101 #t))])
     (check-equal? (http-status-switches? (car c) (cadr c)) (caddr c) (format "~s" c))))
+
+;; ---- http-response
+
+(test-case "http-response: the server's own fields are refused, however the headers are given"
+  (define constant '((#"X" . #"y") (#"Content-Length" . #"5")))
+  (define constant-te '((#"transfer-ENCODING" . #"chunked")))
+  (for ([headers (list constant constant constant-te constant-te          ; again: nothing is remembered of them
+                       (list (cons "Content-Length" (bytes-copy #"5"))) '((Transfer-Encoding . "gzip"))
+                       (make-http-headers constant) (make-http-headers constant-te))])
+    (check-exn #rx"set by the server" (lambda () (http-response 200 headers #"x"))))
+  (define good '((#"X" . #"y")))
+  (check-eq? (http-response-headers (http-response 200 good)) (http-response-headers (http-response 200 good))))
+
+(test-case "http-response: the status"
+  (for ([status '(200 999)]) (check-equal? (http-response-status (http-response status)) status))
+  (for ([status (list 100 199 1000 -200 200.0 (expt 10 30) "200" #f)])
+    (check-exn #rx"status in 200-999" (lambda () (http-response status)))))
+
+(test-case "http-response: headers that are no list, also as the first call of all"
+  (define new-response
+    (parameterize ([current-namespace (make-base-empty-namespace)]) (dynamic-require 'net/http/server/util/message 'http-response)))
+  (for ([i 2])
+    (check-exn exn:fail:contract? (lambda () (new-response 200 #f #"x")))
+    (new-response 200)))

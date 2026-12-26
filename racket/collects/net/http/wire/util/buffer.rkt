@@ -197,8 +197,10 @@
 ;; (write bytes start end) for each part of the contents in order, without copying, then the buffer
 ;; emptied. When write escapes, the buffer keeps its contents.
 (define (byte-buffer-write! b write)
-  (for ([v (in-list (reverse (byte-buffer-segs b)))])
-    (write (vector-ref v 0) (vector-ref v 1) (vector-ref v 2)))
+  (define segs (byte-buffer-segs b))
+  (unless (null? segs)
+    (for ([v (in-list (reverse segs))])
+      (write (vector-ref v 0) (vector-ref v 1) (vector-ref v 2))))
   (when (fx> (byte-buffer-length b) (byte-buffer-mark b))
     (write (byte-buffer-bytes b) (byte-buffer-mark b) (byte-buffer-length b)))
   (byte-buffer-clear! b))
