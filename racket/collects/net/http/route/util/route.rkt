@@ -19,8 +19,11 @@
          racket/fixnum
          racket/string
          racket/bytes
+         "../../message/util/message.rkt"
          "../../wire/util/buffer.rkt"
-         "../../server/util/message.rkt")
+         "../../server/util/message.rkt"
+         (rename-in "tree.rkt" [route make-route])
+         "plain-match.rkt")
 
 (provide route
          route?
@@ -32,13 +35,6 @@
          router-match
          router->handler
          http-path-segments)
-
-;; methods: #f for any, else a list of method bytes
-(struct route (methods pattern handler segments)
-  #:name route-struct #:constructor-name make-route
-  #:property prop:custom-write
-  (lambda (r port mode) (fprintf port "#<route ~a ~a>" (or (route-methods r) "*") (route-pattern r)))
-  #:sealed)
 
 ;; method: '* for any; a method as a symbol, string or bytes; or a list of them
 (define (route method pattern handler)
@@ -76,13 +72,8 @@
     (raise-arguments-error who "a name is bound twice" "pattern" pattern))
   segs)
 
-;; ---- the router: a tree of segments
+;; ---- the router: a tree of segments (tree.rkt)
 
-(struct node ([literals #:mutable] ; list of (cons bytes node): few per node, so bytes=? beats hashing
-              [param #:mutable]  ; node or #f
-              [ends #:mutable]   ; routes ending here, in order
-              [rests #:mutable]) ; routes with a * segment here, in order
-  #:authentic #:sealed)
 (struct router (root)
   #:authentic #:sealed)
 
@@ -227,10 +218,19 @@
 ;; A handler (request -> result) that routes with r. not-found: (request -> result).
 (define (router->handler r #:not-found [not-found default-not-found])
   (unless (router? r) (raise-argument-error 'router->handler "router?" r))
-  (lambda (req)
+  (define root (router-root r))
+  ;; the ways that plain-match does not decide
+  (define (answer req)
     (define m (router-match r (http-request-method req) (http-request-path/shared req)))
     (cond
       [(eq? m 'not-found) (not-found req)]
       [(eq? m 'bad-path) (text-response 400 "bad path\n")]
       [(eq? (car m) 'match) ((route-handler (cadr m)) req (caddr m))]
-      [else (text-response 405 "method not allowed\n" (list (cons #"Allow" (bytes-join (cadr m) #", "))))])))
+      [else (text-response 405 "method not allowed\n" (list (cons #"Allow" (bytes-join (cadr m) #", "))))]))
+  (lambda (req)
+    (define head (http-request-message-head req))
+    (define target (http-request-head-target head))
+    (define rt (plain-match root target (http-request-head-method head)))
+    (if rt
+        ((route-handler rt) req (plain-params rt target))
+        (answer req))))

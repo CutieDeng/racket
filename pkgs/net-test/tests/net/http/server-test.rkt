@@ -332,6 +332,111 @@
 (struct unprintable () #:property prop:custom-write (lambda (v port mode) (error "cannot print")))
 (define (failing-port) (make-input-port 'failing (lambda (bs) (error "disk error")) #f void))
 
+(test-case* "content in large pieces from a procedure arrives as a whole"
+  (with-server
+   (lambda (req) (http-response 200 '() (lambda (send) (for ([i 2]) (send (make-bytes 20000 (+ 65 i))))) #:length 40000))
+   (lambda (srv port)
+     (check-equal? (body-of (fetch port (rq #"GET" #"/"))) (bytes-append (make-bytes 20000 65) (make-bytes 20000 66))))))
+
+(test-case* "errors: what a handler raised does not stay in memory while its connection does"
+  (define raised '())
+  (define current (make-parameter #f))
+  (define (big!) (define v (make-bytes 100000)) (set! raised (cons (make-weak-box v) raised)) v)
+  (with-server
+   (lambda (req)
+     (case (http-request-path req)
+       [(#"/value") (raise (big!))]
+       [(#"/parameter") (parameterize ([current (big!)]) (car (error "no")))]
+       [else (http-response 200 '() #"fine")]))
+   #:config (make-http-server-config #:log void)
+   (lambda (srv port)
+     (define conns
+       (for/list ([paths '((#"/value") (#"/parameter") (#"/value" #"/") (#"/parameter" #"/"))])
+         (define-values (in out) (connect port))
+         (for ([p paths])
+           (send! out (rq #"GET" p))
+           (check-equal? (map status-of (read-responses in '(#"GET") #:timeout 3)) (if (equal? p #"/") '(200) '(500))))
+         (cons in out)))
+     (check-equal? (length raised) 4)
+     ;; the threads reach their next read at some time after the response
+     (define (alive) (collect-garbage) (for/sum ([b raised]) (if (weak-box-value b) 1 0)))
+     (check-equal? (for/fold ([n (alive)]) ([i 20] #:break (= n 0)) (sleep 0.05) (alive)) 0)
+     (for ([c conns]) (close-output-port (cdr c)) (close-input-port (car c))))))
+
+(test-case "errors: a failure after an idle read is not taken for the end of the input"
+  (define logged '())
+  (define fail-in #f)
+  (define (now)
+    (when (and fail-in (eq? (current-thread) fail-in)) (set! fail-in #f) (error "no time"))
+    ((http-clock-now clock)))
+  (define srv
+    (start (lambda (req)
+             (when (equal? (http-request-path req) #"/2") (set! fail-in (current-thread)))
+             (http-response 200 '() #"ok"))
+           #:config (make-http-server-config #:log (lambda (level message e) (set! logged (cons message logged))))
+           #:clock (http-clock now (http-clock-date clock))))
+  (define-values (in out) (connect (http-server-port srv)))
+  (send! out (rq #"GET" #"/1"))
+  (check-equal? (map status-of (read-responses in '(#"GET") #:timeout 3)) '(200))
+  (sleep 0.1) ; the thread is in the idle read
+  (send! out (rq #"GET" #"/2"))
+  (check-not-false (sync/timeout 5 (thread (lambda () (with-handlers ([exn:fail? void]) (port->bytes in)))))) ; it ends
+  (check-equal? logged '("connection failed"))
+  (check-equal? (hash-ref (http-stats-errors (http-server-stats srv)) 'connection 0) 1)
+  (http-server-stop! srv #:grace 1))
+
+;; All requests of a connection run under one exception handler, each handler in a prompt of its own.
+(test-case* "handlers: escapes, breaks and continuations of one request do not reach the next one"
+  (define again #f)
+  (define logged '())
+  (define (ok bs) (http-response 200 '() bs))
+  (define handlers
+    (hash #"/own-prompt" (lambda () (call-with-continuation-prompt escape) (ok #"own"))
+          ;; a break that the handler takes is over: the escape is not the break's
+          #"/break" (lambda ()
+                      (with-handlers ([exn:break? void]) (break-thread (current-thread)) (sync never-evt))
+                      (ok #"break"))
+          #"/break-escape" (lambda ()
+                             (with-handlers ([exn:break? void]) (break-thread (current-thread)) (sync never-evt))
+                             (escape))
+          ;; a break that goes through the server's exception handler, and is taken after it
+          #"/break-seen" (lambda ()
+                           (call-with-continuation-prompt
+                            (lambda () (let/ec k (raise (exn:break "b" (current-continuation-marks) k))))
+                            (default-continuation-prompt-tag)
+                            void)
+                           (ok #"seen"))
+          #"/keep" (lambda () (ok (call-with-current-continuation (lambda (k) (set! again k) #"first"))))
+          #"/again" (lambda () (again #"again"))
+          #"/composable" (lambda () (ok ((call-with-composable-continuation (lambda (k) (lambda () #"composable"))))))
+          #"/chained" (lambda ()
+                        (call-with-exception-handler
+                         (lambda (x) (exn:fail "another" (current-continuation-marks)))
+                         (lambda () (error "one"))))))
+  (define paths '(#"/own-prompt" #"/escape" #"/break" #"/escape" #"/break-escape" #"/break-seen" #"/escape" #"/keep" #"/again"
+                  #"/again" #"/composable" #"/chained" #"/own-prompt"))
+  (define expected '((200 #"own") (500 #"") (200 #"break") (500 #"") (500 #"") (200 #"seen") (500 #"") (200 #"first") (200 #"again")
+                     (200 #"again") (200 #"composable") (500 #"") (200 #"own")))
+  (parameterize ([current-error-port (open-output-nowhere)]) ; for the server's threads: "/break-seen" is reported there
+    (with-server
+     (lambda (req) ((hash-ref handlers (http-request-path req) (lambda () escape))))
+     #:config (make-http-server-config #:log (lambda (level message e) (set! logged (cons message logged))))
+     (lambda (srv port)
+       (define-values (in out) (connect port))
+       (define (seen rs) (for/list ([r rs]) (list (status-of r) (body-of r))))
+       (for ([p paths] [x expected])
+         (send! out (rq #"GET" p))
+         (check-equal? (seen (read-responses in '(#"GET") #:timeout 3)) (list x) (format "~a" p)))
+       (send! out (apply bytes-append (for/list ([p paths]) (rq #"GET" p))))
+       (check-equal? (seen (read-responses in (map (lambda (p) #"GET") paths) #:timeout 3)) expected)
+       (check-equal? (reverse logged)
+                     (for*/list ([i 2] [what '("escaped to the default continuation prompt" "escaped to the default continuation prompt"
+                                               "escaped to the default continuation prompt" "escaped to the default continuation prompt"
+                                               "another")])
+                       (string-append "handler failed: " what)))
+       (close-output-port out)
+       (close-input-port in)))))
+
 (test-case* "errors: content that fails after some of it was sent ends the connection; body-limit that raises: 500"
   (define (fail-as path) (if (regexp-match? #rx#"escape" path) (escape) (error "no more")))
   (with-server
@@ -726,6 +831,31 @@
   (semaphore-post release)
   (define r (car (read-responses in '(#"GET"))))
   (check-equal? (body-of r) #"done")
+  (check-equal? (field r #"Connection") #"close")
+  (check-true (eof-object? (next-byte in)))
+  (check-not-false (sync/timeout 10 (thread-dead-evt stopper)))
+  (check-exn exn:fail:network? (lambda () (tcp-connect "127.0.0.1" port))))
+
+(test-case* "graceful stop: a handler that raises after it began: 500 with close"
+  (define release (make-semaphore 0))
+  (define entered (make-semaphore 0))
+  (define srv (start (lambda (req)
+                       (when (equal? (http-request-path req) #"/slow")
+                         (semaphore-post entered)
+                         (semaphore-wait release)
+                         (error "late"))
+                       (http-response 200 '() #"done"))
+                     #:config (make-http-server-config #:log void)))
+  (define port (http-server-port srv))
+  (define-values (idle-in idle-out) (connect port)) ; ends when the stop has begun
+  (define-values (in out) (connect port))
+  (send! out (rq #"GET" #"/slow"))
+  (semaphore-wait entered)
+  (define stopper (thread (lambda () (http-server-stop! srv #:grace 5))))
+  (check-true (eof-object? (next-byte idle-in)))
+  (semaphore-post release)
+  (define r (car (read-responses in '(#"GET"))))
+  (check-equal? (status-of r) 500)
   (check-equal? (field r #"Connection") #"close")
   (check-true (eof-object? (next-byte in)))
   (check-not-false (sync/timeout 10 (thread-dead-evt stopper)))

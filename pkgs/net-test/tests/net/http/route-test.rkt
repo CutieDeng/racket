@@ -3,7 +3,9 @@
 ;; rest segments, percent-decoding, and router->handler's answers.
 (require rackunit
          racket/port
+         racket/bytes
          net/http/wire/util/parser
+         net/http/message/util/message
          net/http/message/util/headers
          net/http/server/util/message
          net/http/route/util/route)
@@ -104,3 +106,85 @@
   (check-equal? (http-response-status (answer "GET" "/hello/%zz")) 400)
   (define custom (router->handler (make-router '()) #:not-found (lambda (req) (http-response 418 '() #""))))
   (check-equal? (http-response-status (custom (request "GET" "/"))) 418))
+
+;; router->handler matches a plain path in the request target itself; router-match, which works on the
+;; decoded segments, is the reference
+(test-case "router->handler finds what router-match finds"
+  (define routes
+    (for/list ([m (in-list '(GET GET HEAD POST * GET (PUT PATCH) GET GET GET GET GET GET))]
+               [p (in-list '("/" "/a/:x" "/a/:x" "/a/b" "/any/:x/end" "/a/b/*rest" "/a/:x/c" "/a//b" "/:x/:y/:z"
+                             "/é/:x" "/a%b" "/files/*rest" "/ab"))])
+      (route m p (lambda (req params) (list p params)))))
+  (define r (make-router routes))
+  (define handler (router->handler r #:not-found (lambda (req) 'not-found)))
+  (define targets
+    (for*/list ([a (in-list '("" "a" "ab" "any" "files" "b" "%C3%A9" "é" "a%25b" "a%b" "%61"))]
+                [b (in-list '("" "/" "/b" "/x" "/7%2F" "/%zz" "//b" "/b/" "/b/c" "/x/c" "/x/end" "/x/end/" "/b/c/%20/d" "/b/c/%" "/~/\u7f"))]
+                [q (in-list '("" "?" "?x=/a/%zz?"))])
+      (string->bytes/utf-8 (string-append "/" a b q))))
+  (for* ([method (in-list '(#"GET" #"HEAD" #"POST" #"PATCH" #"OPTIONS" #"BREW"))]
+         [target (in-list (append '(#"*" #"" #"http://h/a/b?q" #"http://h") targets))])
+    (define path (car (regexp-match #rx#"^[^?]*" (regexp-replace #rx#"^http://h/?" target #"/"))))
+    (define m (router-match r method path))
+    (define v (handler (http-request 0 (http-request-head method target 'http/1.1 empty-http-headers) #f #f #f #f)))
+    (define what (format "~a ~a" method target))
+    (cond
+      [(eq? m 'not-found) (check-eq? v 'not-found what)]
+      [(eq? m 'bad-path) (check-equal? (http-response-status v) 400 what)]
+      [(eq? (car m) 'match) (check-equal? v (list (route-pattern (cadr m)) (caddr m)) what)]
+      [else
+       (check-equal? (http-response-status v) 405 what)
+       (check-equal? (http-headers-ref (http-response-headers v) #"allow") (bytes-join (cadr m) #", ") what)]))
+  ;; the target of CONNECT is not a path, and has no query to leave out
+  (define connect (router->handler (make-router (list (route 'CONNECT "/:x" (lambda (req params) (hash-ref params 'x)))))))
+  (check-equal? (connect (http-request 0 (http-request-head #"CONNECT" #"/a?b" 'http/1.1 empty-http-headers) #f #f #f #f)) "a?b")
+  ;; a param is a string of its own
+  (define again (router->handler (make-router (list (route 'GET "/:x" (lambda (req params) (hash-ref params 'x)))))))
+  (define one (again (request "GET" "/seg")))
+  (check-false (immutable? one))
+  (string-set! one 0 #\S)
+  (check-equal? (again (request "GET" "/seg")) "seg"))
+
+;; the route that answers, by its method and pattern: a wrong choice among routes that all take the request
+(test-case "router->handler: priorities and methods"
+  (define (finder . specs)
+    (define h (router->handler (make-router (for/list ([s specs]) (route (car s) (cadr s) (lambda (req params) (list s params)))))))
+    (lambda (method target)
+      (define v (h (request method target)))
+      (if (http-response? v) (http-response-status v) (append (car v) (for/list ([(k v) (cadr v)]) (list k v))))))
+  ;; a param before a rest, also for an empty segment
+  (define a (finder '(GET "/*r") '(GET "/:x")))
+  (check-equal? (a "GET" "/a") '(GET "/:x" (x "a")))
+  (check-equal? (a "GET" "/") '(GET "/:x" (x "")))
+  (check-equal? (a "GET" "/a/b") '(GET "/*r" (r "a/b")))
+  (check-equal? (a "POST" "/a/b") 405)
+  ;; a later route of the same pattern, before a less specific one
+  (define b (finder '(POST "/s") '(GET "/s") '(GET "/:x") '(GET "/h") '(HEAD "/:y") '(* "/w") '(PUT "/s/*r") '(GET "/:x/*r")))
+  (check-equal? (b "GET" "/s") '(GET "/s"))
+  (check-equal? (b "POST" "/s") '(POST "/s"))
+  (check-equal? (b "HEAD" "/h") '(HEAD "/:y" (y "h")))   ; not the GET route
+  (check-equal? (b "HEAD" "/w") '(* "/w"))
+  (check-equal? (b "GET" "/s/1") '(GET "/:x/*r" (r "1") (x "s")))
+  (check-equal? (b "PUT" "/s/1/2") '(PUT "/s/*r" (r "1/2"))))
+
+(test-case "router->handler: many branches and a long path"
+  ;; 64 nodes at one depth; plain-match gives up when it has scanned a segment too often
+  (define k 6)
+  (define patterns
+    (for/list ([i (in-range (expt 2 k))])
+      (string-append (apply string-append (for/list ([j k]) (if (bitwise-bit-set? i j) (format "/:p~a" j) "/a"))) "/end" (number->string i))))
+  (define h (router->handler (make-router (for/list ([p patterns]) (route 'GET p (lambda (req params) (list p params)))))))
+  (define (path as last) (string-append (apply string-append (for/list ([x as]) (string-append "/" x))) "/" last))
+  ;; longer than the parser allows
+  (define (long-request method target)
+    (http-request 0 (http-request-head (string->bytes/utf-8 method) (string->bytes/utf-8 target) 'http/1.1 empty-http-headers) #f #f #f #f))
+  (define (status v) (http-response-status v))
+  (for ([len '(1 100 5000)])
+    (define x (make-string len #\x))
+    (for ([i (in-range (expt 2 k))])
+      (define v (h (long-request "GET" (path (for/list ([j k]) (if (bitwise-bit-set? i j) x "a")) (format "end~a" i)))))
+      (check-equal? v (list (list-ref patterns i)
+                            (for/hasheq ([j k] #:when (bitwise-bit-set? i j)) (values (string->symbol (format "p~a" j)) x)))))
+    (check-equal? (status (h (long-request "GET" (path '("a" "a" "a" "a" "a" "a") x)))) 404)
+    (check-equal? (status (h (long-request "GET" (path '("a" "a" "a" "a" "a" "a") (string-append x "%zz"))))) 400)
+    (check-equal? (status (h (long-request "PUT" (path '("a" "a" "a" "a" "a" "a") "end0")))) 405)))

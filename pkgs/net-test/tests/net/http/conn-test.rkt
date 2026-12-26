@@ -788,3 +788,28 @@
     (define-values (evs used) (http1-conn-receive/plain! c (rq #"GET" #"/") 0 (bytes-length (rq #"GET" #"/")) (λ () 0)))
     (check-true (http-conn-request? evs))
     (http1-conn-respond! c (http1-conn-current-request c) 200 h #:body #"b")))
+
+(test-case "http1-conn-respond!: the status"
+  (for ([status (list 100 102 199 1000 200.0 (expt 10 30) #f)])
+    (define c (conn))
+    (feed c (rq #"GET" #"/"))
+    (check-exn #rx"status 101 or in 200-999" (lambda () (http1-conn-respond! c 0 status '() #:body #"x"))))
+  (define c (conn))
+  (feed c (rq #"GET" #"/"))
+  (http1-conn-respond! c 0 999 '() #:body #"x")
+  (check-equal? (map status-of (responses (http1-conn-take-output! c) '(#"GET"))) '(999)))
+
+(test-case "http1-conn-output-pending?: also when there is only content by reference"
+  (define c (conn))
+  (feed c (rq #"GET" #"/"))
+  (check-false (http1-conn-output-pending? c))
+  (http1-conn-respond! c 0 200 '() #:length 40000)
+  (check-true (http1-conn-output-pending? c))
+  (http1-conn-take-output! c)
+  (check-false (http1-conn-output-pending? c))
+  (for ([i 2])
+    (http1-conn-send-body! c (make-bytes 20000 65))
+    (check-true (http1-conn-output-pending? c))
+    (check-equal? (http1-conn-take-output! c) (make-bytes 20000 65)))
+  (http1-conn-finish! c)
+  (check-false (http1-conn-output-pending? c)))
