@@ -60,21 +60,28 @@
   ;; that can hang the process; checks what the expression prints
   (define (test-in-process expected name expr)
     (define exe (find-system-path 'exec-file))
+    ;; `subprocess` needs a file-stream port, `#f` or 'stdout for stderr, and the
+    ;; current error port is neither when the suite runs through `quiet.rktl`, so
+    ;; take a pipe and copy it along instead
     (define-values (sp o i e)
-      (subprocess #f #f (current-error-port)
+      (subprocess #f #f #f
                   (or (find-executable-path exe) exe)
                   "-l" "racket/base" "-l" "racket/future"
                   "-l" "ffi/unsafe" "-l" "ffi/unsafe/os-thread"
                   "-l" "ffi/unsafe/atomic" "-l" "racket/crypto/kdf"
                   "-e" (format "~s" expr)))
     (close-output-port i)
+    ;; drain the pipe as it fills, so that a child writing to stderr cannot block
+    (define e-copy (thread (lambda () (copy-port e (current-error-port)))))
     (unless (sync/timeout WAIT sp)
       (subprocess-kill sp #t)
       (sync sp))
     (define r (read-bytes 1000 o))
+    (close-input-port o)
+    (thread-wait e-copy)
+    (close-input-port e)
     (test expected name (if (eof-object? r) "" (bytes->string/utf-8 r)))
-    (test 0 name (subprocess-status sp))
-    (close-input-port o))
+    (test 0 name (subprocess-status sp)))
 
   ;; The first future in a process is created by a would-be future
   (test-in-process "in" 'future-in-would-be-future

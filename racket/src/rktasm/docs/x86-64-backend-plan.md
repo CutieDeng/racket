@@ -112,7 +112,7 @@ harness asm 2666 MB/s（物理版 2665），integration 77/77，基准 sha256 26
 - 模型 `data/latency-znver5.rktd`：格式与 `data/latency.rktd` 相同，**每个延迟与端口容量都是 lan-11 实测**
   （手写 .s 探针、gcc 装配、`taskset` 固定核、`perf stat -e cycles:u`，N 与 2N 两次运行相减去掉启动开销，
   三轮取最小/最大）。没有用 58455 的 xlsx、也没有用 uops.info（§1 把两者的条款记作 **待核实**，本轮改为
-  自己量，树里不进第三方表）。量法、全部原始数字与 未知 项见 `reviews/rktasm-2026-12-25/reports/znver5.md`。
+  自己量，树里不进第三方表）。量法、全部原始数字与 未知 项见报告 `znver5.md`（**不在仓库里**）。
 - §2.6 列的四件 x86 特有规则，本轮逐条实测（都用 `de_dis_ops_from_decoder.any_integer_dispatch` 计发射的
   宏操作数，不靠周期数推断）：`cmp`/`test`/`add`/`dec` + 紧随的 jcc **融合**（两条指令 1.04 个整数操作，
   中间插一条指令则 3.06 个，**已验证**）；load-op **微融合**（`add r, [m]` 1.02 个操作，拆成 `mov`+`add`
@@ -130,7 +130,7 @@ harness asm 2666 MB/s（物理版 2665），integration 77/77，基准 sha256 26
 - §2.6 的 `vzeroupper` 一条：调度器把 `vzeroall`/`vzeroupper` 当**屏障**。判据不是助记符名单，而是表自己
   说的两件事：form 带 `xmm_state_w` 属性（它清的向量寄存器在表里没有操作数），以及它的表项一条效果也没列。
   发射器按函数宽度在出口插 `vzeroupper`，那是调度之后的事。
-- 独立复审（2026-12-25）查出 16 条，逐条处置见 `reviews/rktasm-2026-12-25/reports/znver5.md` §7。
+- 独立复审（2026-12-25）查出 16 条，逐条处置见报告 `znver5.md` §7（**不在仓库里**）。
   属实并已在成因处修掉的：push/pop 与隐式访存指令不是屏障（会静默对调两条 push）、`lea` 被当成读内存
   （延迟与端口都错）、`vzeroupper` 不是屏障（逼出整批 32 字节溢出）、四条树内分层规则被破坏
   （`test/structure-test.rkt` 由 0 失败变 4）、模型文件缺失被报成 internal error、`ASMP_SCHED_DEBUG`
@@ -145,7 +145,7 @@ harness asm 2666 MB/s（物理版 2665），integration 77/77，基准 sha256 26
   理由（`cpuid`、`clflush`、`ud0`/`ud1`、`bt` 一族带寄存器位偏移的访存形式；反方向的 `nop` 与 rsp/rip 的读）。
   **代价为零（已验证）**：25 个内核 40222 条指令里屏障条数**前后都是 185**、可调度区段数一条不变，25 个内核
   开调度后生成的 `.S` 两个调用约定各 24 个文件**逐字节相同**。细节见 `x86/README.md`「调度」一节与
-  `reviews/rktasm-2026-12-25/reports/znver5.md` §9。
+  报告 `znver5.md` §9（**不在仓库里**）。
 - **第四条同族的（2026-12-26，已修）**：`cli`/`sti` 写 `if`、`cld`/`std` 写 `df`，而标志边是把写排到**读**
   之前，这些标志在模型之内没有任何 form 去测，于是有字段却建不出边，指令照样乱动——实测一条 `imul` 被吊进
   `cli`…`sti` 之间、一条 load 被从 `sti` 之后提到 `cli` 之前。修法仍不是加名字：`orderable-flags` 改成
