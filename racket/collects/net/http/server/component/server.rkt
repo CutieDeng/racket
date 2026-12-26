@@ -774,13 +774,19 @@
                (fast-batch!)))
         (cond
           [more? (feed-buffered!)]
-          [(and (< bstart bend) (http1-conn-reading? e)) (feed-engine!)]))
+          [(< bstart bend) (feed-engine!)]))
 
       (define (feed-engine!)
-        (define-values (evs next) (http1-conn-receive! e buf bstart bend (now)))
+        (define-values (evs next) (http1-conn-receive/plain! e buf bstart bend now))
         (set! bstart next)
         (when (= bstart bend) (set! bstart 0) (set! bend 0))
-        (dispatch! evs))
+        (cond
+          [(http-conn-request? evs)
+           (add! (counters-requests cs) 1)
+           (set! queue (if (null? queue) (list evs) (append queue (list evs))))
+           ;; pipelined requests come into the queue before the first is answered
+           (when (< bstart bend) (feed-engine!))]
+          [else (dispatch! evs)]))
 
       ;; The fast lane: every complete plain HTTP/1.1 keep-alive head at bstart that the router
       ;; answers, answered into fast-out, written with one write. It stops at the first head that is
@@ -1211,12 +1217,14 @@
         (define id (http-conn-request-id ev))
         (set! streak 0)
         (set! served? #t)
-        (define st (bstate id '() '() 0 #f #f))
+        ;; a request without content may come without its end (http1-conn-receive/plain!)
+        (define st (bstate id '() '() 0 (eqv? (http-conn-request-framing ev) 0) #f))
         (set! current st)
-        (set! queue (filter (lambda (x) (cond
-                                          [(eqv? (event-id x) id) (bstate-add! st x) #f]
-                                          [else #t]))
-                            queue))
+        (when (pair? queue)
+          (set! queue (filter (lambda (x) (cond
+                                            [(eqv? (event-id x) id) (bstate-add! st x) #f]
+                                            [else #t]))
+                              queue)))
         ;; Earlier responses go out now when their peer may wait for them before it sends the rest of this
         ;; content, or when the configuration says so
         (when (and (http1-conn-output-pending? e) (not (and hold? (bstate-done? st))))

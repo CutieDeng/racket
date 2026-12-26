@@ -149,18 +149,3 @@
   (syntax-case stx ()
     [(_ bs s end lit)
      #`(and (fx<= (fx+ s #,(bytes-length (syntax-e #'lit))) end) (ascii-ci-at? bs s lit))]))
-
-(define-syntax-rule (ows? e) (let ([b e]) (or (fx= b 32) (fx= b 9))))
-
-;; [colon, e) of bs, behind the reg-name of a Host value, is empty, or ":" and a port of 1 to 5
-;; digits, up to 65535; with the reg-name it is what the parser's plain-host? takes
-(define (plain-port? bs colon e)
-  (or (fx= colon e)
-      (and (fx= (bytes-ref bs colon) 58)
-           (fx<= 2 (fx- e colon))
-           (fx<= (fx- e colon) 6)
-           (let loop ([i (fx+ colon 1)] [n 0])
-             (if (fx= i e)
-                 (fx<= n 65535)
-                 (let ([d (fx- (bytes-ref bs i) 48)])
-                   (and (fx<= 0 d) (fx<= d 9) (loop (fx+ i 1) (fx+ (fx* n 10) d)))))))))

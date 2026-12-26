@@ -668,6 +668,44 @@
         (define-values (evs next) (http1-parser-feed! p buf 0 cut))
         (list (show evs) next (http1-parser-phase p))))
     (check-equal? (feed-range bs) (feed-range (subbytes bs 0 cut)) (format "~s cut at ~a" bs cut))))
+;; the names that the one-pass reader knows by a table (README, "H10", "H24"): a field that changes framing must
+;; not be taken for an ordinary one in any spelling
+(test-case "whole-head path: fields that change framing, in any spelling"
+  (define (spellings s) (list s (string-upcase s) (string-downcase s)))
+  (define (post . fields) (apply crlf "POST / HTTP/1.1" "Host: h" (append fields '(""))))
+  (define (with-values . args) (call-with-values (λ () (run (make-http1-parser 'request) args)) (λ (evs left) (map car (show evs)))))
+  (for ([n (spellings "Content-Length")])
+    (check-equal? (with-values (post (string-append n ": 3")) #"abc") '(req data end) n)
+    (check-equal? (error-of (post (string-append n ": 3") "Content-Length: 4")) '(400 bad-framing) n))
+  (for ([n (spellings "Transfer-Encoding")])
+    (check-equal? (with-values (post (string-append n ": chunked")) #"3\r\nabc\r\n0\r\n\r\n") '(req data end) n))
+  (for ([n (spellings "Host")])
+    (check-equal? (error-of (crlf "GET / HTTP/1.1" "Host: h" (string-append n ": i") "")) '(400 bad-host) n))
+  (for* ([n (append (spellings "Upgrade") (spellings "Expect"))])
+    (define p (make-http1-parser 'request))
+    (run p (list (crlf "GET / HTTP/1.1" "Host: h" (string-append n ": x") "")))
+    (check-false (http1-parser-plain? p) n)))
+
+(test-case "whole-head path: what the parser counts"
+  ;; the header and the trailer section share header-bytes: 9 + 28 and 37 bytes
+  (define chunked (crlf "POST / HTTP/1.1" "Host: a" "Transfer-Encoding: chunked" "" "0" "T: 0123456789012345678901234567890123" ""))
+  (define (with bound) (error-of chunked #:limits (make-http-limits #:header-bytes bound)))
+  (define total (+ 9 28 (bytes-length #"T: 0123456789012345678901234567890123\r\n")))
+  (check-equal? (with total) 'ok)
+  (check-equal? (car (with (sub1 total))) 431)
+  ;; empty lines are counted for each request, not for the connection
+  (define one (bytes-append (apply bytes-append (for/list ([i 10]) #"\r\n")) (crlf "GET / HTTP/1.1" "Host: a" "")))
+  (check-equal? (error-of (bytes-append one one one) #:limits (make-http-limits #:request-line 30)) 'ok))
+
+(test-case "whole-head path: the body limit is reset for every message"
+  (define p (make-http1-parser 'request))
+  (define start (http1-parser-body-limit p))
+  (http1-parser-feed! p (crlf "POST / HTTP/1.1" "Host: h" "Content-Length: 1" ""))
+  (http1-parser-set-body-limit! p 7)
+  (http1-parser-feed! p #"x")
+  (http1-parser-feed! p (crlf "GET / HTTP/1.1" "Host: h" ""))
+  (check-equal? (http1-parser-body-limit p) start))
+
 ;; ---- attempt
 
 (test-case "attempt: a value; what is raised; an escape to the default prompt"

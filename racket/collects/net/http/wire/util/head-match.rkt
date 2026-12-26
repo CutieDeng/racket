@@ -1,5 +1,5 @@
 #lang racket/base
-;; What the one-pass readers of a request head share: parser.rkt (fast-request-head), which builds a
+;; What the one-pass readers of a request head share: head-build.rkt, which builds a
 ;; head, and scan.rkt, which only records offsets. Each fact is written once here: the field names
 ;; that keep a head from being plain, and the HTTP/1.x version. The matchers are macros, unrolled
 ;; from literals; they check no index, so the caller knows that the range they read is inside the
@@ -10,6 +10,8 @@
          "../../message/util/syntax.rkt")
 
 (provide span
+         ows?
+         plain-port?
          ascii-ci-at?
          version-at
          field-class
@@ -47,6 +49,22 @@
                                         #`(fx= (bytes-ref bs (fx+ s #,k)) 45)
                                         #`(fx= (fxior 32 (bytes-ref bs (fx+ s #,k))) #,b)))])
          #'(and check ...)))]))
+
+(define-syntax-rule (ows? e) (let ([b e]) (or (fx= b 32) (fx= b 9))))
+
+;; [colon, e) of bs, behind the reg-name of a Host value, is empty, or ":" and a port of 1 to 5
+;; digits, up to 65535
+(define-syntax-rule (plain-port? bs colon0 e0)
+  (let ([colon colon0] [e e0])
+    (or (fx= colon e)
+        (and (fx= (bytes-ref bs colon) 58)
+             (fx<= 2 (fx- e colon))
+             (fx<= (fx- e colon) 6)
+             (let loop ([i (fx+ colon 1)] [n 0])
+               (if (fx= i e)
+                   (fx<= n 65535)
+                   (let ([d (fx- (bytes-ref bs i) 48)])
+                     (and (fx<= 0 d) (fx<= d 9) (loop (fx+ i 1) (fx+ (fx* n 10) d))))))))))
 
 ;; 'http/1.0 or 'http/1.1 for "HTTP/1.<digit>" CRLF at v (a later 1.x is 1.1, as parse-version)
 (define-syntax-rule (version-at bs v)

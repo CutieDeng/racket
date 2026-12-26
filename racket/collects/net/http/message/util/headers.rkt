@@ -7,8 +7,11 @@
 ;; (name a token, value free of CR, LF, NUL and other controls), so a table built through them cannot
 ;; split a message when written. fields->http-headers checks the fields it is given;
 ;; parsed-fields->http-headers does not: it is for the parser, which made them from bytes it checked.
+;; The bytes that make-http-headers and the updaters make from strings, symbols and numbers are immutable,
+;; so that a response head with them can be kept (conn/util/conn.rkt).
 
 (require (for-syntax racket/base)
+         racket/unsafe/ops
          "syntax.rkt")
 
 (provide (struct-out http-field)
@@ -70,11 +73,14 @@
   (define n (check-field-name who name))
   (http-field (ascii-downcase/shared n) n (check-field-value who value)))
 
+;; bs, which nobody else has, made immutable
+(define (fresh bs) (unsafe-bytes->immutable-bytes! bs))
+
 (define (check-field-name who name)
   (define n (cond
               [(bytes? name) (bytes->immutable-bytes name)]
-              [(string? name) (string->bytes/latin-1 name (char->integer #\?))]
-              [(symbol? name) (string->bytes/latin-1 (symbol->string name) (char->integer #\?))]
+              [(string? name) (fresh (string->bytes/latin-1 name (char->integer #\?)))]
+              [(symbol? name) (fresh (string->bytes/latin-1 (symbol->string name) (char->integer #\?)))]
               [else (raise-argument-error who "(or/c bytes? string? symbol?)" name)]))
   (unless (token? n) (raise-arguments-error who "field name is not a token" "name" name))
   n)
@@ -82,8 +88,8 @@
 (define (check-field-value who value)
   (define v (cond
               [(bytes? value) value]
-              [(string? value) (string->bytes/utf-8 value)]
-              [(exact-nonnegative-integer? value) (string->bytes/utf-8 (number->string value))]
+              [(string? value) (fresh (string->bytes/utf-8 value))]
+              [(exact-nonnegative-integer? value) (fresh (string->bytes/utf-8 (number->string value)))]
               [else (raise-argument-error who "(or/c bytes? string? exact-nonnegative-integer?)" value)]))
   (unless (field-value? v)
     (raise-arguments-error who "field value has a control character (CR, LF, NUL, ...)" "value" value))
