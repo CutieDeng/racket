@@ -2224,8 +2224,11 @@
 (let ()
   (define (check expected-out expected-status name . exprs)
     (define exe (find-system-path 'exec-file))
+    ;; `subprocess` needs a file-stream port, `#f` or 'stdout for stderr, and the
+    ;; current error port is neither when the suite runs through `quiet.rktl`, so
+    ;; take a pipe and copy it along instead
     (define-values (sp o i e)
-      (apply subprocess #f #f (current-error-port)
+      (apply subprocess #f #f #f
              (or (find-executable-path exe) exe)
              "-l" "racket/base"
              (let loop ([l exprs])
@@ -2233,12 +2236,16 @@
                    null
                    (list* "-e" (format "~s" (car l)) (loop (cdr l)))))))
     (close-output-port i)
+    ;; drain the pipe as it fills, so that a child writing to stderr cannot block
+    (define e-copy (thread (lambda () (copy-port e (current-error-port)))))
     (define done? (sync/timeout 30 sp))
     (unless done?
       (subprocess-kill sp #t)
       (sync sp))
     (define r (read-bytes 1000 o))
     (close-input-port o)
+    (thread-wait e-copy)
+    (close-input-port e)
     (test (list expected-out expected-status) name
           (list (if (eof-object? r) "" (bytes->string/utf-8 r))
                 (and done? (subprocess-status sp)))))
