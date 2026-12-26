@@ -188,6 +188,24 @@
      (check-equal? (http-stats-requests s) 2)
      (check-equal? (http-stats-responses s) 2))))
 
+;; the size of the requests divides that of the read buffer, so a buffer that were not used from its start again
+;; would be full at the end of a request
+(test-case* "one request after the other, more than the read buffer holds"
+  (with-server (lambda (r) (http-response 200 '() #"ok"))
+    (lambda (srv port)
+      (define-values (in out) (connect port))
+      (define request (rq #"GET" #"/12345"))
+      (check-equal? (bytes-length request) 32)
+      (define answered
+        (let loop ([i 0])
+          (cond
+            [(= i 100) i]
+            [else (send! out request) (if (equal? (read-responses in '(#"GET") #:timeout 5) '()) i (loop (add1 i)))])))
+      (check-equal? answered 100)
+      (close-output-port out)
+      (close-input-port in))
+    #:config (make-http-server-config #:read-buffer 1024)))
+
 (test-case* "pipelined requests, chunked upload, every body kind of response"
   (with-server
    (lambda (req)
