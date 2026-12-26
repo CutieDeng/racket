@@ -22,6 +22,7 @@
          "abi.rkt")
 
 (provide contract-preserved
+         contract-saved-width
          fn-save-lists
          fn-save-all?
          fn-save-listed?
@@ -34,6 +35,12 @@
 (define (contract-preserved abi class)
   (define cfg (abi-get-class-config abi class))
   (if cfg (reg-class-config-preserved cfg) intbits-empty))
+
+;; 本函数要保住的值宽: FPR 取契约的 saved-width (AAPCS64 64, 128 / vl 的契约更宽), 调用改写集按
+;; 它算 (call-clobbers.rkt); 其他类按整个寄存器 (#f)
+(define (contract-saved-width abi class)
+  (define cfg (abi-get-class-config abi class))
+  (and cfg (eq? class 'fpr) (reg-class-config-saved-width cfg)))
 
 ;; 函数里各 .save 指示的参数: 寄存器列表或 'all
 (define (fn-save-lists fn)

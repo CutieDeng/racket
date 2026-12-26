@@ -14,6 +14,7 @@
                   call-instruction? branch-instruction?
                   extract-branch-target return-instruction? target-info-kind target-info-value)
          "../../semantic/util/prefix.rkt"
+         "../../semantic/util/call-bindings.rkt"
          "../../system/util/config.rkt"
          racket/pvector
          racket/intmap)
@@ -256,12 +257,17 @@
 ;; 否则所有域乘都串进进位链的总序 → 完全无法重排)。
 (define (call-use-def stmt callee-params)
   (define target (ast-directive-name stmt))
-  (define bindings (call-directive-bindings* (ast-directive-args stmt)))
-  (define params (hash-ref callee-params target #f))
+  (define args (ast-directive-args stmt))
+  (define bindings (call-directive-bindings args))
+  ;; 选了 variant 的 .call 展开时换成另一个函数, 这里不知道它的签名: 实参都按 inout
+  (define params
+    (and (not (call-directive-option args 'variant-id))
+         (not (call-directive-option args 'target-feature))
+         (hash-ref callee-params target #f)))
   (define mode-of                ; formal-key -> mode
     (if params
         (for/hash ([p (in-list params)])
-          (values (formal-key* (second p)) (first p)))
+          (values (formal-key (second p)) (first p)))
         (hash)))
   (define uses '())
   (define defs '())
@@ -270,7 +276,7 @@
     (define actual (second b))
     (define rid (areg->reg-id actual))
     (when rid
-      (define mode (hash-ref mode-of (formal-key* formal) 'inout)) ; 未知 → 保守 inout
+      (define mode (hash-ref mode-of (formal-key formal) 'inout)) ; 未知 → 保守 inout
       (when (memq mode '(in inout)) (set! uses (cons rid uses)))
       (when (memq mode '(out inout)) (set! defs (cons rid defs)))))
   (cons uses (remove-duplicates (append defs CALL-CLOBBERED-PHYSICAL))))
@@ -280,14 +286,6 @@
   (and (ast-reg? r)
        (not (memq (ast-reg-id r) '(sp zr)))
        (ast-reg->reg-id r)))
-
-;; 绑定/formal 辅助 (与 inline.rkt 同义，独立实现避免耦合)
-(define (call-directive-bindings* args)
-  (cond [(hash? args) (hash-ref args 'bindings '())]
-        [(list? args) args]
-        [else '()]))
-(define (formal-key* f)
-  (and (ast-reg? f) (ast-reg-id f)))
 
 ;; ============================================================
 ;; DAG 构建 (一个区段 = 无屏障的指令向量)

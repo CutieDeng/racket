@@ -28,14 +28,21 @@
          (only-in "../../parser/util/sections.rkt" text-section-name?)
          (only-in "../../parser/util/gnu-writer.rkt" ins->text)
          (only-in "../../grammar/util/reference.rkt" reference-inst-word reference-candidate-mnemonic?)
-         (only-in "../../semantic/util/symbol-refs.rkt" function-symbol-refs statement-symbol-refs)
+         (only-in "../../semantic/util/symbol-refs.rkt" function-symbol-refs statement-symbol-refs
+                  function-address-refs statement-address-refs)
          (only-in "../../semantic/util/unreachable-blocks.rkt" cfg-drop-unreachable-blocks fn-entry-reachable-keys
                   fn-address-taken-reachable-keys)
          (only-in "../../pipeline/util/regalloc/liveness.rkt" analyze-liveness fn-liveness-index-reg get-live-in)
          (only-in "../../pipeline/util/regalloc/types.rkt" reg-id-virtual? reg-id-id)
          (only-in racket/intbits in-intbits)
          (only-in "../../pipeline/util/regalloc/call-clobbers.rkt"
-                  make-call-contracts abi-arg-pairs abi-return-pairs direct-call-target call-contracts-context-writes)
+                  make-call-contracts abi-arg-pairs abi-return-pairs direct-call-target call-contracts-context-writes
+                  contract-of)
+         (only-in "../../semantic/util/use-def.rkt"
+                  extract-use-def use-def-flat-defs use-def-flat-uses reg-ref-id reg-ref-kind)
+         (only-in "../../pipeline/util/regalloc/contract-check.rkt"
+                  tail-call-violations extra-promise-violations extra-promise-hand-restored
+                  fixed-register-violations lost-callee-saved)
          (only-in "../../semantic/util/branch-info.rkt" call-instruction?)
          (only-in "../../pipeline/util/regalloc/return-address.rkt" lost-returns lost-return-certain?)
          (only-in "../../semantic/util/tail-call-outs.rkt" discarded-outs missing-tail-call-outs)
@@ -337,6 +344,62 @@
        (not (fn-get-info fn 'export #f))
        (not (set-member? referenced name))))
 
+;; 平台契约: 外部符号、间接调用按它
+(define (platform-abi-config) (or (get-abi-by-name 'aapcs64) arm64-abi))
+
+;; 取了地址的函数: 函数体或模块级指令里不作直接分支目标的引用 (adr/adrp、.quad 一类)。间接的
+;; blr、br 可以到它们 (call-clobbers.rkt call-contracts-indirect-targets)
+(define (cfg-address-taken-functions cfg)
+  (define fns (cfg-functions cfg))
+  (define names (for/seteq ([fn (in-list fns)]) (asm-function-name fn)))
+  (define refs
+    (for/fold ([refs (for*/seteq ([st (in-list (cfg-get-info cfg 'module-items '()))]
+                                  [name (in-list (statement-address-refs st))])
+                       name)])
+              ([fn (in-list fns)])
+      (for/fold ([refs refs]) ([name (in-list (function-address-refs fn))]) (set-add refs name))))
+  (sort (for/list ([n (in-set refs)] #:when (set-member? names n)) n) symbol<?))
+
+;; 名字 -> 契约: 构建里的函数取它编译时用的 ABI, .asmp.extern abi= 声明的外部符号取声明的
+(define (cfg-abis-by-name cfg)
+  (for/fold ([h (for/hasheq ([fn (in-list (cfg-functions cfg))])
+                  (values (asm-function-name fn) (or (resolve-function-abi fn) (platform-abi-config))))])
+            ([(name abi-name) (in-hash (cfg-get-info cfg 'extern-abi-names (hash)))])
+    (define abi (get-abi-by-name abi-name))
+    (unless abi
+      (error 'regalloc "外部函数 '~a' 指定的 ABI '~a' 未定义" name abi-name))
+    (hash-set h name abi)))
+
+;; 不返回的函数: 构建里带 noreturn 属性的, 与 .asmp.extern 声明而构建里没有的
+(define (cfg-noreturn-names cfg)
+  (define fns (cfg-functions cfg))
+  (append (for/list ([fn (in-list fns)] #:when (function-noreturn? fn)) (asm-function-name fn))
+          (for/list ([name (in-set (cfg-get-info cfg 'extern-noreturn (set)))]
+                     #:unless (cfg-get-function-by-name cfg name))
+            name)))
+
+;; --ipa-callconv-candidates 规划的副本里函数体兑现不了新契约的: ((被调函数 . abi) ...)。
+;; 在展开之后的副本上查 (contract-check.rkt), 与分配时报错用的是同一组检查。cfg: 做完副本的;
+;; planned: 规划的选择。源码的 abi= 提示不在内: 那里是作者要求的, 兑现不了报错
+(define (unkept-callconv-plans cfg planned)
+  (load-abi-config)
+  (define expanded (expand-inline-cfg cfg))
+  (define contracts
+    (make-call-contracts (cfg-abis-by-name expanded) (platform-abi-config)
+                         #:noreturn (cfg-noreturn-names expanded)
+                         #:address-taken (cfg-address-taken-functions expanded)))
+  (define pairs
+    (for/set ([s (in-list planned)]) (cons (callconv-selection-callee s) (callconv-selection-abi-name s))))
+  (for/list ([fn (in-list (cfg-functions expanded))]
+             #:when (fn-get-info fn 'ipa-callconv-clone? #f)
+             [pair (in-value (cons (fn-get-info fn 'ipa-callconv-origin #f) (fn-get-info fn 'abi #f)))]
+             #:when (set-member? pairs pair)
+             #:unless (let ([abi (contract-of contracts (asm-function-name fn))])
+                        (and (null? (tail-call-violations fn abi contracts))
+                             (null? (fixed-register-violations fn abi contracts))
+                             (null? (extra-promise-violations fn abi (contract-of contracts (car pair)) contracts)))))
+    pair))
+
 ;; IPA 调用约定克隆: 源码提示 (.callconv) 加上 --ipa-callconv-candidates 的规划
 ;; -> (values cfg 报告行): 有选择且 (--ipa-callconv-report 或 -v) 时报告行非空
 (define (plan-ipa-callconv cfg opts)
@@ -346,20 +409,33 @@
     (for/set ([selection (in-list hinted-selections)])
       (cons (callconv-selection-caller selection)
             (callconv-selection-callee selection))))
-  (define-values (planned-selections reports)
-    (if (null? candidates)
-        (values '() '())
-        (plan-callconv-selections
-         cfg
-         #:candidate-abis candidates
-         #:min-move-savings (as-options-ipa-callconv-min-savings opts))))
-  (define planned-selections*
+  (define (unhinted selections)
     (filter (lambda (selection)
               (not (set-member?
                     hinted-edges
                     (cons (callconv-selection-caller selection)
                           (callconv-selection-callee selection)))))
-            planned-selections))
+            selections))
+  ;; 被调函数的函数体兑现不了的契约 (手写指令、调用、尾调用改写它要保住的寄存器) 去掉再规划
+  (define-values (planned-selections* reports)
+    (if (null? candidates)
+        (values '() '())
+        (let loop ([excluded '()])
+          (define-values (selections reports)
+            (plan-callconv-selections
+             cfg
+             #:candidate-abis candidates
+             #:min-move-savings (as-options-ipa-callconv-min-savings opts)
+             #:excluded excluded))
+          (define planned (unhinted selections))
+          (define unkept
+            (if (null? planned)
+                '()
+                (let-values ([(cfg* _s) (apply-callconv-selections cfg (append hinted-selections planned))])
+                  (unkept-callconv-plans cfg* planned))))
+          (if (null? unkept)
+              (values planned reports)
+              (loop (append unkept excluded))))))
   (define reports*
     (filter (lambda (report)
               (not (set-member?
@@ -614,7 +690,7 @@
   ;; 被调方契约 (pipeline/util/regalloc/call-clobbers.rkt, docs/abi-contract.md): 构建里的
   ;; 函数取它编译时用的 ABI; .asmp.extern abi= 声明的外部符号取声明的; 其余平台 AAPCS64
   ;; (评审 2 R-14: 原先未声明的按调用方自己的 ABI 算)
-  (define platform-abi (or (get-abi-by-name 'aapcs64) arm64-abi))
+  (define platform-abi (platform-abi-config))
   ;; 有签名 (.function ... (in: ... out: ...)) 的函数: 调用读 in 槽, 返回读 out 槽 (ABI 隐式读,
   ;; 评审 2 U-2/U-5); 没有签名的按契约 ABI 的 args/return (call-clobbers.rkt)
   ;; 签名取自内联展开之前的函数 (展开时降低成入参/出参 move, 函数信息里不再带 'function-params)
@@ -678,14 +754,10 @@
       (values (pairs-table (closure 0)) (pairs-table (closure 1)))))
   (define contracts
     (make-call-contracts
-     (for/fold ([h (for/hasheq ([fn (in-list functions*)])
-                     (values (asm-function-name fn) (or (resolve-function-abi fn abi-info-map) platform-abi)))])
-               ([(name abi-name) (in-hash (cfg-get-info cfg* 'extern-abi-names (hash)))])
-       (define abi (get-abi-by-name abi-name))
-       (unless abi
-         (error 'regalloc "外部函数 '~a' 指定的 ABI '~a' 未定义" name abi-name))
-       (hash-set h name abi))
+     (cfg-abis-by-name cfg*)
      platform-abi
+     #:noreturn (cfg-noreturn-names cfg*)
+     #:address-taken (cfg-address-taken-functions cfg*)
      #:arg-reads (for*/hasheq ([fn (in-list functions*)]
                                [pairs (in-value (param-slot-pairs fn param-slot-input))]
                                #:when pairs)
@@ -754,6 +826,51 @@
                   [d (in-list (discarded-outs fn formals returns? (fn-get-info f 'function-loc #f)))])
         (format-discarded-out (asm-function-name fn) d))))
 
+  ;; import 了上下文的函数里与字段同名、类别不同的虚拟寄存器 (字段 f=x9, 函数体写 d.f): 不是字段
+  (define field-name-warnings
+    (for*/list ([(_name f) (in-hash pre-inline-fns)]
+                [fields (in-value (map cdr (fn-get-info f 'context-fields '())))]
+                #:when (pair? fields)
+                [r (in-list (remove-duplicates
+                             (for*/list ([kv (in-intmap-pairs (asm-function-blocks f))]
+                                         [st (in-pvector (basic-block-instructions (cdr kv)))]
+                                         #:when (ast-ins? st)
+                                         [ref (in-list (let ([ud (extract-use-def st)])
+                                                         (append (use-def-flat-defs ud) (use-def-flat-uses ud))))]
+                                         [id (in-value (reg-ref-id ref))]
+                                         #:when (memq id fields))
+                               (cons id (reg-ref-kind ref)))))])
+      (format-field-name-shadow f (car r) (cdr r))))
+
+  ;; 绑在 x29 的字段: 可疑而不一定错 (帧指针, 由 .frame/.save 与手写帧记录改写)
+  (define frame-pointer-field-warnings
+    (for*/list ([(_name f) (in-hash pre-inline-fns)]
+                [p (in-list (fn-get-info f 'context-fields '()))]
+                #:when (eqv? (car p) 29))
+      (format-frame-pointer-field f (cdr p))))
+
+  ;; 没有 .save 的函数改写了 callee-saved 寄存器而没有读过它: 手工保存也不可能 (contract-check.rkt)
+  (define callee-saved-warnings
+    (for*/list ([fn (in-list output-functions)]
+                [names (in-value (lost-callee-saved fn (contract-of contracts (asm-function-name fn)) contracts))]
+                #:when names)
+      (format-lost-callee-saved fn names)))
+  ;; abi= 比平台多承诺的寄存器, 改写之后从自己的帧里装载回来: 认不出装载的是入口的值 (contract-check.rkt)
+  (define hand-restore-warnings
+    (for*/list ([fn (in-list output-functions)]
+                [names (in-value (extra-promise-hand-restored fn (contract-of contracts (asm-function-name fn))
+                                                              (contract-of contracts #f) contracts))]
+                #:when names)
+      (format-hand-restored-promise fn names)))
+
+  ;; 标号起头的函数在末尾落入源码里的下一个函数, 与尾调用一样由它返回到调用方 (contract-check.rkt)
+  (define output-functions/falls-into
+    (for/list ([fn (in-list output-functions)]
+               [next (in-list (append (if (null? output-functions) '() (cdr output-functions)) '(#f)))])
+      (if (and next (fn-get-info fn 'label-function #f) (function-end-fallthrough fn))
+          (fn-set-info fn 'falls-into (asm-function-name next))
+          fn)))
+
   ;; 栈帧注记 (docs/frame-ir-design.md 4.3a、4.11): 内联展开之后、分配之前。函数的 frame= 属性
   ;; 覆盖 --frame; auto、strict 下认不出的 sp、x29 写法是错误 (不论这个函数溢出与否), raw 不分析。
   ;; 解析出的方式写回函数信息 ('frame), 分配器据此拒绝 raw 函数溢出到栈
@@ -764,7 +881,7 @@
           [else v]))
   (define-values (annotated-functions frame-errors frame-rejected)
     (for/fold ([fns '()] [errs '()] [rejected (set)] #:result (values (reverse fns) (reverse errs) rejected))
-              ([fn (in-list output-functions)])
+              ([fn (in-list output-functions/falls-into)])
       (define name (asm-function-name fn))
       (define mode (attr-value (fn-get-info fn 'frame (as-options-frame-mode opts))))
       (define spill (attr-value (fn-get-info fn 'spill 'auto)))
@@ -797,7 +914,9 @@
                  (if (pair? problems) (set-add rejected name) rejected))])))
 
   (allocation-plan cfg* annotated-functions crit-by-name abi-info-map abi-errors frame-errors frame-rejected contracts
-                   (append extern-warnings return-address-warnings tail-call-warnings)))
+                   (append extern-warnings return-address-warnings tail-call-warnings
+                           callee-saved-warnings hand-restore-warnings field-name-warnings
+                           frame-pointer-field-warnings)))
 
 ;; 逐函数分配 -> (listof pipeline-result)
 (define (allocate-functions plan opts)
@@ -830,6 +949,9 @@
    module-items)  ; (listof ast-directive) - 函数外模块级指令/数据
   #:transparent)
 
+;; 上下文字段在函数之间的流动: 原先在这里求全部函数的分配结果上的不动点, 它另外
+;; 产出一组分配之后才看得出的警告。那个分析漏检的情形太多 (docs/abi-contract.md
+;; 第 9 节), 整件去掉, 按那一节重做; 这个阶段又只剩错误, 结构与签名回到父提交的形状。
 (define (regalloc-stage-of plan results)
   (regalloc-stage-result
    results

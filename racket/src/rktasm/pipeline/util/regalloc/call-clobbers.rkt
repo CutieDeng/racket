@@ -43,6 +43,8 @@
          call-contracts-context-reads
          call-contracts-context-writes
          call-contracts-local-function?
+         call-contracts-returns?
+         call-contracts-indirect-targets
          direct-call-target)
 
 ;; by-name: hasheq 函数名 -> abi-config; platform: 外部与间接调用的 abi-config;
@@ -60,16 +62,30 @@
 ;; 直接绑定的函数 (不含导出的弱定义; 驱动里定); by-name 里另有
 ;; .asmp.extern abi= 声明的外部符号, 两者要分开时用 (上下文字段在 x16/x17 时跨外部调用的
 ;; 检查, contract-check.rkt)。#f: 没有给, 按 by-name 里有的算
+;; noreturn: 不返回的函数名的表 (构建里带 noreturn 属性的、.asmp.extern noreturn 声明的)
+;; address-taken: 构建里取了地址的函数名的表 (指令或数据按符号引用、不是直接分支的目标):
+;; 间接的 blr、br 可以到它们
 (struct call-contracts (by-name platform arg-reads-table return-reads-table memory-writes-table
-                                context-reads-table context-writes-table local-functions))
+                                context-reads-table context-writes-table local-functions noreturn
+                                address-taken))
 
 (define (make-call-contracts by-name platform #:arg-reads [arg-reads (hasheq)] #:return-reads [return-reads (hasheq)]
                              #:memory-writes [memory-writes (hasheq)]
                              #:context-reads [context-reads (hasheq)]
                              #:context-writes [context-writes (hasheq)]
-                             #:local-functions [local-functions #f])
+                             #:local-functions [local-functions #f]
+                             #:noreturn [noreturn '()]
+                             #:address-taken [address-taken '()])
   (call-contracts by-name platform arg-reads return-reads memory-writes context-reads context-writes
-                  local-functions))
+                  local-functions noreturn address-taken))
+
+;; 间接转移可以到的构建里的函数 (取了地址的)
+(define (call-contracts-indirect-targets c)
+  (if c (call-contracts-address-taken c) '()))
+
+;; 名字为 name 的函数会不会返回 (#f: 间接调用, 不知道, 按会)
+(define (call-contracts-returns? c name)
+  (not (and c name (memq name (call-contracts-noreturn c)) #t)))
 
 ;; name 是不是本次构建里定义的函数 (#f: 间接调用, 不是)
 (define (call-contracts-local-function? c name)

@@ -17,7 +17,7 @@
          "../util/regalloc/save-load.rkt"
          (only-in "../util/regalloc/frame-lower.rkt" lower-frame-locals lower-frame-spills)
          (only-in "../util/regalloc/frame-lift.rkt" frame-annotate)
-         (only-in "../util/regalloc/call-clobbers.rkt" make-call-contracts)
+         (only-in "../util/regalloc/call-clobbers.rkt" make-call-contracts contract-of)
          (only-in "../util/regalloc/callee-saved.rkt" spill-temp-clobbers)
          "../util/regalloc/contract-check.rkt"
          (only-in racket/string string-join)
@@ -135,6 +135,15 @@
 
   ;; 本函数一侧的契约: 手写指令不写 fixed 寄存器, 被调方也不改它们 (contract-check.rkt)
   (let ([bad (fixed-register-violations fn abi contracts)])
+    (unless (null? bad)
+      (error 'run-regalloc-pipeline "~a" (string-join bad "\n"))))
+  ;; 尾调用的被调方保住本函数要保住的; 比平台多承诺的寄存器有 .save (contract-check.rkt)。
+  ;; 调用约定副本的函数体是按原函数的契约写的, 多承诺的按原函数的算
+  (let ([bad (append (tail-call-violations fn abi contracts #:falls-into (fn-get-info fn 'falls-into #f))
+                     (indirect-call-violations fn contracts)
+                     (extra-promise-violations fn abi
+                                               (contract-of contracts (fn-get-info fn 'ipa-callconv-origin #f))
+                                               contracts))])
     (unless (null? bad)
       (error 'run-regalloc-pipeline "~a" (string-join bad "\n"))))
   ;; 上下文字段绑在 x16/x17、跨过到本文件之外的调用 (contract-check.rkt; 复审 r16 C3)
@@ -303,8 +312,16 @@
        ;; 入口预留的溢出区: 槽与指向调用方区域的引用换成最终的偏移 (同样要保存区的大小)
        (define lowered-fn (lower-frame-spills (lower-frame-locals rewritten-fn sl-context) sl-context))
 
+       ;; 有上下文字段的文件: 留下分配之后、展开 .save/.restore 之前的函数, 全部函数分配完之后按它
+       ;; 查字段的值 (用它的流动分析已去掉, 见 docs/abi-contract.md 第 9 节)
+       (define (with-allocated-function f)
+         (if (or (pair? (fn-get-info fn 'file-context-regs '())) (pair? (fn-get-info fn 'context-regs '())))
+             (fn-set-info f 'allocated-function rewritten-fn)
+             f))
+
        (define final-fn
-         (if has-save-load?
+         (with-allocated-function
+          (if has-save-load?
              ;; 降低可以把一条指令变成几条 (函数里有 z、谓词时溢出槽的地址多出 addvl), 语句的下标随之
              ;; 变了; 展开按下标查每个 .save/.restore 的寄存器表, 所以对降低后的函数重新分析一次
              ;; (大小不变, 只是位置)
@@ -315,7 +332,7 @@
                                                       #:abi effective-abi
                                                       #:contract-abi abi
                                                       #:call-contracts contracts)))
-             lowered-fn))
+             lowered-fn)))
 
        (when (and debug? has-save-load?)
          (printf "save!/load! 栈空间: ~a 字节\n"

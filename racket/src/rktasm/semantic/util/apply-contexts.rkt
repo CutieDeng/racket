@@ -30,6 +30,11 @@
 ;; 上下文的字段占用的 GPR 编号 (升序)。没有 import 上下文的函数按物理名字写字段寄存器时
 ;; (族内的 .asmp.function), 它读写的字段按这一项算 (stages.rkt; 复审 r14 R9)。
 ;;
+;; 函数之间的字段检查用的三项 (那个分析已去掉, 见 docs/abi-contract.md 第 9 节):
+;;   'context-owners       ((编号 . 上下文名) ...), import 了上下文的函数;
+;;   'library-saved        它的字段里 callee-saved 且来自 scope=library 上下文的编号;
+;;   'file-library-saved   文件里全部上下文的这种编号, 每个函数都有。
+;;
 ;; 字段名的替换除了指令的操作数, 还有 .call / .inline 绑定的实参与 .save / .restore 的
 ;; 寄存器表 (复审 r15 B2: 原先只换指令, 绑定里的字段名仍是虚拟寄存器, 结果不进字段)。
 ;; 函数自己签名的形参 (in: / out: / inout:) 与它 import 的上下文的字段同名时报错: 形参是
@@ -96,6 +101,11 @@
              [(hash-has-key? fm field)
               (values fm (cons (format "~a: 上下文 '~a' 字段 '~a' 重复声明"
                                        loc-str name field) errs))]
+             ;; 替换、隐式读写与各项检查都只有通用寄存器 (docs/abi-contract.md 第 6 节): 原先接受
+             ;; f=d5 而函数体里的 d.f 仍是各函数自己的虚拟寄存器, 值没有传过去
+             [(not (gpr-kind? (ast-reg-kind reg)))
+              (values fm (cons (format "~a: 上下文 '~a' 字段 '~a' 绑到 ~a: 上下文字段只支持通用寄存器 (x、w)。浮点、向量、谓词的值用函数签名 (in:/out:) 或经内存传"
+                                       loc-str name field (ast->string reg)) errs))]
              [else
               ;; 别名检测: 该物理寄存器是否已被本上下文另一字段占用
               (define key (cons (register-kind-file (ast-reg-kind reg))
@@ -141,6 +151,11 @@
             (values fm
                     (cons (format "~a: 函数 '~a' 的字段 '~a' 在多个上下文里映射冲突"
                                   loc-str fn-name field) errs))]
+           [(for/first ([(f r) (in-hash fm)] #:when (and (not (eq? f field)) (same-phys-reg? r reg))) f)
+            => (lambda (other)
+                 (values fm
+                         (cons (format "~a: 函数 '~a' import 的上下文里, 字段 '~a' 与 '~a' 是同一个物理寄存器 ~a"
+                                       loc-str fn-name field other (ast->string reg)) errs)))]
            [else (values (hash-set fm field reg) errs)]))])))
 
 (define (same-phys-reg? a b)
@@ -284,6 +299,9 @@
                                    (exact-integer? (ast-reg-id reg))))
              (ast-reg-id reg)))
           <))
+  (define (library-saved names)
+    (sort (map cdr (hash-keys (callee-saved-lib-regmap names registry scope-registry))) <))
+  (define file-library-saved (library-saved (hash-keys registry)))
   (define (add-error! msg) (set-box! errors-box (cons msg (unbox errors-box))))
 
   ;; L1 校验: export 函数用了 callee-saved library 上下文字段却没保存 -> 报错
@@ -358,10 +376,16 @@
                                                       #:when (and (eq? (register-kind-file (ast-reg-kind reg)) 'gpr)
                                                                   (exact-integer? (ast-reg-id reg))))
                                              (cons (ast-reg-id reg) field))
-                                           < #:key car))
+                                           < #:key car)
+                                     'context-owners
+                                     (for*/list ([c (in-list ctx-names)]
+                                                 [reg (in-list (hash-values (hash-ref registry c (hash))))])
+                                       (cons (ast-reg-id reg) c))
+                                     'library-saved (library-saved ctx-names))
                           attrs)]
                      [attrs2 (if (and (hash? attrs1) (pair? file-context-regs))
-                                 (hash-set attrs1 'file-context-regs file-context-regs)
+                                 (hash-set* attrs1 'file-context-regs file-context-regs
+                                            'file-library-saved file-library-saved)
                                  attrs1)])
                 (if (eq? attrs2 attrs) item (struct-copy ast-directive item [args attrs2]))))
             (loop rest next-active (cons item* acc))]

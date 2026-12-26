@@ -739,16 +739,11 @@
           (intbits-union regs-final
                          (intbits-intersect callee-saved
                                             (fn-call-clobbers fn contracts abi-class
-                                                              #:width (class-saved-width cfg abi-class)))))
+                                                              #:width (contract-saved-width contract-abi abi-class)))))
 
         ;; intbits 自然有序，直接转为升序列表
         (for/list ([i (in-intbits regs-with-calls)])
           i))))
-
-;; 本函数要保住的值宽: FPR 取契约的 saved-width (AAPCS64 64, 128 / vl 的契约更宽), 调用
-;; 改写集按它算 (fn-call-clobbers); 其他类按整个寄存器 (#f)
-(define (class-saved-width cfg abi-class)
-  (and cfg (eq? abi-class 'fpr) (reg-class-config-saved-width cfg)))
 
 ;; .save all 存 FPR 的类: 契约保整个 z (saved-width vl) 时 'sve-z (按 VL 存 z), 否则 'fpr (存 q)
 (define (fpr-save-class abi)
@@ -790,7 +785,7 @@
        (for*/fold ([h written])
                   ([c (in-list '(gpr fpr predicate))]
                    [n (in-intbits (fn-call-clobbers fn contracts c
-                                                    #:width (class-saved-width (abi-get-class-config abi c) c)))])
+                                                    #:width (contract-saved-width abi c)))])
          (hash-set h (cons c n) #t)))
      ;; import 了上下文的函数自己的字段寄存器不要求在列表里 (callee-saved.rkt fn-own-field-regs)
      (define family (fn-own-field-regs fn))
