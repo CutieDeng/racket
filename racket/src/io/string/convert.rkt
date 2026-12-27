@@ -1,5 +1,6 @@
 #lang racket/base
-(require "utf-8-decode.rkt"
+(require racket/fixnum
+         "utf-8-decode.rkt"
          "utf-8-encode.rkt"
          "../common/check.rkt")
 
@@ -141,18 +142,52 @@
   (check who exact-nonnegative-integer? start)
   (check who exact-nonnegative-integer? end)
   (check-range who start end (string-length str) str)
+  (cond
+   [just-length?
+    ;; No output buffer is written in this case, so there is nothing to
+    ;; bound; one pass is enough
+    (define-values (used-chars got-bytes status)
+      (utf-8-encode! str start end
+                     #f 0 #f))
+    got-bytes]
+   [else (do-string->bytes/utf-8/general str start end)]))
+
+(define (do-string->bytes/utf-8/general str start end)
   ;; Measure result byte string:
   (define-values (used-chars got-bytes status)
     (utf-8-encode! str start end
                    #f 0 #f))
+  (define bstr (make-bytes got-bytes))
   (cond
-   [just-length? got-bytes]
-   [else
-    ;; Create result byte string:
-    (define bstr (make-bytes got-bytes))
-    (utf-8-encode! str start end
-                   bstr 0 #f)
-    bstr]))
+    [(and
+      ;; One byte per character means that the measuring pass saw only
+      ;; ASCII, and then the index into the result is the index into the
+      ;; string, so it is in range by construction and the loop below
+      ;; needs no limit. Each character is checked again anyway, because
+      ;; `str` can be mutated along the way; a character that stops being
+      ;; ASCII sends us to the bounded pass instead.
+      (fx= got-bytes (fx- end start))
+      (for/and ([i (in-range start end)])
+        (define b (char->integer (string-ref str i)))
+        (and (b . fx< . 128)
+             (begin
+               (bytes-set! bstr (fx- i start) b)
+               #t))))
+     bstr]
+    [else
+     ;; Fill in the result byte string. The limit `got-bytes` has to be
+     ;; passed along, because `str` can be mutated between the measuring
+     ;; pass and this one: replacing a character by one with a longer
+     ;; encoding would otherwise make this pass write past the end of
+     ;; `bstr`.
+     (define-values (wrote-chars wrote-bytes wrote-status)
+       (utf-8-encode! str start end
+                      bstr 0 got-bytes))
+     (cond
+       [(fx= wrote-bytes got-bytes) bstr]
+       ;; Mutated toward a shorter encoding, so the tail was not written;
+       ;; report only the part that this pass produced
+       [else (subbytes bstr 0 wrote-bytes)])]))
 
 (define/who (string->bytes/utf-8 str [err-byte #f] [start 0] [end (and (string? str)
                                                                        (string-length str))])
