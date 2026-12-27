@@ -246,10 +246,19 @@
        [(eq? state 'error) #f]
        [just-length? got-chars]
        [else
-        ;; Create result string:
+        ;; Create result string. The limit `got-chars` has to be passed
+        ;; along, because `bstr` can be mutated between the measuring pass
+        ;; and this one: replacing a multi-byte encoding by single-byte
+        ;; characters would otherwise make this pass write past the end of
+        ;; `str`.
         (define str (make-string got-chars))
-        (utf-8-decode! bstr start end
-                       str 0 #f
-                       #:error-char err-char
-                       #:abort-mode 'error)
-        str])]))
+        (define-values (wrote-bytes wrote-chars wrote-state)
+          (utf-8-decode! bstr start end
+                         str 0 got-chars
+                         #:error-char err-char
+                         #:abort-mode 'error))
+        (cond
+          [(fx= wrote-chars got-chars) str]
+          ;; Mutated toward fewer characters, so the tail was not written;
+          ;; report only the part that this pass produced
+          [else (substring str 0 wrote-chars)])])]))

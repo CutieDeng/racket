@@ -697,5 +697,86 @@
 (check-try-match '(#"" #"xa") #rx"(?<=(..))" #"aaa" #:prefix #"x" #:after 2)
 
 ;; ----------------------------------------
+;; Mutating a string or byte string while it is being converted must not
+;; let the conversion write past the end of its result.  Both
+;; `string->bytes/utf-8` and `bytes->string/utf-8` measure the result in a
+;; first pass and fill it in a second one, and a mutation in between can
+;; make the second pass need more room than the first pass found: a
+;; character replaced by one with a longer encoding, or a multi-byte
+;; encoding replaced by that many single-byte characters.  The result is
+;; then whatever the second pass managed to write: each character or
+;; encoding as that pass saw it, so the result need not match any single
+;; state of the input --- but it has to stay inside the result, and it has
+;; to stay well-formed.
+
+(let ()
+  (define len 200000)
+
+  ;; Runs `mutate!` in another thread until the returned procedure is called
+  (define (churning mutate!)
+    (define stop? #f)
+    (define t (thread (lambda ()
+                        (let loop ([n 0])
+                          (unless stop?
+                            (mutate! n)
+                            (loop (add1 n)))))))
+    (lambda ()
+      (set! stop? #t)
+      (sync/timeout 10 t)))
+
+  ;; Same string length either way, but 1 byte per character versus 4
+  (let* ([str (make-string len #\a)]
+         [stop (churning (lambda (n)
+                           (define c (if (even? n) #\U1F600 #\a))
+                           (let fill ([i 0])
+                             (when (i . < . len)
+                               (string-set! str i c)
+                               (fill (add1 i))))))])
+    (test #t
+          'string->bytes/utf-8-of-mutating-string
+          (for/and ([k (in-range 100)])
+            (define bstr (string->bytes/utf-8 str))
+            (and (bytes? bstr)
+                 ((bytes-length bstr) . <= . (* 4 len))
+                 ((bytes-length bstr) . > . 0)
+                 (let ([s (bytes->string/utf-8 bstr)]) ; a prefix of whole
+                   (and (string? s)                    ; characters, so
+                        ;; every character is one that the mutator writes,
+                        ;; so no part of the result was left unwritten
+                        (for/and ([c (in-string s)])
+                          (case c
+                            [(#\a #\U1F600) #t]
+                            [else #f])))))))
+    (stop))
+
+  ;; Same byte-string length either way, but 1 character per 4 bytes versus 4
+  (let* ([wide (bytes 240 159 152 128)] ; U+1F600
+         [narrow (bytes 97 98 99 100)]
+         [units (quotient len 4)]
+         [bstr (make-bytes (* 4 units))]
+         [fill-with! (lambda (u)
+                       (let fill ([i 0])
+                         (when (i . < . units)
+                           (bytes-copy! bstr (* 4 i) u)
+                           (fill (add1 i)))))])
+    (fill-with! wide)
+    (let ([stop (churning (lambda (n) (fill-with! (if (even? n) narrow wide))))])
+      (test #t
+            'bytes->string/utf-8-of-mutating-bytes
+            (for/and ([k (in-range 100)])
+              (define str (bytes->string/utf-8 bstr #\?))
+              (and (string? str)
+                   ((string-length str) . <= . (* 4 units))
+                   ((string-length str) . > . 0)
+                   ;; every character is one that the mutator writes or the
+                   ;; error character, so no part of the result was left
+                   ;; unwritten
+                   (for/and ([c (in-string str)])
+                     (case c
+                       [(#\a #\b #\c #\d #\U1F600 #\?) #t]
+                       [else #f])))))
+      (stop))))
+
+;; ----------------------------------------
 
 (report-errs)

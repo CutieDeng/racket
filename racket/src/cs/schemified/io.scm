@@ -5668,18 +5668,22 @@
             (if just-length?15_0
               got-chars_0
               (let ((str_0 (make-string got-chars_0)))
-                (begin
-                  (utf-8-decode!.1
-                   'error
-                   err-char17_0
-                   #f
-                   bstr18_0
-                   start19_0
-                   end20_0
-                   str_0
-                   0
-                   #f)
-                  str_0))))))))))
+                (call-with-values
+                 (lambda ()
+                   (utf-8-decode!.1
+                    'error
+                    err-char17_0
+                    #f
+                    bstr18_0
+                    start19_0
+                    end20_0
+                    str_0
+                    0
+                    got-chars_0))
+                 (lambda (wrote-bytes_0 wrote-chars_0 wrote-state_0)
+                   (if (fx= wrote-chars_0 got-chars_0)
+                     str_0
+                     (substring str_0 0 wrote-chars_0)))))))))))))
 (define utf-8-encode!
   (lambda (in-str_0 in-start_0 in-end_0 out-bstr_0 out-start_0 out-end_0)
     (letrec*
@@ -6216,41 +6220,66 @@
        (if (string? str47_0)
          (void)
          (raise-argument-error who46_0 "string?" str47_0))
-       (begin
-         (if (let ((or-part_0 (not err-byte48_0)))
-               (if or-part_0 or-part_0 (byte? err-byte48_0)))
-           (void)
-           (raise-argument-error who46_0 "(or/c byte? #f)" err-byte48_0))
-         (begin
-           (if (exact-nonnegative-integer? start49_0)
-             (void)
-             (raise-argument-error
-              who46_0
-              "exact-nonnegative-integer?"
-              start49_0))
-           (begin
-             (if (exact-nonnegative-integer? end50_0)
-               (void)
-               (raise-argument-error
-                who46_0
-                "exact-nonnegative-integer?"
-                end50_0))
-             (begin
-               (check-range
-                who46_0
-                start49_0
-                end50_0
-                (string-length str47_0)
-                str47_0)
-               (call-with-values
-                (lambda () (utf-8-encode! str47_0 start49_0 end50_0 #f 0 #f))
-                (lambda (used-chars_0 got-bytes_0 status_0)
-                  (if just-length?44_0
-                    got-bytes_0
-                    (let ((bstr_0 (make-bytes got-bytes_0)))
-                      (begin
-                        (utf-8-encode! str47_0 start49_0 end50_0 bstr_0 0 #f)
-                        bstr_0)))))))))))))
+       (if (let ((or-part_0 (not err-byte48_0)))
+             (if or-part_0 or-part_0 (byte? err-byte48_0)))
+         (void)
+         (raise-argument-error who46_0 "(or/c byte? #f)" err-byte48_0))
+       (if (exact-nonnegative-integer? start49_0)
+         (void)
+         (raise-argument-error who46_0 "exact-nonnegative-integer?" start49_0))
+       (if (exact-nonnegative-integer? end50_0)
+         (void)
+         (raise-argument-error who46_0 "exact-nonnegative-integer?" end50_0))
+       (check-range who46_0 start49_0 end50_0 (string-length str47_0) str47_0)
+       (if just-length?44_0
+         (call-with-values
+          (lambda () (utf-8-encode! str47_0 start49_0 end50_0 #f 0 #f))
+          (lambda (used-chars_0 got-bytes_0 status_0) got-bytes_0))
+         (do-string->bytes/utf-8/general str47_0 start49_0 end50_0))))))
+(define do-string->bytes/utf-8/general
+  (lambda (str_0 start_0 end_0)
+    (call-with-values
+     (lambda () (utf-8-encode! str_0 start_0 end_0 #f 0 #f))
+     (lambda (used-chars_0 got-bytes_0 status_0)
+       (let ((bstr_0 (make-bytes got-bytes_0)))
+         (if (if (fx= got-bytes_0 (fx- end_0 start_0))
+               (letrec*
+                ((for-loop_0
+                  (|#%name|
+                   for-loop
+                   (lambda (result_0 pos_0)
+                     (if (< pos_0 end_0)
+                       (let ((result_1
+                              (let ((result_1
+                                     (let ((b_0
+                                            (char->integer
+                                             (string-ref str_0 pos_0))))
+                                       (if (fx< b_0 128)
+                                         (begin
+                                           (unsafe-bytes-set!
+                                            bstr_0
+                                            (fx- pos_0 start_0)
+                                            b_0)
+                                           #t)
+                                         #f))))
+                                (values result_1))))
+                         (if (if (not
+                                  (let ((x_0 (list pos_0))) (not result_1)))
+                               #t
+                               #f)
+                           (for-loop_0 result_1 (+ pos_0 1))
+                           result_1))
+                       result_0)))))
+                (for-loop_0 #t start_0))
+               #f)
+           bstr_0
+           (call-with-values
+            (lambda ()
+              (utf-8-encode! str_0 start_0 end_0 bstr_0 0 got-bytes_0))
+            (lambda (wrote-chars_0 wrote-bytes_0 wrote-status_0)
+              (if (fx= wrote-bytes_0 got-bytes_0)
+                bstr_0
+                (subbytes bstr_0 0 wrote-bytes_0))))))))))
 (define 1/string->bytes/utf-8
   (let ((string->bytes/utf-8_0
          (|#%name|
