@@ -848,5 +848,89 @@
     (bytes-close-converter to-8)))
 
 ;; ----------------------------------------
+;; `string-locale-upcase` encodes to UTF-16 in the same two passes, where the
+;; first counts the characters that need a surrogate pair, to size the
+;; result, and the second encodes.  A character that is in the basic plane
+;; when the first pass counts it and is not when the second encodes it asks
+;; the second pass for four bytes where two were budgeted.  Where the
+;; operating system offers a UTF-16 recase --- macOS and Windows under the
+;; default locale --- that is the path `string-locale-upcase` takes; where it
+;; does not, the locale-encoding path runs instead, and the result still has
+;; to satisfy everything below.
+
+(let ()
+  (define len 100000)
+
+  (define (churning mutate!)
+    (define stop? #f)
+    (define t (thread (lambda ()
+                        (let loop ([n 0])
+                          (unless stop?
+                            (mutate! n)
+                            (loop (add1 n)))))))
+    (lambda ()
+      (set! stop? #t)
+      (sync/timeout 10 t)))
+
+  ;; Same string length either way, but one UTF-16 unit per character versus
+  ;; two.  `string-locale-upcase` leaves both characters alone except for the
+  ;; case of #\a, so every character of the result is one of three.
+  (let* ([str (make-string len #\a)]
+         [stop (churning (lambda (n)
+                           (define c (if (even? n) #\U1F600 #\a))
+                           (let fill ([i 0])
+                             (when (i . < . len)
+                               (string-set! str i c)
+                               (fill (add1 i))))))])
+    (test #t
+          'string-locale-upcase-of-mutating-string
+          (for/and ([k (in-range 100)])
+            (define s (string-locale-upcase str))
+            (and (string? s)
+                 ((string-length s) . <= . len)
+                 ((string-length s) . > . 0)
+                 ;; every character is one the mutator writes, or its
+                 ;; upcase, so no part of the result was left unwritten
+                 (for/and ([c (in-string s)])
+                   (case c
+                     [(#\a #\A #\U1F600) #t]
+                     [else #f])))))
+    (stop))
+
+  ;; The collation path encodes two strings per comparison
+  (let* ([s1 (make-string len #\a)]
+         [s2 (make-string len #\a)]
+         [stop (churning (lambda (n)
+                           (define c (if (even? n) #\U1F600 #\a))
+                           (let fill ([i 0])
+                             (when (i . < . len)
+                               (string-set! s1 i c)
+                               (fill (add1 i))))))])
+    (test #t
+          'string-locale<?-of-mutating-string
+          (for/and ([k (in-range 100)])
+            (boolean? (string-locale<? s1 s2))))
+    (stop)))
+
+;; ----------------------------------------
+;; The UTF-16 decoder tests each unit for a lead surrogate, the first pass on
+;; the high byte and the second on the whole unit, and both masks left one
+;; bit untested: every unit from U+F800 to U+FBFF was taken for a lead as
+;; well.  That range holds assigned characters, so ordinary text came back
+;; short or fused --- no race and no malformed input needed.  Where the
+;; operating system offers no UTF-16 recase these go through the locale
+;; encoding instead, which was always right, so this catches the defect only
+;; on macOS and Windows.
+
+(test "\uF971" string-locale-upcase "\uF971")    ; CJK compatibility ideograph
+(test "\uF971" string-locale-downcase "\uF971")
+(test 3 string-length (string-locale-downcase "a\uF9CDb"))
+(test 3 string-length (string-locale-downcase "a\uFB01b"))
+(test #t 'string-locale-upcase-leaves-no-surrogate
+      (for/and ([c (in-string (string-locale-upcase "\u9B6C\uF971\U0001E561\uFB68"))])
+        (define v (char->integer c))
+        (not (and (v . >= . #xD800) (v . <= . #xDFFF)))))
+
+;; ----------------------------------------
 
 (report-errs)

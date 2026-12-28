@@ -33735,83 +33735,78 @@
        (path-convention p_0)))))
 (define utf-16-encode
   (lambda (s_0)
-    (let ((surrogate-count_0
-           (call-with-values
-            (lambda () (values s_0 (unsafe-string-length s_0)))
-            (lambda (vec_0 len_0)
-              (letrec*
-               ((for-loop_0
-                 (|#%name|
-                  for-loop
-                  (lambda (n_0 pos_0)
-                    (if (unsafe-fx< pos_0 len_0)
-                      (let ((c_0 (string-ref vec_0 pos_0)))
-                        (let ((n_1
-                               (let ((n_1
-                                      (if (fx>= (char->integer c_0) 65536)
-                                        (fx+ n_0 1)
-                                        n_0)))
-                                 (values n_1))))
-                          (for-loop_0 n_1 (unsafe-fx+ 1 pos_0))))
-                      n_0)))))
-               (for-loop_0 0 0))))))
-      (let ((bstr_0
-             (make-bytes (fx* 2 (fx+ (string-length s_0) surrogate-count_0)))))
-        (begin
-          (call-with-values
-           (lambda () (values s_0 (unsafe-string-length s_0)))
-           (lambda (vec_0 len_0)
-             (letrec*
-              ((for-loop_0
-                (|#%name|
-                 for-loop
-                 (lambda (pos_0 pos_1)
-                   (if (unsafe-fx< pos_1 len_0)
-                     (let ((c_0 (string-ref vec_0 pos_1)))
-                       (let ((pos_2
-                              (let ((pos_2
-                                     (let ((v_0 (char->integer c_0)))
-                                       (if (fx>= v_0 65536)
-                                         (let ((av_0 (fx- v_0 65536)))
-                                           (let ((hi_0
-                                                  (fxior
-                                                   55296
-                                                   (fxand
-                                                    (unsafe-fxrshift av_0 10)
-                                                    1023))))
-                                             (let ((lo_0
-                                                    (fxior
-                                                     56320
-                                                     (fxand av_0 1023))))
-                                               (begin
-                                                 (bytes-set-two!
-                                                  bstr_0
-                                                  pos_0
-                                                  (unsafe-fxrshift hi_0 8)
-                                                  (fxand hi_0 255))
-                                                 (let ((app_0 (+ pos_0 2)))
-                                                   (let ((app_1
-                                                          (unsafe-fxrshift
-                                                           lo_0
-                                                           8)))
-                                                     (bytes-set-two!
-                                                      bstr_0
-                                                      app_0
-                                                      app_1
-                                                      (fxand lo_0 255))))
-                                                 (fx+ pos_0 4)))))
-                                         (begin
-                                           (bytes-set-two!
-                                            bstr_0
-                                            pos_0
-                                            (unsafe-fxrshift v_0 8)
-                                            (fxand v_0 255))
-                                           (fx+ pos_0 2))))))
-                                (values pos_2))))
-                         (for-loop_0 pos_2 (unsafe-fx+ 1 pos_1))))
-                     pos_0)))))
-              (for-loop_0 0 0))))
-          bstr_0)))))
+    (let ((len_0 (string-length s_0)))
+      (let ((surrogate-count_0
+             (call-with-values
+              (lambda () (values s_0 (unsafe-string-length s_0)))
+              (lambda (vec_0 len_1)
+                (letrec*
+                 ((for-loop_0
+                   (|#%name|
+                    for-loop
+                    (lambda (n_0 pos_0)
+                      (if (unsafe-fx< pos_0 len_1)
+                        (let ((c_0 (string-ref vec_0 pos_0)))
+                          (let ((n_1
+                                 (let ((n_1
+                                        (if (fx>= (char->integer c_0) 65536)
+                                          (fx+ n_0 1)
+                                          n_0)))
+                                   (values n_1))))
+                            (for-loop_0 n_1 (unsafe-fx+ 1 pos_0))))
+                        n_0)))))
+                 (for-loop_0 0 0))))))
+        (let ((end_0 (fx* 2 (fx+ len_0 surrogate-count_0))))
+          (let ((bstr_0 (make-bytes end_0)))
+            (let ((pos_0
+                   (letrec*
+                    ((loop_0
+                      (|#%name|
+                       loop
+                       (lambda (i_0 pos_0)
+                         (if (fx= i_0 len_0)
+                           pos_0
+                           (let ((v_0 (char->integer (string-ref s_0 i_0))))
+                             (if (fx>= v_0 65536)
+                               (if (fx>= (fx+ pos_0 3) end_0)
+                                 pos_0
+                                 (let ((av_0 (fx- v_0 65536)))
+                                   (let ((hi_0
+                                          (fxior
+                                           55296
+                                           (fxand
+                                            (unsafe-fxrshift av_0 10)
+                                            1023))))
+                                     (let ((lo_0
+                                            (fxior 56320 (fxand av_0 1023))))
+                                       (begin
+                                         (bytes-set-two!
+                                          bstr_0
+                                          pos_0
+                                          (unsafe-fxrshift hi_0 8)
+                                          (fxand hi_0 255))
+                                         (let ((app_0 (fx+ pos_0 2)))
+                                           (let ((app_1
+                                                  (unsafe-fxrshift lo_0 8)))
+                                             (bytes-set-two!
+                                              bstr_0
+                                              app_0
+                                              app_1
+                                              (fxand lo_0 255))))
+                                         (let ((app_0 (fx+ i_0 1)))
+                                           (loop_0 app_0 (fx+ pos_0 4))))))))
+                               (if (fx>= (fx+ pos_0 1) end_0)
+                                 pos_0
+                                 (begin
+                                   (bytes-set-two!
+                                    bstr_0
+                                    pos_0
+                                    (unsafe-fxrshift v_0 8)
+                                    (fxand v_0 255))
+                                   (let ((app_0 (fx+ i_0 1)))
+                                     (loop_0 app_0 (fx+ pos_0 2))))))))))))
+                    (loop_0 0 0))))
+              (if (fx= pos_0 end_0) bstr_0 (subbytes bstr_0 0 pos_0)))))))))
 (define big-endian? (system-big-endian?))
 (define utf-16-decode
   (lambda (bstr_0)
@@ -33837,59 +33832,85 @@
                           (let ((b_0 (unsafe-bytes-ref v*_0 idx_0)))
                             (let ((n_1
                                    (let ((n_1
-                                          (if (fx= (fxand b_0 220) 216)
+                                          (if (fx= (fxand b_0 252) 216)
                                             (fx+ n_0 1)
                                             n_0)))
                                      (values n_1))))
                               (for-loop_0 n_1 (+ idx_0 2))))
                           n_0)))))
                    (for-loop_0 0 start*_0)))))))
-        (let ((str_0
-               (make-string
-                (fx- (unsafe-fxrshift len_0 1) surrogate-count_0))))
-          (begin
-            (letrec*
-             ((loop_0
-               (|#%name|
-                loop
-                (lambda (i_0 pos_0)
-                  (if (fx= i_0 len_0)
-                    (void)
-                    (let ((a_0 (unsafe-bytes-ref bstr_0 i_0)))
-                      (let ((b_0 (unsafe-bytes-ref bstr_0 (fx+ i_0 1))))
-                        (let ((v_0
-                               (if big-endian?
-                                 (fxior (unsafe-fxlshift a_0 8) b_0)
-                                 (fxior (unsafe-fxlshift b_0 8) a_0))))
-                          (if (fx= (fxand v_0 56320) 55296)
-                            (let ((a_1 (unsafe-bytes-ref bstr_0 (fx+ i_0 2))))
-                              (let ((b_1
-                                     (unsafe-bytes-ref bstr_0 (fx+ i_0 3))))
-                                (let ((v2_0
-                                       (if big-endian?
-                                         (fxior (unsafe-fxlshift a_1 8) b_1)
-                                         (fxior (unsafe-fxlshift b_1 8) a_1))))
-                                  (let ((all-v_0
-                                         (fx+
-                                          65536
-                                          (let ((app_0
-                                                 (unsafe-fxlshift
-                                                  (fxand v_0 1023)
-                                                  10)))
-                                            (fxior app_0 (fxand v2_0 1023))))))
-                                    (begin
-                                      (string-set!
-                                       str_0
+        (let ((str-len_0 (fx- (unsafe-fxrshift len_0 1) surrogate-count_0)))
+          (let ((str_0 (make-string str-len_0)))
+            (let ((written_0
+                   (letrec*
+                    ((loop_0
+                      (|#%name|
+                       loop
+                       (lambda (i_0 pos_0)
+                         (if (fx>= (fx+ i_0 1) len_0)
+                           pos_0
+                           (if (fx= pos_0 str-len_0)
+                             pos_0
+                             (let ((a_0 (unsafe-bytes-ref bstr_0 i_0)))
+                               (let ((b_0
+                                      (unsafe-bytes-ref bstr_0 (fx+ i_0 1))))
+                                 (let ((v_0
+                                        (if big-endian?
+                                          (fxior (unsafe-fxlshift a_0 8) b_0)
+                                          (fxior
+                                           (unsafe-fxlshift b_0 8)
+                                           a_0))))
+                                   (if (fx= (fxand v_0 64512) 55296)
+                                     (if (fx>= (fx+ i_0 3) len_0)
                                        pos_0
-                                       (integer->char all-v_0))
-                                      (let ((app_0 (fx+ i_0 4)))
-                                        (loop_0 app_0 (fx+ pos_0 1))))))))
-                            (begin
-                              (string-set! str_0 pos_0 (integer->char v_0))
-                              (let ((app_0 (fx+ i_0 2)))
-                                (loop_0 app_0 (fx+ pos_0 1)))))))))))))
-             (loop_0 0 0))
-            str_0))))))
+                                       (let ((a_1
+                                              (unsafe-bytes-ref
+                                               bstr_0
+                                               (fx+ i_0 2))))
+                                         (let ((b_1
+                                                (unsafe-bytes-ref
+                                                 bstr_0
+                                                 (fx+ i_0 3))))
+                                           (let ((v2_0
+                                                  (if big-endian?
+                                                    (fxior
+                                                     (unsafe-fxlshift a_1 8)
+                                                     b_1)
+                                                    (fxior
+                                                     (unsafe-fxlshift b_1 8)
+                                                     a_1))))
+                                             (let ((all-v_0
+                                                    (fx+
+                                                     65536
+                                                     (let ((app_0
+                                                            (unsafe-fxlshift
+                                                             (fxand v_0 1023)
+                                                             10)))
+                                                       (fxior
+                                                        app_0
+                                                        (fxand v2_0 1023))))))
+                                               (begin
+                                                 (string-set!
+                                                  str_0
+                                                  pos_0
+                                                  (integer->char all-v_0))
+                                                 (let ((app_0 (fx+ i_0 4)))
+                                                   (loop_0
+                                                    app_0
+                                                    (fx+ pos_0 1)))))))))
+                                     (begin
+                                       (string-set!
+                                        str_0
+                                        pos_0
+                                        (integer->char v_0))
+                                       (let ((app_0 (fx+ i_0 2)))
+                                         (loop_0
+                                          app_0
+                                          (fx+ pos_0 1))))))))))))))
+                    (loop_0 0 0))))
+              (if (fx= written_0 str-len_0)
+                str_0
+                (substring str_0 0 written_0)))))))))
 (define string-length-up-to-nul
   (lambda (s_0 i_0 l_0)
     (letrec*
