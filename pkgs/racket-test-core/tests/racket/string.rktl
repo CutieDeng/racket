@@ -778,5 +778,75 @@
       (stop))))
 
 ;; ----------------------------------------
+;; The UTF-8 encoding loop takes the result byte string and the limit as
+;; compile-time modes, so `utf-8-encode!` picks one of several loops rather
+;; than testing both once per character.  Nothing below reaches the loops
+;; that only a too-short result byte string or a start past the limit can
+;; reach --- no exported procedure passes those --- so these are a guard
+;; that the loops keep agreeing with each other, not a test of the bounds
+;; themselves.
+
+(let ()
+  (define strs (list "" "a" "abc" "\u00E9" "\u4E2D" "\U0001F600"
+                     "a\u00E9" "a\u4E2D" "a\U0001F600"
+                     "\u00E9a" "\u4E2Da" "\U0001F600a"
+                     "abcdefgh\u4E2D" "\u4E2Dabcdefgh"
+                     "ap\u3BBp\uF7F8\U00101234le"))
+  ;; an encoder written out character by character, to compare against
+  (define (encode-1 c)
+    (define b (char->integer c))
+    (cond
+      [(b . <= . #x7F) (bytes b)]
+      [(b . <= . #x7FF) (bytes (bitwise-ior #b11000000 (arithmetic-shift b -6))
+                               (bitwise-ior #b10000000 (bitwise-and b #b111111)))]
+      [(b . <= . #xFFFF) (bytes (bitwise-ior #b11100000 (arithmetic-shift b -12))
+                                (bitwise-ior #b10000000 (bitwise-and (arithmetic-shift b -6) #b111111))
+                                (bitwise-ior #b10000000 (bitwise-and b #b111111)))]
+      [else (bytes (bitwise-ior #b11110000 (arithmetic-shift b -18))
+                   (bitwise-ior #b10000000 (bitwise-and (arithmetic-shift b -12) #b111111))
+                   (bitwise-ior #b10000000 (bitwise-and (arithmetic-shift b -6) #b111111))
+                   (bitwise-ior #b10000000 (bitwise-and b #b111111)))]))
+  (define (encode str start end)
+    (apply bytes-append (for/list ([c (in-string str start end)]) (encode-1 c))))
+  (for ([s (in-list strs)])
+    ;; every start and end, so each loop sees every offset
+    (for* ([start (in-range (add1 (string-length s)))]
+           [end (in-range start (add1 (string-length s)))])
+      (define want (encode s start end))
+      (test want string->bytes/utf-8 s #f start end)
+      (test (bytes-length want) string-utf-8-length s start end)
+      (test (substring s start end) bytes->string/utf-8 want))))
+
+;; The same dispatch encodes for the UTF-16 converter, where neither the
+;; result byte string nor the limit is known at compile time.  A limit that
+;; falls inside a character has to stop before that character instead of
+;; writing part of it, so what it wrote is a prefix of the whole encoding.
+(let ([to-16 (bytes-open-converter "platform-UTF-8" "platform-UTF-16")]
+      [to-8 (bytes-open-converter "platform-UTF-16" "platform-UTF-8")])
+  (when (and to-16 to-8)
+    (define (u16 s)
+      (let-values ([(bstr used status) (bytes-convert to-16 (string->bytes/utf-8 s))])
+        bstr))
+    (define (to-8/limit s limit)
+      (define src (u16 s))
+      (call-with-values (lambda ()
+                          (bytes-convert to-8 src 0 (bytes-length src) #f 0 limit))
+                        list))
+    (for ([s (in-list (list "a" "\u00E9" "\u4E2D" "\U0001F600"
+                            "a\u4E2D" "ab\U0001F600" "\u4E2Da"))])
+      (define full (string->bytes/utf-8 s))
+      (define n (bytes-length full))
+      (for ([limit (in-range n)])
+        (define r (to-8/limit s limit))
+        (define got (car r))
+        (test #t 'utf-16-limit-stops-inside (and (bytes? got)
+                                                 ((bytes-length got) . <= . limit)
+                                                 (equal? got (subbytes full 0 (bytes-length got)))
+                                                 (eq? (caddr r) 'continues))))
+      (test (list full (bytes-length (u16 s)) 'complete) 'utf-16-whole (to-8/limit s n)))
+    (bytes-close-converter to-16)
+    (bytes-close-converter to-8)))
+
+;; ----------------------------------------
 
 (report-errs)
