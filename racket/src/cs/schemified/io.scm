@@ -5686,6 +5686,31 @@
                      (substring str_0 0 wrote-chars_0)))))))))))))
 (define utf-8-encode!
   (lambda (in-str_0 in-start_0 in-end_0 out-bstr_0 out-start_0 out-end_0)
+    (if out-bstr_0
+      (utf-8-encode-write/bounded
+       in-str_0
+       in-start_0
+       in-end_0
+       out-bstr_0
+       out-start_0
+       (if out-end_0 out-end_0 (unsafe-bytes-length out-bstr_0)))
+      (if out-end_0
+        (utf-8-encode-measure/bounded
+         in-str_0
+         in-start_0
+         in-end_0
+         out-bstr_0
+         out-start_0
+         out-end_0)
+        (utf-8-encode-measure
+         in-str_0
+         in-start_0
+         in-end_0
+         out-bstr_0
+         out-start_0
+         out-end_0)))))
+(define utf-8-encode-write/bounded
+  (lambda (in-str_0 in-start_0 in-end_0 out-bstr_0 out-start_0 out-end_0)
     (letrec*
      ((loop_0
        (|#%name|
@@ -5700,88 +5725,129 @@
                       continue
                       (lambda (next-j_0) (loop_0 (fx+ i_0 1) next-j_0)))))
                 (if (fx<= b_0 127)
-                  (if (if out-end_0 (fx= j_0 out-end_0) #f)
+                  (if (fx>= j_0 out-end_0)
                     (let ((app_0 (fx- i_0 in-start_0)))
                       (values app_0 (fx- j_0 out-start_0) 'continues))
                     (begin
-                      (if out-bstr_0
-                        (unsafe-bytes-set! out-bstr_0 j_0 b_0)
-                        (void))
+                      (unsafe-bytes-set! out-bstr_0 j_0 b_0)
                       (continue_0 (fx+ j_0 1))))
                   (if (fx<= b_0 2047)
-                    (if (if out-end_0 (fx>= (fx+ j_0 1) out-end_0) #f)
+                    (if (fx>= (fx+ j_0 1) out-end_0)
                       (let ((app_0 (fx- i_0 in-start_0)))
                         (values app_0 (fx- j_0 out-start_0) 'continues))
                       (begin
-                        (if out-bstr_0
-                          (begin
-                            (unsafe-bytes-set!
-                             out-bstr_0
-                             j_0
-                             (fxior 192 (unsafe-fxrshift b_0 6)))
-                            (let ((app_0 (fx+ j_0 1)))
-                              (unsafe-bytes-set!
-                               out-bstr_0
-                               app_0
-                               (fxior 128 (fxand b_0 63)))))
-                          (void))
+                        (unsafe-bytes-set!
+                         out-bstr_0
+                         j_0
+                         (fxior 192 (unsafe-fxrshift b_0 6)))
+                        (let ((app_0 (fx+ j_0 1)))
+                          (unsafe-bytes-set!
+                           out-bstr_0
+                           app_0
+                           (fxior 128 (fxand b_0 63))))
                         (continue_0 (+ j_0 2))))
                     (if (fx<= b_0 65535)
-                      (if (if out-end_0 (fx>= (fx+ j_0 2) out-end_0) #f)
+                      (if (fx>= (fx+ j_0 2) out-end_0)
                         (let ((app_0 (fx- i_0 in-start_0)))
                           (values app_0 (fx- j_0 out-start_0) 'continues))
                         (begin
-                          (if out-bstr_0
-                            (begin
-                              (unsafe-bytes-set!
-                               out-bstr_0
-                               j_0
-                               (fxior 224 (unsafe-fxrshift b_0 12)))
-                              (let ((app_0 (fx+ j_0 1)))
-                                (unsafe-bytes-set!
-                                 out-bstr_0
-                                 app_0
-                                 (fxior
-                                  128
-                                  (fxand (unsafe-fxrshift b_0 6) 63))))
-                              (let ((app_0 (fx+ j_0 2)))
-                                (unsafe-bytes-set!
-                                 out-bstr_0
-                                 app_0
-                                 (fxior 128 (fxand b_0 63)))))
-                            (void))
+                          (unsafe-bytes-set!
+                           out-bstr_0
+                           j_0
+                           (fxior 224 (unsafe-fxrshift b_0 12)))
+                          (let ((app_0 (fx+ j_0 1)))
+                            (unsafe-bytes-set!
+                             out-bstr_0
+                             app_0
+                             (fxior 128 (fxand (unsafe-fxrshift b_0 6) 63))))
+                          (let ((app_0 (fx+ j_0 2)))
+                            (unsafe-bytes-set!
+                             out-bstr_0
+                             app_0
+                             (fxior 128 (fxand b_0 63))))
                           (continue_0 (fx+ j_0 3))))
-                      (if (if out-end_0 (fx>= (fx+ j_0 3) out-end_0) #f)
+                      (if (fx>= (fx+ j_0 3) out-end_0)
                         (let ((app_0 (fx- i_0 in-start_0)))
                           (values app_0 (fx- j_0 out-start_0) 'continues))
                         (begin
-                          (if out-bstr_0
-                            (begin
-                              (unsafe-bytes-set!
-                               out-bstr_0
-                               j_0
-                               (fxior 240 (unsafe-fxrshift b_0 18)))
-                              (let ((app_0 (fx+ j_0 1)))
-                                (unsafe-bytes-set!
-                                 out-bstr_0
-                                 app_0
-                                 (fxior
-                                  128
-                                  (fxand (unsafe-fxrshift b_0 12) 63))))
-                              (let ((app_0 (fx+ j_0 2)))
-                                (unsafe-bytes-set!
-                                 out-bstr_0
-                                 app_0
-                                 (fxior
-                                  128
-                                  (fxand (unsafe-fxrshift b_0 6) 63))))
-                              (let ((app_0 (fx+ j_0 3)))
-                                (unsafe-bytes-set!
-                                 out-bstr_0
-                                 app_0
-                                 (fxior 128 (fxand b_0 63)))))
-                            (void))
+                          (unsafe-bytes-set!
+                           out-bstr_0
+                           j_0
+                           (fxior 240 (unsafe-fxrshift b_0 18)))
+                          (let ((app_0 (fx+ j_0 1)))
+                            (unsafe-bytes-set!
+                             out-bstr_0
+                             app_0
+                             (fxior 128 (fxand (unsafe-fxrshift b_0 12) 63))))
+                          (let ((app_0 (fx+ j_0 2)))
+                            (unsafe-bytes-set!
+                             out-bstr_0
+                             app_0
+                             (fxior 128 (fxand (unsafe-fxrshift b_0 6) 63))))
+                          (let ((app_0 (fx+ j_0 3)))
+                            (unsafe-bytes-set!
+                             out-bstr_0
+                             app_0
+                             (fxior 128 (fxand b_0 63))))
                           (continue_0 (fx+ j_0 4))))))))))))))
+     (loop_0 in-start_0 out-start_0))))
+(define utf-8-encode-measure/bounded
+  (lambda (in-str_0 in-start_0 in-end_0 out-bstr_0 out-start_0 out-end_0)
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda (i_0 j_0)
+          (if (fx= i_0 in-end_0)
+            (let ((app_0 (fx- in-end_0 in-start_0)))
+              (values app_0 (fx- j_0 out-start_0) 'complete))
+            (let ((b_0 (char->integer (string-ref in-str_0 i_0))))
+              (let ((continue_0
+                     (|#%name|
+                      continue
+                      (lambda (next-j_0) (loop_0 (fx+ i_0 1) next-j_0)))))
+                (if (fx<= b_0 127)
+                  (if (fx>= j_0 out-end_0)
+                    (let ((app_0 (fx- i_0 in-start_0)))
+                      (values app_0 (fx- j_0 out-start_0) 'continues))
+                    (continue_0 (fx+ j_0 1)))
+                  (if (fx<= b_0 2047)
+                    (if (fx>= (fx+ j_0 1) out-end_0)
+                      (let ((app_0 (fx- i_0 in-start_0)))
+                        (values app_0 (fx- j_0 out-start_0) 'continues))
+                      (continue_0 (+ j_0 2)))
+                    (if (fx<= b_0 65535)
+                      (if (fx>= (fx+ j_0 2) out-end_0)
+                        (let ((app_0 (fx- i_0 in-start_0)))
+                          (values app_0 (fx- j_0 out-start_0) 'continues))
+                        (continue_0 (fx+ j_0 3)))
+                      (if (fx>= (fx+ j_0 3) out-end_0)
+                        (let ((app_0 (fx- i_0 in-start_0)))
+                          (values app_0 (fx- j_0 out-start_0) 'continues))
+                        (continue_0 (fx+ j_0 4)))))))))))))
+     (loop_0 in-start_0 out-start_0))))
+(define utf-8-encode-measure
+  (lambda (in-str_0 in-start_0 in-end_0 out-bstr_0 out-start_0 out-end_0)
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda (i_0 j_0)
+          (if (fx= i_0 in-end_0)
+            (let ((app_0 (fx- in-end_0 in-start_0)))
+              (values app_0 (fx- j_0 out-start_0) 'complete))
+            (let ((b_0 (char->integer (string-ref in-str_0 i_0))))
+              (let ((continue_0
+                     (|#%name|
+                      continue
+                      (lambda (next-j_0) (loop_0 (fx+ i_0 1) next-j_0)))))
+                (if (fx<= b_0 127)
+                  (continue_0 (fx+ j_0 1))
+                  (if (fx<= b_0 2047)
+                    (continue_0 (+ j_0 2))
+                    (if (fx<= b_0 65535)
+                      (continue_0 (fx+ j_0 3))
+                      (continue_0 (fx+ j_0 4))))))))))))
      (loop_0 in-start_0 out-start_0))))
 (define 1/bytes->string/latin-1
   (let ((bytes->string/latin-1_0
@@ -17481,7 +17547,7 @@
                                            (loop_0 next-i_0 next-j_0)))))
                                    (if (fx<= v_1 127)
                                      (if (if out-end24_0
-                                           (fx= j_0 out-end24_0)
+                                           (fx>= j_0 out-end24_0)
                                            #f)
                                        (let ((app_0 (fx- i_0 in-start20_0)))
                                          (values
