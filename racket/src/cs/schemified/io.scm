@@ -24198,562 +24198,619 @@
       #f)))
 (define struct-dots (unquoted-printing-string "..."))
 (define do-printf
-  (lambda (who_0 o_0 fmt_0 all-args_0)
-    (let ((len_0 (string-length fmt_0)))
-      (let ((next_0
-             (|#%name|
-              next
-              (lambda (args_0) (if (pair? args_0) (cdr args_0) #f)))))
-        (begin
-          (letrec*
-           ((loop_0
-             (|#%name|
-              loop
-              (lambda (i_0 expected-count_0 args_0 error-thunk_0)
-                (if (= i_0 len_0)
-                  (check-conclusions
-                   who_0
-                   expected-count_0
-                   args_0
-                   error-thunk_0
-                   fmt_0
-                   all-args_0)
-                  (let ((tmp_0 (string-ref fmt_0 i_0)))
-                    (if (eqv? tmp_0 '#\x7e)
-                      (let ((i_1 (add1 i_0)))
-                        (begin
-                          (if (= i_1 len_0)
-                            (ill-formed-error
-                             who_0
-                             "cannot end in `~`"
-                             fmt_0
-                             all-args_0)
-                            (void))
-                          (let ((tmp_1 (string-ref fmt_0 i_1)))
-                            (let ((index_0
-                                   (if (char? tmp_1)
-                                     (let ((codepoint_0 (char->integer tmp_1)))
-                                       (if (if (unsafe-fx>= codepoint_0 37)
-                                             (unsafe-fx< codepoint_0 127)
-                                             #f)
-                                         (let ((tbl_0
-                                                '#(1
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   3
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   2
-                                                   4
-                                                   5
-                                                   0
-                                                   2
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   1
-                                                   4
-                                                   0
-                                                   0
-                                                   0
-                                                   2
-                                                   0
-                                                   0
-                                                   2
-                                                   0
-                                                   4
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   2
-                                                   4
-                                                   5
-                                                   0
-                                                   2
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   1
-                                                   4
-                                                   0
-                                                   0
-                                                   0
-                                                   2
-                                                   0
-                                                   0
-                                                   2
-                                                   0
-                                                   4
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   0
-                                                   1)))
-                                           (unsafe-vector*-ref
-                                            tbl_0
-                                            (unsafe-fx- codepoint_0 37)))
-                                         0))
-                                     0)))
-                              (if (unsafe-fx< index_0 2)
-                                (if (unsafe-fx< index_0 1)
-                                  (if (char-whitespace? (string-ref fmt_0 i_1))
-                                    (loop_0
-                                     (add1 i_1)
-                                     expected-count_0
-                                     args_0
-                                     error-thunk_0)
-                                    (ill-formed-error
-                                     who_0
-                                     (string-append
-                                      "tag `~"
-                                      (substring fmt_0 i_1 (add1 i_1))
-                                      "` not allowed")
-                                     fmt_0
-                                     all-args_0))
-                                  (loop_0
-                                   (add1 i_1)
-                                   expected-count_0
-                                   args_0
-                                   error-thunk_0))
-                                (if (unsafe-fx< index_0 3)
-                                  (let ((app_0 (add1 i_1)))
-                                    (let ((app_1 (add1 expected-count_0)))
-                                      (loop_0
-                                       app_0
-                                       app_1
-                                       (next_0 args_0)
-                                       error-thunk_0)))
-                                  (if (unsafe-fx< index_0 4)
-                                    (let ((i_2 (add1 i_1)))
-                                      (let ((bad-dot_0
-                                             (|#%name|
-                                              bad-dot
-                                              (lambda ()
-                                                (ill-formed-error
-                                                 who_0
-                                                 "tag `~.` not followed by `a`, `s`, or `v`"
-                                                 fmt_0
-                                                 all-args_0)))))
-                                        (begin
-                                          (if (= i_2 len_0) (bad-dot_0) (void))
-                                          (let ((tmp_2 (string-ref fmt_0 i_2)))
-                                            (if (if (eqv? tmp_2 '#\x61)
-                                                  #t
-                                                  (if (eqv? tmp_2 '#\x41)
-                                                    #t
-                                                    (if (eqv? tmp_2 '#\x73)
-                                                      #t
-                                                      (if (eqv? tmp_2 '#\x53)
-                                                        #t
-                                                        (if (eqv? tmp_2 '#\x76)
-                                                          #t
-                                                          (eqv?
-                                                           tmp_2
-                                                           '#\x56))))))
-                                              (let ((app_0 (add1 i_2)))
-                                                (let ((app_1
-                                                       (add1
-                                                        expected-count_0)))
-                                                  (loop_0
-                                                   app_0
-                                                   app_1
-                                                   (next_0 args_0)
-                                                   error-thunk_0)))
-                                              (bad-dot_0))))))
-                                    (if (unsafe-fx< index_0 5)
-                                      (let ((new-error-thunk_0
-                                             (if (not error-thunk_0)
-                                               (if (pair? args_0)
-                                                 (if (let ((a_0 (car args_0)))
-                                                       (let ((or-part_0
-                                                              (not
-                                                               (number? a_0))))
-                                                         (if or-part_0
-                                                           or-part_0
-                                                           (not
-                                                            (exact? a_0)))))
-                                                   (|#%name|
-                                                    new-error-thunk
-                                                    (lambda ()
-                                                      (arg-type-error
-                                                       who_0
-                                                       "exact integer"
-                                                       (car args_0)
-                                                       fmt_0
-                                                       args_0)))
-                                                   #f)
-                                                 #f)
-                                               #f)))
-                                        (let ((app_0 (add1 i_1)))
-                                          (let ((app_1
-                                                 (add1 expected-count_0)))
-                                            (loop_0
-                                             app_0
-                                             app_1
-                                             (next_0 args_0)
-                                             new-error-thunk_0))))
-                                      (let ((new-error-thunk_0
-                                             (if (not error-thunk_0)
-                                               (if (pair? args_0)
-                                                 (if (not (char? (car args_0)))
-                                                   (|#%name|
-                                                    new-error-thunk
-                                                    (lambda ()
-                                                      (arg-type-error
-                                                       who_0
-                                                       "character"
-                                                       (car args_0)
-                                                       fmt_0
-                                                       args_0)))
-                                                   #f)
-                                                 #f)
-                                               #f)))
-                                        (let ((app_0 (add1 i_1)))
-                                          (let ((app_1
-                                                 (add1 expected-count_0)))
-                                            (loop_0
-                                             app_0
-                                             app_1
-                                             (next_0 args_0)
-                                             new-error-thunk_0))))))))))))
-                      (loop_0
-                       (add1 i_0)
+  (lambda (who_0 o_0 fmt0_0 all-args_0)
+    (let ((fmt_0
+           (if (immutable? fmt0_0) fmt0_0 (string->immutable-string fmt0_0))))
+      (let ((len_0 (string-length fmt_0)))
+        (let ((arg_0
+               (|#%name|
+                arg
+                (lambda (args_0)
+                  (if (pair? args_0)
+                    (car args_0)
+                    (too-few-arguments-error who_0 fmt_0 all-args_0))))))
+          (let ((next_0
+                 (|#%name|
+                  next
+                  (lambda (args_0) (if (pair? args_0) (cdr args_0) #f)))))
+            (begin
+              (letrec*
+               ((loop_0
+                 (|#%name|
+                  loop
+                  (lambda (i_0 expected-count_0 args_0 error-thunk_0)
+                    (if (= i_0 len_0)
+                      (check-conclusions
+                       who_0
                        expected-count_0
                        args_0
-                       error-thunk_0))))))))
-           (loop_0 0 0 all-args_0 #f))
-          (letrec*
-           ((loop_0
-             (|#%name|
-              loop
-              (lambda (start-i_0 i_0 args_0)
-                (if (= i_0 len_0)
-                  (1/write-string fmt_0 o_0 start-i_0 i_0)
-                  (let ((tmp_0 (string-ref fmt_0 i_0)))
-                    (if (eqv? tmp_0 '#\x7e)
-                      (let ((next_1
-                             (|#%name|
-                              next
-                              (lambda (i_1 args_1)
-                                (let ((i_2 (add1 i_1)))
-                                  (loop_0 i_2 i_2 args_1))))))
-                        (begin
-                          (1/write-string fmt_0 o_0 start-i_0 i_0)
+                       error-thunk_0
+                       fmt_0
+                       all-args_0)
+                      (let ((tmp_0 (string-ref fmt_0 i_0)))
+                        (if (eqv? tmp_0 '#\x7e)
                           (let ((i_1 (add1 i_0)))
-                            (let ((c_0 (string-ref fmt_0 i_1)))
-                              (let ((index_0
-                                     (if (char? c_0)
-                                       (let ((codepoint_0 (char->integer c_0)))
-                                         (if (if (unsafe-fx>= codepoint_0 37)
-                                               (unsafe-fx< codepoint_0 127)
-                                               #f)
-                                           (let ((tbl_0
-                                                  '#(2
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     7
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     3
-                                                     10
-                                                     11
-                                                     0
-                                                     6
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     2
-                                                     9
-                                                     0
-                                                     0
-                                                     0
-                                                     4
-                                                     0
-                                                     0
-                                                     5
-                                                     0
-                                                     8
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     3
-                                                     10
-                                                     11
-                                                     0
-                                                     6
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     2
-                                                     9
-                                                     0
-                                                     0
-                                                     0
-                                                     4
-                                                     0
-                                                     0
-                                                     5
-                                                     0
-                                                     8
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     0
-                                                     1)))
-                                             (unsafe-vector*-ref
-                                              tbl_0
-                                              (unsafe-fx- codepoint_0 37)))
-                                           0))
-                                       0)))
-                                (if (unsafe-fx< index_0 5)
+                            (begin
+                              (if (= i_1 len_0)
+                                (ill-formed-error
+                                 who_0
+                                 "cannot end in `~`"
+                                 fmt_0
+                                 all-args_0)
+                                (void))
+                              (let ((tmp_1 (string-ref fmt_0 i_1)))
+                                (let ((index_0
+                                       (if (char? tmp_1)
+                                         (let ((codepoint_0
+                                                (char->integer tmp_1)))
+                                           (if (if (unsafe-fx>= codepoint_0 37)
+                                                 (unsafe-fx< codepoint_0 127)
+                                                 #f)
+                                             (let ((tbl_0
+                                                    '#(1
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       3
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       2
+                                                       4
+                                                       5
+                                                       0
+                                                       2
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       1
+                                                       4
+                                                       0
+                                                       0
+                                                       0
+                                                       2
+                                                       0
+                                                       0
+                                                       2
+                                                       0
+                                                       4
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       2
+                                                       4
+                                                       5
+                                                       0
+                                                       2
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       1
+                                                       4
+                                                       0
+                                                       0
+                                                       0
+                                                       2
+                                                       0
+                                                       0
+                                                       2
+                                                       0
+                                                       4
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       0
+                                                       1)))
+                                               (unsafe-vector*-ref
+                                                tbl_0
+                                                (unsafe-fx- codepoint_0 37)))
+                                             0))
+                                         0)))
                                   (if (unsafe-fx< index_0 2)
                                     (if (unsafe-fx< index_0 1)
-                                      (if (char-whitespace? c_0)
-                                        (letrec*
-                                         ((ws-loop_0
-                                           (|#%name|
-                                            ws-loop
-                                            (lambda (i_2 saw-newline?_0)
-                                              (if (= i_2 len_0)
-                                                (loop_0 i_2 i_2 args_0)
-                                                (let ((c_1
-                                                       (string-ref fmt_0 i_2)))
-                                                  (if (eqv? c_1 '#\xa)
-                                                    (if saw-newline?_0
-                                                      (loop_0 i_2 i_2 args_0)
-                                                      (ws-loop_0
-                                                       (add1 i_2)
-                                                       #t))
-                                                    (if (eqv? c_1 '#\xd)
-                                                      (if saw-newline?_0
-                                                        (loop_0 i_2 i_2 args_0)
-                                                        (ws-loop_0
-                                                         (if (if (<
-                                                                  (add1 i_2)
-                                                                  len_0)
-                                                               (char=?
-                                                                '#\xa
-                                                                (string-ref
-                                                                 fmt_0
-                                                                 (add1 i_2)))
-                                                               #f)
-                                                           (+ i_2 2)
-                                                           (add1 i_2))
-                                                         #t))
-                                                      (if (char-whitespace?
-                                                           c_1)
-                                                        (ws-loop_0
-                                                         (add1 i_2)
-                                                         saw-newline?_0)
-                                                        (loop_0
-                                                         i_2
-                                                         i_2
-                                                         args_0))))))))))
-                                         (ws-loop_0 i_1 #f))
-                                        (void))
-                                      (begin
-                                        (1/write-string "~" o_0)
-                                        (next_1 i_1 args_0)))
-                                    (if (unsafe-fx< index_0 3)
-                                      (begin
-                                        (1/write-string "\n" o_0)
-                                        (next_1 i_1 args_0))
-                                      (if (unsafe-fx< index_0 4)
-                                        (begin
-                                          (display-via-handler
-                                           who_0
-                                           (car args_0)
-                                           o_0)
-                                          (next_1 i_1 (cdr args_0)))
-                                        (begin
-                                          (write-via-handler
-                                           who_0
-                                           (car args_0)
-                                           o_0)
-                                          (next_1 i_1 (cdr args_0))))))
-                                  (if (unsafe-fx< index_0 8)
-                                    (if (unsafe-fx< index_0 6)
-                                      (begin
-                                        (print-via-handler
+                                      (if (char-whitespace?
+                                           (string-ref fmt_0 i_1))
+                                        (loop_0
+                                         (add1 i_1)
+                                         expected-count_0
+                                         args_0
+                                         error-thunk_0)
+                                        (ill-formed-error
                                          who_0
-                                         (car args_0)
-                                         o_0
-                                         0)
-                                        (next_1 i_1 (cdr args_0)))
-                                      (if (unsafe-fx< index_0 7)
-                                        (begin
-                                          (with-continuation-mark*
-                                           push-authentic
-                                           parameterization-key
-                                           (extend-parameterization
-                                            (continuation-mark-set-first
-                                             #f
-                                             parameterization-key)
-                                            1/print-unreadable
-                                            #t)
-                                           (1/write-string
-                                            (error-value->string (car args_0))
-                                            o_0))
-                                          (next_1 i_1 (cdr args_0)))
+                                         (string-append
+                                          "tag `~"
+                                          (substring fmt_0 i_1 (add1 i_1))
+                                          "` not allowed")
+                                         fmt_0
+                                         all-args_0))
+                                      (loop_0
+                                       (add1 i_1)
+                                       expected-count_0
+                                       args_0
+                                       error-thunk_0))
+                                    (if (unsafe-fx< index_0 3)
+                                      (let ((app_0 (add1 i_1)))
+                                        (let ((app_1 (add1 expected-count_0)))
+                                          (loop_0
+                                           app_0
+                                           app_1
+                                           (next_0 args_0)
+                                           error-thunk_0)))
+                                      (if (unsafe-fx< index_0 4)
                                         (let ((i_2 (add1 i_1)))
-                                          (let ((tmp_1 (string-ref fmt_0 i_2)))
-                                            (if (if (eqv? tmp_1 '#\x61)
-                                                  #t
-                                                  (eqv? tmp_1 '#\x41))
-                                              (begin
-                                                (let ((app_0 (car args_0)))
-                                                  (let ((app_1
-                                                         (->core-output-port.1
-                                                          unsafe-undefined
-                                                          o_0
-                                                          #f)))
-                                                    (do-display
+                                          (let ((bad-dot_0
+                                                 (|#%name|
+                                                  bad-dot
+                                                  (lambda ()
+                                                    (ill-formed-error
                                                      who_0
-                                                     app_0
-                                                     app_1
-                                                     (error-print-width))))
-                                                (next_1 i_2 (cdr args_0)))
-                                              (if (if (eqv? tmp_1 '#\x73)
-                                                    #t
-                                                    (eqv? tmp_1 '#\x53))
-                                                (begin
-                                                  (let ((app_0 (car args_0)))
+                                                     "tag `~.` not followed by `a`, `s`, or `v`"
+                                                     fmt_0
+                                                     all-args_0)))))
+                                            (begin
+                                              (if (= i_2 len_0)
+                                                (bad-dot_0)
+                                                (void))
+                                              (let ((tmp_2
+                                                     (string-ref fmt_0 i_2)))
+                                                (if (if (eqv? tmp_2 '#\x61)
+                                                      #t
+                                                      (if (eqv? tmp_2 '#\x41)
+                                                        #t
+                                                        (if (eqv? tmp_2 '#\x73)
+                                                          #t
+                                                          (if (eqv?
+                                                               tmp_2
+                                                               '#\x53)
+                                                            #t
+                                                            (if (eqv?
+                                                                 tmp_2
+                                                                 '#\x76)
+                                                              #t
+                                                              (eqv?
+                                                               tmp_2
+                                                               '#\x56))))))
+                                                  (let ((app_0 (add1 i_2)))
                                                     (let ((app_1
-                                                           (->core-output-port.1
-                                                            unsafe-undefined
-                                                            o_0
-                                                            #f)))
-                                                      (do-write
-                                                       who_0
+                                                           (add1
+                                                            expected-count_0)))
+                                                      (loop_0
                                                        app_0
                                                        app_1
-                                                       (error-print-width))))
-                                                  (next_1 i_2 (cdr args_0)))
-                                                (if (if (eqv? tmp_1 '#\x76)
+                                                       (next_0 args_0)
+                                                       error-thunk_0)))
+                                                  (bad-dot_0))))))
+                                        (if (unsafe-fx< index_0 5)
+                                          (let ((new-error-thunk_0
+                                                 (if (not error-thunk_0)
+                                                   (if (pair? args_0)
+                                                     (if (let ((a_0
+                                                                (car args_0)))
+                                                           (let ((or-part_0
+                                                                  (not
+                                                                   (number?
+                                                                    a_0))))
+                                                             (if or-part_0
+                                                               or-part_0
+                                                               (not
+                                                                (exact?
+                                                                 a_0)))))
+                                                       (|#%name|
+                                                        new-error-thunk
+                                                        (lambda ()
+                                                          (arg-type-error
+                                                           who_0
+                                                           "exact integer"
+                                                           (car args_0)
+                                                           fmt_0
+                                                           args_0)))
+                                                       #f)
+                                                     #f)
+                                                   #f)))
+                                            (let ((app_0 (add1 i_1)))
+                                              (let ((app_1
+                                                     (add1 expected-count_0)))
+                                                (loop_0
+                                                 app_0
+                                                 app_1
+                                                 (next_0 args_0)
+                                                 new-error-thunk_0))))
+                                          (let ((new-error-thunk_0
+                                                 (if (not error-thunk_0)
+                                                   (if (pair? args_0)
+                                                     (if (not
+                                                          (char? (car args_0)))
+                                                       (|#%name|
+                                                        new-error-thunk
+                                                        (lambda ()
+                                                          (arg-type-error
+                                                           who_0
+                                                           "character"
+                                                           (car args_0)
+                                                           fmt_0
+                                                           args_0)))
+                                                       #f)
+                                                     #f)
+                                                   #f)))
+                                            (let ((app_0 (add1 i_1)))
+                                              (let ((app_1
+                                                     (add1 expected-count_0)))
+                                                (loop_0
+                                                 app_0
+                                                 app_1
+                                                 (next_0 args_0)
+                                                 new-error-thunk_0))))))))))))
+                          (loop_0
+                           (add1 i_0)
+                           expected-count_0
+                           args_0
+                           error-thunk_0))))))))
+               (loop_0 0 0 all-args_0 #f))
+              (letrec*
+               ((loop_0
+                 (|#%name|
+                  loop
+                  (lambda (start-i_0 i_0 args_0)
+                    (if (= i_0 len_0)
+                      (1/write-string fmt_0 o_0 start-i_0 i_0)
+                      (let ((tmp_0 (string-ref fmt_0 i_0)))
+                        (if (eqv? tmp_0 '#\x7e)
+                          (let ((next_1
+                                 (|#%name|
+                                  next
+                                  (lambda (i_1 args_1)
+                                    (let ((i_2 (add1 i_1)))
+                                      (loop_0 i_2 i_2 args_1))))))
+                            (begin
+                              (1/write-string fmt_0 o_0 start-i_0 i_0)
+                              (let ((i_1 (add1 i_0)))
+                                (let ((c_0 (string-ref fmt_0 i_1)))
+                                  (let ((index_0
+                                         (if (char? c_0)
+                                           (let ((codepoint_0
+                                                  (char->integer c_0)))
+                                             (if (if (unsafe-fx>=
+                                                      codepoint_0
+                                                      37)
+                                                   (unsafe-fx< codepoint_0 127)
+                                                   #f)
+                                               (let ((tbl_0
+                                                      '#(2
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         7
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         3
+                                                         10
+                                                         11
+                                                         0
+                                                         6
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         2
+                                                         9
+                                                         0
+                                                         0
+                                                         0
+                                                         4
+                                                         0
+                                                         0
+                                                         5
+                                                         0
+                                                         8
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         3
+                                                         10
+                                                         11
+                                                         0
+                                                         6
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         2
+                                                         9
+                                                         0
+                                                         0
+                                                         0
+                                                         4
+                                                         0
+                                                         0
+                                                         5
+                                                         0
+                                                         8
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         0
+                                                         1)))
+                                                 (unsafe-vector*-ref
+                                                  tbl_0
+                                                  (unsafe-fx- codepoint_0 37)))
+                                               0))
+                                           0)))
+                                    (if (unsafe-fx< index_0 5)
+                                      (if (unsafe-fx< index_0 2)
+                                        (if (unsafe-fx< index_0 1)
+                                          (if (char-whitespace? c_0)
+                                            (letrec*
+                                             ((ws-loop_0
+                                               (|#%name|
+                                                ws-loop
+                                                (lambda (i_2 saw-newline?_0)
+                                                  (if (= i_2 len_0)
+                                                    (loop_0 i_2 i_2 args_0)
+                                                    (let ((c_1
+                                                           (string-ref
+                                                            fmt_0
+                                                            i_2)))
+                                                      (if (eqv? c_1 '#\xa)
+                                                        (if saw-newline?_0
+                                                          (loop_0
+                                                           i_2
+                                                           i_2
+                                                           args_0)
+                                                          (ws-loop_0
+                                                           (add1 i_2)
+                                                           #t))
+                                                        (if (eqv? c_1 '#\xd)
+                                                          (if saw-newline?_0
+                                                            (loop_0
+                                                             i_2
+                                                             i_2
+                                                             args_0)
+                                                            (ws-loop_0
+                                                             (if (if (<
+                                                                      (add1
+                                                                       i_2)
+                                                                      len_0)
+                                                                   (char=?
+                                                                    '#\xa
+                                                                    (string-ref
+                                                                     fmt_0
+                                                                     (add1
+                                                                      i_2)))
+                                                                   #f)
+                                                               (+ i_2 2)
+                                                               (add1 i_2))
+                                                             #t))
+                                                          (if (char-whitespace?
+                                                               c_1)
+                                                            (ws-loop_0
+                                                             (add1 i_2)
+                                                             saw-newline?_0)
+                                                            (loop_0
+                                                             i_2
+                                                             i_2
+                                                             args_0))))))))))
+                                             (ws-loop_0 i_1 #f))
+                                            (void))
+                                          (begin
+                                            (1/write-string "~" o_0)
+                                            (next_1 i_1 args_0)))
+                                        (if (unsafe-fx< index_0 3)
+                                          (begin
+                                            (1/write-string "\n" o_0)
+                                            (next_1 i_1 args_0))
+                                          (if (unsafe-fx< index_0 4)
+                                            (begin
+                                              (display-via-handler
+                                               who_0
+                                               (arg_0 args_0)
+                                               o_0)
+                                              (next_1 i_1 (cdr args_0)))
+                                            (begin
+                                              (write-via-handler
+                                               who_0
+                                               (arg_0 args_0)
+                                               o_0)
+                                              (next_1 i_1 (cdr args_0))))))
+                                      (if (unsafe-fx< index_0 8)
+                                        (if (unsafe-fx< index_0 6)
+                                          (begin
+                                            (print-via-handler
+                                             who_0
+                                             (arg_0 args_0)
+                                             o_0
+                                             0)
+                                            (next_1 i_1 (cdr args_0)))
+                                          (if (unsafe-fx< index_0 7)
+                                            (begin
+                                              (with-continuation-mark*
+                                               push-authentic
+                                               parameterization-key
+                                               (extend-parameterization
+                                                (continuation-mark-set-first
+                                                 #f
+                                                 parameterization-key)
+                                                1/print-unreadable
+                                                #t)
+                                               (1/write-string
+                                                (error-value->string
+                                                 (arg_0 args_0))
+                                                o_0))
+                                              (next_1 i_1 (cdr args_0)))
+                                            (let ((i_2 (add1 i_1)))
+                                              (let ((tmp_1
+                                                     (string-ref fmt_0 i_2)))
+                                                (if (if (eqv? tmp_1 '#\x61)
                                                       #t
-                                                      (eqv? tmp_1 '#\x56))
+                                                      (eqv? tmp_1 '#\x41))
                                                   (begin
-                                                    (let ((app_0 (car args_0)))
+                                                    (let ((app_0
+                                                           (arg_0 args_0)))
                                                       (let ((app_1
                                                              (->core-output-port.1
                                                               unsafe-undefined
                                                               o_0
                                                               #f)))
-                                                        (do-print
+                                                        (do-display
                                                          who_0
                                                          app_0
                                                          app_1
-                                                         0
                                                          (error-print-width))))
                                                     (next_1 i_2 (cdr args_0)))
-                                                  (void))))))))
-                                    (if (unsafe-fx< index_0 9)
-                                      (begin
-                                        (1/write-string
-                                         (number->string (car args_0) 16)
-                                         o_0)
-                                        (next_1 i_1 (cdr args_0)))
-                                      (if (unsafe-fx< index_0 10)
-                                        (begin
-                                          (1/write-string
-                                           (number->string (car args_0) 8)
-                                           o_0)
-                                          (next_1 i_1 (cdr args_0)))
-                                        (if (unsafe-fx< index_0 11)
+                                                  (if (if (eqv? tmp_1 '#\x73)
+                                                        #t
+                                                        (eqv? tmp_1 '#\x53))
+                                                    (begin
+                                                      (let ((app_0
+                                                             (arg_0 args_0)))
+                                                        (let ((app_1
+                                                               (->core-output-port.1
+                                                                unsafe-undefined
+                                                                o_0
+                                                                #f)))
+                                                          (do-write
+                                                           who_0
+                                                           app_0
+                                                           app_1
+                                                           (error-print-width))))
+                                                      (next_1
+                                                       i_2
+                                                       (cdr args_0)))
+                                                    (if (if (eqv? tmp_1 '#\x76)
+                                                          #t
+                                                          (eqv? tmp_1 '#\x56))
+                                                      (begin
+                                                        (let ((app_0
+                                                               (arg_0 args_0)))
+                                                          (let ((app_1
+                                                                 (->core-output-port.1
+                                                                  unsafe-undefined
+                                                                  o_0
+                                                                  #f)))
+                                                            (do-print
+                                                             who_0
+                                                             app_0
+                                                             app_1
+                                                             0
+                                                             (error-print-width))))
+                                                        (next_1
+                                                         i_2
+                                                         (cdr args_0)))
+                                                      (void))))))))
+                                        (if (unsafe-fx< index_0 9)
                                           (begin
                                             (1/write-string
-                                             (number->string (car args_0) 2)
+                                             (number->string (arg_0 args_0) 16)
                                              o_0)
                                             (next_1 i_1 (cdr args_0)))
-                                          (begin
-                                            (1/write-string
-                                             (string (car args_0))
-                                             o_0)
-                                            (next_1
-                                             i_1
-                                             (cdr args_0)))))))))))))
-                      (loop_0 start-i_0 (add1 i_0) args_0))))))))
-           (loop_0 0 0 all-args_0))
-          (void))))))
+                                          (if (unsafe-fx< index_0 10)
+                                            (begin
+                                              (1/write-string
+                                               (number->string
+                                                (arg_0 args_0)
+                                                8)
+                                               o_0)
+                                              (next_1 i_1 (cdr args_0)))
+                                            (if (unsafe-fx< index_0 11)
+                                              (begin
+                                                (1/write-string
+                                                 (number->string
+                                                  (arg_0 args_0)
+                                                  2)
+                                                 o_0)
+                                                (next_1 i_1 (cdr args_0)))
+                                              (begin
+                                                (1/write-string
+                                                 (string (arg_0 args_0))
+                                                 o_0)
+                                                (next_1
+                                                 i_1
+                                                 (cdr args_0)))))))))))))
+                          (loop_0 start-i_0 (add1 i_0) args_0))))))))
+               (loop_0 0 0 all-args_0))
+              (void))))))))
 (define raise-error
   (lambda (str_0)
     (raise (|#%app| exn:fail:contract str_0 (current-continuation-marks)))))
+(define too-few-arguments-error
+  (lambda (who_0 fmt_0 all-args_0)
+    (raise-error
+     (let ((app_0 (symbol->string who_0)))
+       (string-append
+        app_0
+        ": "
+        "format string requires more arguments than were given"
+        (arguments->string (cons fmt_0 all-args_0)))))))
 (define check-conclusions
   (lambda (who_0 expected-count_0 args_0 error-thunk_0 fmt_0 all-args_0)
     (begin
@@ -32893,7 +32950,7 @@
                       'make-environment-variables
                       "bytes-environment-variable-name?"
                       key_0))
-                   (if (null? args_1)
+                   (if (null? (cdr args_1))
                      (raise-arguments-error
                       'make-environment-variables
                       "key does not have a value (i.e., an odd number of arguments were provided)"

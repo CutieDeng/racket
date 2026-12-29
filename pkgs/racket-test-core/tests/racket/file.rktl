@@ -1701,6 +1701,14 @@
 (test #t environment-variables? (environment-variables-copy (current-environment-variables)))
 (test #t environment-variables? (make-environment-variables))
 (test #t environment-variables? (make-environment-variables #"A" #"1"))
+;; A key with no value has to raise, and the clause that was meant to catch
+;; it asked whether the whole argument list was empty rather than whether the
+;; key was its last element, so it never fired and `cadr` --- unchecked in
+;; that layer --- read past the end of the list.
+(err/rt-test (make-environment-variables #"A") exn:fail:contract?
+             #rx"odd number of arguments")
+(err/rt-test (make-environment-variables #"A" #"1" #"B") exn:fail:contract?
+             #rx"odd number of arguments")
 (test #t list? (environment-variables-names (current-environment-variables)))
 (test #t andmap bytes? (environment-variables-names (current-environment-variables)))
 (test #t = 
