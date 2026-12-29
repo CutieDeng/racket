@@ -168,6 +168,8 @@
 
 ;; Configure for AArch64
 (define-patch-path openssl-no-rcflags-patch "patches/openssl-no-rcflags.patch")
+;; Adds a "mingw-arm64" Configure target (clang, aarch64) to OpenSSL's
+;; Configurations/10-main.conf so the AArch64 Windows cross build has a target.
 (define-patch-path openssl-aarch64nt-patch "patches/openssl3-aarch64nt.patch")
 
 ;; Avoid shared-mime-info and libxml2 dependency:
@@ -614,9 +616,14 @@
                             (list "./Configure"
                                   (~a "--cross-compile-prefix=" win-prefix "-")
                                   #f ; other flags here
+                                  ;; AArch64 uses the mingw-arm64 target added by
+                                  ;; openssl-aarch64nt-patch; x86_64 uses mingw64.
                                   (~a "mingw" (if i386? "" (if aarch64? "-arm64" "64")))
                                   "shared")
                             (if aarch64?
+				;; no-asm: OpenSSL's aarch64 asm feature probe in
+				;; crypto/armcap.c uses POSIX signals absent on
+				;; Windows, so build pure-C there.
 				'("no-asm")
 				null))]
                           [mac?
@@ -644,6 +651,8 @@
                                  (if aarch64?
                                      "linux-aarch64"
                                      "linux-x86_64"))])
+             ;; Pre-configure: add the mingw-arm64 target before ./Configure reads
+             ;; Configurations/10-main.conf.
              #:patches (if (and win? aarch64?)
                            (list openssl-aarch64nt-patch)
                            (list))

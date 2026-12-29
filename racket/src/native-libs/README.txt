@@ -23,7 +23,8 @@ AArch64, Linux x86_64, and Linux AArch64 (where some older
 platforms are also supported, but pinned to older builds):
 
  pkg-config-0.29.2
- openssl-3.5.7
+ openssl-3.5.7 (Windows only: on Mac OS and Linux, crypto and TLS run
+  on the in-tree rktcrypto engine, so OpenSSL is not built or bundled)
  libffi-3.8.9
  expat-2.4.8
  gettext-0.26.0

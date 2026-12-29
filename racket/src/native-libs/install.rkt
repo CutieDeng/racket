@@ -87,17 +87,13 @@
 
 (define stuck-on-openssl1? (and mac? (or i386? ppc?)))
 
+;; No OpenSSL libraries here: "build-all.rkt" builds OpenSSL only for
+;; Windows, so there are none to install on Mac OS or Linux (and
+;; `install-linux` stops with an error on a library that is missing).
 (define nonwin-libs
-  (append
-   (if stuck-on-openssl1?
-       '("libcrypto.1.1"
-         "libssl.1.1")
-       '("libcrypto.3"
-         "libssl.3"
-         "ossl-modules/legacy"))
-   (if mac?
-       '()
-       '("libuuid.1"))))
+  (if mac?
+      '()
+      '("libuuid.1")))
 
 (define no-copy-libs
   '("PSMTabBarControl.framework"

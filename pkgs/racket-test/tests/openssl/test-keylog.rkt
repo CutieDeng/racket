@@ -24,8 +24,9 @@
 (void
  (thread
   (lambda ()
+    ;; the documented receiver: level 'debug, topic 'openssl-keylogger
     (define receiver
-      (make-log-receiver logger 'debug))
+      (make-log-receiver logger 'debug 'openssl-keylogger))
     (let loop ()
       (channel-put ch (sync receiver))
       (loop)))))
@@ -43,7 +44,14 @@
    (lambda (ctx)
      (ssl-set-keylogger! ctx logger)
      (request ctx "https://api.github.com/")
-     (check-true (positive? (length (drain-data))))
+     (define lines (drain-data))
+     (check-true (positive? (length lines)))
+     ;; each message carries the NSS key log line as its data, a byte string
+     (for ([v (in-list lines)])
+       (check-equal? (vector-ref v 0) 'debug)
+       (check-equal? (vector-ref v 3) 'openssl-keylogger)
+       (check-true (bytes? (vector-ref v 2)))
+       (check-regexp-match #rx#"^(CLIENT_HANDSHAKE_TRAFFIC_SECRET|SERVER_HANDSHAKE_TRAFFIC_SECRET|CLIENT_TRAFFIC_SECRET_0|SERVER_TRAFFIC_SECRET_0|EXPORTER_SECRET|CLIENT_RANDOM) [0-9a-f]+ [0-9a-f]+$" (vector-ref v 2)))
 
      (ssl-set-keylogger! ctx #f)
      (ssl-seal-context! ctx)

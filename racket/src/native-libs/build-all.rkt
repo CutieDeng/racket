@@ -24,8 +24,16 @@
        "zlib")]
     [else
      null])
-   '("openssl-3"
-     "expat"
+   ;; OpenSSL policy is platform-split. On Linux and macOS, crypto + TLS run
+   ;; entirely on the in-tree rktcrypto engine and no OpenSSL is built or
+   ;; bundled. The Windows set keeps OpenSSL, because librktcrypto needs a
+   ;; compiler besides MSVC there (see `rktcrypto-windows-zig` in "../lib.zuo")
+   ;; and can be left out of a build; the `openssl` collection itself does not
+   ;; load OpenSSL on any platform. See build.rkt for the mingw x86_64 (asm)
+   ;; and arm64 (mingw-arm64 target, no-asm) cross builds, and keep
+   ;; `nonwin-libs` in install.rkt consistent with the choice here.
+   (if win? '("openssl-3") null)
+   '("expat"
      "gettext")
    (cond
     [linux?
