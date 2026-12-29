@@ -140,6 +140,23 @@
   (define librktio.a (list-ref librktio.a+rktio_config.h 0))
   (define rktio_config.h (list-ref librktio.a+rktio_config.h 1))
 
+  ;; librktcrypto's C sources need a 128-bit integer type and other
+  ;; compiler features that `cl` does not have. With the MSVC toolchain
+  ;; it is built when `zig` is found (see `rktcrypto-windows-zig`), for
+  ;; x86_64 and AArch64; other Windows builds go without it: the io layer
+  ;; detects the missing entries and the TLS/crypto surface reports
+  ;; itself unavailable, with net/http-client falling back to win32-ssl.
+  (define rktcrypto-zig (and windows? msvc?
+                             (rktcrypto-windows-zig config
+                                                    (cond
+                                                      [(glob-match? "*a6nt" m) "x86_64"]
+                                                      [(glob-match? "*arm64nt" m) "aarch64"]
+                                                      [else m]))))
+  (define rktcrypto? (or (not windows?) (and rktcrypto-zig #t)))
+  (define rktcrypto-dir (at-dir "rktcrypto"))
+  (define librktcrypto.a (and rktcrypto?
+                              (setup-rktcrypto (at-source "../../crypto") rktcrypto-dir config rktcrypto-zig)))
+
   (define main-deps
     (append
      (list (at-source "main.c")
@@ -190,6 +207,7 @@
                             (at-dir CS m "lz4/lib/liblz4.a")))
                   '()))
             (list librktio.a)
+            (if rktcrypto? (list librktcrypto.a) '())
             pbchunk-objs))
 
   (define MemoryModule.o (at-dir (.c->.o "MemoryModule.c")))
@@ -233,8 +251,11 @@
   (define embed+boot-deps (list petite-v.boot scheme-v.boot racket-v.boot
                                 (at-source "embed-boot.rkt")))
   
-  (define windows-libs '("WS2_32.lib" "Shell32.lib" "User32.lib" "Winmm.lib" "Psapi.lib"
-                                      "RpCrt4.lib" "Ole32.lib" "Advapi32.lib"))
+  ;; Bcrypt.lib: BCryptGenRandom, the entropy source of librktcrypto
+  (define windows-libs (append
+                        '("WS2_32.lib" "Shell32.lib" "User32.lib" "Winmm.lib" "Psapi.lib"
+                          "RpCrt4.lib" "Ole32.lib" "Advapi32.lib")
+                        (if rktcrypto? '("Bcrypt.lib") '())))
 
   (define racket.manifest (at-source "../../worksp/racket/racket.manifest"))
   (define gracket.manifest (at-source "../../worksp/gracket/gracket.manifest"))
@@ -643,13 +664,25 @@
                    (c-compile libracketcsxxx_RAW.dll
                               (append (map target->path boot-objs)
                                       (list libres.o (target->path librktio.a))
+                                      (if rktcrypto? (list (target->path librktcrypto.a)) '())
                                       (if msvc?
                                           windows-libs
                                           (make-mingw-to-ms-link-libraries m (at-dir) config)))
                               (if msvc?
-                                  (config-merge config
-                                                'CFLAGS
-                                                "/LD")
+                                  ;; The `openssl` collection finds librktcrypto's functions
+                                  ;; with `(ffi-lib #f)`, which on Windows looks at the exports
+                                  ;; of the loaded modules. The objects carry export directives
+                                  ;; (see "../../crypto/build.zuo"); /WHOLEARCHIVE makes the
+                                  ;; linker read every one of them, referenced or not.
+                                  (let ([config (config-merge config 'CFLAGS "/LD")])
+                                    (if rktcrypto?
+                                        (config-merge config
+                                                      'LDFLAGS
+                                                      (build-shell "/link"
+                                                                   (string->shell
+                                                                    (~a "/WHOLEARCHIVE:"
+                                                                        (target->path librktcrypto.a)))))
+                                        config))
                                   (config-merge
                                    (config-merge (config-merge config
                                                                'CFLAGS
@@ -672,6 +705,7 @@
 
        [:target ,boot.o (,(at-source "boot.c")
                          ,(at-source "../../rktio/rktio.inc")
+                         ,(at-source "../../crypto/rktcrypto.inc")
                          ,(at-source "../../start/self_exe.inc")
                          ,(at-source "../../ChezScheme/c/self-exe.c")
                          ,(at-source "path_replace.inc")
@@ -683,9 +717,13 @@
                               (let* ([config (if pbchunk?
                                                  (config-merge config 'CPPFLAGS "-DPBCHUNK_REGISTER")
                                                  config)]
+                                     [config (if rktcrypto?
+                                                 config
+                                                 (config-merge config 'CPPFLAGS "-DRACKET_NO_RKTCRYPTO"))]
                                      [config (config-include config
                                                              (at-dir CS m "boot" m)
                                                              (at-source "../../rktio")
+                                                             (at-source "../../crypto")
                                                              rktio-dir)])
                                 config)))]
 
@@ -1006,6 +1044,8 @@
          (when (equal? (lookup 'LZ4_LIB) "")
            (unpack-lib (at-dir CS m "lz4/lib/liblz4.a")))
          (unpack-lib (target->path librktio.a))
+         (when rktcrypto?
+           (unpack-lib (target->path librktcrypto.a)))
          (unpack-lib (at-dir CS m "boot" m "libkernel.a"))
          (shell/wait (lookup 'AR) (lookup 'ARFLAGS) libracketcs.a
                      (filter (glob->matcher "*.o") (ls* repack-dir))

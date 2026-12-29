@@ -51,7 +51,7 @@
 
   ;; ----------------------------------------
 
-  (module (|#%rktio-instance| ptr->address address->ptr)
+  (module (|#%rktio-instance| |#%rktcrypto-instance| ptr->address address->ptr)
     (meta define (convert-type t)
           (syntax-case t (ref *ref rktio_bool_t rktio_const_string_t)
             [(ref . _) #'uptr]
@@ -63,6 +63,8 @@
 
     (define-ftype intptr_t iptr)
     (define-ftype uintptr_t uptr)
+    (define-ftype uint32_t unsigned-32)   ; rktcrypto.rktl (pbkdf2/scrypt parameters)
+    (define-ftype uint64_t unsigned-64)
     (define-ftype rktio_int64_t integer-64)
     (define-ftype function-pointer uptr)
     (define _uintptr (if (> (fixnum-width) 32) _uint64 _uint32))
@@ -151,22 +153,27 @@
                            [wrap-result (if (#%memq 'msg-queue (map syntax->datum #'(flag ...)))
                                             #'wrap-result/allow-callbacks
                                             #'wrap-result)]
-                           ;; A digest function can take a long
+                           ;; A digest or cryptography function can take a long
                            ;; time, and it uses only its arguments, so handle it like a foreign
                            ;; call: a shutdown of a future does not wait for it. Other librktio
                            ;; functions use resources of the place, so a shutdown must wait.
                            [mark (let ([str (symbol->string (syntax->datum #'name))])
                                    (if (#%ormap (lambda (prefix) (string-prefix? prefix str))
-                                                '("rktio_sha1_" "rktio_sha2_"))
+                                                '("rktcrypto_" "rktio_sha1_" "rktio_sha2_"))
                                        #'with-foreign-mark
                                        #'begin))])
-               #'(let ([proc (foreign-procedure conv ... (rktio-lookup 'name)
-                                                (arg-type ...)
-                                                ret-type)])
-                   (lambda (arg-name ...)
-                     (let-unwrappers
-                      ([orig-arg-type arg-name] ...)
-                      (wrap-result orig-ret-type (mark (proc arg-name ...)))))))]))
+               #'(let ([addr (rktio-lookup 'name)])
+                   (if addr
+                       (let ([proc (foreign-procedure conv ... addr
+                                                      (arg-type ...)
+                                                      ret-type)])
+                         (lambda (arg-name ...)
+                           (let-unwrappers
+                            ([orig-arg-type arg-name] ...)
+                            (wrap-result orig-ret-type (mark (proc arg-name ...))))))
+                       ;; optional subsystem entry missing from this build
+                       (lambda (arg-name ...)
+                         (#%error 'name "unavailable: librktcrypto is not part of this Racket build")))))]))
 
     (define-syntax (define-function stx)
       (syntax-case stx ()
@@ -235,7 +242,16 @@
                                           (string-append "../../lib/librktio" (utf8->string (system-type 'so-suffix)))))))
 
     (define (rktio-lookup name)
-      (foreign-entry (symbol->string name)))
+      (let ([str (symbol->string name)])
+        (cond
+         [(foreign-entry? str) (foreign-entry str)]
+         [(and (> (string-length str) 10)
+               (string=? (substring str 0 10) "rktcrypto_"))
+          ;; librktcrypto is optional (not part of Windows builds);
+          ;; a missing entry turns into a raising stub in
+          ;; `convert-function` instead of failing the boot
+          #f]
+         [else (foreign-entry str)])))
 
     ;; workaround for `include` not using `(source-directories)` when
     ;; a path starts with "..":
@@ -249,6 +265,23 @@
                                 (source-directories))])
            (#%datum->syntax #'inc `(include ,(or new-path #'path))))]))
     (include-rel "../rktio/rktio.rktl")
+
+    (define loaded-librktcrypto
+      (or (foreign-entry? "rktcrypto_system_random")
+          ;; Not statically linked (e.g. Windows builds, where librktcrypto
+          ;; is not built at all): try a shared object, else run without
+          ;; the crypto subsystem and let its entry points raise. Probe for
+          ;; the file first -- this runs during boot, where a raise from
+          ;; `load-shared-object` would take the process down.
+          (let ([path (path-build (or (#%getenv "RACKET_IO_SOURCE_DIR")
+                                      (#%current-directory))
+                                  (string-append "../../lib/librktcrypto" (utf8->string (system-type 'so-suffix))))])
+            (and (#%file-exists? path)
+                 (guard (exn [#t #f])
+                   (and (load-shared-object path)
+                        (foreign-entry? "rktcrypto_system_random")))))))
+
+    (include-rel "../crypto/rktcrypto.rktl")
 
     (define (rktio_filesize_ref fs)
       (ftype-ref rktio_filesize_t () (make-ftype-pointer rktio_filesize_t (ptr->address fs))))
@@ -571,7 +604,45 @@
                                  'rktio_do_install_os_signal_handler rktio_do_install_os_signal_handler
                                  'rktio_get_ctl_c_handler rktio_get_ctl_c_handler]
                                 form ...)]))
-        (include-rel "../rktio/rktio.rktl"))))
+        (include-rel "../rktio/rktio.rktl")))
+
+    (define |#%rktcrypto-instance|
+      (let ()
+        (define-syntax extract-functions
+          (syntax-rules (define-constant
+                          define-type
+                          define-struct-type
+                          define-function
+                          define-function/errno
+                          define-function/errno+step
+                          define-function/result_t
+                          define-function/alloc_result_t)
+            ;; also expose whether the optional librktcrypto is actually
+            ;; part of this build (Windows builds run without it)
+            [(_ accum) (hasheq 'rktcrypto-available?
+                               (lambda () (and loaded-librktcrypto #t))
+                               . accum)]
+            [(_ accum (define-constant . _) . rest)
+             (extract-functions accum . rest)]
+            [(_ accum (define-type . _) . rest)
+             (extract-functions accum . rest)]
+            [(_ accum (define-struct-type . _) . rest)
+             (extract-functions accum . rest)]
+            [(_ accum (define-function _ _ id . _) . rest)
+             (extract-functions ('id id . accum) . rest)]
+            [(_ accum (define-function/errno _ _ _ id . _) . rest)
+             (extract-functions ('id id . accum) . rest)]
+            [(_ accum (define-function/errno+step _ _ _ id . _) . rest)
+             (extract-functions ('id id . accum) . rest)]
+            [(_ accum (define-function/result_t _ _ _ id . _) . rest)
+             (extract-functions ('id id . accum) . rest)]
+            [(_ accum (define-function/alloc_result_t _ _ _ id . _) . rest)
+             (extract-functions ('id id . accum) . rest)]))
+        (define-syntax begin
+          (syntax-rules ()
+            [(begin form ...)
+             (extract-functions [] form ...)]))
+        (include-rel "../crypto/rktcrypto.rktl"))))
 
   (define (immobile-cell->address p)
     (address->ptr (rumble:immobile-cell->address p)))
@@ -678,6 +749,7 @@
       [(|#%pthread|) (hasheq)]
       [(|#%thread|) |#%thread-instance|]
       [(|#%rktio|) |#%rktio-instance|]
+      [(|#%rktcrypto|) |#%rktcrypto-instance|]
       [else #f]))
 
   (include "include.ss")

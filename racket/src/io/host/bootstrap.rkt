@@ -11,7 +11,8 @@
                   free-immobile-cell
                   ptr-ref
                   _racket)
-         "bootstrap-rktio.rkt")
+         "bootstrap-rktio.rkt"
+         "bootstrap-rktcrypto.rkt")
 
 ;; Approximate scheduler cooperation where `async-evt` can be used
 ;; within the dynamic extent of a `poller` callback to mean that the

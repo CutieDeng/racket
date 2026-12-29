@@ -11,6 +11,12 @@
 #include <errno.h>
 #include "scheme.h"
 #include "rktio.h"
+/* The build leaves librktcrypto out where it cannot compile it (see
+   "build.zuo") and says so with this macro; the io layer detects the
+   missing foreign entries and degrades the crypto surface. */
+#ifndef RACKET_NO_RKTCRYPTO
+# include "rktcrypto.h"
+#endif
 
 #ifdef WIN32
 # define RACKET_API_EXTERN __declspec(dllexport)
@@ -139,6 +145,9 @@ static void ee_write_chars(wchar_t *str, uptr len) {
 static void init_foreign(void)
 {
 # include "rktio.inc"
+#ifndef RACKET_NO_RKTCRYPTO
+# include "rktcrypto.inc"
+#endif
 #ifdef WIN32
   Sforeign_symbol("(cs)ee_write_chars", ee_write_chars);
 #endif

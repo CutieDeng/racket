@@ -68,7 +68,7 @@
                   (or (find-executable-path exe) exe)
                   "-l" "racket/base" "-l" "racket/future"
                   "-l" "ffi/unsafe" "-l" "ffi/unsafe/os-thread"
-                  "-l" "ffi/unsafe/atomic"
+                  "-l" "ffi/unsafe/atomic" "-l" "racket/crypto/kdf"
                   "-e" (format "~s" expr)))
     (close-output-port i)
     ;; drain the pipe as it fills, so that a child writing to stderr cannot block
@@ -212,6 +212,24 @@
               (unbox progress)
               (uninterruptible-lock-release l))))
         (write (list 'shutdown p (touch f) (unbox progress)))))
+    ;; A primitive that takes much longer than `WAIT` if a shutdown or exit
+    ;; waits for it. A garbage collection would wait, too, so before the
+    ;; primitive starts, everything is compiled and the worker threads are
+    ;; started; with hundreds of processors, starting them allocates enough
+    ;; to trigger a collection.
+    (when ((dynamic-require 'racket/private/crypto-core 'crypto-primitives-available?))
+      (test-in-process
+       "shutdown" 'shutdown-during-crypto-primitive
+       `(let ()
+          ,setup
+          (touch (future void))
+          (sleep 0.1)
+          (collect-garbage)
+          (define f (run-future (lambda ()
+                                  (argon2id #"password" #"saltsaltsaltsalt"
+                                            #:iterations 1000000 #:memory 1024 #:length 32))))
+          (custodian-shutdown-all c)
+          (write 'shutdown))))
     (test-in-process
      "(callback #f done)" 'shutdown-in-callback-of-foreign-call
      `(begin

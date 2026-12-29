@@ -348,6 +348,7 @@ void scheme_init_pvector_late(Scheme_Startup_Env *env);
 void scheme_init_intmap(Scheme_Startup_Env *env);
 void scheme_init_intmap_unsafe(Scheme_Startup_Env *env);
 void scheme_init_intmap_places(void);
+void scheme_init_crypto(Scheme_Startup_Env *env);
 void scheme_init_string(Scheme_Startup_Env *env);
 void scheme_init_internal_string(Scheme_Startup_Env *env);
 void scheme_init_number(Scheme_Startup_Env *env);
