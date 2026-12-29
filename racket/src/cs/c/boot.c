@@ -11,11 +11,15 @@
 #include <errno.h>
 #include "scheme.h"
 #include "rktio.h"
-/* The build leaves librktcrypto out where it cannot compile it (see
-   "build.zuo") and says so with this macro; the io layer detects the
-   missing foreign entries and degrades the crypto surface. */
+/* The build leaves librktcrypto or librkttls out where it cannot
+   compile them (see "build.zuo") and says so with these macros; the io
+   layer detects the missing foreign entries and degrades the crypto/TLS
+   surface. */
 #ifndef RACKET_NO_RKTCRYPTO
 # include "rktcrypto.h"
+#endif
+#ifndef RACKET_NO_RKTTLS
+# include "rkttls.h"
 #endif
 #include "rktrandom.h"
 
@@ -148,6 +152,9 @@ static void init_foreign(void)
 # include "rktio.inc"
 #ifndef RACKET_NO_RKTCRYPTO
 # include "rktcrypto.inc"
+#endif
+#ifndef RACKET_NO_RKTTLS
+# include "rkttls.inc"
 #endif
 # include "rktrandom.inc"
 #ifdef WIN32
