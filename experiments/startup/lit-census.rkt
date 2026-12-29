@@ -3,7 +3,7 @@
 ;; linklet by type and kind, and time their decoding (fasl->s-exp with datum-intern) in-process.
 (require ffi/unsafe/vm racket/list racket/path racket/fasl '#%linklet)
 (define roots '(racket/init racket/interactive xrepl expeditor syntax-color/racket-lexer
-                syntax-color/racket-indentation syntax-color/racket-navigation))
+                syntax-color/racket-indentation syntax-color/racket-navigation racket/interactive/tstring))
 (define (resolve-import mpi self)
   (define-values (p b) (module-path-index-split mpi))
   (cond [(not p) self]
