@@ -172,6 +172,23 @@
                                              posn-x (lambda (p x) x)))
     (test (posn 1 2) place-channel-get in))
 
+  ;; the receiver of a chaperoned prefab struct gets a copy without the
+  ;; chaperone, also inside an immutable vector, so its accesses do not
+  ;; run the sender's interposition
+  (let ()
+    (struct posn (x y) #:prefab)
+    (define calls 0)
+    (define (chap) (chaperone-struct (posn 1 2)
+                                     posn-x (lambda (p x) (set! calls (add1 calls)) x)))
+    (for ([wrap (list values vector-immutable)]
+          [unwrap (list values (lambda (v) (vector-ref v 0)))])
+      (place-channel-put out (wrap (chap)))
+      (define r (unwrap (place-channel-get in)))
+      (define before calls)
+      (test #f chaperone? r)
+      (test 1 posn-x r)
+      (test before values calls)))
+
   ;; MAke sure large values are handled correctly
   (let ([v (for/list ([i 10000])
              (impersonate-vector (vector i

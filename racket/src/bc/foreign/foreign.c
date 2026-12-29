@@ -766,7 +766,11 @@ const ffi_type ffi_type_slongdouble = {
   FFI_TYPE_STRUCT, NULL
 };
 #else /* _MSC_VER undefined */
+#ifdef MZ_LONG_DOUBLE
 #define ffi_type_slongdouble ffi_type_longdouble
+#else /* MZ_LONG_DOUBLE undefined */
+#define ffi_type_slongdouble ffi_type_double
+#endif /* MZ_LONG_DOUBLE */
 #endif /* _MSC_VER */
 #ifdef MZ_LONG_DOUBLE
 #define SCHEME_MAYBE_LONG_DBL_VAL(x) SCHEME_LONG_DBL_VAL(x)
@@ -4831,6 +4835,12 @@ static Scheme_Object *foreign_ffi2_internal_offsetof(int argc, Scheme_Object *ar
     size_t align = ft->elements[i]->alignment;
     offset = (offset + align - 1) & ~(align - 1);
     offset += ft->elements[i]->size;
+  }
+
+  /* the field itself starts at its own alignment, not right after the previous field */
+  {
+    size_t align = ft->elements[SCHEME_INT_VAL(pos)]->alignment;
+    offset = (offset + align - 1) & ~(align - 1);
   }
 
   return scheme_make_integer(offset);

@@ -42,6 +42,17 @@
 (check-equal? (ffi2-offsetof dimen_t height) 8)
 (check-true ((ffi2-offsetof rect_t size) . >= . (ffi2-sizeof point_t)))
 
+;; A field that needs padding before it: its offset is aligned for the
+;; field itself, so with no padding after it, offset + size = struct size
+;; (BC once reported the unaligned end of the previous field instead)
+(define-ffi2-type int_ptr_t (struct_t [i int_t] [p ptr_t]))
+(define-ffi2-type int_double_t (struct_t [i int_t] [d double_t]))
+(define-ffi2-type int_ptr_int_t (struct_t [i int_t] [p ptr_t] [j int_t]))
+(check-equal? (+ (ffi2-offsetof int_ptr_t p) (ffi2-sizeof ptr_t)) (ffi2-sizeof int_ptr_t))
+(check-equal? (+ (ffi2-offsetof int_double_t d) (ffi2-sizeof double_t)) (ffi2-sizeof int_double_t))
+(check-equal? (ffi2-offsetof int_ptr_int_t p) (ffi2-offsetof int_ptr_t p))
+(check-equal? (ffi2-offsetof int_ptr_int_t j) (+ (ffi2-offsetof int_ptr_t p) (ffi2-sizeof ptr_t)))
+
 (let ()
   (define pt (ffi2-malloc #:manual point_t))
   (check-true (void_t*? pt))

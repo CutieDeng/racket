@@ -718,7 +718,11 @@ static Scheme_Object *utf16_pointer_to_ucs4_string(unsigned short *utf)
     FFI_TYPE_STRUCT, NULL					
   };
 }{
-  @DEFINE{ffi_type_slongdouble ffi_type_longdouble}
+  @@@IFDEF{MZ_LONG_DOUBLE}{
+    @DEFINE{ffi_type_slongdouble ffi_type_longdouble}
+  }{
+    @DEFINE{ffi_type_slongdouble ffi_type_double}
+  }
 }
 @@@IFDEF{MZ_LONG_DOUBLE}{
   @DEFINE{SCHEME_MAYBE_LONG_DBL_VAL(x) SCHEME_LONG_DBL_VAL(x)}
@@ -3945,6 +3949,12 @@ static Scheme_Object *add_tagging(Scheme_Object *type, Scheme_Object *ctype);
     size_t align = ft->elements[i]->alignment;
     offset = (offset + align - 1) & ~(align - 1);
     offset += ft->elements[i]->size;
+  }
+
+  /* the field itself starts at its own alignment, not right after the previous field */
+  {
+    size_t align = ft->elements[SCHEME_INT_VAL(pos)]->alignment;
+    offset = (offset + align - 1) & ~(align - 1);
   }
 
   return scheme_make_integer(offset);

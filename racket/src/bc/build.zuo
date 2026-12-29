@@ -694,7 +694,7 @@
                                     [(equal? cify-mode "yes") #t]
                                     [(equal? cify-mode "no") #f]
                                     [provided-racket? #f]
-				    [(eq? windows-arch 'arm64)
+                                    [(eq? windows-arch 'arm64)
 				     ;; The cified expander on Arm64 triggers frequent C stack
 				     ;; overflows, which is especially bad for RacketCGC, but
 				     ;; generally causes trouble. It doesn't seem work sorting out
@@ -713,7 +713,8 @@
                     (cond
                       [cify?
                        (racket (bootstrap-racket-config config racketcgc1)
-                               (setup-boot at-dir config (hash 'dep-file "cstartup.d"))
+                               (setup-boot at-dir config (hash 'compiled-subdir "compiled/cstartup"
+                                                               'dep-file "cstartup.d"))
                                (at-source "src/cify-startup.rkt")
                                path
                                (at-source "src/startup.inc")
