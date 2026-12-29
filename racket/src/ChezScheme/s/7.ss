@@ -130,18 +130,27 @@
   (let ()
     (define $fasl-read (foreign-procedure "(cs)fasl_read" (int int ptr ptr) ptr))
     (define $bv-fasl-read (foreign-procedure "(cs)bv_fasl_read" (ptr int uptr uptr ptr ptr) ptr))
-    (define (get-uptr p)
+    ;; same report as the reader in "fasl.c" for input that ends within
+    ;; an entry
+    (define (unexpected-eof p) ($oops #f "unexpected eof in fasl file ~a" (port-name p)))
+    ;; for a byte within an entry, where the end of the input is an
+    ;; error; the result is used as a fixnum
+    (define (get-u8/no-eof p)
       (let ([k (get-u8 p)])
+        (when (eof-object? k) (unexpected-eof p))
+        k))
+    (define (get-uptr p)
+      (let ([k (get-u8/no-eof p)])
         (let f ([k k] [n (fxand k #x7F)])
           (if (fxlogbit? 7 k)
-              (let ([k (get-u8 p)])
+              (let ([k (get-u8/no-eof p)])
                 (f k (logor (ash n 7) (fxand k #x7F))))
               n))))
     (define (get-uptr/bytes p)
-      (let ([k (get-u8 p)])
+      (let ([k (get-u8/no-eof p)])
         (let f ([k k] [n (fxand k #x7F)] [bytes 1])
           (if (fxlogbit? 7 k)
-              (let ([k (get-u8 p)])
+              (let ([k (get-u8/no-eof p)])
                 (f k (logor (ash n 7) (fxand k #x7F)) (fx+ bytes 1)))
               (values n bytes)))))
     (define (malformed p what) ($oops who "malformed fasl-object found in ~s (~a)" p what))
@@ -181,9 +190,13 @@
                (set-binary-port-input-index! p (fx+ idx len))
                (lambda () result))]
             [else
-             ;; Call `get-bytevector-n`, etc. with interrupts reenabled
+             ;; Call `get-bytevector-n`, etc. with interrupts reenabled;
+             ;; `proc` relies on `len` bytes, and the port can end first
              (lambda ()
-               (proc (get-bytevector-n p len) 0))])))))
+               (let ([bv (get-bytevector-n p len)])
+                 (when (or (eof-object? bv) (< (bytevector-length bv) len))
+                   (unexpected-eof p))
+                 (proc bv 0)))])))))
     (define (go p situation externals)
       (define (go1)
         (if (and ($port-flags-set? p (constant port-flag-file))
@@ -213,8 +226,8 @@
                     (set-port-position! p (+ (port-position p) n))
                     (get-bytevector-n p n))
                 (go1))
-              (let* ([compressed-flag (get-u8 p)]
-                     [kind (get-u8 p)])
+              (let* ([compressed-flag (get-u8/no-eof p)]
+                     [kind (get-u8/no-eof p)])
                 (cond
                   [(or (eqv? compressed-flag (constant fasl-type-gzip)) (eqv? compressed-flag (constant fasl-type-lz4)))
                    (let-values ([(dest-size dest-size-bytes) (get-uptr/bytes p)])

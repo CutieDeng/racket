@@ -584,6 +584,21 @@
     (unless (bytes=? (read-bytes/exactly* fasl-prefix-length init-i) fasl-prefix)
       (read-error "unrecognized prefix")))
   (define shared-count (read-fasl-integer* init-i))
+  (define len (read-fasl-integer* init-i))
+  (define i (if (mpair? init-i)
+                init-i
+                ;; Faster to work with a byte string:
+                (let ([bstr (read-bytes/exactly* len init-i)])
+                  (mcons bstr 0))))
+  ;; Every slot that is not an external lift is filled by a graph
+  ;; definition of at least two bytes, so the input bounds the count;
+  ;; checked before the table is allocated
+  (unless (and (exact-nonnegative-integer? shared-count)
+               (shared-count . <= . (+ (remaining i)
+                                       (if (vector? external-lifts)
+                                           (vector-length external-lifts)
+                                           0))))
+    (read-error "shared count exceeds input"))
   (define shared (make-vector shared-count))
   ;; positions in `shared` that hold pvector nodes, which are valid
   ;; only inside a pvector; allocated at the first node definition.
@@ -592,6 +607,15 @@
   ;; their letrec group, and the BC startup image then needs
   ;; `unbox/check-undefined`, which BC lacks.
   (define node-position? #f)
+  ;; The number of input bytes that the vectors being read still need
+  ;; after the current element: one for each element not yet started.
+  ;; A vector is allocated before its elements are read, and its
+  ;; length is checked against the input that is left; without this
+  ;; count, every level of a nesting is checked against the same
+  ;; bytes, and the allocation is quadratic in the input size. With
+  ;; it, the lengths of the vectors being read add up to no more than
+  ;; the input. Defined here for the same reason as `node-position?`.
+  (define reserved 0)
 
   (unless (and (vector? external-lifts)
                ((vector-length external-lifts) . <= . shared-count))
@@ -599,13 +623,6 @@
   (for ([v (in-vector external-lifts)]
         [pos (in-naturals)])
     (vector-set! shared pos (vector-ref external-lifts pos)))
-
-  (define len (read-fasl-integer* init-i))
-  (define i (if (mpair? init-i)
-                init-i
-                ;; Faster to work with a byte string:
-                (let ([bstr (read-bytes/exactly* len init-i)])
-                  (mcons bstr 0))))
 
   (define (intern v) (if intern? (datum-intern-literal v) v))
   (define (loop)
@@ -665,29 +682,38 @@
      [(fasl-byte-regexp-type) (intern (byte-regexp (read-fasl-bytes i)))]
      [(fasl-list-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (for/list ([j (in-range len)])
         (loop))]
      [(fasl-pair-type)
       (cons (loop) (loop))]
      [(fasl-list*-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (let ploop ([len len])
         (if (zero? len)
             (loop)
             (cons (loop) (ploop (sub1 len)))))]
      [(fasl-vector-type fasl-immutable-vector-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
+      (unless (len . <= . (- (remaining i) reserved))
+        (read-error "length exceeds input"))
+      (set! reserved (+ reserved len))
       (define vec (for/vector #:length len ([j (in-range len)])
+                    (set! reserved (- reserved 1))
                     (loop)))
       (if (eqv? type fasl-immutable-vector-type)
           (vector->immutable-vector vec)
           vec)]
      [(fasl-flvector-type)
       (define len (read-fasl-integer i))
+      (check-len! len 8 i)
       (for/flvector #:length len ([j (in-range len)])
         (read-fasl-flonum i))]
      [(fasl-fxvector-type)
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (for/fxvector #:length len ([j (in-range len)])
         (read-fasl-integer i))]
      [(fasl-pvector-type) (read-pvector #f)]
@@ -695,6 +721,7 @@
       (read-error "pvector node outside a pvector")]
      [(fasl-intmap-type)
       (define len (read-fasl-integer i))
+      (check-len! len 2 i)
       (cond
         [(eqv? len 0) (core-intmap-empty)]
         [else
@@ -724,6 +751,7 @@
      [(fasl-prefab-type)
       (define key (loop))
       (define len (read-fasl-integer i))
+      (check-len! len 1 i)
       (apply make-prefab-struct
              key
              (for/list ([j (in-range len)])
@@ -736,6 +764,7 @@
                   [(fasl-hash-equal-always-variant) (make-hashalw)]
                   [else (make-hash)]))
       (define len (read-fasl-integer i))
+      (check-len! len 2 i)
       (for ([j (in-range len)])
         (hash-set! ht (loop) (loop)))
       ht]
@@ -747,6 +776,7 @@
                   [(fasl-hash-equal-always-variant) (hashalw)]
                   [else #hash()]))
       (define len (read-fasl-integer i))
+      (check-len! len 2 i)
       (for/fold ([ht ht]) ([j (in-range len)])
         (hash-set ht (loop) (loop)))]
      [(fasl-srcloc-type)
@@ -764,7 +794,14 @@
      [(fasl-undefined-type)
       unsafe-undefined]
      [(fasl-prefab-type-type)
-      (prefab-key->struct-type (loop) (loop))]
+      (define key (loop))
+      (define field-count (loop))
+      ;; the range that `prefab-key->struct-type` documents; checked here
+      ;; because CS allocates by the count before rejecting it
+      (unless (and (exact-nonnegative-integer? field-count)
+                   (field-count . <= . 32768))
+        (read-error "bad prefab field count"))
+      (prefab-key->struct-type key field-count)]
      [else
       (cond
         [(type . >= . fasl-small-integer-start)
@@ -934,15 +971,43 @@
   (set-mcdr! i (fx+ pos n))
   (subbytes (mcar i) pos (fx+ pos n)))
 
+;; bytes left in a byte-string input
+(define (remaining i)
+  (- (bytes-length (mcar i)) (mcdr i)))
+
+;; A container of `len` items, each taking at least `per-item` bytes of
+;; input, must fit in what is left, so that its allocation is bounded by
+;; the input's size
+(define (check-len! len per-item i)
+  (unless (and (exact-nonnegative-integer? len)
+               ((* len per-item) . <= . (remaining i)))
+    (read-error "length exceeds input")))
+
 (define (read-bytes/exactly* n i)
   (cond
     [(mpair? i)
      (read-bytes/exactly n i)]
-    [else
+    [(not (exact-nonnegative-integer? n))
+     (read-error "bad length")]
+    [(n . <= . 65536)
      (define bstr (read-bytes n i))
      (unless (and (bytes? bstr) (= n (bytes-length bstr)))
        (read-error "truncated stream"))
-     bstr]))
+     bstr]
+    [else
+     ;; in pieces, so that the allocation follows the bytes that the port
+     ;; delivers instead of the length that the stream declares
+     (define o (open-output-bytes))
+     (let loop ([n n])
+       (unless (zero? n)
+         (define bstr (read-bytes (min n 65536) i))
+         (unless (bytes? bstr)
+           (read-error "truncated stream"))
+         (write-bytes bstr o)
+         (if (= (bytes-length bstr) (min n 65536))
+             (loop (- n (bytes-length bstr)))
+             (read-error "truncated stream"))))
+     (get-output-bytes o #t)]))
 
 (define-values (read-fasl-integer read-fasl-integer*)
   (let-syntax ([gen

@@ -364,4 +364,125 @@
                                                 [else #f])))])
     (test data fasl->s-exp bstr #:external-lifts (list->vector (reverse lifts)))))
 
+;; ----------------------------------------
+;; Lengths in the input are checked against the input's size before
+;; anything is allocated for them, so that a few bytes cannot ask for
+;; an unbounded allocation. Each case runs in its own process: with a
+;; length of 2^50, a reader that allocates first aborts the process
+;; (out of memory) at once, without using the memory.
+
+(let ()
+  (define (int n)
+    (if (<= 0 n 127)
+        (bytes n)
+        (bytes-append (bytes 130) (integer->integer-bytes n 8 #t #f))))
+  (define prefix #"racket/fasl:")
+  (define (wrap shared-count payload)
+    (bytes-append prefix (int shared-count) (int (bytes-length payload)) payload))
+  (define big (expt 2 50))
+  ;; a pvector whose middle is a single node tree shared at every level
+  ;; (an encoding that only internal versions before the structure
+  ;; table wrote): read through flattening, 12 levels stand for 1.6e6
+  ;; elements
+  (define legacy
+    (let* ([depth 12]
+           [level (let level ([k 0])
+                    (if (= k depth)
+                        (bytes-append (bytes 1) (int k) (bytes 46 7 3 3 3))
+                        (bytes-append (bytes 1) (int k) (bytes 46 3) (level (add1 k))
+                                      (bytes 2) (int (add1 k)) (bytes 2) (int (add1 k)))))]
+           [measure (* 3 (expt 3 depth))])
+      (wrap (add1 depth) (bytes-append (bytes 45) (int (+ 2 measure)) (bytes 16) (bytes 3) level (bytes 3)))))
+  (define cases
+    (list (list 'shared-count (bytes-append prefix (int big) (int 1) (bytes 3)) 'bytes)
+          (list 'vector (wrap 0 (bytes-append (bytes 31) (int big) (bytes 3))) 'bytes)
+          (list 'flvector (wrap 0 (bytes-append (bytes 44) (int big))) 'bytes)
+          (list 'fxvector (wrap 0 (bytes-append (bytes 43) (int big) (bytes 1))) 'bytes)
+          (list 'payload-from-port (bytes-append prefix (int 0) (int big) (bytes 3)) 'port)
+          (list 'legacy-pvector legacy 'bytes)
+          ;; a prefab structure type with 10^9 fields: the count is not a
+          ;; length of input, but `prefab-key->struct-type` allows at most
+          ;; 32768 fields, and CS allocated for the count before checking
+          (list 'prefab-type-field-count
+                (let ([int (let ([b (s-exp->fasl (expt 10 9))])
+                             (subbytes b (+ (bytes-length prefix) 2)))])
+                  (wrap 0 (bytes-append (bytes 42 14 1 97) int)))
+                'bytes)))
+  (define dir (make-temporary-directory "fasl-len-~a"))
+  (for ([c (in-list cases)])
+    (define name (car c))
+    (define file (build-path dir (format "~a.bin" name)))
+    (call-with-output-file file (lambda (o) (write-bytes (cadr c) o)))
+    (define-values (p out in err)
+      (subprocess #f #f #f (find-system-path 'exec-file)
+                  "-l" "racket/base" "-l" "racket/fasl" "-l" "racket/port"
+                  "-e" (format "~s"
+                               `(with-handlers ([(lambda (e)
+                                                    (and (exn:fail:contract? e)
+                                                         (regexp-match? #rx"error parsing fasl stream" (exn-message e))))
+                                                  (lambda (e) (display 'read-error))])
+                                  (fasl->s-exp ,(if (eq? (caddr c) 'port)
+                                                    `(open-input-file ,(path->string file))
+                                                    `(call-with-input-file ,(path->string file) port->bytes)))
+                                  (display 'no-error)))))
+    (close-output-port in)
+    (define o (let ([b (box "")])
+                (define t (thread (lambda () (set-box! b (read-string 100 out)))))
+                (define t2 (thread (lambda () (let loop () (unless (eof-object? (read-char err)) (loop))))))
+                (unless (sync/timeout 120 p) (subprocess-kill p #t))
+                (sync p)
+                (thread-wait t)
+                (thread-wait t2)
+                (unbox b)))
+    (close-input-port out)
+    (close-input-port err)
+    (test (list name 0 "read-error") list name (subprocess-status p) o))
+  (delete-directory/files dir))
+
+;; ----------------------------------------
+;; Nested vectors that each claim all of the input that is left. A
+;; vector is allocated before its elements are read, so its length is
+;; checked against the input that the enclosing vectors do not need,
+;; and the memory in use stays linear in the input size
+
+(let ()
+  (define (nested body-len)
+    (define o (open-output-bytes))
+    (write-bytes #"racket/fasl:" o)
+    (write-byte 0 o) ; shared count
+    (write-byte 129 o)
+    (write-bytes (integer->integer-bytes body-len 4 #t #f) o)
+    (for ([j (in-range (quotient body-len 6))])
+      (write-byte 31 o) ; mutable vector
+      (write-byte 129 o)
+      (write-bytes (integer->integer-bytes (- body-len (* 6 (add1 j))) 4 #t #f) o))
+    (write-bytes (make-bytes (remainder body-len 6) 0) o)
+    (get-output-bytes o))
+  (define bstr (nested 60000))
+  (collect-garbage)
+  (define peak-before (and (eq? 'chez-scheme (system-type 'vm)) (current-memory-use 'peak)))
+  (err/rt-test (fasl->s-exp bstr) exn:fail:contract? #rx"length exceeds input")
+  ;; 10000 levels: about 2 GB when each level is checked against the same bytes
+  (when peak-before
+    (test #t < (- (current-memory-use 'peak) peak-before) (* 256 1024 1024))))
+
+(let ([vs (list (vector) (vector 1) (vector (vector) (vector (vector 1 2) 3) "x")
+                (vector->immutable-vector (vector (vector 1) (vector-immutable 2 3)))
+                (make-vector 5000 'a)
+                (for/vector ([i 300]) (make-vector i i))
+                ;; elements of one byte, so that a nested vector has
+                ;; exactly the bytes that it needs: first, last, each
+                (vector (vector 1 2) 3 4)
+                (vector 1 2 (vector 3 4 (vector 5 6)))
+                (vector (vector (vector 1) 2) 3)
+                (vector (vector) (vector) (vector))
+                (list (vector 1 (list (vector 2 3) 4) 5))
+                (hash 'k (vector (vector 1) (hash 'j (vector 2 3))))
+                (for/fold ([v (vector)]) ([i 3000]) (vector v))
+                (for/fold ([v (vector 0)]) ([i 3000]) (vector i v i)))])
+  (for ([v (in-list vs)])
+    ;; both vector tags: immutable by default, mutable when kept
+    (test v values (fasl->s-exp (s-exp->fasl v)))
+    (test v values (fasl->s-exp (s-exp->fasl v #:keep-mutable? #t)))))
+
 (report-errs)
