@@ -62,6 +62,7 @@
                 (1/read-syntax read-syntax)
                 (1/resolved-module-path? resolved-module-path?)
                 (seal seal)
+                (startup-pack-init!/installation startup-pack-init!)
                 (1/syntax->datum syntax->datum)
                 (1/syntax-debug-info syntax-debug-info)
                 (1/syntax-deserialize syntax-deserialize)
@@ -4229,6 +4230,8 @@
                       (for-loop_0 table_3 rest_0))))
                 table_2)))))
          (for-loop_0 table_1 l_0))))))
+(define start-atomic (lambda () (unsafe-start-atomic)))
+(define end-atomic (lambda () (unsafe-end-atomic)))
 (define make-uninterruptible-lock
   (lambda () (unsafe-make-uninterruptible-lock)))
 (define uninterruptible-lock-acquire
@@ -4236,9 +4239,9 @@
 (define uninterruptible-lock-release
   (lambda (lock_0) (unsafe-uninterruptible-lock-release lock_0)))
 (define cell.1$1_1678 (unsafe-make-place-local #f))
-(define cell.2$9 (unsafe-make-place-local #f))
-(define cell.3$3 (unsafe-make-place-local #f))
-(define cell.4$2 (unsafe-make-place-local 0))
+(define cell.2$1_1678 (unsafe-make-place-local #f))
+(define cell.3$4 (unsafe-make-place-local #f))
+(define cell.4$3 (unsafe-make-place-local 0))
 (define check-fxvector
   (lambda (v_0)
     (if (fxvector? v_0)
@@ -4275,10 +4278,10 @@
        #vu8(80 76 84 95 69 88 80 65 78 68 69 82 95 84 73 77 69 83))
     #t
     #f))
-(define cell.1$10 (unsafe-make-place-local #f))
-(define cell.2$8 (unsafe-make-place-local (make-hasheq)))
+(define cell.1$11 (unsafe-make-place-local #f))
+(define cell.2$9 (unsafe-make-place-local (make-hasheq)))
 (define performance-place-init!
-  (lambda () (unsafe-place-local-set! cell.2$8 (make-hasheq))))
+  (lambda () (unsafe-place-local-set! cell.2$9 (make-hasheq))))
 (define finish_2457
   (make-struct-type-install-properties
    '(region)
@@ -4644,10 +4647,10 @@
 (define start-performance-region
   (lambda path_0
     (unsafe-place-local-set!
-     cell.1$10
+     cell.1$11
      (let ((app_0
             (let ((app_0
-                   (if (unsafe-place-local-ref cell.1$10)
+                   (if (unsafe-place-local-ref cell.1$11)
                      (letrec*
                       ((loop_0
                         (|#%name|
@@ -4671,7 +4674,7 @@
                                      null))))))))))
                       (loop_0
                        path_0
-                       (region-path (car (unsafe-place-local-ref cell.1$10)))))
+                       (region-path (car (unsafe-place-local-ref cell.1$11)))))
                      path_0)))
               (let ((app_1 (current-inexact-monotonic-milliseconds)))
                 (let ((app_2 (current-gc-milliseconds)))
@@ -4683,17 +4686,17 @@
                    0.0
                    0
                    0))))))
-       (cons app_0 (unsafe-place-local-ref cell.1$10))))))
+       (cons app_0 (unsafe-place-local-ref cell.1$11))))))
 (define end-performance-region
   (lambda ()
     (let ((now_0 (current-inexact-monotonic-milliseconds)))
       (let ((now-gc_0 (current-gc-milliseconds)))
         (let ((now-memory_0 (current-memory-use 'cumulative)))
-          (let ((r_0 (car (unsafe-place-local-ref cell.1$10))))
+          (let ((r_0 (car (unsafe-place-local-ref cell.1$11))))
             (begin
               (unsafe-place-local-set!
-               cell.1$10
-               (cdr (unsafe-place-local-ref cell.1$10)))
+               cell.1$11
+               (cdr (unsafe-place-local-ref cell.1$11)))
               (let ((full-delta_0 (- now_0 (region-start r_0))))
                 (let ((delta_0 (- full-delta_0 (region-as-nested r_0))))
                   (let ((full-delta-gc_0 (- now-gc_0 (region-start-gc r_0))))
@@ -4765,36 +4768,36 @@
                                             (loop_0
                                              accum_0
                                              (cdr path_0)))))))))))
-                             (let ((app_0 (unsafe-place-local-ref cell.2$8)))
+                             (let ((app_0 (unsafe-place-local-ref cell.2$9)))
                                (loop_0 app_0 (region-path r_0))))
-                            (if (unsafe-place-local-ref cell.1$10)
+                            (if (unsafe-place-local-ref cell.1$11)
                               (begin
                                 (let ((app_0
                                        (car
-                                        (unsafe-place-local-ref cell.1$10))))
+                                        (unsafe-place-local-ref cell.1$11))))
                                   (set-region-as-nested!
                                    app_0
                                    (+
                                     (region-as-nested
-                                     (car (unsafe-place-local-ref cell.1$10)))
+                                     (car (unsafe-place-local-ref cell.1$11)))
                                     full-delta_0)))
                                 (let ((app_0
                                        (car
-                                        (unsafe-place-local-ref cell.1$10))))
+                                        (unsafe-place-local-ref cell.1$11))))
                                   (set-region-as-nested-gc!
                                    app_0
                                    (+
                                     (region-as-nested-gc
-                                     (car (unsafe-place-local-ref cell.1$10)))
+                                     (car (unsafe-place-local-ref cell.1$11)))
                                     full-delta-gc_0)))
                                 (let ((app_0
                                        (car
-                                        (unsafe-place-local-ref cell.1$10))))
+                                        (unsafe-place-local-ref cell.1$11))))
                                   (set-region-as-nested-memory!
                                    app_0
                                    (+
                                     (region-as-nested-memory
-                                     (car (unsafe-place-local-ref cell.1$10)))
+                                     (car (unsafe-place-local-ref cell.1$11)))
                                     full-delta-memory_0))))
                               (void))))))))))))))))
 (define effect_2055
@@ -4979,7 +4982,7 @@
                               memory-len_0
                               count-len_0
                               (hash-iterate-first accums_0)))))))
-                       (loop_0 (unsafe-place-local-ref cell.2$8) 6 5 2 4 5 2)))
+                       (loop_0 (unsafe-place-local-ref cell.2$9) 6 5 2 4 5 2)))
                     (lambda (label-max-len_0
                              value-max-len_0
                              value-gc-max-len_0
@@ -5212,7 +5215,7 @@
                                     (void))))))))
                          (loop_0
                           #f
-                          (unsafe-place-local-ref cell.2$8)
+                          (unsafe-place-local-ref cell.2$9)
                           ""
                           #t)))))))))))
          (void)))
@@ -6546,35 +6549,35 @@
      (let ((temp21_0
             (if enclosing_0 (1/module-path-index-resolve enclosing_0) #f)))
        (build-module-name.1 unsafe-undefined name_0 temp21_0))))))
-(define cell.1$9 (unsafe-make-place-local (make-weak-hash)))
-(define cell.2$7 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
+(define cell.1$10 (unsafe-make-place-local (make-weak-hash)))
+(define cell.2$8 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
 (define generic-module-name '|expanded module|)
 (define module-path-place-init!
   (lambda ()
     (begin
-      (unsafe-place-local-set! cell.1$9 (make-weak-hash))
-      (unsafe-place-local-set! cell.2$7 (unsafe-make-uninterruptible-lock)))))
+      (unsafe-place-local-set! cell.1$10 (make-weak-hash))
+      (unsafe-place-local-set! cell.2$8 (unsafe-make-uninterruptible-lock)))))
 (define make-generic-self-module-path-index
   (lambda (self_0)
     (let ((r_0
            (resolved-module-path-to-generic-resolved-module-path
             (module-path-index-resolved self_0))))
       (begin
-        (let ((lock_0 (unsafe-place-local-ref cell.2$7)))
+        (let ((lock_0 (unsafe-place-local-ref cell.2$8)))
           (unsafe-uninterruptible-lock-acquire lock_0))
         (begin0
           (let ((or-part_0
                  (let ((e_0
-                        (hash-ref (unsafe-place-local-ref cell.1$9) r_0 #f)))
+                        (hash-ref (unsafe-place-local-ref cell.1$10) r_0 #f)))
                    (if e_0 (ephemeron-value e_0) #f))))
             (if or-part_0
               or-part_0
               (let ((mpi_0 (module-path-index2.1 #f #f r_0 '())))
                 (begin
-                  (let ((app_0 (unsafe-place-local-ref cell.1$9)))
+                  (let ((app_0 (unsafe-place-local-ref cell.1$10)))
                     (hash-set! app_0 r_0 (make-ephemeron r_0 mpi_0)))
                   mpi_0))))
-          (let ((lock_0 (unsafe-place-local-ref cell.2$7)))
+          (let ((lock_0 (unsafe-place-local-ref cell.2$8)))
             (unsafe-uninterruptible-lock-release lock_0)))))))
 (define resolved-module-path-to-generic-resolved-module-path
   (lambda (r_0)
@@ -8247,7 +8250,7 @@
                                        (gf_0 #f s_2))))))))))))
                     (loop_1 #f s_1 0))))))))
           (loop_0 s_0)))))))
-(define cell.1$8 (unsafe-make-place-local (make-weak-hasheq)))
+(define cell.1$9 (unsafe-make-place-local (make-weak-hasheq)))
 (define immediate-datum->syntax
   (lambda (stx-c_0 content_0 stx-l_0 props_0 insp_0)
     (let ((app_0
@@ -8313,7 +8316,7 @@
                                       (fx= 0 (fxand tail?_0 (fx- tail?_0 1)))
                                       #f)
                                   (hash-set!
-                                   (unsafe-place-local-ref cell.1$8)
+                                   (unsafe-place-local-ref cell.1$9)
                                    x_0
                                    #t)
                                   (void))
@@ -8322,7 +8325,7 @@
                     (let ((result-s_0
                            (let ((s->_0 (|#%name| s-> (lambda (s_0) s_0))))
                              (let ((known-pairs_0
-                                    (unsafe-place-local-ref cell.1$8)))
+                                    (unsafe-place-local-ref cell.1$9)))
                                (let ((s->_1 s->_0) (f_1 f_0))
                                  (let ((gf_0
                                         (|#%name|
@@ -8449,7 +8452,7 @@
       "datum"
       s_0))))
 (define syntax-place-init!
-  (lambda () (unsafe-place-local-set! cell.1$8 (make-weak-hasheq))))
+  (lambda () (unsafe-place-local-set! cell.1$9 (make-weak-hasheq))))
 (define finish_2442
   (make-struct-type-install-properties
    '(syntax-state)
@@ -8610,25 +8613,25 @@
   (lambda (b_0) (if (full-binding? b_0) (full-binding-frame-id b_0) #f)))
 (define binding-free=id
   (lambda (b_0) (if (full-binding? b_0) (full-binding-free=id b_0) #f)))
-(define cell.1$7 (unsafe-make-place-local (make-weak-hash)))
-(define cell.2$6 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
+(define cell.1$8 (unsafe-make-place-local (make-weak-hash)))
+(define cell.2$7 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
 (define phase+space-place-init!
   (lambda ()
     (begin
-      (unsafe-place-local-set! cell.1$7 (make-weak-hash))
-      (unsafe-place-local-set! cell.2$6 (unsafe-make-uninterruptible-lock)))))
+      (unsafe-place-local-set! cell.1$8 (make-weak-hash))
+      (unsafe-place-local-set! cell.2$7 (unsafe-make-uninterruptible-lock)))))
 (define intern
   (lambda (new-key_0)
     (begin
-      (let ((lock_0 (unsafe-place-local-ref cell.2$6)))
+      (let ((lock_0 (unsafe-place-local-ref cell.2$7)))
         (unsafe-uninterruptible-lock-acquire lock_0))
       (let ((old-key_0
-             (hash-ref-key (unsafe-place-local-ref cell.1$7) new-key_0 #f)))
+             (hash-ref-key (unsafe-place-local-ref cell.1$8) new-key_0 #f)))
         (begin
           (if old-key_0
             (void)
-            (hash-set! (unsafe-place-local-ref cell.1$7) new-key_0 #t))
-          (let ((lock_0 (unsafe-place-local-ref cell.2$6)))
+            (hash-set! (unsafe-place-local-ref cell.1$8) new-key_0 #t))
+          (let ((lock_0 (unsafe-place-local-ref cell.2$7)))
             (unsafe-uninterruptible-lock-release lock_0))
           (if old-key_0 old-key_0 new-key_0))))))
 (define space+
@@ -10814,23 +10817,23 @@
     (if (fallback? smss_0) (fallback-search-list smss_0) (list smss_0))))
 (define make-cache$1
   (|#%name| make-cache (lambda () (box (make-weak-box #f)))))
-(define cell.1$6 (unsafe-make-place-local (make-cache$1)))
+(define cell.1$7 (unsafe-make-place-local (make-cache$1)))
 (define resolve-cache-place-init!
-  (lambda () (unsafe-place-local-set! cell.1$6 (make-cache$1))))
+  (lambda () (unsafe-place-local-set! cell.1$7 (make-cache$1))))
 (define clear-resolve-cache!
   (case-lambda
    ((sym_0)
     (let ((c_0
-           (weak-box-value (unsafe-unbox* (unsafe-place-local-ref cell.1$6)))))
+           (weak-box-value (unsafe-unbox* (unsafe-place-local-ref cell.1$7)))))
       (begin
         (if c_0 (hash-remove! c_0 sym_0) (void))
-        (unsafe-set-box*! (unsafe-place-local-ref cell.2$5) #f))))
+        (unsafe-set-box*! (unsafe-place-local-ref cell.2$6) #f))))
    (()
     (let ((c_0
-           (weak-box-value (unsafe-unbox* (unsafe-place-local-ref cell.1$6)))))
+           (weak-box-value (unsafe-unbox* (unsafe-place-local-ref cell.1$7)))))
       (begin
         (if c_0 (hash-clear! c_0) (void))
-        (unsafe-set-box*! (unsafe-place-local-ref cell.2$5) #f))))))
+        (unsafe-set-box*! (unsafe-place-local-ref cell.2$6) #f))))))
 (define finish_2822
   (make-struct-type-install-properties
    '(entry)
@@ -10872,7 +10875,7 @@
 (define resolve-cache-get
   (lambda (sym_0 phase_0 scs_0 smss_0)
     (let ((c_0
-           (weak-box-value (unsafe-unbox* (unsafe-place-local-ref cell.1$6)))))
+           (weak-box-value (unsafe-unbox* (unsafe-place-local-ref cell.1$7)))))
       (if c_0
         (let ((v_0 (hash-ref c_0 sym_0 #f)))
           (if v_0
@@ -10885,17 +10888,17 @@
         #f))))
 (define resolve-cache-set!
   (lambda (sym_0 phase_0 scs_0 smss_0 b_0)
-    (let ((wb_0 (unsafe-unbox* (unsafe-place-local-ref cell.1$6))))
+    (let ((wb_0 (unsafe-unbox* (unsafe-place-local-ref cell.1$7))))
       (let ((c_0 (weak-box-value wb_0)))
         (if (not c_0)
           (begin
-            (let ((app_0 (unsafe-place-local-ref cell.1$6)))
+            (let ((app_0 (unsafe-place-local-ref cell.1$7)))
               (unsafe-box*-cas! app_0 wb_0 (make-weak-box (make-hasheq))))
             (resolve-cache-set! sym_0 phase_0 scs_0 smss_0 b_0))
           (hash-set! c_0 sym_0 (entry1.1 scs_0 smss_0 phase_0 b_0)))))))
 (define SHIFTED-CACHE-SIZE 16)
-(define cell.2$5 (unsafe-make-place-local (box #f)))
-(define cell.3$2 (unsafe-make-place-local 0))
+(define cell.2$6 (unsafe-make-place-local (box #f)))
+(define cell.3$3 (unsafe-make-place-local 0))
 (define finish_2410
   (make-struct-type-install-properties
    '(shifted-entry)
@@ -10938,13 +10941,13 @@
   (|#%name| shifted-entry-binding (record-accessor struct:shifted-entry 2)))
 (define shifted-cache-vector
   (lambda ()
-    (let ((wb_0 (unsafe-unbox* (unsafe-place-local-ref cell.2$5))))
+    (let ((wb_0 (unsafe-unbox* (unsafe-place-local-ref cell.2$6))))
       (let ((cond-val_0 (if wb_0 (weak-box-value wb_0) #f)))
         (if cond-val_0
           cond-val_0
           (let ((vec_0 (make-vector 16 #f)))
             (begin
-              (let ((app_0 (unsafe-place-local-ref cell.2$5)))
+              (let ((app_0 (unsafe-place-local-ref cell.2$6)))
                 (unsafe-set-box*! app_0 (make-weak-box vec_0)))
               vec_0)))))))
 (define resolve+shift-cache-get
@@ -10978,32 +10981,32 @@
 (define resolve+shift-cache-set!
   (lambda (s_0 phase_0 b_0)
     (let ((vec_0 (shifted-cache-vector)))
-      (let ((p_0 (unsafe-place-local-ref cell.3$2)))
+      (let ((p_0 (unsafe-place-local-ref cell.3$3)))
         (begin
           (unsafe-vector*-set! vec_0 p_0 (shifted-entry2.1 s_0 phase_0 b_0))
-          (unsafe-place-local-set! cell.3$2 (fxand (fx+ 1 p_0) 15)))))))
+          (unsafe-place-local-set! cell.3$3 (fxand (fx+ 1 p_0) 15)))))))
 (define NUM-CACHE-SLOTS 8)
 (define make-cached-sets (lambda () (make-weak-box (make-vector 8 #f))))
-(define cell.4$1 (unsafe-make-place-local (make-cached-sets)))
-(define cell.5$1 (unsafe-make-place-local 0))
+(define cell.4$2 (unsafe-make-place-local (make-cached-sets)))
+(define cell.5$2 (unsafe-make-place-local 0))
 (define make-cached-hashes (lambda () (make-weak-box (make-vector 8 #f))))
-(define cell.6 (unsafe-make-place-local (make-cached-hashes)))
-(define cell.7 (unsafe-make-place-local 0))
+(define cell.6$1 (unsafe-make-place-local (make-cached-hashes)))
+(define cell.7$1 (unsafe-make-place-local 0))
 (define sets-place-init!
   (lambda ()
     (begin
-      (unsafe-place-local-set! cell.4$1 (make-cached-sets))
-      (unsafe-place-local-set! cell.6 (make-cached-hashes)))))
+      (unsafe-place-local-set! cell.4$2 (make-cached-sets))
+      (unsafe-place-local-set! cell.6$1 (make-cached-hashes)))))
 (define cache-or-reuse-set
   (lambda (s_0)
     (let ((vec_0
            (let ((or-part_0
-                  (weak-box-value (unsafe-place-local-ref cell.4$1))))
+                  (weak-box-value (unsafe-place-local-ref cell.4$2))))
              (if or-part_0
                or-part_0
                (let ((vec_0 (make-vector 8 #f)))
                  (begin
-                   (unsafe-place-local-set! cell.4$1 (make-weak-box vec_0))
+                   (unsafe-place-local-set! cell.4$2 (make-weak-box vec_0))
                    vec_0))))))
       (let ((or-part_0
              (let ((vec_1 vec_0) (len_0 (unsafe-vector-length vec_0)))
@@ -11030,20 +11033,21 @@
         (if or-part_0
           or-part_0
           (begin
-            (unsafe-vector*-set! vec_0 (unsafe-place-local-ref cell.5$1) s_0)
+            (unsafe-vector*-set! vec_0 (unsafe-place-local-ref cell.5$2) s_0)
             (unsafe-place-local-set!
-             cell.5$1
-             (fxand (fx+ 1 (unsafe-place-local-ref cell.5$1)) 7))
+             cell.5$2
+             (fxand (fx+ 1 (unsafe-place-local-ref cell.5$2)) 7))
             s_0))))))
 (define cache-or-reuse-hash
   (lambda (s_0)
     (let ((vec_0
-           (let ((or-part_0 (weak-box-value (unsafe-place-local-ref cell.6))))
+           (let ((or-part_0
+                  (weak-box-value (unsafe-place-local-ref cell.6$1))))
              (if or-part_0
                or-part_0
                (let ((vec_0 (make-vector 8 #f)))
                  (begin
-                   (unsafe-place-local-set! cell.6 (make-weak-box vec_0))
+                   (unsafe-place-local-set! cell.6$1 (make-weak-box vec_0))
                    vec_0))))))
       (let ((or-part_0
              (let ((vec_1 vec_0) (len_0 (unsafe-vector-length vec_0)))
@@ -11070,10 +11074,10 @@
         (if or-part_0
           or-part_0
           (begin
-            (unsafe-vector*-set! vec_0 (unsafe-place-local-ref cell.7) s_0)
+            (unsafe-vector*-set! vec_0 (unsafe-place-local-ref cell.7$1) s_0)
             (unsafe-place-local-set!
-             cell.7
-             (fxand (fx+ 1 (unsafe-place-local-ref cell.7)) 7))
+             cell.7$1
+             (fxand (fx+ 1 (unsafe-place-local-ref cell.7$1)) 7))
             s_0))))))
 (define cache-place-init!
   (lambda () (begin (resolve-cache-place-init!) (sets-place-init!))))
@@ -11669,11 +11673,11 @@
          0
          s
          'from))))))
-(define cell.1$5 (unsafe-make-place-local (box 0)))
+(define cell.1$6 (unsafe-make-place-local (box 0)))
 (define new-scope-id!
   (lambda ()
-    (let ((c_0 (unsafe-unbox* (unsafe-place-local-ref cell.1$5))))
-      (if (let ((app_0 (unsafe-place-local-ref cell.1$5)))
+    (let ((c_0 (unsafe-unbox* (unsafe-place-local-ref cell.1$6))))
+      (if (let ((app_0 (unsafe-place-local-ref cell.1$6)))
             (unsafe-box*-cas! app_0 c_0 (add1 c_0)))
         (add1 c_0)
         (new-scope-id!)))))
@@ -11690,27 +11694,27 @@
 (define top-level-common-scope (scope1.1 0 'module empty-binding-table))
 (define new-scope
   (lambda (kind_0) (scope1.1 (new-scope-id!) kind_0 empty-binding-table)))
-(define cell.2$4 (unsafe-make-place-local (make-ephemeron-hasheq)))
-(define cell.3$1 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
+(define cell.2$5 (unsafe-make-place-local (make-ephemeron-hasheq)))
+(define cell.3$2 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
 (define interned-scope-symbols
   (lambda ()
     (begin
-      (let ((lock_0 (unsafe-place-local-ref cell.3$1)))
+      (let ((lock_0 (unsafe-place-local-ref cell.3$2)))
         (unsafe-uninterruptible-lock-acquire lock_0))
-      (let ((keys_0 (hash-keys (unsafe-place-local-ref cell.2$4))))
+      (let ((keys_0 (hash-keys (unsafe-place-local-ref cell.2$5))))
         (begin
-          (let ((lock_0 (unsafe-place-local-ref cell.3$1)))
+          (let ((lock_0 (unsafe-place-local-ref cell.3$2)))
             (unsafe-uninterruptible-lock-release lock_0))
           keys_0)))))
 (define interned-scopes
   (lambda ()
     (begin
-      (let ((lock_0 (unsafe-place-local-ref cell.3$1)))
+      (let ((lock_0 (unsafe-place-local-ref cell.3$2)))
         (unsafe-uninterruptible-lock-acquire lock_0))
       (let ((table_0 hash2610))
         (let ((scs_0
                (let ((table_1 table_0))
-                 (let ((ht_0 (unsafe-place-local-ref cell.2$4)))
+                 (let ((ht_0 (unsafe-place-local-ref cell.2$5)))
                    (letrec*
                     ((for-loop_0
                       (|#%name|
@@ -11727,14 +11731,14 @@
                            table_2)))))
                     (for-loop_0 table_1 (hash-iterate-first ht_0)))))))
           (begin
-            (let ((lock_0 (unsafe-place-local-ref cell.3$1)))
+            (let ((lock_0 (unsafe-place-local-ref cell.3$2)))
               (unsafe-uninterruptible-lock-release lock_0))
             scs_0))))))
 (define scope-place-init!
   (lambda ()
     (begin
-      (unsafe-place-local-set! cell.2$4 (make-ephemeron-hasheq))
-      (unsafe-place-local-set! cell.3$1 (unsafe-make-uninterruptible-lock)))))
+      (unsafe-place-local-set! cell.2$5 (make-ephemeron-hasheq))
+      (unsafe-place-local-set! cell.3$2 (unsafe-make-uninterruptible-lock)))))
 (define make-interned-scope
   (lambda (sym_0)
     (let ((make_0
@@ -11746,29 +11750,29 @@
                'interned
                empty-binding-table
                sym_0)))))
-      (let ((cond-val_0 (hash-ref (unsafe-place-local-ref cell.2$4) sym_0 #f)))
+      (let ((cond-val_0 (hash-ref (unsafe-place-local-ref cell.2$5) sym_0 #f)))
         (if cond-val_0
           cond-val_0
           (let ((new_0 (make_0)))
             (begin
-              (let ((lock_0 (unsafe-place-local-ref cell.3$1)))
+              (let ((lock_0 (unsafe-place-local-ref cell.3$2)))
                 (unsafe-uninterruptible-lock-acquire lock_0))
               (let ((s_0
                      (let ((or-part_0
                             (hash-ref
-                             (unsafe-place-local-ref cell.2$4)
+                             (unsafe-place-local-ref cell.2$5)
                              sym_0
                              #f)))
                        (if or-part_0
                          or-part_0
                          (begin
                            (hash-set!
-                            (unsafe-place-local-ref cell.2$4)
+                            (unsafe-place-local-ref cell.2$5)
                             sym_0
                             new_0)
                            new_0)))))
                 (begin
-                  (let ((lock_0 (unsafe-place-local-ref cell.3$1)))
+                  (let ((lock_0 (unsafe-place-local-ref cell.3$2)))
                     (unsafe-uninterruptible-lock-release lock_0))
                   s_0)))))))))
 (define syntax-has-interned-scope?
@@ -48093,26 +48097,26 @@
 (define core-stx (add-scope empty-syntax core-scope))
 (define core-module-name (1/make-resolved-module-path '|#%core|))
 (define core-mpi (module-path-index-join* ''|#%core| #f))
-(define cell.1$4 (unsafe-make-place-local (make-hasheq)))
-(define cell.2$3 (unsafe-make-place-local (make-hasheq)))
+(define cell.1$5 (unsafe-make-place-local (make-hasheq)))
+(define cell.2$4 (unsafe-make-place-local (make-hasheq)))
 (define core-place-init!
   (lambda ()
     (begin
-      (unsafe-place-local-set! cell.1$4 (make-hasheq))
-      (unsafe-place-local-set! cell.2$3 (make-hasheq)))))
+      (unsafe-place-local-set! cell.1$5 (make-hasheq))
+      (unsafe-place-local-set! cell.2$4 (make-hasheq)))))
 (define core-id
   (lambda (sym_0 phase_0)
     (if (eqv? phase_0 0)
-      (let ((or-part_0 (hash-ref (unsafe-place-local-ref cell.1$4) sym_0 #f)))
+      (let ((or-part_0 (hash-ref (unsafe-place-local-ref cell.1$5) sym_0 #f)))
         (if or-part_0
           or-part_0
           (let ((s_0 (datum->syntax$1 core-stx sym_0)))
             (begin
-              (hash-set! (unsafe-place-local-ref cell.1$4) sym_0 s_0)
+              (hash-set! (unsafe-place-local-ref cell.1$5) sym_0 s_0)
               s_0))))
       (if (eq? phase_0 1)
         (let ((or-part_0
-               (hash-ref (unsafe-place-local-ref cell.2$3) sym_0 #f)))
+               (hash-ref (unsafe-place-local-ref cell.2$4) sym_0 #f)))
           (if or-part_0
             or-part_0
             (let ((s_0
@@ -48120,7 +48124,7 @@
                     (syntax-shift-phase-level$1 core-stx 1)
                     sym_0)))
               (begin
-                (hash-set! (unsafe-place-local-ref cell.2$3) sym_0 s_0)
+                (hash-set! (unsafe-place-local-ref cell.2$4) sym_0 s_0)
                 s_0))))
         (datum->syntax$1
          (syntax-shift-phase-level$1 core-stx phase_0)
@@ -48823,9 +48827,9 @@
            'struct-copy
            "root-expand-context/outer?"
            root-context_0))))))
-(define cell.1$3 (unsafe-make-place-local (make-weak-hasheq)))
+(define cell.1$4 (unsafe-make-place-local (make-weak-hasheq)))
 (define module-cache-place-init!
-  (lambda () (unsafe-place-local-set! cell.1$3 (make-weak-hasheq))))
+  (lambda () (unsafe-place-local-set! cell.1$4 (make-weak-hasheq))))
 (define make-module-cache-key
   (lambda (hash-code_0)
     (if hash-code_0
@@ -48842,16 +48846,16 @@
       #f)))
 (define module-cache-set!
   (lambda (key_0 proc_0)
-    (let ((app_0 (unsafe-place-local-ref cell.1$3)))
+    (let ((app_0 (unsafe-place-local-ref cell.1$4)))
       (hash-set! app_0 key_0 (make-ephemeron key_0 proc_0)))))
 (define module-cache-ref
   (lambda (key_0)
-    (let ((e_0 (hash-ref (unsafe-place-local-ref cell.1$3) key_0 #f)))
+    (let ((e_0 (hash-ref (unsafe-place-local-ref cell.1$4) key_0 #f)))
       (if e_0 (ephemeron-value e_0) #f))))
 (define 1/module-cache-clear!
   (|#%name|
    module-cache-clear!
-   (lambda () (hash-clear! (unsafe-place-local-ref cell.1$3)))))
+   (lambda () (hash-clear! (unsafe-place-local-ref cell.1$4)))))
 (define current-module-declare-as-predefined
   (make-parameter #f #f 'current-module-declare-as-predefined))
 (define eval-module.1
@@ -64302,26 +64306,26 @@
       (eq? 'low-latency (vector-ref v_0 2))
       #f)))
 (define make-cache (lambda () (if use-shadow-directory? (make-weak-hash) #f)))
-(define cell.1$2 (unsafe-make-place-local (make-cache)))
-(define cell.2$2 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
+(define cell.1$3 (unsafe-make-place-local (make-cache)))
+(define cell.2$3 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
 (define shadow-directory-place-init!
-  (lambda () (unsafe-place-local-set! cell.1$2 (make-cache))))
+  (lambda () (unsafe-place-local-set! cell.1$3 (make-cache))))
 (define lookup-shadow-directory
   (lambda (orig_0)
     (begin
-      (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
+      (let ((lock_0 (unsafe-place-local-ref cell.2$3)))
         (unsafe-uninterruptible-lock-acquire lock_0))
-      (let ((sd_0 (hash-ref (unsafe-place-local-ref cell.1$2) orig_0 #f)))
+      (let ((sd_0 (hash-ref (unsafe-place-local-ref cell.1$3) orig_0 #f)))
         (begin
-          (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
+          (let ((lock_0 (unsafe-place-local-ref cell.2$3)))
             (unsafe-uninterruptible-lock-release lock_0))
           (if sd_0
             (if (sync/timeout 0 (shadow-directory-evt sd_0))
               (begin
-                (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
+                (let ((lock_0 (unsafe-place-local-ref cell.2$3)))
                   (unsafe-uninterruptible-lock-acquire lock_0))
-                (hash-remove! (unsafe-place-local-ref cell.1$2) orig_0)
-                (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
+                (hash-remove! (unsafe-place-local-ref cell.1$3) orig_0)
+                (let ((lock_0 (unsafe-place-local-ref cell.2$3)))
                   (unsafe-uninterruptible-lock-release lock_0))
                 (lookup-shadow-directory orig_0))
               sd_0)
@@ -64357,19 +64361,19 @@
                               (for-loop_0 table_1 lst_0))))))
                     (let ((sd_1 (shadow-directory1.1 evt_0 table_1)))
                       (begin
-                        (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
+                        (let ((lock_0 (unsafe-place-local-ref cell.2$3)))
                           (unsafe-uninterruptible-lock-acquire lock_0))
                         (hash-set!
-                         (unsafe-place-local-ref cell.1$2)
+                         (unsafe-place-local-ref cell.1$3)
                          orig_0
                          sd_1)
-                        (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
+                        (let ((lock_0 (unsafe-place-local-ref cell.2$3)))
                           (unsafe-uninterruptible-lock-release lock_0))
                         sd_1))))
                 #f))))))))
 (define directory-exists?/shadow-filesystem
   (lambda (p_0 orig_0 subpath_0)
-    (if (not (unsafe-place-local-ref cell.1$2))
+    (if (not (unsafe-place-local-ref cell.1$3))
       (directory-exists? p_0)
       (let ((sd_0 (lookup-shadow-directory orig_0)))
         (if (not sd_0)
@@ -64437,9 +64441,9 @@
          (let ((or-part_0
                 (if p_0
                   (if (file-exists? p_0)
-                    (let ((with-handlers-handler12_0
+                    (let ((with-handlers-handler15_0
                            (|#%name|
-                            with-handlers-handler12
+                            with-handlers-handler15
                             (lambda (exn_0) hash2725))))
                       (let ((bpz_0
                              (continuation-mark-set-first
@@ -64451,15 +64455,15 @@
                            (select-handler/no-breaks
                             e_0
                             bpz_0
-                            (list (cons exn:fail? with-handlers-handler12_0))))
+                            (list (cons exn:fail? with-handlers-handler15_0))))
                          (lambda ()
-                           (let ((temp14_0
+                           (let ((temp17_0
                                   (lambda ()
                                     (let ((v_0
                                            (call-with-default-reading-parameterization
                                             1/read)))
                                       (if (hash? v_0) v_0 #f)))))
-                             (with-input-from-file.1 'binary p_0 temp14_0))))))
+                             (with-input-from-file.1 'binary p_0 temp17_0))))))
                     #f)
                   #f)))
            (if or-part_0 or-part_0 hash2725)))))))
@@ -64532,21 +64536,73 @@
                     (cons app_0 (loop_0 (cdr l_1))))))))))
          (loop_0 l_0))
         orig-l_0))))
-(define 1/find-library-collection-links
-  (let ((find-library-collection-links_0
+(define find-share-dir
+  (let ((find-share-dir_0
          (|#%name|
-          find-library-collection-links
-          (lambda (config-table2_0 installation-name3_0)
+          find-share-dir
+          (lambda (config-table2_0)
             (let ((config-table_0
                    (if (eq? config-table2_0 unsafe-undefined)
                      (1/read-installation-configuration-table)
                      config-table2_0)))
+              (coerce-to-path
+               (let ((or-part_0
+                      (if (hash? config-table_0)
+                        (hash-ref config-table_0 'share-dir #f)
+                        #f)))
+                 (if or-part_0 or-part_0 (build-path 'up "share")))))))))
+    (case-lambda
+     (() (find-share-dir_0 unsafe-undefined))
+     ((config-table2_0) (find-share-dir_0 config-table2_0)))))
+(define find-pkgs-dir
+  (let ((find-pkgs-dir_0
+         (|#%name|
+          find-pkgs-dir
+          (lambda (config-table3_0)
+            (let ((config-table_0
+                   (if (eq? config-table3_0 unsafe-undefined)
+                     (1/read-installation-configuration-table)
+                     config-table3_0)))
+              (coerce-to-path
+               (let ((or-part_0
+                      (if (hash? config-table_0)
+                        (hash-ref config-table_0 'pkgs-dir #f)
+                        #f)))
+                 (if or-part_0
+                   or-part_0
+                   (build-path (find-share-dir config-table_0) "pkgs")))))))))
+    (case-lambda
+     (() (find-pkgs-dir_0 unsafe-undefined))
+     ((config-table3_0) (find-pkgs-dir_0 config-table3_0)))))
+(define startup-pack-roots
+  (let ((startup-pack-roots_0
+         (|#%name|
+          startup-pack-roots
+          (lambda (config-table4_0)
+            (let ((config-table_0
+                   (if (eq? config-table4_0 unsafe-undefined)
+                     (1/read-installation-configuration-table)
+                     config-table4_0)))
+              (let ((app_0 (find-main-collects)))
+                (vector app_0 (find-pkgs-dir config-table_0))))))))
+    (case-lambda
+     (() (startup-pack-roots_0 unsafe-undefined))
+     ((config-table4_0) (startup-pack-roots_0 config-table4_0)))))
+(define 1/find-library-collection-links
+  (let ((find-library-collection-links_0
+         (|#%name|
+          find-library-collection-links
+          (lambda (config-table5_0 installation-name6_0)
+            (let ((config-table_0
+                   (if (eq? config-table5_0 unsafe-undefined)
+                     (1/read-installation-configuration-table)
+                     config-table5_0)))
               (let ((installation-name_0
-                     (if (eq? installation-name3_0 unsafe-undefined)
+                     (if (eq? installation-name6_0 unsafe-undefined)
                        (if (hash? config-table_0)
                          (get-installation-name config-table_0)
                          #f)
-                       installation-name3_0)))
+                       installation-name6_0)))
                 (begin
                   (if (hash? config-table_0)
                     (void)
@@ -64601,17 +64657,17 @@
      find-library-collection-links
      (case-lambda
       (() (find-library-collection-links_0 unsafe-undefined unsafe-undefined))
-      ((config-table_0 installation-name3_0)
-       (find-library-collection-links_0 config-table_0 installation-name3_0))
-      ((config-table2_0)
-       (find-library-collection-links_0 config-table2_0 unsafe-undefined))))))
-(define cell.1$1 (unsafe-make-place-local (make-weak-hash)))
-(define cell.2$1 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
+      ((config-table_0 installation-name6_0)
+       (find-library-collection-links_0 config-table_0 installation-name6_0))
+      ((config-table5_0)
+       (find-library-collection-links_0 config-table5_0 unsafe-undefined))))))
+(define cell.1$2 (unsafe-make-place-local (make-weak-hash)))
+(define cell.2$2 (unsafe-make-place-local (unsafe-make-uninterruptible-lock)))
 (define collection-place-init!
   (lambda ()
     (begin
-      (unsafe-place-local-set! cell.1$1 (make-weak-hash))
-      (unsafe-place-local-set! cell.2$1 (unsafe-make-uninterruptible-lock)))))
+      (unsafe-place-local-set! cell.1$2 (make-weak-hash))
+      (unsafe-place-local-set! cell.2$2 (unsafe-make-uninterruptible-lock)))))
 (define stamp-prompt-tag (make-continuation-prompt-tag 'stamp))
 (define file->stamp
   (lambda (path_0 old-stamp_0)
@@ -64657,7 +64713,7 @@
       #f)))
 (define file->bytes
   (lambda (path_0)
-    (let ((temp16_0
+    (let ((temp19_0
            (lambda (p_0)
              (let ((bstr_0 (read-bytes 8192 p_0)))
                (if (if (bytes? bstr_0)
@@ -64678,7 +64734,7 @@
                              (cons bstr_1 (loop_0))))))))
                     (loop_0))))
                  bstr_0)))))
-      (call-with-input-file*.1 'binary path_0 temp16_0))))
+      (call-with-input-file*.1 'binary path_0 temp19_0))))
 (define no-file-stamp?
   (lambda (a_0)
     (let ((or-part_0 (not a_0))) (if or-part_0 or-part_0 (not (car a_0))))))
@@ -64709,14 +64765,14 @@
                        (void))
                      (if ts_0
                        (begin
-                         (let ((lock_0 (unsafe-place-local-ref cell.2$1)))
+                         (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
                            (unsafe-uninterruptible-lock-acquire lock_0))
-                         (let ((app_0 (unsafe-place-local-ref cell.1$1)))
+                         (let ((app_0 (unsafe-place-local-ref cell.1$2)))
                            (hash-set!
                             app_0
                             links-path_0
                             (cons ts_0 hash2610)))
-                         (let ((lock_0 (unsafe-place-local-ref cell.2$1)))
+                         (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
                            (unsafe-uninterruptible-lock-release lock_0)))
                        (void))
                      (if (exn:fail? exn_0)
@@ -64726,15 +64782,15 @@
           (make-handler_0 #f)
           (lambda ()
             (begin
-              (let ((lock_0 (unsafe-place-local-ref cell.2$1)))
+              (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
                 (unsafe-uninterruptible-lock-acquire lock_0))
               (let ((links-stamp+cache_0
                      (hash-ref
-                      (unsafe-place-local-ref cell.1$1)
+                      (unsafe-place-local-ref cell.1$2)
                       links-path_0
                       nhash2607)))
                 (begin
-                  (let ((lock_0 (unsafe-place-local-ref cell.2$1)))
+                  (let ((lock_0 (unsafe-place-local-ref cell.2$2)))
                     (unsafe-uninterruptible-lock-release lock_0))
                   (let ((a-links-stamp_0 (car links-stamp+cache_0)))
                     (let ((ts_0 (file->stamp links-path_0 a-links-stamp_0)))
@@ -64748,7 +64804,7 @@
                               (let ((v_0
                                      (if (no-file-stamp? ts_0)
                                        null
-                                       (let ((temp18_0
+                                       (let ((temp21_0
                                               (lambda (p_0)
                                                 (begin0
                                                   (1/read p_0)
@@ -64760,7 +64816,7 @@
                                          (call-with-input-file*.1
                                           'binary
                                           links-path_0
-                                          temp18_0)))))
+                                          temp21_0)))))
                                 (begin
                                   (if (if (list? v_0)
                                         (andmap_2814
@@ -64884,19 +64940,19 @@
                                             (reverse$1 v_1))))
                                         (let ((lock_0
                                                (unsafe-place-local-ref
-                                                cell.2$1)))
+                                                cell.2$2)))
                                           (unsafe-uninterruptible-lock-acquire
                                            lock_0))
                                         (let ((app_0
                                                (unsafe-place-local-ref
-                                                cell.1$1)))
+                                                cell.1$2)))
                                           (hash-set!
                                            app_0
                                            links-path_0
                                            (cons ts_0 ht_0)))
                                         (let ((lock_0
                                                (unsafe-place-local-ref
-                                                cell.2$1)))
+                                                cell.2$2)))
                                           (unsafe-uninterruptible-lock-release
                                            lock_0))
                                         ht_0))))))))))))))))))))))
@@ -65171,37 +65227,37 @@
   (let ((find-library-collection-paths_0
          (|#%name|
           find-library-collection-paths
-          (lambda (extra-collects-dirs4_0
-                   post-collects-dirs5_0
-                   config-table6_0
-                   installation-name7_0)
+          (lambda (extra-collects-dirs7_0
+                   post-collects-dirs8_0
+                   config-table9_0
+                   installation-name10_0)
             (let ((config-table_0
-                   (if (eq? config-table6_0 unsafe-undefined)
+                   (if (eq? config-table9_0 unsafe-undefined)
                      (1/read-installation-configuration-table)
-                     config-table6_0)))
+                     config-table9_0)))
               (let ((installation-name_0
-                     (if (eq? installation-name7_0 unsafe-undefined)
+                     (if (eq? installation-name10_0 unsafe-undefined)
                        (if (hash? config-table_0)
                          (get-installation-name config-table_0)
                          #f)
-                       installation-name7_0)))
+                       installation-name10_0)))
                 (begin
-                  (if (if (list? extra-collects-dirs4_0)
-                        (andmap_2814 path-string? extra-collects-dirs4_0)
+                  (if (if (list? extra-collects-dirs7_0)
+                        (andmap_2814 path-string? extra-collects-dirs7_0)
                         #f)
                     (void)
                     (raise-argument-error
                      'find-library-collection-paths
                      "(listof path-string?)"
-                     extra-collects-dirs4_0))
-                  (if (if (list? post-collects-dirs5_0)
-                        (andmap_2814 path-string? post-collects-dirs5_0)
+                     extra-collects-dirs7_0))
+                  (if (if (list? post-collects-dirs8_0)
+                        (andmap_2814 path-string? post-collects-dirs8_0)
                         #f)
                     (void)
                     (raise-argument-error
                      'find-library-collection-paths
                      "(listof path-string?)"
-                     post-collects-dirs5_0))
+                     post-collects-dirs8_0))
                   (if (hash? config-table_0)
                     (void)
                     (raise-argument-error
@@ -65265,9 +65321,9 @@
                                              (loop_0 (cdr l_0))))))))))
                                 (loop_0
                                  (append
-                                  extra-collects-dirs4_0
+                                  extra-collects-dirs7_0
                                   (list (find-system-path 'collects-dir))
-                                  post-collects-dirs5_0))))))))))))))))))
+                                  post-collects-dirs8_0))))))))))))))))))
     (|#%name|
      find-library-collection-paths
      (case-lambda
@@ -65280,27 +65336,27 @@
       ((extra-collects-dirs_0
         post-collects-dirs_0
         config-table_0
-        installation-name7_0)
+        installation-name10_0)
        (find-library-collection-paths_0
         extra-collects-dirs_0
         post-collects-dirs_0
         config-table_0
-        installation-name7_0))
-      ((extra-collects-dirs_0 post-collects-dirs_0 config-table6_0)
+        installation-name10_0))
+      ((extra-collects-dirs_0 post-collects-dirs_0 config-table9_0)
        (find-library-collection-paths_0
         extra-collects-dirs_0
         post-collects-dirs_0
-        config-table6_0
+        config-table9_0
         unsafe-undefined))
-      ((extra-collects-dirs_0 post-collects-dirs5_0)
+      ((extra-collects-dirs_0 post-collects-dirs8_0)
        (find-library-collection-paths_0
         extra-collects-dirs_0
-        post-collects-dirs5_0
+        post-collects-dirs8_0
         unsafe-undefined
         unsafe-undefined))
-      ((extra-collects-dirs4_0)
+      ((extra-collects-dirs7_0)
        (find-library-collection-paths_0
-        extra-collects-dirs4_0
+        extra-collects-dirs7_0
         null
         unsafe-undefined
         unsafe-undefined))))))
@@ -65308,11 +65364,11 @@
   (let ((find-compiled-file-roots_0
          (|#%name|
           find-compiled-file-roots
-          (lambda (ht8_0)
+          (lambda (ht11_0)
             (let ((ht_0
-                   (if (eq? ht8_0 unsafe-undefined)
+                   (if (eq? ht11_0 unsafe-undefined)
                      (1/read-installation-configuration-table)
-                     ht8_0)))
+                     ht11_0)))
               (begin
                 (if (hash? ht_0)
                   (void)
@@ -65330,7 +65386,7 @@
      find-compiled-file-roots
      (case-lambda
       (() (find-compiled-file-roots_0 unsafe-undefined))
-      ((ht8_0) (find-compiled-file-roots_0 ht8_0))))))
+      ((ht11_0) (find-compiled-file-roots_0 ht11_0))))))
 (define-values
  (prop:readtable prop:readtable? prop:readtable-ref)
  (make-struct-type-property 'readtable))
@@ -81006,6 +81062,691 @@
               "  file: ~a")
              filename_0)
             #f))))))
+(define MAGIC #vu8(82 75 84 80 75 53 10))
+(define cell.1$1 (unsafe-make-place-local #f))
+(define cell.2$1 (unsafe-make-place-local #f))
+(define cell.3$1 (unsafe-make-place-local #f))
+(define cell.4$1 (unsafe-make-place-local #f))
+(define cell.5$1 (unsafe-make-place-local #f))
+(define cell.6 (unsafe-make-place-local #f))
+(define cell.7 (unsafe-make-place-local #f))
+(define cell.8 (unsafe-make-place-local #f))
+(define cell.9 (unsafe-make-place-local #f))
+(define cell.10 (unsafe-make-place-local #f))
+(define cell.11 (unsafe-make-place-local #f))
+(define startup-pack-place-init!
+  (lambda ()
+    (begin
+      (unsafe-place-local-set! cell.1$1 #f)
+      (unsafe-place-local-set! cell.2$1 #f)
+      (unsafe-place-local-set! cell.3$1 #f)
+      (unsafe-place-local-set! cell.4$1 #f)
+      (unsafe-place-local-set! cell.5$1 #f)
+      (unsafe-place-local-set! cell.6 #f)
+      (unsafe-place-local-set! cell.7 #f)
+      (unsafe-place-local-set! cell.8 #f)
+      (unsafe-place-local-set! cell.9 #f)
+      (unsafe-place-local-set! cell.10 #f)
+      (unsafe-place-local-set! cell.11 #f))))
+(define pack-enabled?
+  (lambda ()
+    (if (unsafe-place-local-ref cell.1$1)
+      (let ((app_0 (unsafe-place-local-ref cell.6)))
+        (eq? app_0 (current-security-guard)))
+      #f)))
+(define pack-params-ok?
+  (lambda ()
+    (if (let ((r_0 (1/current-compiled-file-roots)))
+          (let ((or-part_0 (eq? r_0 (unsafe-place-local-ref cell.10))))
+            (if or-part_0
+              or-part_0
+              (equal? r_0 (unsafe-place-local-ref cell.10)))))
+      (if (let ((m_0 (1/use-compiled-file-paths)))
+            (let ((or-part_0 (eq? m_0 (unsafe-place-local-ref cell.11))))
+              (if or-part_0
+                or-part_0
+                (equal? m_0 (unsafe-place-local-ref cell.11)))))
+        (if (memq (1/use-compiled-file-check) '(modify-seconds exists)) #t #f)
+        #f)
+      #f)))
+(define getenv-bytes
+  (lambda (name_0)
+    (environment-variables-ref (current-environment-variables) name_0)))
+(define default-pack-path
+  (lambda (share-dir_0)
+    (if (path? share-dir_0)
+      (if (complete-path? share-dir_0)
+        (build-path share-dir_0 "startup.pack")
+        #f)
+      #f)))
+(define modes-string
+  (lambda ()
+    (format "~s" (map_2353 path->string (1/use-compiled-file-paths)))))
+(define read-u32
+  (lambda (in_0)
+    (let ((bstr_0 (read-bytes 4 in_0)))
+      (if (bytes? bstr_0)
+        (if (= 4 (unsafe-bytes-length bstr_0))
+          (integer-bytes->integer bstr_0 #f #f)
+          #f)
+        #f))))
+(define read-u16
+  (lambda (in_0)
+    (let ((bstr_0 (read-bytes 2 in_0)))
+      (if (bytes? bstr_0)
+        (if (= 2 (unsafe-bytes-length bstr_0))
+          (integer-bytes->integer bstr_0 #f #f)
+          #f)
+        #f))))
+(define read-sexp
+  (lambda (in_0 len_0)
+    (let ((bstr_0 (if len_0 (read-bytes len_0 in_0) #f)))
+      (if (bytes? bstr_0)
+        (if (= len_0 (unsafe-bytes-length bstr_0))
+          (1/read (open-input-bytes bstr_0))
+          #f)
+        #f))))
+(define header-ref
+  (lambda (header_0 key_0)
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda (l_0)
+          (if (let ((or-part_0 (null? l_0)))
+                (if or-part_0 or-part_0 (null? (cdr l_0))))
+            #f
+            (if (eq? (car l_0) key_0) (cadr l_0) (loop_0 (cddr l_0))))))))
+     (loop_0 header_0))))
+(define pack-debug?
+  (if (let ((name_0
+             #vu8(80 76 84 95 83 84 65 82 84 85 80 95 80 65 67 75 95 68 69 66 85 71)))
+        (environment-variables-ref (current-environment-variables) name_0))
+    #t
+    #f))
+(define pack-debug
+  (lambda (fmt_0 . args_0)
+    (if pack-debug?
+      (let ((e_0 (current-error-port)))
+        (begin (write-string (apply format fmt_0 args_0) e_0) (newline e_0)))
+      (void))))
+(define stat-prompt-tag (make-continuation-prompt-tag 'stat))
+(define stat-or-false
+  (lambda (p_0)
+    (call-with-continuation-prompt
+     (lambda ()
+       (call-with-exception-handler
+        (lambda (exn_0)
+          (abort-current-continuation
+           stat-prompt-tag
+           (if (exn:fail:filesystem? exn_0)
+             (lambda () #f)
+             (lambda () (raise exn_0)))))
+        (lambda () (file-or-directory-stat p_0))))
+     stat-prompt-tag)))
+(define startup-pack-init!
+  (lambda (share-dir_0 roots_0)
+    (begin
+      (startup-pack-place-init!)
+      (let ((name_0 #vu8(80 76 84 95 83 84 65 82 84 85 80 95 80 65 67 75)))
+        (let ((env_0
+               (environment-variables-ref
+                (current-environment-variables)
+                name_0)))
+          (let ((pack-path_0
+                 (if (let ((or-part_0 (not env_0)))
+                       (if or-part_0 or-part_0 (equal? env_0 #vu8())))
+                   (default-pack-path share-dir_0)
+                   (if (equal? env_0 #vu8(111 102 102)) #f (bytes->path env_0)))))
+            (begin
+              (let ((app_0 (1/current-compiled-file-roots)))
+                (let ((app_1 (1/use-compiled-file-paths)))
+                  (pack-debug
+                   "startup-pack: path ~s roots ~s modes ~s check ~s"
+                   pack-path_0
+                   app_0
+                   app_1
+                   (1/use-compiled-file-check))))
+              (if (if pack-path_0
+                    (if (vector? roots_0)
+                      (if (equal? (1/current-compiled-file-roots) '(same))
+                        (if (let ((modes_0 (1/use-compiled-file-paths)))
+                              (if (pair? modes_0)
+                                (if (null? (cdr modes_0))
+                                  (let ((app_0 (car modes_0)))
+                                    (equal? app_0 (string->path "compiled")))
+                                  #f)
+                                #f))
+                          (if (memq
+                               (1/use-compiled-file-check)
+                               '(modify-seconds exists))
+                            (file-exists? pack-path_0)
+                            #f)
+                          #f)
+                        #f)
+                      #f)
+                    #f)
+                (let ((in_0 (open-input-file.1 #f 'binary pack-path_0)))
+                  (let ((st_0 (stat-or-false pack-path_0)))
+                    (let ((identity_0 (port-file-identity in_0)))
+                      (let ((same-file?_0
+                             (if st_0
+                               (eqv?
+                                identity_0
+                                (file-or-directory-identity pack-path_0 #f))
+                               #f)))
+                        (let ((magic_0
+                               (if same-file?_0
+                                 (read-bytes (unsafe-bytes-length MAGIC) in_0)
+                                 #f)))
+                          (let ((header_0
+                                 (if (equal? magic_0 MAGIC)
+                                   (read-sexp in_0 (read-u32 in_0))
+                                   #f)))
+                            (let ((index-port_0
+                                   (if (pair? header_0)
+                                     (let ((len_0 (read-u32 in_0)))
+                                       (let ((bstr_0
+                                              (if len_0
+                                                (read-bytes len_0 in_0)
+                                                #f)))
+                                         (if (bytes? bstr_0)
+                                           (if (=
+                                                len_0
+                                                (unsafe-bytes-length bstr_0))
+                                             (open-input-bytes bstr_0)
+                                             #f)
+                                           #f)))
+                                     #f)))
+                              (begin
+                                (pack-debug
+                                 "startup-pack: same file ~s magic ~s header ~s index ~s"
+                                 same-file?_0
+                                 (equal? magic_0 MAGIC)
+                                 (if (pair? header_0) #t #f)
+                                 (if index-port_0 #t #f))
+                                (if (pair? header_0)
+                                  (let ((app_0
+                                         (equal?
+                                          (header-ref header_0 'version)
+                                          (version))))
+                                    (let ((app_1
+                                           (let ((app_1
+                                                  (header-ref header_0 'vm)))
+                                             (equal?
+                                              app_1
+                                              (symbol->string 'chez-scheme)))))
+                                      (let ((app_2
+                                             (let ((app_2
+                                                    (header-ref
+                                                     header_0
+                                                     'library-subpath)))
+                                               (equal?
+                                                app_2
+                                                (path->string
+                                                 (system-library-subpath
+                                                  #f))))))
+                                        (pack-debug
+                                         "startup-pack: version ~s vm ~s subpath ~s modes ~s"
+                                         app_0
+                                         app_1
+                                         app_2
+                                         (let ((app_3
+                                                (header-ref header_0 'modes)))
+                                           (equal? app_3 (modes-string)))))))
+                                  (void))
+                                (if (if index-port_0
+                                      (if (equal?
+                                           (header-ref header_0 'version)
+                                           (version))
+                                        (if (let ((app_0
+                                                   (header-ref header_0 'vm)))
+                                              (equal?
+                                               app_0
+                                               (symbol->string 'chez-scheme)))
+                                          (if (let ((app_0
+                                                     (header-ref
+                                                      header_0
+                                                      'library-subpath)))
+                                                (equal?
+                                                 app_0
+                                                 (path->string
+                                                  (system-library-subpath
+                                                   #f))))
+                                            (let ((app_0
+                                                   (header-ref
+                                                    header_0
+                                                    'modes)))
+                                              (equal? app_0 (modes-string)))
+                                            #f)
+                                          #f)
+                                        #f)
+                                      #f)
+                                  (let ((n_0 (read-u32 index-port_0)))
+                                    (let ((root-bytes_0
+                                           (let ((v_0
+                                                  (make-vector
+                                                   (vector-length roots_0)
+                                                   #f)))
+                                             (begin
+                                               (letrec*
+                                                ((rloop_0
+                                                  (|#%name|
+                                                   rloop
+                                                   (lambda (j_0)
+                                                     (if (<
+                                                          j_0
+                                                          (vector-length
+                                                           roots_0))
+                                                       (begin
+                                                         (let ((r_0
+                                                                (vector-ref
+                                                                 roots_0
+                                                                 j_0)))
+                                                           (if (if (path? r_0)
+                                                                 (complete-path?
+                                                                  r_0)
+                                                                 #f)
+                                                             (vector-set!
+                                                              v_0
+                                                              j_0
+                                                              (path->bytes
+                                                               (path->directory-path
+                                                                (simplify-path
+                                                                 r_0
+                                                                 #f))))
+                                                             (void)))
+                                                         (rloop_0 (add1 j_0)))
+                                                       (void))))))
+                                                (rloop_0 0))
+                                               v_0))))
+                                      (let ((n_1 n_0))
+                                        (begin
+                                          (letrec*
+                                           ((loop_0
+                                             (|#%name|
+                                              loop
+                                              (lambda (i_0 by-src_0 by-zo_0)
+                                                (if (< i_0 n_1)
+                                                  (let ((tag_0
+                                                         (read-byte
+                                                          index-port_0)))
+                                                    (let ((root_0
+                                                           (if (= tag_0 255)
+                                                             #vu8()
+                                                             (if (<
+                                                                  tag_0
+                                                                  (vector-length
+                                                                   root-bytes_0))
+                                                               (vector-ref
+                                                                root-bytes_0
+                                                                tag_0)
+                                                               #f))))
+                                                      (let ((src_0
+                                                             (let ((b_0
+                                                                    (read-bytes
+                                                                     (read-u16
+                                                                      index-port_0)
+                                                                     index-port_0)))
+                                                               (if root_0
+                                                                 (bytes-append
+                                                                  root_0
+                                                                  b_0)
+                                                                 #f))))
+                                                        (let ((zo_0
+                                                               (let ((b_0
+                                                                      (read-bytes
+                                                                       (read-u16
+                                                                        index-port_0)
+                                                                       index-port_0)))
+                                                                 (if root_0
+                                                                   (bytes-append
+                                                                    root_0
+                                                                    b_0)
+                                                                   #f))))
+                                                          (let ((k_0
+                                                                 (read-byte
+                                                                  index-port_0)))
+                                                            (begin
+                                                              (letrec*
+                                                               ((kloop_0
+                                                                 (|#%name|
+                                                                  kloop
+                                                                  (lambda (j_0)
+                                                                    (if (<
+                                                                         j_0
+                                                                         k_0)
+                                                                      (begin
+                                                                        (read-bytes
+                                                                         (read-u16
+                                                                          index-port_0)
+                                                                         index-port_0)
+                                                                        (kloop_0
+                                                                         (add1
+                                                                          j_0)))
+                                                                      (void))))))
+                                                               (kloop_0 0))
+                                                              (let ((off_0
+                                                                     (read-u32
+                                                                      index-port_0)))
+                                                                (let ((len_0
+                                                                       (read-u32
+                                                                        index-port_0)))
+                                                                  (begin
+                                                                    (read-bytes
+                                                                     20
+                                                                     index-port_0)
+                                                                    (let ((kind_0
+                                                                           (read-byte
+                                                                            index-port_0)))
+                                                                      (let ((tbytes_0
+                                                                             (read-bytes
+                                                                              (read-u16
+                                                                               index-port_0)
+                                                                              index-port_0)))
+                                                                        (if src_0
+                                                                          (let ((app_0
+                                                                                 (add1
+                                                                                  i_0)))
+                                                                            (let ((app_1
+                                                                                   (hash-set
+                                                                                    by-src_0
+                                                                                    src_0
+                                                                                    zo_0)))
+                                                                              (loop_0
+                                                                               app_0
+                                                                               app_1
+                                                                               (hash-set
+                                                                                by-zo_0
+                                                                                zo_0
+                                                                                (vector
+                                                                                 off_0
+                                                                                 len_0
+                                                                                 kind_0
+                                                                                 tbytes_0
+                                                                                 #f
+                                                                                 src_0)))))
+                                                                          (loop_0
+                                                                           (add1
+                                                                            i_0)
+                                                                           by-src_0
+                                                                           by-zo_0)))))))))))))
+                                                  (begin
+                                                    (unsafe-place-local-set!
+                                                     cell.7
+                                                     by-src_0)
+                                                    (unsafe-place-local-set!
+                                                     cell.8
+                                                     by-zo_0)))))))
+                                           (loop_0 0 hash2725 hash2725))
+                                          (unsafe-place-local-set!
+                                           cell.2$1
+                                           in_0)
+                                          (unsafe-place-local-set!
+                                           cell.3$1
+                                           (path->complete-path pack-path_0))
+                                          (unsafe-place-local-set!
+                                           cell.4$1
+                                           identity_0)
+                                          (unsafe-place-local-set!
+                                           cell.6
+                                           (current-security-guard))
+                                          (unsafe-place-local-set!
+                                           cell.9
+                                           (hash-ref
+                                            st_0
+                                            'modify-time-nanoseconds))
+                                          (unsafe-place-local-set!
+                                           cell.10
+                                           (1/current-compiled-file-roots))
+                                          (unsafe-place-local-set!
+                                           cell.11
+                                           (1/use-compiled-file-paths))
+                                          (unsafe-place-local-set! cell.1$1 #t)
+                                          (pack-debug
+                                           "startup-pack: enabled, ~a members"
+                                           n_1)))))
+                                  (close-input-port in_0))))))))))
+                (void)))))))))
+(define ->bytes
+  (lambda (p_0)
+    (if (path? p_0)
+      (path->bytes p_0)
+      (if (string? p_0) (path->bytes (string->path p_0)) #f))))
+(define member-usable?
+  (lambda (zo_0 e_0 check_0)
+    (let ((st_0 (stat-or-false (bytes->path zo_0))))
+      (if (if st_0
+            (if (let ((app_0 (hash-ref st_0 'size #f)))
+                  (eqv? app_0 (vector-ref e_0 1)))
+              (if (let ((app_0 (hash-ref st_0 'modify-time-nanoseconds)))
+                    (<= app_0 (unsafe-place-local-ref cell.9)))
+                (let ((or-part_0 (not check_0)))
+                  (if or-part_0
+                    or-part_0
+                    (let ((app_0 (vector-ref e_0 5)))
+                      (source-allows?
+                       app_0
+                       (hash-ref st_0 'modify-time-seconds)
+                       check_0))))
+                #f)
+              #f)
+            #f)
+        #t
+        (begin
+          (pack-debug "startup-pack: ~a does not match the pack; dropped" zo_0)
+          (unsafe-place-local-set!
+           cell.8
+           (hash-remove (unsafe-place-local-ref cell.8) zo_0))
+          (unsafe-place-local-set!
+           cell.7
+           (let ((app_0 (unsafe-place-local-ref cell.7)))
+             (hash-remove app_0 (vector-ref e_0 5))))
+          #f)))))
+(define source-allows?
+  (lambda (src_0 zo-seconds_0 check_0)
+    (let ((src-seconds_0
+           (file-or-directory-modify-seconds
+            (bytes->path src_0)
+            #f
+            (lambda () #f))))
+      (if src-seconds_0
+        (let ((or-part_0 (not (eq? check_0 'modify-seconds))))
+          (if or-part_0 or-part_0 (>= zo-seconds_0 src-seconds_0)))
+        (let ((len_0 (unsafe-bytes-length src_0)))
+          (not
+           (if (>= len_0 4)
+             (if (bytes=? #vu8(46 114 107 116) (subbytes src_0 (- len_0 4)))
+               (file-exists?
+                (bytes->path
+                 (bytes-append (subbytes src_0 0 (- len_0 4)) #vu8(46 115 115))))
+               #f)
+             #f)))))))
+(define pack-zo-for-source
+  (lambda (path_0)
+    (let ((b_0 (->bytes path_0)))
+      (let ((zo_0
+             (if b_0 (hash-ref (unsafe-place-local-ref cell.7) b_0 #f) #f)))
+        (let ((e_0
+               (if zo_0
+                 (hash-ref (unsafe-place-local-ref cell.8) zo_0 #f)
+                 #f)))
+          (if e_0
+            (if (member-usable? zo_0 e_0 (1/use-compiled-file-check))
+              (bytes->path zo_0)
+              #f)
+            #f))))))
+(define member-table
+  (lambda (e_0)
+    (let ((or-part_0 (vector-ref e_0 4)))
+      (if or-part_0
+        or-part_0
+        (let ((in_0 (open-input-bytes (vector-ref e_0 3))))
+          (let ((n_0 (read-u16 in_0)))
+            (let ((table_0
+                   (letrec*
+                    ((loop_0
+                      (|#%name|
+                       loop
+                       (lambda (i_0)
+                         (if (= i_0 n_0)
+                           '()
+                           (let ((name_0 (read-bytes (read-u16 in_0) in_0)))
+                             (let ((off_0 (read-u32 in_0)))
+                               (let ((len_0 (read-u32 in_0)))
+                                 (let ((sha_0 (read-bytes 20 in_0)))
+                                   (let ((app_0
+                                          (vector
+                                           name_0
+                                           off_0
+                                           len_0
+                                           (if (nonzero-bytes? sha_0)
+                                             sha_0
+                                             #f))))
+                                     (cons app_0 (loop_0 (add1 i_0)))))))))))))
+                    (loop_0 0))))
+              (begin (vector-set! e_0 4 table_0) table_0))))))))
+(define nonzero-bytes?
+  (lambda (bstr_0)
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda (i_0)
+          (if (= i_0 (unsafe-bytes-length bstr_0))
+            #f
+            (if (eq? 0 (unsafe-bytes-ref bstr_0 i_0))
+              (loop_0 (add1 i_0))
+              #t))))))
+     (loop_0 0))))
+(define call-with-pack-member
+  (lambda (path_0 proc_0)
+    (let ((b_0 (->bytes path_0)))
+      (let ((e_0
+             (if b_0 (hash-ref (unsafe-place-local-ref cell.8) b_0 #f) #f)))
+        (if e_0
+          (if (member-usable? b_0 e_0 #f)
+            (begin
+              (if log-performance?
+                (start-performance-region 'eval 'pack)
+                (void))
+              (begin0
+                (with-continuation-mark*
+                 push-authentic
+                 break-enabled-key
+                 (make-thread-cell #f)
+                 (begin
+                   (check-for-break)
+                   (let ((call_0
+                          (|#%name|
+                           call
+                           (lambda (in_0)
+                             (box
+                              (let ((app_0 (vector-ref e_0 0)))
+                                (let ((app_1 (eqv? (vector-ref e_0 2) 68)))
+                                  (|#%app|
+                                   proc_0
+                                   in_0
+                                   app_0
+                                   app_1
+                                   (member-table e_0)))))))))
+                     (if (acquire-pack!)
+                       (dynamic-wind
+                        void
+                        (lambda () (call_0 (unsafe-place-local-ref cell.2$1)))
+                        release-pack!)
+                       (let ((in_0 (open-pack-again)))
+                         (if in_0
+                           (dynamic-wind
+                            void
+                            (lambda () (call_0 in_0))
+                            (lambda () (close-input-port in_0)))
+                           #f))))))
+                (if log-performance? (end-performance-region) (void))))
+            #f)
+          #f)))))
+(define acquire-pack!
+  (lambda ()
+    (letrec*
+     ((loop_0
+       (|#%name|
+        loop
+        (lambda ()
+          (begin
+            (unsafe-start-atomic)
+            (let ((owner_0 (unsafe-place-local-ref cell.5$1)))
+              (if (let ((or-part_0 (not owner_0)))
+                    (if or-part_0 or-part_0 (thread-dead? (car owner_0))))
+                (begin
+                  (unsafe-place-local-set!
+                   cell.5$1
+                   (let ((app_0 (current-thread)))
+                     (cons app_0 (make-semaphore 0))))
+                  (unsafe-end-atomic)
+                  (pack-debug "startup-pack: owns the port")
+                  #t)
+                (if (let ((app_0 (car owner_0))) (eq? app_0 (current-thread)))
+                  (begin
+                    (unsafe-end-atomic)
+                    (pack-debug
+                     "startup-pack: read within a read; reading through a second port")
+                    #f)
+                  (if (not (thread-running? (car owner_0)))
+                    (begin
+                      (unsafe-end-atomic)
+                      (pack-debug
+                       "startup-pack: owner suspended; reading through a second port")
+                      #f)
+                    (begin
+                      (unsafe-end-atomic)
+                      (pack-debug "startup-pack: waiting for the owner")
+                      (let ((app_0 (semaphore-peek-evt (cdr owner_0))))
+                        (let ((app_1 (thread-dead-evt (car owner_0))))
+                          (sync/enable-break
+                           app_0
+                           app_1
+                           (thread-suspend-evt (car owner_0)))))
+                      (loop_0)))))))))))
+     (loop_0))))
+(define open-pack-again
+  (lambda ()
+    (let ((in_0
+           (call-with-continuation-prompt
+            (lambda ()
+              (call-with-exception-handler
+               (lambda (exn_0)
+                 (abort-current-continuation
+                  stat-prompt-tag
+                  (if (exn:fail:filesystem? exn_0)
+                    (lambda () #f)
+                    (lambda () (raise exn_0)))))
+               (lambda ()
+                 (let ((pack-file2_0 (unsafe-place-local-ref cell.3$1)))
+                   (open-input-file.1 #f 'binary pack-file2_0)))))
+            stat-prompt-tag)))
+      (if (not in_0)
+        #f
+        (if (let ((app_0 (port-file-identity in_0)))
+              (eqv? app_0 (unsafe-place-local-ref cell.4$1)))
+          in_0
+          (begin
+            (pack-debug
+             "startup-pack: the pack's file was replaced; not read again")
+            (close-input-port in_0)
+            #f))))))
+(define release-pack!
+  (lambda ()
+    (begin
+      (unsafe-start-atomic)
+      (let ((owner_0 (unsafe-place-local-ref cell.5$1)))
+        (if (if owner_0
+              (let ((app_0 (car owner_0))) (eq? app_0 (current-thread)))
+              #f)
+          (begin
+            (unsafe-place-local-set! cell.5$1 #f)
+            (semaphore-post (cdr owner_0)))
+          (void)))
+      (unsafe-end-atomic))))
 (define default-load-handler
   (lambda (path_0 expected-mod_0)
     (begin
@@ -81045,6 +81786,7 @@
             (|#%app|
              (call-with-input-module-file
               path_0
+              expected-mod_0
               (lambda (i_0)
                 (begin
                   (maybe-count-lines!_0 i_0)
@@ -81316,12 +82058,78 @@
        (with-module-reading-parameterization thunk_0))
       (with-module-reading-parameterization thunk_0))))
 (define call-with-input-module-file
-  (lambda (path_0 proc_0)
-    (let ((i_0 #f))
-      (dynamic-wind
-       (lambda () (set! i_0 (open-input-file.1 #t 'binary path_0)))
-       (lambda () (|#%app| proc_0 i_0))
-       (lambda () (close-input-port i_0))))))
+  (lambda (path_0 expected-mod_0 proc_0)
+    (let ((pack-result_0
+           (if (pack-enabled?)
+             (call-with-pack-member
+              path_0
+              (lambda (i_0 base_0 directory?_0 table_0)
+                (load-pack-member
+                 i_0
+                 base_0
+                 directory?_0
+                 table_0
+                 path_0
+                 expected-mod_0)))
+             #f)))
+      (if pack-result_0
+        (unbox pack-result_0)
+        (let ((i_0 #f))
+          (dynamic-wind
+           (lambda () (set! i_0 (open-input-file.1 #t 'binary path_0)))
+           (lambda () (|#%app| proc_0 i_0))
+           (lambda () (close-input-port i_0))))))))
+(define load-pack-member
+  (lambda (i_0 base_0 directory?_0 table_0 path_0 expected-mod_0)
+    (let ((name_0 (encode-symbols expected-mod_0)))
+      (let ((e_0
+             (letrec*
+              ((loop_0
+                (|#%name|
+                 loop
+                 (lambda (table_1)
+                   (if (null? table_1)
+                     #f
+                     (if (bytes=? (vector-ref (car table_1) 0) name_0)
+                       (car table_1)
+                       (loop_0 (cdr table_1))))))))
+              (loop_0 table_0))))
+        (if (if (not e_0) directory?_0 #f)
+          (if (pair? expected-mod_0)
+            void
+            (error
+             'default-load-handler
+             (string-append "could not find main module\n" "  in: ~e")
+             path_0))
+          (if (if (not e_0)
+                (if (pair? expected-mod_0) (not (car expected-mod_0)) #f)
+                #f)
+            void
+            (let ((bundle_0 (if e_0 e_0 (car table_0))))
+              (let ((cache-key_0
+                     (make-module-cache-key (vector-ref bundle_0 3))))
+                (let ((declare-module_0
+                       (if cache-key_0 (module-cache-ref cache-key_0) #f)))
+                  (if declare-module_0
+                    (lambda ()
+                      (|#%app| declare-module_0 (1/current-namespace)))
+                    (begin
+                      (file-position i_0 (+ base_0 (vector-ref bundle_0 1) 2))
+                      (let ((v_0
+                             (with-module-reading-parameterization+delay-source
+                              path_0
+                              (lambda ()
+                                (read-linklet-bundle-or-directory i_0)))))
+                        (if (1/compiled-module-expression? v_0)
+                          (lambda () (|#%app| (1/current-eval) v_0))
+                          (error
+                           'default-load-handler
+                           (string-append
+                            "expected a compiled module\n"
+                            "  in: ~e\n"
+                            "  found: ~e")
+                           path_0
+                           v_0))))))))))))))
 (define default-load/use-compiled
   (let ((with-dir*_0
          (|#%name|
@@ -81394,62 +82202,70 @@
                          app_0
                          (car use-path/src_0)
                          expect-module_0)))))
-                  (let ((app_0 (1/current-compiled-file-roots)))
-                    (let ((app_1 (1/use-compiled-file-paths)))
-                      (call-with-values
-                       (lambda ()
-                         (choose-file-to-load
-                          path_0
-                          expect-module_0
-                          #t
-                          expect-module_0
-                          #f
-                          app_0
-                          app_1
-                          (1/use-compiled-file-check)))
-                       (lambda (the-module-declare-source_0
-                                file-type_0
-                                the-path_0)
-                         (if the-path_0
-                           (call-with-values
-                            (lambda () (split-path path_0))
-                            (lambda (_base_0 orig-file_0 dir?_0)
-                              (let ((base_0
-                                     (if (eq? _base_0 'relative)
-                                       'same
-                                       _base_0)))
-                                (begin
-                                  (if (eq? file-type_0 'zo)
-                                    (if ns-hts_0
-                                      (let ((app_2 (cdr ns-hts_0)))
-                                        (hash-set!
-                                         app_2
-                                         name_0
-                                         (list
-                                          the-path_0
-                                          the-module-declare-source_0
-                                          base_0)))
-                                      (void))
+                  (let ((pack-zo_0
+                         (if (pack-enabled?)
+                           (if (eq? (1/current-load) default-load-handler)
+                             (if (pack-params-ok?)
+                               (pack-zo-for-source path_0)
+                               #f)
+                             #f)
+                           #f)))
+                    (call-with-values
+                     (lambda ()
+                       (if pack-zo_0
+                         (values #f 'zo pack-zo_0)
+                         (let ((app_0 (1/current-compiled-file-roots)))
+                           (let ((app_1 (1/use-compiled-file-paths)))
+                             (choose-file-to-load
+                              path_0
+                              expect-module_0
+                              #t
+                              expect-module_0
+                              #f
+                              app_0
+                              app_1
+                              (1/use-compiled-file-check))))))
+                     (lambda (the-module-declare-source_0
+                              file-type_0
+                              the-path_0)
+                       (if the-path_0
+                         (call-with-values
+                          (lambda () (split-path path_0))
+                          (lambda (_base_0 orig-file_0 dir?_0)
+                            (let ((base_0
+                                   (if (eq? _base_0 'relative) 'same _base_0)))
+                              (begin
+                                (if (eq? file-type_0 'zo)
+                                  (if ns-hts_0
+                                    (let ((app_0 (cdr ns-hts_0)))
+                                      (hash-set!
+                                       app_0
+                                       name_0
+                                       (list
+                                        the-path_0
+                                        the-module-declare-source_0
+                                        base_0)))
                                     (void))
-                                  (with-continuation-mark*
-                                   authentic
-                                   parameterization-key
-                                   (extend-parameterization
-                                    (continuation-mark-set-first
-                                     #f
-                                     parameterization-key)
-                                    1/current-module-declare-source
-                                    the-module-declare-source_0)
-                                   (with-dir*_0
-                                    base_0
-                                    (lambda ()
-                                      (|#%app|
-                                       (if (eq? file-type_0 'so)
-                                         (current-load-extension)
-                                         (1/current-load))
-                                       the-path_0
-                                       expect-module_0))))))))
-                           (void)))))))))))))))
+                                  (void))
+                                (with-continuation-mark*
+                                 authentic
+                                 parameterization-key
+                                 (extend-parameterization
+                                  (continuation-mark-set-first
+                                   #f
+                                   parameterization-key)
+                                  1/current-module-declare-source
+                                  the-module-declare-source_0)
+                                 (with-dir*_0
+                                  base_0
+                                  (lambda ()
+                                    (|#%app|
+                                     (if (eq? file-type_0 'so)
+                                       (current-load-extension)
+                                       (1/current-load))
+                                     the-path_0
+                                     expect-module_0))))))))
+                         (void))))))))))))))
 (define register-zo-path
   (lambda (name_0 ns-hts_0 path_0 src-path_0 base_0)
     (if ns-hts_0
@@ -99717,6 +100533,11 @@
      print-values)
     (void)))
 (define datum->kernel-syntax (lambda (s_0) (1/datum->syntax core-stx s_0)))
+(define startup-pack-init!/installation
+  (lambda ()
+    (let ((config-table_0 (1/read-installation-configuration-table)))
+      (let ((app_0 (find-share-dir config-table_0)))
+        (startup-pack-init! app_0 (startup-pack-roots config-table_0))))))
 (define expander-place-init!
   (lambda ()
     (begin
@@ -99729,6 +100550,7 @@
       (module-cache-place-init!)
       (shadow-directory-place-init!)
       (collection-place-init!)
+      (startup-pack-place-init!)
       (performance-place-init!)
       (namespace-init!)
       (install-error-syntax->string-handler!))))

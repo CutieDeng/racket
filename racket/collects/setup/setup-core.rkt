@@ -3,7 +3,8 @@
 
 #lang racket/base
 
-(require racket/path
+(require setup/private/startup-pack
+         racket/path
 	 racket/promise
          racket/file
          racket/port
@@ -902,6 +903,15 @@
 
   (define (clean-step)
     (setup-printf #f (add-time "--- cleaning collections ---"))
+    ;; the startup pack describes compiled files that are about to go
+    (when (and no-specific-collections?
+               ;; the pack belongs to the main installation
+               (not (avoid-main-installation)))
+      (define pack (startup-pack-path))
+      (when (and pack (file-exists? pack))
+        (setup-printf #f "deleting startup pack")
+        (delete-file pack))
+      (clear-startup-pack-stale!))
     (define dependencies (make-hash))
     ;; Main deletion:
     (for ([cc ccs-to-compile]) (clean-collection cc dependencies))
@@ -1242,6 +1252,21 @@
   ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
   ;;               Info-Domain Cache               ;;
   ;; ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+  (define (make-startup-pack-step)
+    ;; The startup pack (see setup/private/startup-pack.rkt): the compiled
+    ;; forms of the default REPL's modules in one indexed file, rebuilt
+    ;; after everything else so that it reflects the installed ".zo" files
+    (define pack (startup-pack-path))
+    (when pack
+      (setup-printf #f (add-time "--- building startup pack ---"))
+      (with-handlers ([exn:fail? (lambda (exn)
+                                   (setup-printf #f " startup pack not built: ~a" (exn-message exn)))])
+        (define-values (n skipped stale) (build-startup-pack pack (startup-pack-roots)))
+        (clear-startup-pack-stale! pack)
+        (setup-printf #f " wrote ~a (~a modules~a~a)" pack n
+                      (if (null? skipped) "" (format "; roots not installed: ~a" skipped))
+                      (if (null? stale) "" (format "; left out, compiled file older than source: ~a" stale))))))
 
   (define (make-info-domain-step)
     (setup-printf #f (add-time "--- updating info-domain tables ---"))
@@ -2277,6 +2302,15 @@
   
   (do-install-part 'general)
   (do-install-part 'post)
+
+  ;; The startup pack is a file of the main installation (it lives in
+  ;; the installation's "share" directory, and its members are selected
+  ;; by this process's view of the collections), so a setup that must
+  ;; not write to the main installation leaves it alone. The pack stays
+  ;; usable: the runtime checks each member against its files.
+  (when (and (make-zo)
+             (not (avoid-main-installation)))
+    (make-startup-pack-step))
 
   (when (and (check-dependencies)
              (or no-specific-collections?

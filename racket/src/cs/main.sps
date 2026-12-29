@@ -28,6 +28,7 @@
                dynamic-require
                namespace-require
                embedded-load
+               startup-pack-init!
                module-path?
                module-declared?
                module->language-info
@@ -170,6 +171,46 @@
    (define compiled-roots-path-list-string (getenv "PLTCOMPILEDROOTS"))
    (define embedded-load-in-places '())
 
+   ;; Startup GC window (see `startup-gc-mode?` in "rumble/memory.ss"):
+   ;; on by default for the text REPL; PLT_STARTUP_GC_MODE=off disables
+   ;; it, and =all turns it on for a run without a REPL, too. In every
+   ;; case it covers only the built-in init library (see below)
+   (define (startup-gc-mode-enabled?)
+     (let ([v (getenv "PLT_STARTUP_GC_MODE")])
+       (cond
+         [(not v) (and repl? text-repl?)]
+         [(equal? v "off") #f]
+         [(equal? v "all") #t]
+         [(equal? v "repl") (and repl? text-repl?)]
+         [else (startup-error "unrecognized value for PLT_STARTUP_GC_MODE: ~a" v)])))
+
+   (define startup-gc-window? #f) ; set when the window is opened
+
+   ;; The window covers only the load of the built-in init library
+   ;; (`racket/init` or `racket/gui/init`). Everything that can run
+   ;; user code runs after it closes, under the normal collection
+   ;; policy, so that memory limits apply and the data that user code
+   ;; keeps is not promoted with the startup state: an init library
+   ;; given with -I, command-line loads, and the interactive module,
+   ;; which may be a user's or the installation's file and otherwise
+   ;; loads the user's init file ("~/.racketrc")
+   (define (close-startup-gc-window! finish)
+     (when startup-gc-window?
+       (set! startup-gc-window? #f)
+       (set-startup-gc-mode! #f finish)))
+
+   ;; How the window closes: PLT_STARTUP_GC_FINISH=none|major|static;
+   ;; the default promotes the whole startup state to the static
+   ;; generation in one collection, so it is never copied again
+   (define (startup-gc-finish-mode)
+     (let ([v (getenv "PLT_STARTUP_GC_FINISH")])
+       (cond
+         [(not v) 'static]
+         [(equal? v "none") 'none]
+         [(equal? v "major") 'major]
+         [(equal? v "static") 'static]
+         [else (startup-error "unrecognized value for PLT_STARTUP_GC_FINISH: ~a" v)])))
+
    (define init-compiled-file-check (let ([s (getenv "PLT_COMPILED_FILE_CHECK")])
                                       (cond
                                         [(not s) (use-compiled-file-check)]
@@ -270,6 +311,7 @@
    (define init-library (if gracket?
                             '(lib "racket/gui/init")
                             '(lib "racket/init")))
+   (define init-library-from-user? #f) ; set by -I
    (define loads '())
    (define repl? #f)
    (define repl-init? #t)
@@ -469,7 +511,8 @@
              [("-I")
               (let-values ([(lib-name rest-args) (next-arg "library name" arg within-arg args)])
                 (when init-library
-                  (set! init-library `(lib ,lib-name)))
+                  (set! init-library `(lib ,lib-name))
+                  (set! init-library-from-user? #t))
                 (loop rest-args))]
              [("-A" "--addon")
               (let-values ([(addon-path rest-args) (next-arg "addon directory" arg within-arg args)])
@@ -818,7 +861,10 @@
                                         compiled-roots-path-list-string
                                         (version))])
                 (path-list-string->path-list s roots)))
-             (current-compiled-file-roots roots)))))
+             (current-compiled-file-roots roots))))
+     ;; Startup pack (see "startup-pack.rkt" in the expander): decided
+     ;; once the collection and compiled-file configuration is in place
+     (startup-pack-init!))
 
    ;; Called when Racket is embedded in a larger application:
    (define (register-embedded-entry-info! escape)
@@ -896,6 +942,7 @@
       (current-library-collection-paths (list-ref inh 1))
       (current-library-collection-links (list-ref inh 2))
       (current-compiled-file-roots (list-ref inh 3))
+      (startup-pack-init!)
       (let loop ([l (reverse embedded-load-in-places)])
         (unless (null? l)
           (let-values ([(path n m bstr) (apply values (car l))])
@@ -968,8 +1015,19 @@
             (|#%app| (dynamic-require 'compiler/private/cm-minimal
                                       'make-compilation-manager-load/use-compiled-handler))))
 
+         (set! startup-gc-window? (and init-library
+                                       (not init-library-from-user?)
+                                       (startup-gc-mode-enabled?)))
+         (when startup-gc-window?
+           (set-startup-gc-mode! #t))
+
          (when init-library
            (namespace-require+ init-library))
+
+         ;; End of the startup window; only a run that goes on to a
+         ;; REPL promotes the startup state
+         (close-startup-gc-window! (if repl? (startup-gc-finish-mode) 'none))
+
          
          (call-with-continuation-prompt
           (lambda ()
@@ -983,7 +1041,7 @@
             ;; Let the actual default handler report an arity mismatch, etc.
             (call-with-continuation-prompt
              (lambda () (abort-current-continuation (default-continuation-prompt-tag) proc)))))
-         
+
          (when repl?
            (set! exit-value 0)
            (when repl-init?

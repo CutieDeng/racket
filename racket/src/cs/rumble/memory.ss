@@ -13,6 +13,7 @@
                                (let ([r (unbox collect-request)])
                                  (set-box! collect-request #f)
                                  (let ([over (and (not r)
+                                                  (not startup-gc-mode?)
                                                   (regions-over?)
                                                   (first-region-over))])
                                    (if (and over (fx> over 0))
@@ -26,7 +27,7 @@
                                        ;; frees their segments that nothing refers to
                                        ;; (see `memory-region-ended!`); `ended` keeps
                                        ;; their handles until all are collected
-                                       (let ([ended (if r
+                                       (let ([ended (if (or r startup-gc-mode?)
                                                         '()
                                                         (take-ended-regions!))])
                                          (if (null? ended)
@@ -34,12 +35,17 @@
                                              (for-each (lambda (h)
                                                          (collect/report* #f (memory-region-id h)))
                                                        ended)))))
-                                 (when accounting-collection-requested?
+                                 (when (and accounting-collection-requested?
+                                            ;; not in the startup window, which
+                                            ;; collects only generation 0
+                                            (not startup-gc-mode?))
                                    ;; Growth seen by that collection reached the
                                    ;; accounting trigger: check limits right away
                                    (set! accounting-collection-requested? #f)
                                    (collect/report (collect-maximum-generation)))
-                                 (when region-collection-requested?
+                                 (when (and region-collection-requested?
+                                            ;; as for accounting, above
+                                            (not startup-gc-mode?))
                                    ;; A region is over its limit after a minor
                                    ;; collection: check it after a major one
                                    (set! region-collection-requested? #f)
@@ -163,6 +169,61 @@
 ;; thread scheduler may be in atomic mode. In fact, the engine
 ;; and control layer may be in uninterrupted mode, so don't
 ;; do anything that might use "control.ss" (especially in logging).
+;; Startup window (the load of the built-in init library; see
+;; "main.sps"): collect only generation 0 and
+;; promote survivors exactly once -- no gen-1+ or major collections and
+;; no counter advance -- so startup state is copied at most once.  The
+;; normal policy resumes when `set-startup-gc-mode!` turns it off.
+(define startup-gc-mode? #f)
+;; When the window closes, optionally run one major collection that
+;; promotes everything live -- the startup state -- in a single pass:
+;; 'major = to the maximum generation, 'static = to the static
+;; generation (never traversed or copied again), 'none = nothing.
+;; `startup-finish-target` is #f normally; 'max or 'static during the
+;; single closing collection, which then promotes every survivor to
+;; that generation in one pass instead of one generation per major.
+(define startup-finish-target #f)
+;; Generation that `fasl-read` creates objects in during the window:
+;; code and literal data loaded then are kept and promoted to the
+;; static generation when the window closes, so create them there
+;; directly: the window's collections never copy them, and the closing
+;; collection has that much less to move (see "fasl.c" for how their
+;; references to younger objects are tracked). PLT_STARTUP_FASL_GEN
+;; selects another generation; 0 turns this off.
+(define startup-fasl-gen
+  (let ([s (getenv "PLT_STARTUP_FASL_GEN")])
+    (let ([n (and s (string->number s))])
+      (if (and (fixnum? n) (fx<= 0 n 7)) n 7))))
+;; PLT_STARTUP_FASL_MASK selects kinds of object (bits, see "fasl.c"); for experiments
+(define startup-fasl-mask
+  (let ([s (getenv "PLT_STARTUP_FASL_MASK")])
+    (let ([n (and s (string->number s))])
+      (if (fixnum? n) n -1))))
+(define set-fasl-generation! (foreign-procedure "(cs)s_set_fasl_gen" (iptr iptr) void))
+(define (startup-fasl-generation)
+  (if startup-gc-mode? startup-fasl-gen 0))
+(define (major-collect gen roots)
+  (let ([min-tg (case startup-finish-target [(max) gen] [(static) 'static] [else 1])]
+        [max-tg (case startup-finish-target [(static) 'static] [else gen])])
+    (if roots
+        (collect gen min-tg max-tg roots)
+        (collect gen min-tg max-tg))))
+(define set-startup-gc-mode!
+  (case-lambda
+   [(on?) (set-startup-gc-mode! on? 'none)]
+   [(on? finish)
+    (cond
+     [on? (set! startup-gc-mode? #t)]
+     [else
+      (set! startup-gc-mode? #f)
+      (case finish
+        [(none) (void)]
+        [(major static)
+         (set! startup-finish-target (if (eq? finish 'major) 'max 'static))
+         (collect-garbage 'major)
+         (set! startup-finish-target #f)]
+        [else (raise-argument-error 'set-startup-gc-mode! "(or/c 'none 'major 'static)" finish)])])]))
+
 (define (collect/report g) (collect/report* g #f))
 
 ;; `region` is #f or the number of a region to collect with
@@ -179,11 +240,15 @@
         [pre-time (current-inexact-milliseconds)]
         [pre-cpu-time (cpu-time)])
     (set! peak-mem (max peak-mem pre-allocated))
-    (if (> (add1 this-counter) (bitwise-arithmetic-shift-left 1 (* log-collect-generation-radix (sub1 (collect-maximum-generation)))))
-        (set! gc-counter 1)
-        (set! gc-counter (add1 this-counter)))
+    (unless (and startup-gc-mode? (not g))
+      (if (> (add1 this-counter) (bitwise-arithmetic-shift-left 1 (* log-collect-generation-radix (sub1 (collect-maximum-generation)))))
+          (set! gc-counter 1)
+          (set! gc-counter (add1 this-counter))))
     (let* ([req-gen (cond
                       [region 0]
+                      [(and startup-gc-mode? (not g))
+                       ;; Startup window: generation 0 only, survivors to generation 1
+                       0]
                       [(and (not g)
                             (or (>= pre-allocated trigger-major-gc-allocated)
                                 (>= pre-allocated+overhead trigger-major-gc-allocated+overhead)
@@ -229,12 +294,12 @@
                    (cond
                      [(null? roots)
                       ;; Plain old collection, after all:
-                      (collect gen 1 gen)
+                      (major-collect gen #f)
                       #f]
                      [else
                       (let ([domains (weaken-accounting-domains domains)])
                         ;; Accounting collection:
-                        (let ([counts (collect gen 1 gen (weaken-accounting-roots roots))])
+                        (let ([counts (major-collect gen (weaken-accounting-roots roots))])
                           (lambda ()
                             (call-with-accounting-domains k counts domains))))])))]
                [(and request-incremental?
@@ -247,8 +312,9 @@
                 (collect 0 1 1)
                 #f]
                [(fx= gen (collect-maximum-generation))
-                ;; Plain old major collection:
-                (collect gen 1 gen)
+                ;; Plain old major collection (or the startup window's
+                ;; closing promotion, see `major-collect`):
+                (major-collect gen #f)
                 #f]
                [else
                 ;; Plain old collection that does not necessairy promote to `gen`+1:
