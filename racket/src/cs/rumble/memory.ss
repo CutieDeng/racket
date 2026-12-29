@@ -43,7 +43,10 @@
                                    ;; A region is over its limit after a minor
                                    ;; collection: check it after a major one
                                    (set! region-collection-requested? #f)
-                                   (collect/report (collect-maximum-generation))))))))
+                                   (collect/report (collect-maximum-generation)))
+                                 ;; weak/ephemeron swisstables sweep lazily
+                                 ;; when they observe an epoch change
+                                 (swisstable-note-gc!))))))
 
 ;; A new thread starts with all virtual registers, including the place
 ;; registers, set to 0, and it sets them as it starts (see `fork-pthread`

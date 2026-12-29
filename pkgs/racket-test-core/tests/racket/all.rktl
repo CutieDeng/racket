@@ -21,6 +21,7 @@
 (load-in-sandbox "intbits.rktl")
 (load-in-sandbox "compare.rktl")
 (load-in-sandbox "omap.rktl")
+(load-in-sandbox "swisstable.rktl")
 (load-in-sandbox "fasl.rktl")
 
 (load-in-sandbox "async-channel.rktl")

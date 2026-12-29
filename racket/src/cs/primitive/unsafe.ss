@@ -10,6 +10,7 @@
   [core-intmap-install-struct-property! (known-procedure/single-valued 4)]
   [core-pvector-install-struct-property! (known-procedure/single-valued 4)]
   [core-pvector-literal-emit! (known-procedure/single-valued 4)]
+  [core-swisstable-install-struct-property! (known-procedure/single-valued 4)]
   [core-unsafe-pvector-first (known-procedure/then-pure 2)]
   [core-unsafe-pvector-fold-left (known-procedure/single-valued 8)]
   [core-unsafe-pvector-for-each (known-procedure/single-valued 4)]
