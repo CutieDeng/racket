@@ -27,7 +27,10 @@
          "single-valued.rkt"
          "id-to-var.rkt"
          "gensym.rkt"
-         "aim.rkt")
+         "aim.rkt"
+         "local-set.rkt"
+         "capture-free.rkt"
+         "unique-names.rkt")
 
 (provide schemify-linklet
          schemify-body)
@@ -82,7 +85,7 @@
 ;; If `serializable?-box` is not #f, it is filled with a
 ;; hash table of objects that need to be handled by `racket/fasl`.
 (define (schemify-linklet lk serializable?-box datum-intern? target allow-set!-undefined?
-                          unsafe-mode? enforce-constant? allow-inline? no-prompt?
+                          unsafe-mode? enforce-constant? allow-inline? no-prompt? eliminate-set!?
                           prim-knowns primitives compiler-query get-import-knowns import-keys)
   (with-deterministic-gensym
     (define (im-int-id id) (unwrap (if (pair? id) (cadr id) id)))
@@ -133,13 +136,16 @@
            (hash-set exports id (export (deterministic-gensym id) (ex-ext-id ex-id)))))
        ;; Collect source names for defined identifiers, to the degree that the
        ;; original source name differs from the current name
-       (define src-syms (get-definition-source-syms bodys))
+       ;; Give each local binding a name of its own, in case the linklet
+       ;; did not come from the expander
+       (define uniq-bodys (uniquify-local-names bodys prim-knowns imports exports))
+       (define src-syms (get-definition-source-syms uniq-bodys))
        ;; Schemify the body, collecting information about defined names:
-       (define-values (new-body defn-info mutated)
-         (schemify-body* bodys prim-knowns primitives imports exports
+       (define-values (new-body defn-info mutated capture-frees)
+         (schemify-body* uniq-bodys prim-knowns primitives imports exports
                          serializable?-box datum-intern? allow-set!-undefined? add-import! target
                          unsafe-mode? enforce-constant? allow-inline? no-prompt? #t
-                         compiler-query))
+                         eliminate-set!? compiler-query))
        ;; Convert internal to external identifiers for known-value info;
        ;; this step might add exports, so we need an outer loop to recur
        ; to handle additions
@@ -155,7 +161,12 @@
                (cond
                  [(not (set!ed-mutated-state? (hash-ref mutated id #f)))
                   (define ext-id (ex-ext-id ex-id))
-                  (hash-set knowns ext-id (or v a-known-constant))]
+                  (define k (or v a-known-constant))
+                  (hash-set knowns ext-id (if (and (hash-ref capture-frees id #f)
+                                                   (known-procedure? k))
+                                              ;; see "capture-free.rkt"
+                                              (known-procedure/capture-free (known-procedure-arity-mask k) k)
+                                              k))]
                  [else knowns])))
            (define added-ids (hash-ref added-exports '#:added null))
            (cond
@@ -223,17 +234,17 @@
 (define (schemify-body l prim-knowns primitives imports exports
                        target unsafe-mode? no-prompt? explicit-unnamed?)
   (with-deterministic-gensym
-    (define-values (new-body defn-info mutated)
+    (define-values (new-body defn-info mutated capture-frees)
       (schemify-body* l prim-knowns primitives imports exports
                       #f #f #f (lambda (im ext-id index) #f)
                       target unsafe-mode? #t #t no-prompt? explicit-unnamed?
-                      (lambda (v) #f)))
+                      #f (lambda (v) #f)))
     new-body))
 
 (define (schemify-body* l prim-knowns primitives imports exports
                         serializable?-box datum-intern? allow-set!-undefined? add-import!
                         target unsafe-mode? enforce-constant? allow-inline? no-prompt? explicit-unnamed?
-                        compiler-query)
+                        eliminate-set!? compiler-query)
   ;; For non-exported definitions, we may need to create some variables
   ;; to guard against multiple returns or early references
   (define extra-variables (make-hasheq))
@@ -259,6 +270,28 @@
       new-knowns))
   ;; Mutated to communicate the final `knowns`
   (define final-knowns knowns)
+  ;; Names at the linklet level, which local `set!` conversion must not
+  ;; confuse with local variables of the same name
+  (define top-names
+    (and eliminate-set!?
+         (let ([ht (make-hasheq)])
+           (for ([id (in-hash-keys imports)]) (hash-set! ht id #t))
+           (for ([id (in-hash-keys exports)]) (hash-set! ht id #t))
+           (let loop ([l l])
+             (for ([form (in-list l)])
+               (match form
+                 [`(define-values ,ids ,_)
+                  (for ([id (in-list (unwrap-list ids))]) (hash-set! ht (unwrap id) #t))]
+                 [`(begin ,forms ...) (loop forms)]
+                 [`,_ (void)])))
+           ht)))
+  ;; Definitions whose calls cannot capture a continuation, for local
+  ;; `set!` conversion here and, through export information, in
+  ;; linklets that import them. A definition must be constant for this.
+  (define capture-frees
+    (if (and eliminate-set!? enforce-constant?)
+        (infer-capture-free-definitions l top-names prim-knowns knowns imports mutated)
+        #hasheq()))
   ;; While schemifying, add calls to install exported values in to the
   ;; corresponding exported `variable` records, but delay those
   ;; installs to the end, if possible
@@ -312,7 +345,12 @@
            [else (reverse accum-exprs)])]
          [else (reverse (append set-vars accum-exprs))])]
        [else
-        (define form (car l))
+        ;; Convert some local `set!`s to `let-values` rebinding, so that the
+        ;; variables are not treated as mutable from here on
+        (define form (if (and eliminate-set!?
+                              (not (aim? target 'cify)))
+                         (eliminate-local-set! (car l) prim-knowns knowns imports mutated top-names capture-frees)
+                         (car l)))
         (define schemified (schemify form
                                      prim-knowns primitives knowns mutated imports exports extra-variables simples
                                      allow-set!-undefined?
@@ -474,7 +512,7 @@
                  (loop (cdr l) mut-l (cons expr (append set-vars accum-exprs)) null knowns)])])])])))
   ;; Return both schemified and known-binding information, where
   ;; the later is used for cross-linklet optimization
-  (values (add-extra-variables schemified) final-knowns mutated))
+  (values (add-extra-variables schemified) final-knowns mutated capture-frees))
 
 (define (make-set-variable id exports knowns mutated [extra-variables #f])
   (define int-id (unwrap id))
@@ -1038,12 +1076,14 @@
                  (define pos (known-struct-metatype-ref-pos k))
                  (define tmp (maybe-tmp (car args) 'v))
                  (define tmp-default (maybe-tmp (cadr args) 'default))
+                 ;; fresh, because `tmp` or `tmp-default` can be a variable
+                 (define c (deterministic-gensym "c"))
                  (define ref
-                   `(let ([c (unsafe-object-type ,tmp)])
-                      (if (unsafe-struct? c ,(schemify type-id 'fresh))
+                   `(let ([,c (unsafe-object-type ,tmp)])
+                      (if (unsafe-struct? ,c ,(schemify type-id 'fresh))
                           ,(if pos
-                               `(unsafe-struct*-ref c ,pos)
-                               `c)
+                               `(unsafe-struct*-ref ,c ,pos)
+                               c)
                           (,s-rator ,tmp ,tmp-default))))
                  (wrap-tmp tmp (car args)
                            (wrap-tmp tmp-default (cadr args)

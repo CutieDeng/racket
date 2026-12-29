@@ -57,7 +57,10 @@
                 (make-struct-type-info `(make-struct-metatype ,name ,parent ,n . ,more) prim-knowns knowns imports mutated))
            => (lambda (sti)
                 (define type (string->uninterned-symbol (symbol->string (unwrap maker))))
-                (define authentic? #t)
+                ;; unless the metatype is authentic, a structure type that is
+                ;; an instance of it can be chaperoned, and then an accessor
+                ;; call can run an interposition procedure
+                (define authentic? (and (struct-type-info-authentic? sti) #t))
                 (define sealed? #f)
                 (values
                  (let* ([knowns (hash-set knowns
@@ -87,7 +90,7 @@
                                               (exact-integer? pos)
                                               (<= 0 pos (sub1 n)))
                                          (hash-set knowns (unwrap st-ref)
-                                                   (known-field-accessor 2 type struct:st #t
+                                                   (known-field-accessor 2 type struct:st authentic?
                                                                          (+ (- (struct-type-info-field-count sti) n) pos)
                                                                          #t))
                                          knowns)]

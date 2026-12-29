@@ -168,6 +168,11 @@
   (define omit-debugging? (not (getenv "PLT_CS_DEBUG")))
   (define measure-performance? (getenv "PLT_LINKLET_TIMES"))
 
+  ;; Local `set!`s can be converted to `let` rebinding by schemify where
+  ;; that is safe. The conversion is off unless this environment variable
+  ;; is set, while defects found in it are being fixed:
+  (define eliminate-local-set!? (and (getenv "PLT_LINKLET_LOCAL_SET") #t))
+
   ;; The difference between this and `PLT_CS_INTERP` is that
   ;; this one keeps using existing compiled code in a machine-specific
   ;; "compiled" directory:
@@ -760,6 +765,7 @@
                            enforce-constant?
                            inline?
                            (not use-prompt?)
+                           eliminate-local-set!?
                            prim-knowns
                            primitives
                            (if cross-machine

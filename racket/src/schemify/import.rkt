@@ -1,5 +1,6 @@
 #lang racket/base
-(require "gensym.rkt")
+(require "gensym.rkt"
+         "known.rkt")
 
 (provide (struct-out import)
          (struct-out import-group)
@@ -8,6 +9,7 @@
          
          import-group-lookup
          import-lookup
+         import-capture-free?
 
          hash-ref-either
          
@@ -39,7 +41,10 @@
   (not (procedure? knowns/proc)))
 
 (define (import-group-lookup g id)
-  (define v (hash-ref (import-group-knowns g) id #f))
+  (define v (let ([v (hash-ref (import-group-knowns g) id #f)])
+              (if (known-procedure/capture-free? v)
+                  (known-procedure/capture-free-inner v)
+                  v)))
   (if v
       (let ([converter (import-group-converter g)])
         (if converter
@@ -49,6 +54,12 @@
 
 (define (import-lookup im)
   (import-group-lookup (import-grp im) (import-ext-id im)))
+
+;; Whether the exporting linklet determined that a call of the imported
+;; procedure is capture-free; see "capture-free.rkt"
+(define (import-capture-free? im)
+  (known-procedure/capture-free?
+   (hash-ref (import-group-knowns (import-grp im)) (import-ext-id im) #f)))
 
 (define (hash-ref-either knowns imports key)
   (or (hash-ref knowns key #f)
