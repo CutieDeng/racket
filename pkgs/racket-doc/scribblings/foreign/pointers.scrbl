@@ -269,6 +269,11 @@ specification is required at minimum:
        references to objects managed by the garbage collector and
        addresses that are outside the garbage collector's space.
 
+       In the @CS[] implementation of Racket, a reference must be to
+       the start of an object. The memory must not hold an address in
+       the middle of an object, such as the address of a pointer with
+       a non-zero offset, even if the object does not move.
+
        For the @BC[] Racket implementation, this allocation mode corresponds
        to @cpp{scheme_malloc} in the C API.}
 
@@ -344,8 +349,19 @@ specification is required at minimum:
 ]
 
 If no mode is specified, then @racket['nonatomic] allocation is used
-when the type is a @racket[_gcpointer]- or @racket[_scheme]-based
-type, and @racket['atomic] allocation is used otherwise.
+when the type is based on @racket[_scheme], @racket[_bytes],
+@racket[_string/utf-16], or @racket[_string/ucs-4] (which includes
+types like @racket[_racket], @racket[_path], and
+@racket[_string/utf-8]), and @racket['atomic] allocation is used
+otherwise, with two exceptions: for a type that is based on
+@racket[_gcpointer], @racket['nonatomic] allocation is used in the
+@BC[] implementation of Racket and @racket['atomic] allocation is used
+in the @CS[] implementation; and for a type that is based on
+@racket[_symbol], @racket['atomic] allocation is used in the @BC[]
+implementation and @racket['nonatomic] allocation is used in the
+@CS[] implementation. Specify @racket['nonatomic] explicitly for
+memory that holds a @racket[_gcpointer] reference to an object that
+the garbage collector can move.
 
 @history[#:changed "6.4.0.10" @elem{Added the @racket['tagged] allocation mode.}
          #:changed "8.0.0.13" @elem{Changed CS to support the @racket['interior] allocation mode.}

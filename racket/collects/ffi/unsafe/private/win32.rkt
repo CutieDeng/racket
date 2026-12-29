@@ -372,11 +372,10 @@
            1))))
 
 (define (string->pointer s)
-  (let ([v (malloc _gcpointer)])
-    (ptr-set! v _string/utf-16 s)
-    (let ([p (ptr-ref v _gcpointer)])
-      (let ([len (utf-16-length s)])
-        (SysAllocStringLen p len)))))
+  ;; `cast` keeps the encoded string traced until the call
+  (let ([p (cast s _string/utf-16 _gcpointer)])
+    (let ([len (utf-16-length s)])
+      (SysAllocStringLen p len))))
 
 (define _SAFEARRAY-pointer (_cpointer 'SAFEARRAY))
 

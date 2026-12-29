@@ -2,6 +2,7 @@
 (require ffi2
          ffi/unsafe/global
          racket/place
+         racket/future
          rackunit
          "make-ffi2-lib.rkt")
 
@@ -81,6 +82,39 @@
     (check double_built_in_orig)
     (check double_built_cb_orig #f)
     (check double_built_in_orig_cb_orig)))
+
+;; A call that fails with an invalid memory reference raises an
+;; exception for the caller, also when the caller is a parallel thread
+;; or a future
+(when (and (eq? 'chez-scheme (system-type 'vm))
+           (memq (system-type) '(unix macosx)))
+  (define-ffi2-procedure strlen_in_orig (ptr_t . -> . size_t #:in-original)
+    #:lib (ffi2-lib #f) #:c-id strlen)
+  (define-ffi2-procedure strlen_in_orig_errno (ptr_t . -> . size_t #:errno #:in-original)
+    #:lib (ffi2-lib #f) #:c-id strlen)
+  (define bad (uintptr_t->ptr_t 4096))
+  (define (fails strlen)
+    (lambda ()
+      (with-handlers ([exn:fail? (lambda (x) (regexp-match? #rx"invalid memory reference" (exn-message x)))])
+        (strlen bad)
+        #f)))
+  (for ([strlen (in-list (list strlen_in_orig strlen_in_orig_errno))])
+    (check-true ((fails strlen)))
+    (let ([r #f])
+      (sync/timeout 20 (thread #:pool 'own (lambda () (set! r ((fails strlen))))))
+      (check-true r))
+    ;; the exception leaves the future; wait until the future runs in a
+    ;; future thread, not in `touch`
+    (let* ([started (box #f)]
+           [f (future (lambda () (set-box! started #t) (strlen bad)))]
+           [r #f])
+      (when (futures-enabled?)
+        (define end (+ (current-inexact-milliseconds) 10000))
+        (let loop ()
+          (unless (or (unbox started) ((current-inexact-milliseconds) . > . end))
+            (loop))))
+      (sync/timeout 20 (thread (lambda () (set! r ((fails (lambda (bad) (touch f))))))))
+      (check-true r))))
 
 (define pl (dynamic-place '(submod (lib "ffi2/tests/original.rkt") run-in-place) 'go))
 (place-channel-put pl (ptr_t->uintptr_t (ffi2-lib-ref test-lib #"double_built")))
