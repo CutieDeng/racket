@@ -75,6 +75,7 @@ extern void S_close_off_segment(thread_gc *tgc, ISPC s, IGEN g);
 extern void S_dirty_set(ptr *loc, ptr x);
 extern void S_young_ref_add(ptr *v, iptr n, IGEN g);
 extern void S_record_init_old(ptr r, iptr i, ptr v);
+extern void S_fasl_log_flush(thread_gc *tgc);
 extern IBOOL S_region_collect_supported(void);
 extern void S_mark_card_dirty(uptr card, IGEN to_g);
 extern void S_scan_dirty(ptr *p, ptr *endp);
@@ -266,6 +267,7 @@ extern ptr S_locked_objects(void);
 extern ptr S_unregister_guardian(ptr tconc);
 extern void S_compact_heap(void);
 extern void S_check_heap(IBOOL aftergc, IGEN target_gen);
+extern void S_register_code_gap(ptr start, ptr end);
 
 /* gc-011.c, gc-011r.c */
 extern void S_gc_011(ptr tc);
@@ -289,9 +291,12 @@ extern ptr S_count_size_increments(ptr ls, IGEN generation);
 /* intern.c */
 extern void S_intern_init(void);
 extern void S_resize_oblist(void);
+extern void S_resize_oblist_for(iptr count);
 extern ptr S_intern(const unsigned char *s);
 extern ptr S_intern_sc(const string_char *s, iptr n, ptr name_str);
+extern ptr S_intern_sc_hc(const string_char *s, iptr n, iptr hc, ptr name_str);
 extern ptr S_intern3(const string_char *pname, iptr plen, const string_char *uname, iptr ulen, ptr pname_str, ptr uame_str);
+extern ptr S_intern3_hc(const string_char *pname, iptr plen, const string_char *uname, iptr ulen, iptr hc, ptr pname_str, ptr uame_str);
 extern ptr S_intern4(ptr sym);
 extern void S_intern_gensym(ptr sym, ptr sym_name);
 extern void S_retrofit_nonprocedure_code(void);

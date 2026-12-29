@@ -64,6 +64,7 @@ static ISPC vspace_spaces[] = {
   space_pure_typed_object,
   space_impure_record,
   space_code,
+  space_data, /* got --- 8-byte PIC slots, updated via the reloc table, not GC-scanned */
   space_data,
   space_data /* reloc --- but not really, since relocs are never in static */
 };
@@ -74,6 +75,149 @@ static ISPC vspace_spaces[] = {
 
 #define segment_align(size) (((size)+bytes_per_segment-1) & ~(bytes_per_segment-1))
 
+/* arm64 PIC (P2.3): on platforms whose code space is plain memory (no
+   MAP_JIT), a PIC (GOT-bearing) image's code+got vspaces need not be
+   copied out of the boot file: the loader takes a code-space block from
+   find_room as usual -- so the range has ordinary static space_code
+   seginfo and the GC cannot tell the difference (the generated GC
+   dereferences SegInfo unchecked on its fast paths, so code must never
+   live outside managed segments) -- and then maps the boot file's pages
+   over it with MAP_PRIVATE|MAP_FIXED.  The baked adrp/ldr pairs are
+   valid because the code lands congruent to its image offset mod 4096
+   (the converter pads each image's data start to a 4096-aligned file
+   offset; checked at run time, copied otherwise -- this also makes the
+   placement page-size-independent, since the window base is page-aligned
+   and 4096 divides every supported page size).  Only the pages relink
+   and the pointer sweep actually write get COW'd; clean code pages stay
+   shared with the file.
+
+   DEFAULT OFF (set PLT_VFASL_CODE_ZC to enable), and that is a MEASURED
+   verdict, not a temporary one: the pages the pointer sweep and relink
+   write are fixed by the object model (a header per code object), so a
+   PIC image dirties ~82% of its code pages no matter how they are
+   backed.  Their page-frame allocation + data movement is unavoidable,
+   and the plain copy path pays it as one warm sequential memcpy -- close
+   to optimal.  Zero-copy variants measured on tarm64le: pure COW +2.5ms,
+   anonymous-overmap+memcpy +4ms (first touch of anonymous pages faults
+   too), MADV_POPULATE_WRITE batching (kept below) +1.8ms -- the residue
+   is kernel-side per-page COW plus read faults on the clean pages the
+   sweep visits.  What zero-copy buys is ~970 clean pages (~4MB) of
+   file-backed, cross-process-shared memory; enable it when that matters
+   more than ~2ms of load time.
+
+   With it enabled, the clean code pages stay MAP_PRIVATE pages of the
+   boot file for the life of the process, so a boot file must be
+   replaced only by renaming a new file over it: rewriting it in place
+   changes the code of running processes in pages they have not yet
+   touched.
+
+   The mapping is writable and executable at once, so there is none for
+   a host that enforces W^X for the whole process
+   (`WRITE_XOR_EXECUTE_CODE`). */
+#if defined(AARCH64) && !defined(CANNOT_READ_DIRECTLY_INTO_CODE) && !defined(WIN32) \
+    && !defined(WRITE_XOR_EXECUTE_CODE)
+# define VFASL_CODE_ZERO_COPY 1
+# include <sys/mman.h>
+# include <unistd.h>
+#endif
+
+/* Set by the boot loader ("scheme.c") while the fasl stream reads from
+   the permanent boot-file mapping: the file descriptor and the mapping
+   base, so the code-space file mapping above can be created.  The fd is
+   only valid during the load (it may be closed afterward). */
+int S_vfasl_mapping_fd = -1;
+uptr S_vfasl_mapping_base = 0;
+
+#ifdef VFASL_CODE_ZERO_COPY
+/* P3 dirty-extent hybrid: the writer appends a dirty-page bitmap (one
+   bit per 4K page over the 4096-aligned [code, got-end) envelope, then
+   a trailing uptr length) to the reloc vspace.  Pages relink and the
+   pointer sweep will write are backed with copied anonymous memory up
+   front -- one bulk memcpy instead of a COW fault per page -- while
+   clean runs of at least ZC_KEEP_PAGES OS pages stay file-backed and
+   shared.  The bitmap is a prediction: a page it misses just COWs. */
+# define ZC_KEEP_PAGES 2
+
+static int zc_os_page_dirty(const octet *dbm, uptr env_pages, uptr env_file_base,
+                            uptr pos, uptr pagesz) {
+  uptr end = pos + pagesz, i, iend;
+  uptr env_file_end = env_file_base + (env_pages << 12);
+  if (end <= env_file_base || pos >= env_file_end) return 0;
+  i = (pos > env_file_base) ? ((pos - env_file_base) >> 12) : 0;
+  iend = ((end < env_file_end ? end : env_file_end) - env_file_base) >> 12;
+  for (; i < iend; i++)
+    if (dbm[i >> 3] & (1 << (i & 7))) return 1;
+  return 0;
+}
+
+static void zc_copy_dirty_extents(uptr w, uptr maplen, uptr pagesz, uptr f0,
+                                  faslFile stream, uptr *vspace_offsets, uptr got_len) {
+  uptr image_rest = vspace_offsets[vspaces_count] - vspace_offsets[vspace_code];
+  uptr env_base, env_pages, bmlen, env_file_base, wpages, j;
+  const octet *dbm; octet *tail;
+  if ((iptr)(stream->end - stream->next) < (iptr)image_rest) return;
+  tail = stream->next + image_rest;
+  env_base = vspace_offsets[vspace_code] & ~(uptr)4095;
+  env_pages = ((vspace_offsets[vspace_got] + got_len) - env_base + 4095) >> 12;
+  memcpy(&bmlen, tail - sizeof(uptr), sizeof(uptr));
+  if (bmlen != ((env_pages + 7) >> 3)) return; /* absent/foreign bitmap: pure COW */
+  dbm = tail - sizeof(uptr) - bmlen;
+  /* 4K-aligned because the caller verified stream->next mod 4096 ==
+     vspace_offsets[vspace_code] mod 4096 */
+  env_file_base = ((uptr)stream->next - S_vfasl_mapping_base)
+                  - (vspace_offsets[vspace_code] - env_base);
+  wpages = maplen / pagesz;
+  j = 0;
+  while (j < wpages) {
+    uptr j0, jend;
+    if (!zc_os_page_dirty(dbm, env_pages, env_file_base, f0 + j * pagesz, pagesz)) {
+      j++;
+      continue;
+    }
+    j0 = j;
+    jend = j + 1;
+    while (jend < wpages) {
+      if (zc_os_page_dirty(dbm, env_pages, env_file_base, f0 + jend * pagesz, pagesz)) {
+        jend++;
+      } else {
+        uptr c = jend;
+        while (c < wpages
+               && !zc_os_page_dirty(dbm, env_pages, env_file_base, f0 + c * pagesz, pagesz))
+          c++;
+        if (((c - jend) < ZC_KEEP_PAGES) && (c < wpages))
+          jend = c + 1; /* swallow a short clean gap; c itself is dirty */
+        else
+          break;
+      }
+    }
+    {
+      /* pre-COW the extent in one kernel pass: anonymous overmap +
+         memcpy would fault per page anyway (zero-fill on first touch),
+         so batch the unavoidable page copies without the per-page trap.
+         On kernels without MADV_POPULATE_WRITE the extent just COWs. */
+#ifdef MADV_POPULATE_WRITE
+      (void)madvise(TO_VOIDP(w + j0 * pagesz), (jend - j0) * pagesz,
+                    MADV_POPULATE_WRITE);
+#endif
+    }
+    j = jend;
+  }
+}
+#endif
+
+/* optimization A: on platforms where CANNOT_READ_DIRECTLY_INTO_CODE forces the
+   code vspace to be read into a temporary and then memcpy'd into the real
+   (MAP_JIT) code space, that temp exists only for the fd-read() path: read()
+   cannot target a JIT-protected page.  When the vfasl source is a permanent
+   mapping with all the bytes present, S_fasl_bytesin degrades to a plain
+   memcpy (a userspace write), which can go straight into the code space under
+   the same write-enabled state the trailing memcpy already relies on.  So skip
+   the temp for the mapping case and copy the code space once instead of twice.
+   Define to 0 to disable (A/B). */
+#ifndef VFASL_CODE_DIRECT_FROM_MAPPING
+# define VFASL_CODE_DIRECT_FROM_MAPPING 1
+#endif
+
 static uptr symbol_pos_to_offset(uptr sym_pos) {
   uptr syms_per_segment = bytes_per_segment / size_symbol;
   uptr segs = sym_pos / syms_per_segment;
@@ -82,9 +226,163 @@ static uptr symbol_pos_to_offset(uptr sym_pos) {
 }
 
 static void relink_code(ptr co, ptr sym_base, ptr *vspaces, uptr *vspace_offsets, IBOOL to_static);
-static ptr find_pointer_from_offset(uptr p_off, ptr *vspaces, uptr *vspace_offsets);
+static ptr find_pointer_from_offset(uptr p_off, ptr *vspaces, uptr *vspace_offsets, int *hint);
 
 static ptr lookup_singleton(iptr which);
+
+/* Set by the boot loader while the fasl stream's buffer is a
+   process-lifetime file mapping: the reloc space, which relinking
+   consumes during the load and which would be dropped afterward
+   anyway (see relink_code), can then point into the mapping instead
+   of being copied into segments.  No heap reference to the mapped
+   bytes survives the load: every code object's reloc field ends up
+   cleared or pointing at a fresh copy in the static generation, the
+   same as with the discarded temporary copy this replaces. */
+int S_vfasl_source_is_permanent_mapping = 0;
+
+/* attribution aid: cumulative per-phase load times, gated by
+   PLT_VFASL_TIMES and reported at exit */
+#include <time.h>
+#include <stdlib.h>
+#include <stdint.h>
+enum {
+  vfasl_phase_copy, vfasl_phase_room, vfasl_phase_memcpy,
+  vfasl_phase_ptr_sweep, vfasl_phase_singletons,
+  vfasl_phase_intern_syms, vfasl_phase_symrefs, vfasl_phase_rtds,
+  vfasl_phase_closures, vfasl_phase_relink, vfasl_phase_count
+};
+static const char *vfasl_phase_names[] = {
+  "room+copy", "  find_room", "  memcpy", "ptr-sweep", "singletons", "intern-syms",
+  "symrefs", "rtds", "closures", "relink-code"
+};
+static uint64_t vfasl_phase_ns[vfasl_phase_count];
+static int vfasl_times_on = -1;
+#ifdef WIN32
+/* system.h already brought in <windows.h> */
+static uint64_t vfasl_now(void) {
+  LARGE_INTEGER freq, count;
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&count);
+  return (uint64_t)((double)count.QuadPart * 1e9 / (double)freq.QuadPart);
+}
+#else
+static uint64_t vfasl_now(void) {
+  struct timespec ts;
+# ifdef CLOCK_MONOTONIC_RAW
+  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+# else
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+# endif
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+#endif
+static void vfasl_report_times(void) {
+  int i;
+  for (i = 0; i < vfasl_phase_count; i++)
+    fprintf(stderr, ";; vfasl %-12s %8.2f ms\n",
+            vfasl_phase_names[i], vfasl_phase_ns[i] / 1e6);
+}
+static void vfasl_times_init(void) {
+  if (vfasl_times_on < 0) {
+    vfasl_times_on = (getenv("PLT_VFASL_TIMES") != NULL);
+    if (vfasl_times_on)
+      atexit(vfasl_report_times);
+  }
+}
+#define VFASL_PHASE_BEGIN() (vfasl_times_on ? vfasl_now() : 0)
+#define VFASL_PHASE_END(t0, phase) \
+  do { if (vfasl_times_on) vfasl_phase_ns[phase] += vfasl_now() - (t0); } while (0)
+
+/* attribution aid: distinct pages written after the initial copy,
+   per vspace, gated by PLT_VFASL_WRITES */
+static int vfasl_writes_on = -1;
+static uptr vfasl_w_base[vspaces_count], vfasl_w_end[vspaces_count];
+static unsigned char *vfasl_w_bits[vspaces_count];
+static uptr vfasl_pages_total[vspaces_count], vfasl_pages_written[vspaces_count];
+/* clean/dirty run-length accounting for the code vspace (planning aid for
+   the dirty-extent hybrid mapping): counts of maximal clean runs by
+   length bucket, and of dirty runs */
+static uptr vfasl_code_clean_runs[5]; /* >=1, >=2, >=4, >=8, >=16 pages */
+static uptr vfasl_code_dirty_runs, vfasl_code_clean_pages_ge4;
+static void vfasl_writes_report(void) {
+  static const char *names[] =
+    { "symbol", "rtd", "closure", "impure", "pure-typed",
+      "impure-record", "code", "got", "data", "reloc" };
+  int s;
+  for (s = 0; s < vspaces_count; s++)
+    if (vfasl_pages_total[s])
+      fprintf(stderr, ";; vfasl writes %-14s %6ld / %6ld pages (%.1f%%)\n",
+              names[s], (long)vfasl_pages_written[s], (long)vfasl_pages_total[s],
+              100.0 * vfasl_pages_written[s] / vfasl_pages_total[s]);
+  if (vfasl_code_dirty_runs)
+    fprintf(stderr, ";; vfasl code runs: dirty %ld; clean >=1 %ld >=2 %ld >=4 %ld >=8 %ld >=16 %ld; clean pages in >=4 runs %ld\n",
+            (long)vfasl_code_dirty_runs,
+            (long)vfasl_code_clean_runs[0], (long)vfasl_code_clean_runs[1],
+            (long)vfasl_code_clean_runs[2], (long)vfasl_code_clean_runs[3],
+            (long)vfasl_code_clean_runs[4], (long)vfasl_code_clean_pages_ge4);
+}
+static void vfasl_writes_begin(ptr *vspaces, uptr *vspace_offsets) {
+  int s;
+  if (vfasl_writes_on < 0) {
+    vfasl_writes_on = (getenv("PLT_VFASL_WRITES") != NULL);
+    if (vfasl_writes_on) atexit(vfasl_writes_report);
+  }
+  if (!vfasl_writes_on) return;
+  for (s = 0; s < vspaces_count; s++) {
+    uptr len = vspace_offsets[s+1] - vspace_offsets[s];
+    uptr npages = (len + 4095) >> 12;
+    vfasl_w_base[s] = (uptr)vspaces[s];
+    vfasl_w_end[s] = (uptr)vspaces[s] + len;
+    vfasl_w_bits[s] = npages ? calloc((npages + 7) >> 3, 1) : NULL;
+    vfasl_pages_total[s] += npages;
+  }
+}
+static void vfasl_writes_end(void) {
+  int s;
+  if (vfasl_writes_on != 1) return;
+  for (s = 0; s < vspaces_count; s++) {
+    if (vfasl_w_bits[s]) {
+      uptr npages = (vfasl_w_end[s] - vfasl_w_base[s] + 4095) >> 12, i;
+      for (i = 0; i < npages; i++)
+        if (vfasl_w_bits[s][i >> 3] & (1 << (i & 7)))
+          vfasl_pages_written[s]++;
+      if (s == vspace_code) {
+        uptr run = 0; int dirty_prev = -1;
+        for (i = 0; i <= npages; i++) {
+          int d = (i < npages) ? ((vfasl_w_bits[s][i >> 3] >> (i & 7)) & 1) : -1;
+          if (d != dirty_prev) {
+            if (dirty_prev == 0) {
+              vfasl_code_clean_runs[0]++;
+              if (run >= 2) vfasl_code_clean_runs[1]++;
+              if (run >= 4) { vfasl_code_clean_runs[2]++; vfasl_code_clean_pages_ge4 += run; }
+              if (run >= 8) vfasl_code_clean_runs[3]++;
+              if (run >= 16) vfasl_code_clean_runs[4]++;
+            } else if (dirty_prev == 1)
+              vfasl_code_dirty_runs++;
+            run = 0;
+            dirty_prev = d;
+          }
+          run++;
+        }
+      }
+      free(vfasl_w_bits[s]);
+      vfasl_w_bits[s] = NULL;
+    }
+    vfasl_w_base[s] = vfasl_w_end[s] = 0;
+  }
+}
+static void vfasl_mark_write(void *addr) {
+  uptr a = (uptr)addr;
+  int s;
+  if (vfasl_writes_on != 1) return;
+  for (s = 0; s < vspaces_count; s++)
+    if (a >= vfasl_w_base[s] && a < vfasl_w_end[s] && vfasl_w_bits[s]) {
+      uptr pg = (a - vfasl_w_base[s]) >> 12;
+      vfasl_w_bits[s][pg >> 3] |= (1 << (pg & 7));
+      return;
+    }
+}
+#define VFASL_MARK(addr) vfasl_mark_write((void *)(addr))
 
 /************************************************************/
 /* Loading                                                  */
@@ -105,6 +403,12 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
   int s;
   void *bv_addr;
   IBOOL to_static = 0;
+#ifdef AARCH64
+  uptr got_len = 0;
+#endif
+#ifdef VFASL_CODE_ZERO_COPY
+  IBOOL code_in_mapping = 0;
+#endif
 
   used_len = sizeof(header);
   if (used_len > input_len)
@@ -125,25 +429,184 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
   }
   vspace_offsets[vspaces_count] = VFASLHEADER_DATA_SIZE(header);
 
+  vfasl_times_init();
+
+  /* attribution aid: report each loaded vfasl block's per-space sizes */
+  if (getenv("PLT_VFASL_STATS")) {
+    static const char *vspace_names[] =
+      { "symbol", "rtd", "closure", "impure", "pure-typed",
+        "impure-record", "code", "got", "data", "reloc" };
+    fprintf(stderr, ";; vfasl block: total %ld", (long)VFASLHEADER_DATA_SIZE(header));
+    for (s = 0; s < vspaces_count; s++) {
+      long sz = (long)(vspace_offsets[s+1] - vspace_offsets[s]);
+      if (sz > 0)
+        fprintf(stderr, " %s %ld", vspace_names[s], sz);
+    }
+    fprintf(stderr, "\n");
+  }
+
   bv_addr = (bv ? &BVIT(bv, size_vfasl_header + offset) : NULL);
 
   to_static = (S_vfasl_boot_mode > 0);
-  
+
+#ifdef AARCH64
+  /* arm64 PIC (P2.2b/c): a GOT-bearing image bakes each pool adrp/ldr
+     pair against the image layout (reproduced below) and truncates the
+     in-object pool quads, so its reloc entries cannot be replayed later:
+     it is only loadable straight to static with relocation dropped. */
+  got_len = VSPACE_LENGTH(vspace_got);
+  if (got_len > 0) {
+    if (!to_static)
+      /* only a boot-file conversion makes a GOT image (see "strip.ss"),
+         so this is a boot file loaded as an ordinary fasl file; nothing
+         has been allocated yet, so the error can be handled */
+      S_error("fasl-read", "vfasl image with PIC GOT relocation can be loaded only from a boot file");
+    else if (S_G.retain_static_relocation)
+      S_error_abort("vfasl: a boot file with PIC GOT relocation cannot be loaded with static relocation retained");
+  }
+#endif
+
+  {
+  uint64_t phase_t0 = VFASL_PHASE_BEGIN();
   for (s = 0; s < vspaces_count; s++) {
     uptr sz = vspace_offsets[s+1] - vspace_offsets[s];
     if (sz > 0) {
+      uint64_t sub_t0 = VFASL_PHASE_BEGIN();
+      if (S_vfasl_source_is_permanent_mapping
+          && !bv
+          && stream
+          && ((s == vspace_reloc) && to_static && !S_G.retain_static_relocation)
+          && (((uptr)stream->next & (byte_alignment - 1)) == 0)
+          && ((iptr)(stream->end - stream->next) >= (iptr)sz)) {
+        /* zero-copy: the space stays in the mapping */
+        vspaces[s] = TO_PTR(stream->next);
+        stream->next += sz;
+        VFASL_PHASE_END(sub_t0, vfasl_phase_room);
+        continue;
+      }
+#ifdef AARCH64
+      if ((s == vspace_code) && (got_len > 0)) {
+        /* arm64 PIC (P2.2b/c): the writer bakes the adrp/ldr pairs from
+           the image layout, so code+got must keep their image-relative
+           distance and land congruent to their image offsets mod 4096.
+           Zero-copy (P2.3, non-MAP_JIT platforms): both vspaces stay in
+           the permanent boot mapping when the converter's alignment pad
+           is in place; the mapping range is made writable+executable, the
+           pages relink and the pointer sweep write get COW'd, and clean
+           code pages stay shared with the file.  Otherwise: one code-space
+           block at a congruent base (static and never swept; slot pointers
+           stay valid because everything a boot image references is itself
+           static), and relink_code fills the slots. */
+        uptr code_to_got = vspace_offsets[vspace_got] - vspace_offsets[vspace_code];
+        uptr span = code_to_got + got_len;
+#ifdef VFASL_CODE_ZERO_COPY
+        {
+          static int zc_off = -1;
+          if (zc_off < 0) zc_off = (getenv("PLT_VFASL_CODE_ZC") == NULL);
+          if (getenv("PLT_VFASL_ZC_DEBUG"))
+            fprintf(stderr, ";; zc? map=%d fd=%d bv=%d stream=%d align=%ld/%ld span-ok=%d\n",
+                    S_vfasl_source_is_permanent_mapping, S_vfasl_mapping_fd,
+                    (bv != (ptr)0), (stream != NULL),
+                    stream ? (long)(((uptr)stream->next) & 4095) : -1,
+                    (long)(vspace_offsets[vspace_code] & 4095),
+                    stream ? ((iptr)(stream->end - stream->next) >= (iptr)span) : -1);
+          if (!zc_off
+              && S_vfasl_source_is_permanent_mapping && (S_vfasl_mapping_fd >= 0)
+              && !bv && stream
+              && ((((uptr)stream->next) & 4095) == (vspace_offsets[vspace_code] & 4095))
+              && ((iptr)(stream->end - stream->next) >= (iptr)span)) {
+            uptr pagesz = (uptr)getpagesize();
+            uptr file_off = (uptr)stream->next - S_vfasl_mapping_base;
+            uptr f0 = file_off & ~(pagesz - 1);
+            uptr head = file_off - f0;
+            uptr maplen = (head + span + (pagesz - 1)) & ~(pagesz - 1);
+            ptr blk; uptr w;
+            find_room(tc, space_code, (to_static ? static_generation : 0), type_untyped,
+                      ptr_align(maplen + 2 * pagesz), blk);
+            w = ((uptr)blk + (pagesz - 1)) & ~(pagesz - 1);
+            /* on failure (W^X policy, etc.), this block is abandoned and
+               the plain path below copies into a new one */
+            if (mmap(TO_VOIDP(w), maplen, PROT_READ|PROT_WRITE|PROT_EXEC,
+                     MAP_PRIVATE|MAP_FIXED, S_vfasl_mapping_fd, (off_t)f0) != MAP_FAILED) {
+              zc_copy_dirty_extents(w, maplen, pagesz, f0, stream, vspace_offsets, got_len);
+              vspaces[s] = TO_PTR(w + head);
+              vspaces[vspace_got] = ptr_add(vspaces[s], code_to_got);
+              S_register_code_gap(blk, vspaces[s]);
+              S_register_code_gap(ptr_add(vspaces[s], sz), ptr_add(blk, ptr_align(maplen + 2 * pagesz)));
+              stream->next += sz;
+              code_in_mapping = 1;
+              VFASL_PHASE_END(sub_t0, vfasl_phase_room);
+              continue;
+            }
+            /* MAP_FAILED (W^X policy, etc.): a failed MAP_FIXED may
+               already have removed the pages at `w`, so map anonymous
+               memory there again before abandoning the block (it stays
+               part of a heap segment); then fall through to the plain
+               copying path below */
+            if (mmap(TO_VOIDP(w), maplen, PROT_READ|PROT_WRITE|PROT_EXEC,
+                     MAP_PRIVATE|MAP_ANON|MAP_FIXED, -1, 0) == MAP_FAILED)
+              S_error_abort("vfasl: cannot restore memory after a failed code mapping");
+            S_register_code_gap(blk, ptr_add(blk, ptr_align(maplen + 2 * pagesz)));
+          }
+        }
+#endif
+        {
+          ptr blk;
+          find_room(tc, space_code, (to_static ? static_generation : 0), type_untyped,
+                    ptr_align(span + 2 * 4096), blk);
+          vspaces[s] = TO_PTR(((((uptr)blk + 4095) & ~(uptr)4095)
+                               + (vspace_offsets[vspace_code] & 4095)));
+          vspaces[vspace_got] = ptr_add(vspaces[s], code_to_got);
+          /* the padding before the code and the GOT slots and padding
+             after it are not objects */
+          S_register_code_gap(blk, vspaces[s]);
+          S_register_code_gap(ptr_add(vspaces[s], sz), ptr_add(blk, ptr_align(span + 2 * 4096)));
+        }
+      } else if ((s == vspace_got) && (got_len > 0)) {
+#ifdef VFASL_CODE_ZERO_COPY
+        if (code_in_mapping) {
+          /* the slots (carrying their markers) stay in the mapping too;
+             relink resolves them in place and only those pages COW */
+          stream->next += sz;
+          VFASL_PHASE_END(sub_t0, vfasl_phase_room);
+          continue;
+        }
+#endif
+        /* placed with the code vspace above; fall through to fill it */
+      } else
+#endif
       if ((s == vspace_reloc) && to_static && !S_G.retain_static_relocation) {
         newspace_find_room(tc, type_untyped, sz, vspaces[s]);
       } else {
         find_room(tc, vspace_spaces[s], (to_static ? static_generation : 0), type_untyped, sz, vspaces[s]);
       }
+      VFASL_PHASE_END(sub_t0, vfasl_phase_room);
       if (bv) {
+        sub_t0 = VFASL_PHASE_BEGIN();
         memcpy(TO_VOIDP(vspaces[s]), bv_addr, sz);
+        VFASL_PHASE_END(sub_t0, vfasl_phase_memcpy);
         bv_addr = TO_VOIDP(ptr_add(TO_PTR(bv_addr), sz));
       } else {
 	ptr dest;
 #ifdef CANNOT_READ_DIRECTLY_INTO_CODE
-	if (s == vspace_code)
+	/* optimization A: for the code space, use the temp only when the read
+	   really needs it (fd-read into a JIT page).  If the source is a
+	   permanent mapping with all `sz` bytes present, S_fasl_bytesin is a
+	   plain memcpy and can target the code space directly. */
+	if (((s == vspace_code)
+#ifdef AARCH64
+	     /* arm64 PIC (P2.2b): a co-allocated GOT sits in the same
+	        (possibly MAP_JIT) code-space block, so a plain read()
+	        cannot target it either */
+	     || ((s == vspace_got) && (got_len > 0))
+#endif
+	     )
+#if VFASL_CODE_DIRECT_FROM_MAPPING
+	    && !(S_vfasl_source_is_permanent_mapping
+	         && stream
+	         && ((iptr)(stream->end - stream->next) >= (iptr)sz))
+#endif
+	    )
 	  newspace_find_room(tc, type_untyped, sz, dest);
 	else
 	  dest = vspaces[s];
@@ -222,6 +685,10 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
   } while (0)
 #define SPACE_PTR(off) TO_VOIDP(ptr_add(vspaces[s2], (off) - offset2))
 
+  VFASL_PHASE_END(phase_t0, vfasl_phase_copy);
+  vfasl_writes_begin(vspaces, vspace_offsets);
+  phase_t0 = VFASL_PHASE_BEGIN();
+
   /* Fix up pointers. The initial content has all pointers relative to
      the start of the data. Since the spaces of referenced pointers
      may be discontiguous, use `find_pointer_from_offset` to get each
@@ -229,6 +696,7 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
   {
     SPACE_OFFSET_DECLS;
     uptr p_off = 0;
+    int target_hint = 0;
     while (bm != bm_end) {
       octet m = *bm;
 #     define MAYBE_FIXUP(i)                                             \
@@ -236,7 +704,7 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
         ptr *p3;                                                        \
         INC_SPACE_OFFSET(p_off);                                        \
         p3 = SPACE_PTR(p_off);                                          \
-        *p3 = find_pointer_from_offset((uptr)*p3, vspaces, vspace_offsets); \
+        VFASL_MARK(p3); *p3 = find_pointer_from_offset((uptr)*p3, vspaces, vspace_offsets, &target_hint); \
       }                                                                 \
       p_off += sizeof(uptr);
 
@@ -254,6 +722,9 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
     }
   }
 
+  VFASL_PHASE_END(phase_t0, vfasl_phase_ptr_sweep);
+  phase_t0 = VFASL_PHASE_BEGIN();
+
   /* Replace references to singletons like "" and #vu8().
      This needs to be before interning symbols, in case ""
      is a symbol name. */
@@ -266,9 +737,12 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
       r_off = singletonrefs[i];
       INC_SPACE_OFFSET(r_off);
       ref = SPACE_PTR(r_off);
-      *ref = lookup_singleton(UNFIX(*ref));
+      VFASL_MARK(ref); *ref = lookup_singleton(UNFIX(*ref));
     }
   }
+
+  VFASL_PHASE_END(phase_t0, vfasl_phase_singletons);
+  phase_t0 = VFASL_PHASE_BEGIN();
 
   /* Intern symbols */
   {
@@ -278,6 +752,14 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
 
     if (sym != end_syms) {
       tc_mutex_acquire();
+
+      /* size the symbol table for this image's symbols up front (an
+         upper bound: the space may include segment padding); only while
+         booting, when no other thread can walk the table: outside a
+         collection, the old table is freed right away, and `oblist`
+         walks it without holding the mutex */
+      if (S_vfasl_boot_mode > 0)
+        S_resize_oblist_for(VSPACE_LENGTH(vspace_symbol) / size_symbol);
 
       while (sym < end_syms) {
         ptr isym;
@@ -298,6 +780,7 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
 
         uninterned = (SYMPVAL(sym) == Sfalse);
 
+        VFASL_MARK(TO_VOIDP(UNTYPE(sym, type_symbol)));
         INITSYMVAL(sym) = sunbound;
         INITSYMCODE(sym, S_G.nonprocedure_code);
 
@@ -309,6 +792,7 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
           isym = S_intern4(sym);
           if (isym != sym) {
             /* The symbol was already interned, so point to the existing one */
+            VFASL_MARK(TO_VOIDP(UNTYPE(sym, type_symbol)));
             INITSYMVAL(sym) = isym;
             if (S_vfasl_boot_mode > 0) {
               IGEN gen = SegInfo(ptr_get_segment(isym))->generation;
@@ -329,6 +813,9 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
     }
   }
 
+  VFASL_PHASE_END(phase_t0, vfasl_phase_intern_syms);
+  phase_t0 = VFASL_PHASE_BEGIN();
+
   /* Replace symbol references with interned references */
   {
     SPACE_OFFSET_DECLS;
@@ -348,6 +835,9 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
     }
   }
   
+  VFASL_PHASE_END(phase_t0, vfasl_phase_symrefs);
+  phase_t0 = VFASL_PHASE_BEGIN();
+
   /* Intern rtds */
   if (VSPACE_LENGTH(vspace_rtd) > 0) {
     ptr rtd = TYPE(vspaces[vspace_rtd], type_typed_object);
@@ -376,8 +866,10 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
       parent_rtd = rtd_parent(rtd);
       if (parent_rtd != Sfalse) {
         ptr parent_uid = RECORDDESCUID(parent_rtd);
-        if (!Ssymbolp(parent_uid))
+        if (!Ssymbolp(parent_uid)) {
+          VFASL_MARK(TO_VOIDP(UNTYPE(rtd, type_typed_object)));
           rtd_parent(rtd) = parent_uid;
+        }
       }
 
       new_rtd = rtd;
@@ -408,10 +900,13 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
       uid = RECORDDESCUID(rtd);
       if (!Ssymbolp(uid)) {
         /* uid is replacement interned rtd */
-        *ref = uid;
+        VFASL_MARK(ref); *ref = uid;
       }
     }
   }
+
+  VFASL_PHASE_END(phase_t0, vfasl_phase_rtds);
+  phase_t0 = VFASL_PHASE_BEGIN();
 
   /* Fix code pointers on closures */
   {
@@ -429,10 +924,14 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
       printf("\n");
 #endif
 
+      VFASL_MARK(TO_VOIDP(UNTYPE(cl, type_closure)));
       SETCLOSCODE(cl,code);
       cl = ptr_add(cl, size_closure(CLOSLEN(cl)));
     }
   }
+
+  VFASL_PHASE_END(phase_t0, vfasl_phase_closures);
+  phase_t0 = VFASL_PHASE_BEGIN();
 
   /* Fix code via relocations */
   {    
@@ -446,12 +945,17 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
     }
   }
 
+  VFASL_PHASE_END(phase_t0, vfasl_phase_relink);
+  }
+  vfasl_writes_end();
+
   /* Turn result offset into a value, unboxing if it's a box (which
      supports a symbol result, for example). */
   {
     ptr v;
     ITYPE t;
-    v = find_pointer_from_offset(VFASLHEADER_RESULT_OFFSET(header), vspaces, vspace_offsets);
+    int result_hint = 0;
+    v = find_pointer_from_offset(VFASLHEADER_RESULT_OFFSET(header), vspaces, vspace_offsets, &result_hint);
     if (((t = TYPEBITS(v)) == type_typed_object)
         && TYPEP(TYPEFIELD(v), mask_box, type_box))
       v = Sunbox(v);
@@ -478,6 +982,7 @@ ptr S_vfasl_to(ptr bv)
 #define VFASL_RELOC_POS(p) (UNFIX(p) >> vfasl_reloc_tag_bits)
 
 static void relink_code(ptr co, ptr sym_base, ptr *vspaces, uptr *vspace_offsets, IBOOL to_static) {
+  int target_hint = 0;
     ptr t; iptr a, m, n;
 
     t = CODERELOC(co);
@@ -506,6 +1011,9 @@ static void relink_code(ptr co, ptr sym_base, ptr *vspaces, uptr *vspace_offsets
     n = 0;
     while (n < m) {
       uptr entry, item_off, code_off; ptr obj; I32 saved_off;
+#ifdef AARCH64
+      uptr *got_slot = NULL;
+#endif
 
         entry = RELOCIT(t, n); n += 1;
         if (RELOC_EXTENDED_FORMAT(entry)) {
@@ -515,11 +1023,31 @@ static void relink_code(ptr co, ptr sym_base, ptr *vspaces, uptr *vspace_offsets
             item_off = RELOC_ITEM_OFFSET(entry);
             code_off = RELOC_CODE_OFFSET(entry);
         }
+#ifdef AARCH64
+        if ((RELOC_TYPE(entry) == reloc_arm64_got)
+            && ((vspace_offsets[vspace_got+1] - vspace_offsets[vspace_got]) > 0)
+            && ((CODETYPE(co) & (code_flag_template << code_flags_offset)) == 0)) {
+          /* arm64 PIC (P2.2c): the pool quad was truncated from the code
+             object; this entry's code-offset field carries the absolute GOT
+             byte offset of its (deduped) slot, and the slot holds the vfasl
+             marker until resolved below and written back in place -- the
+             code page is never touched.  Pool entries are the reloc table's
+             suffix, so not advancing the `a` cursor disturbs nothing.  (A
+             template code object keeps its pool in-object -- the writer
+             skips it -- because S_instantiate_code_object replays the
+             retained reloc table against the in-object quads.) */
+          got_slot = TO_VOIDP(ptr_add(vspaces[vspace_got], code_off));
+          obj = (ptr)*got_slot;
+        } else {
+#endif
         a += code_off;
 
         /* offset is stored in place of constant-loading code: */
         memcpy(&saved_off, TO_VOIDP((ptr)((uptr)co + a)), sizeof(I32));
         obj = (ptr)(iptr)saved_off;
+#ifdef AARCH64
+        }
+#endif
 
         if (FIXMEDIATE(obj)) {
           if (Sfixnump(obj)) {
@@ -550,7 +1078,7 @@ static void relink_code(ptr co, ptr sym_base, ptr *vspaces, uptr *vspace_offsets
         } else {
           uptr offset = (uptr)obj;
 
-          obj = find_pointer_from_offset(offset, vspaces, vspace_offsets);
+          obj = find_pointer_from_offset(offset, vspaces, vspace_offsets, &target_hint);
           if (TYPEBITS(obj) == type_typed_object) {
             ptr tf = TYPEFIELD(obj);
             if (TYPEP(tf, mask_record, type_record)) {
@@ -572,18 +1100,32 @@ static void relink_code(ptr co, ptr sym_base, ptr *vspaces, uptr *vspace_offsets
           }
         }
 
+#ifdef AARCH64
+        if (got_slot) {
+          *got_slot = (uptr)obj + item_off;
+          VFASL_MARK(got_slot);
+          continue;
+        }
+#endif
+        VFASL_MARK(TO_VOIDP((uptr)UNTYPE(co, type_typed_object) + a));
         S_set_code_obj("vfasl", RELOC_TYPE(entry), co, a, obj, item_off);
     }
 }
 
-static ptr find_pointer_from_offset(uptr p_off, ptr *vspaces, uptr *vspace_offsets)
+static ptr find_pointer_from_offset(uptr p_off, ptr *vspaces, uptr *vspace_offsets, int *hint)
 {
-  int s = 0;
+  int s = *hint;
   ITYPE t = TYPEBITS(p_off);
 
   p_off = (uptr)UNTYPE(p_off, t);
-  while (p_off >= vspace_offsets[s+1])
-    s++;
+  /* references cluster by target space, so first try where the
+     previous reference landed */
+  if ((p_off < vspace_offsets[s]) || (p_off >= vspace_offsets[s+1])) {
+    s = 0;
+    while (p_off >= vspace_offsets[s+1])
+      s++;
+    *hint = s;
+  }
 
   return TYPE(ptr_add(vspaces[s], p_off - vspace_offsets[s]), t);
 }

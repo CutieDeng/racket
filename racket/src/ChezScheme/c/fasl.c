@@ -209,6 +209,329 @@
 
 #define PREPARE_BYTEVECTOR(bv,n) {if (bv == Sfalse || Sbytevector_length(bv) < (n)) bv = S_bytevector(n);}
 
+/* Objects created by `faslin` normally go to generation 0. When the
+   thread's `fasl_gen` is set (see `s_set_fasl_gen` in "prim5.c"),
+   they are allocated directly into that generation, so that a startup
+   window that loads a lot of code does not copy it through the young
+   generations first. Such objects can refer to younger objects
+   (symbols interned on the way, external literals, existing record
+   types), so every pointer-holding object is logged and, when the
+   read completes, registered for the collector to sweep as a root
+   until its targets are no longer younger (see "gc.c"). Dirty cards
+   would not do for that: they skip immutable record fields and a
+   closure's code pointer, and code segments have none.
+
+   A read can stop with an error at any point, and what it allocated
+   stays in the older generation, where the collector sweeps the logged
+   objects whole and walks records and words of unreachable objects,
+   too (the dirty sweeps). So an object is never left with words that
+   were not written: a vector's elements and a record's fields are
+   cleared when it is allocated, a record gets its type at once (see
+   `fasl_record`), and a closure and a code object are logged only when
+   they are complete (until then, the collector sweeps neither, and a
+   closure's words are fixnums). That holds when every kind of object
+   goes to the older generation; with a `fasl_gen_mask` that leaves a
+   kind in generation 0 (an experiment, see PLT_STARTUP_FASL_MASK in
+   "rumble/memory.ss"), a logged object can refer to an unfinished
+   object there, and a read that stops can crash a later collection.
+   The strings
+   used as scratch buffers, the graph table, weak pairs, ephemerons
+   and hashtable cells stay in generation 0. */
+#define FASL_GEN(tc) (THREAD_GC(tc)->fasl_gen)
+/* kinds of object, each enabled by a bit of `fasl_gen_mask` */
+#define FG_PAIR 1
+#define FG_BOX 2
+#define FG_VECTOR 4
+#define FG_STENCIL 8
+#define FG_RECORD 16
+#define FG_CLOSURE 32
+#define FG_TLC 64
+#define FG_NUMBER 128
+#define FG_DATA 256
+#define FG_CODE 512
+#define FASL_GEN_K(tc, bit) ((THREAD_GC(tc)->fasl_gen_mask & (bit)) ? THREAD_GC(tc)->fasl_gen : 0)
+
+/* Registers objects that a read allocated into an older generation but
+   did not finish registering, because it stopped with an error (which
+   skips `fasl_gen_finish`); called when the next read begins and at the
+   start of each collection. They are registered at the generation of
+   the oldest of them, since `fasl_gen` may have been reset since. */
+void S_fasl_log_flush(thread_gc *tgc) {
+  iptr i, n = tgc->fasl_log_n;
+  IGEN g = 0;
+  if (n == 0) return;
+  for (i = 0; i < n; i++) {
+    IGEN pg = SegInfo(ptr_get_segment(tgc->fasl_log[i]))->generation;
+    if (pg > g) g = pg;
+  }
+  S_young_ref_add(tgc->fasl_log, n, g);
+  tgc->fasl_log_n = 0;
+}
+
+static void fasl_gen_begin(ptr tc) {
+  S_fasl_log_flush(THREAD_GC(tc));
+}
+
+static void fasl_gen_log(ptr tc, ptr p) {
+  thread_gc *tgc = THREAD_GC(tc);
+  if (tgc->fasl_log_n == tgc->fasl_log_cap) {
+    iptr cap = (tgc->fasl_log_cap == 0) ? 1024 : tgc->fasl_log_cap * 2;
+    ptr *v = realloc(tgc->fasl_log, cap * sizeof(ptr));
+    if (v == NULL) S_error_abort("out of memory for the fasl allocation log");
+    tgc->fasl_log = v;
+    tgc->fasl_log_cap = cap;
+  }
+  tgc->fasl_log[tgc->fasl_log_n++] = p;
+}
+
+static void fasl_gen_finish(ptr tc) {
+  thread_gc *tgc = THREAD_GC(tc);
+  if (tgc->fasl_log_n > 0)
+    S_young_ref_add(tgc->fasl_log, tgc->fasl_log_n, tgc->fasl_gen);
+  tgc->fasl_log_n = 0;
+}
+
+/* allocation into the read's generation; each falls back to the usual
+   allocator when that generation is 0 */
+
+static ptr fasl_cons(ptr tc, ptr car, ptr cdr) {
+  IGEN g = FASL_GEN_K(tc, FG_PAIR); ptr p;
+  if (g == 0) return Scons(car, cdr);
+  find_room(tc, space_impure, g, type_pair, size_pair, p);
+  INITCAR(p) = car;
+  INITCDR(p) = cdr;
+  fasl_gen_log(tc, p);
+  return p;
+}
+
+static ptr fasl_weak_cons(ptr tc) {
+  return S_cons_in(tc, space_weakpair, 0, FIX(0), FIX(0));
+}
+
+static ptr fasl_ephemeron(ptr tc) {
+  return S_ephemeron_cons_in(0, FIX(0), FIX(0));
+}
+
+static ptr fasl_box(ptr tc) {
+  IGEN g = FASL_GEN_K(tc, FG_BOX); ptr p;
+  if (g == 0) return Sbox(FIX(0));
+  find_room(tc, space_impure, g, type_typed_object, size_box, p);
+  BOXTYPE(p) = type_box;
+  INITBOXREF(p) = FIX(0);
+  fasl_gen_log(tc, p);
+  return p;
+}
+
+static ptr fasl_vector(ptr tc, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_VECTOR); ptr p;
+  if (g == 0) return S_vector(n);
+  if (n == 0) return S_G.null_vector;
+  p = S_vector_in(tc, space_impure, g, n);
+  {
+    iptr i;
+    for (i = 0; i < n; i++) INITVECTIT(p, i) = FIX(0);
+  }
+  /* the collector zero-pads objects it copies into impure spaces, since
+     a dirty-card sweep scans every word there; do the same */
+  if ((n & 1) == 0) INITVECTIT(p, n) = FIX(0);
+  fasl_gen_log(tc, p);
+  return p;
+}
+
+static ptr fasl_stencil_vector(ptr tc, uptr type, uptr mask) {
+  IGEN g = FASL_GEN_K(tc, FG_STENCIL); ptr p; iptr n, d;
+  if (g == 0)
+    return (type == type_stencil_vector) ? S_stencil_vector(mask) : S_system_stencil_vector(mask);
+  if (mask >= ((uptr)1 << stencil_vector_mask_bits))
+    S_error("", "invalid stencil vector mask request");
+  n = Spopcount(mask);
+  d = size_stencil_vector(n);
+  find_room(tc, space_impure, g, type_typed_object, d, p);
+  VECTTYPE(p) = (mask << stencil_vector_mask_offset) | type;
+  {
+    iptr i;
+    for (i = 0; i < n; i++) INITSTENVECTIT(p, i) = FIX(0);
+  }
+  if ((n & 1) == 0) INITSTENVECTIT(p, n) = FIX(0);
+  fasl_gen_log(tc, p);
+  return p;
+}
+
+/* `bytes` is `size_record_inst` of the size that `rtd` records */
+static ptr fasl_record_alloc(ptr tc, iptr bytes, ptr rtd) {
+  IGEN g = FASL_GEN_K(tc, FG_RECORD); ptr p;
+  if (g == 0) {
+    p = S_record(bytes);
+    RECORDINSTTYPE(p) = rtd;
+    return p;
+  }
+  find_room(tc, space_impure_record, g, type_typed_object, bytes, p);
+  RECORDINSTTYPE(p) = rtd;
+  /* fields and padding; a fixnum 0 in a pointer field */
+  memset(TO_VOIDP(&RECORDINSTIT(p, 0)), 0, bytes - ptr_bytes);
+  fasl_gen_log(tc, p);
+  return p;
+}
+
+static ptr fasl_closure(ptr tc, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_CLOSURE); ptr p; iptr d;
+  if (g == 0) return S_closure((ptr)0, n);
+  d = size_closure(n);
+  find_room(tc, space_closure, g, type_closure, d, p);
+  /* logged by the caller when the entry is set (`fasl_gen_log_complete`) */
+  CLOSENTRY(p) = (ptr)0;
+  {
+    iptr i;
+    for (i = 0; i < n; i++) CLOSIT(p, i) = FIX(0);
+  }
+  if ((n & 1) == 0) CLOSIT(p, n) = FIX(0);
+  return p;
+}
+
+/* for a closure from `fasl_closure` and a code object from `fasl_code`,
+   once it is complete */
+static void fasl_gen_log_complete(ptr tc, ptr p, uptr bit) {
+  if (FASL_GEN_K(tc, bit) != 0) fasl_gen_log(tc, p);
+}
+
+static ptr fasl_tlc(ptr tc, ptr keyval, ptr ht, ptr next) {
+  (void)tc;
+  return S_tlc(keyval, ht, next);
+}
+
+static ptr fasl_ratnum(ptr tc) {
+  IGEN g = FASL_GEN_K(tc, FG_NUMBER); ptr p;
+  if (g == 0) return S_rational(FIX(0), FIX(0));
+  find_room(tc, space_impure, g, type_typed_object, size_ratnum, p);
+  RATTYPE(p) = type_ratnum;
+  RATNUM(p) = FIX(0);
+  RATDEN(p) = FIX(0);
+  ((ptr *)TO_VOIDP(UNTYPE(p, type_typed_object)))[3] = FIX(0); /* padding */
+  fasl_gen_log(tc, p);
+  return p;
+}
+
+static ptr fasl_exactnum(ptr tc) {
+  IGEN g = FASL_GEN_K(tc, FG_NUMBER); ptr p;
+  if (g == 0) return S_exactnum(FIX(0), FIX(0));
+  find_room(tc, space_impure, g, type_typed_object, size_exactnum, p);
+  EXACTNUM_TYPE(p) = type_exactnum;
+  EXACTNUM_REAL_PART(p) = FIX(0);
+  EXACTNUM_IMAG_PART(p) = FIX(0);
+  ((ptr *)TO_VOIDP(UNTYPE(p, type_typed_object)))[3] = FIX(0); /* padding */
+  fasl_gen_log(tc, p);
+  return p;
+}
+
+static ptr fasl_inexactnum(ptr tc, double rp, double ip) {
+  IGEN g = FASL_GEN_K(tc, FG_NUMBER); ptr p;
+  if (g == 0) return S_inexactnum(rp, ip);
+  find_room(tc, space_data, g, type_typed_object, size_inexactnum, p);
+  INEXACTNUM_TYPE(p) = type_inexactnum;
+  INEXACTNUM_REAL_PART(p) = rp;
+  INEXACTNUM_IMAG_PART(p) = ip;
+  return p;
+}
+
+static ptr fasl_flonum(ptr tc, double x) {
+  IGEN g = FASL_GEN_K(tc, FG_NUMBER); ptr p;
+  if (g == 0) return Sflonum(x);
+  find_room(tc, space_data, g, type_flonum, size_flonum, p);
+  FLODAT(p) = x;
+  return p;
+}
+
+static ptr fasl_string(ptr tc, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_DATA); ptr p; iptr d;
+  if (g == 0) return S_string((char *)0, n);
+  if (n == 0) return S_G.null_string;
+  if ((uptr)n > (uptr)maximum_string_length)
+    S_error("", "invalid string size request");
+  d = size_string(n);
+  find_room(tc, space_data, g, type_typed_object, d, p);
+  STRTYPE(p) = (n << string_length_offset) | type_string;
+  return p;
+}
+
+static ptr fasl_fxvector(ptr tc, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_DATA); ptr p; iptr d;
+  if (g == 0) return S_fxvector(n);
+  if (n == 0) return S_G.null_fxvector;
+  if ((uptr)n > (uptr)maximum_fxvector_length)
+    S_error("", "invalid fxvector size request");
+  d = size_fxvector(n);
+  find_room(tc, space_data, g, type_typed_object, d, p);
+  FXVECTOR_TYPE(p) = (n << fxvector_length_offset) | type_fxvector;
+  return p;
+}
+
+static ptr fasl_flvector(ptr tc, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_DATA); ptr p; iptr d;
+  if (g == 0) return S_flvector(n);
+  if (n == 0) return S_G.null_flvector;
+  if ((uptr)n > (uptr)maximum_flvector_length)
+    S_error("", "invalid flvector size request");
+  d = size_flvector(n);
+  find_room(tc, space_data, g, type_typed_object, d, p);
+  FLVECTOR_TYPE(p) = (n << flvector_length_offset) | type_flvector;
+  return p;
+}
+
+static ptr fasl_bytevector(ptr tc, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_DATA); ptr p; iptr d;
+  if (g == 0) return S_bytevector(n);
+  if (n == 0) return S_G.null_bytevector;
+  if ((uptr)n > (uptr)maximum_bytevector_length)
+    S_error("", "invalid bytevector size request");
+  d = size_bytevector(n);
+  find_room(tc, space_data, g, type_typed_object, d, p);
+  BYTEVECTOR_TYPE(p) = (n << bytevector_length_offset) | type_bytevector;
+  return p;
+}
+
+static ptr fasl_bignum(ptr tc, iptr n, IBOOL sign) {
+  IGEN g = FASL_GEN_K(tc, FG_NUMBER); ptr p; iptr d;
+  if (g == 0) return S_bignum(tc, n, sign);
+  if ((uptr)n > (uptr)maximum_bignum_length)
+    S_error("", "invalid bignum size request");
+  USE_TRAP_FUEL(tc, n);
+  d = size_bignum(n);
+  find_room(tc, space_data, g, type_typed_object, d, p);
+  BIGTYPE(p) = (uptr)n << bignum_length_offset | sign << bignum_sign_offset | type_bignum;
+  return p;
+}
+
+static ptr fasl_code(ptr tc, iptr type, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_CODE); ptr p; iptr d;
+  if (g == 0) return S_code(tc, type, n);
+  if ((uptr)n > (uptr)most_positive_fixnum)
+    S_error("", "invalid code size request");
+  d = size_code(n);
+  find_room(tc, space_code, g, type_typed_object, d, p);
+  CODETYPE(p) = type;
+  CODELEN(p) = n;
+  /* logged by the caller when its fields and relocations are read
+     (`fasl_gen_log_complete`) */
+  CODENAME(p) = Sfalse;
+  CODEARITYMASK(p) = FIX(0);
+  CODEINFO(p) = Sfalse;
+  CODEPINFOS(p) = Snil;
+  CODERELOC(p) = (ptr)0;
+  S_record_code_mod(tc, (uptr)TO_PTR(&CODEIT(p,0)), (uptr)n);
+  return p;
+}
+
+static ptr fasl_relocation_table(ptr tc, iptr n) {
+  IGEN g = FASL_GEN_K(tc, FG_CODE); ptr p; iptr d;
+  if (g == 0) return S_relocation_table(n);
+  if ((uptr)n > (uptr)most_positive_fixnum)
+    S_error("", "invalid relocation table size request");
+  d = size_reloc_table(n);
+  find_room(tc, space_data, g, type_untyped, d, p);
+  RELOCSIZE(p) = n;
+  return p;
+}
+
 /* locally defined functions */
 static iptr uf_read(unbufFaslFile uf, octet *s, iptr n);
 static void uf_skipbytes(unbufFaslFile uf, iptr n);
@@ -216,7 +539,7 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals);
 static ptr bv_fasl_entry(ptr tc, ptr bv, IFASLCODE ty, uptr offset, uptr len, faslFile f, ptr externals);
 static void fillFaslFile(faslFile f);
 static void toolarge(ptr path);
-static iptr iptrin(faslFile f);
+static iptr iptrin_slow(faslFile f);
 static int must_bytein(faslFile f);
 static uptr uptrin_slow(faslFile f, INT *bytes_consumed);
 static void skipbytes(iptr n, faslFile f);
@@ -224,6 +547,7 @@ static iptr sizein(faslFile f);
 static float singlein(faslFile f);
 static double doublein(faslFile f);
 static iptr stringin(ptr *pstrbuf, iptr start, faslFile f);
+static iptr symbolin(ptr *pstrbuf, iptr start, faslFile f, iptr *phc);
 static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f);
 static void fasl_record(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f, iptr size);
 static IBOOL rtd_equiv(ptr x, ptr y);
@@ -430,6 +754,16 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
       case fasl_type_revisit:
       case fasl_type_visit_revisit:
         break;
+#ifdef fasl_type_padding
+      case fasl_type_padding:
+        /* arm64 PIC boot alignment: a converter-inserted gap so the next
+           entry's vfasl image data starts on a 4096-aligned file offset
+           (see vfasl.c); guarded by #ifdef so the pb bootstrap kernel
+           (checked-in equates.h without the constant) still builds --
+           pb boots carry no padding entries */
+        skipbytes(sizein(f), f);
+        continue;
+#endif
       case fasl_type_terminator:
         return Seof_object;
       default:
@@ -454,7 +788,11 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
         Scompact_heap();
       }
 
-      S_thread_start_code_write(tc, S_vfasl_boot_mode ? static_generation : 0, 1, NULL, 0);
+      {
+        IGEN cwg = S_vfasl_boot_mode ? static_generation : FASL_GEN(tc);
+        S_thread_start_code_write(tc, cwg, cwg == 0, NULL, 0);
+      }
+      fasl_gen_begin(tc);
 
       switch (ty) {
         case fasl_type_gzip:
@@ -510,8 +848,12 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
       }
       if (old_mode == FASL_BUFFER_READ_MINIMAL)
         in_f->buffer_mode = old_mode;
+      fasl_gen_finish(tc);
       S_flush_instruction_cache(tc);
-      S_thread_end_code_write(tc, S_vfasl_boot_mode ? static_generation : 0, 1, NULL, 0);
+      {
+        IGEN cwg = S_vfasl_boot_mode ? static_generation : FASL_GEN(tc);
+        S_thread_end_code_write(tc, cwg, cwg == 0, NULL, 0);
+      }
       return x;
     } else {
       skipbytes(size, f);
@@ -521,8 +863,10 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
 
 static ptr bv_fasl_entry(ptr tc, ptr bv, int ty, uptr offset, uptr len, faslFile f, ptr externals) {
   ptr x; ptr strbuf = S_G.null_string;
+  IGEN cwg = S_vfasl_boot_mode ? static_generation : FASL_GEN(tc);
 
-  S_thread_start_code_write(tc, S_vfasl_boot_mode ? static_generation : 0, 1, NULL, 0);
+  S_thread_start_code_write(tc, cwg, cwg == 0, NULL, 0);
+  fasl_gen_begin(tc);
 
   if (ty == fasl_type_vfasl) {
     x = S_vfasl(bv, f, offset, len);
@@ -533,8 +877,9 @@ static ptr bv_fasl_entry(ptr tc, ptr bv, int ty, uptr offset, uptr len, faslFile
     S_error2("", "bad fasl entry type ~d found in ~a", FIX(ty), f->uf.path);
   }
 
+  fasl_gen_finish(tc);
   S_flush_instruction_cache(tc);
-  S_thread_end_code_write(tc, S_vfasl_boot_mode ? static_generation : 0, 1, NULL, 0);
+  S_thread_end_code_write(tc, cwg, cwg == 0, NULL, 0);
 
   return x;
 }
@@ -688,7 +1033,7 @@ static void toolarge(ptr path) {
 
 #define bytein(f) (((f)->next == (f)->end) ? must_bytein(f) : *((f)->next++))
 
-static iptr iptrin(faslFile f) {
+static iptr iptrin_slow(faslFile f) {
   uptr n, m; octet k, k0;
 
   k0 = k = bytein(f);
@@ -760,10 +1105,35 @@ static uptr uptrin_slow(faslFile f, INT *bytes_consumed) {
   return n;
 }
 
-#define uptrin(f) uptrin_slow(f, NULL)
+/* The one-byte case dominates: lengths, small counts, relocation
+   offsets, and every character of a symbol or string are read through
+   these decoders, and almost all of them fit in one byte.  Take that
+   byte straight from the buffer and fall back to the general decoders
+   for a multi-byte value or an empty buffer. */
+FORCEINLINE uptr uptrin_fast(faslFile f) {
+  if (f->next != f->end) {
+    octet k = *(f->next);
+    if (!(k & 0x80)) { f->next++; return (uptr)k; }
+  }
+  return uptrin_slow(f, NULL);
+}
+
+FORCEINLINE iptr iptrin(faslFile f) {
+  if (f->next != f->end) {
+    octet k = *(f->next);
+    if (!(k & 1)) {
+      iptr n = (iptr)((k & 0x7f) >> 1);
+      f->next++;
+      return (k & 0x80) ? -n : n;
+    }
+  }
+  return iptrin_slow(f);
+}
+
+#define uptrin(f) uptrin_fast(f)
 
 static iptr sizein(faslFile f) {
-  iptr n = uptrin_slow(f, NULL);
+  iptr n = (iptr)uptrin_fast(f);
   if ((uptr)n > (uptr)most_positive_fixnum)
     toolarge(f->uf.path);
   return n;
@@ -803,16 +1173,38 @@ static iptr stringin(ptr *pstrbuf, iptr start, faslFile f) {
   return n;
 }
 
+/* Like `stringin`, but also computes the symbol-name hash of the decoded
+   characters (the same value as `hash_sc` in intern.c), so that interning
+   the symbol does not need a second pass over the name. */
+static iptr symbolin(ptr *pstrbuf, iptr start, faslFile f, iptr *phc) {
+  iptr end, n, i; ptr p = *pstrbuf; uptr h;
+
+  end = start + (n = sizein(f));
+  if (Sstring_length(*pstrbuf) < end) {
+     ptr newp = S_string((char *)0, end);
+     for (i = 0; i != start; i += 1) Sstring_set(newp, i, Sstring_ref(p, i));
+     *pstrbuf = p = newp;
+  }
+  h = SYM_HASH_INIT(n);
+  for (i = start; i != end; i += 1) {
+    uptr c = uptrin(f);
+    Sstring_set(p, i, c);
+    h += c; SYM_HASH_MIX(h);
+  }
+  *phc = (iptr)h & most_positive_fixnum;
+  return n;
+}
+
 static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
     IFASLCODE ty = bytein(f);
     switch (ty) {
         case fasl_type_pair: {
             iptr n; ptr p;
             n = sizein(f);
-            *x = p = Scons(FIX(0), FIX(0));
+            *x = p = fasl_cons(tc, FIX(0), FIX(0));
             faslin(tc, &INITCAR(p), t, pstrbuf, f);
             while (--n) {
-                INITCDR(p) = Scons(FIX(0), FIX(0));
+                INITCDR(p) = fasl_cons(tc, FIX(0), FIX(0));
                 p = INITCDR(p);
                 faslin(tc, &INITCAR(p), t, pstrbuf, f);
             }
@@ -821,41 +1213,41 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
         }
         case fasl_type_box:
         case fasl_type_immutable_box:
-            *x = Sbox(FIX(0));
+            *x = fasl_box(tc);
             faslin(tc, &INITBOXREF(*x), t, pstrbuf, f);
             if (ty == fasl_type_immutable_box)
               BOXTYPE(*x) = type_immutable_box;
             return;
         case fasl_type_symbol: {
-            iptr n;
-            n = stringin(pstrbuf, 0, f);
-            *x = S_intern_sc(&STRIT(*pstrbuf, 0), n, Sfalse);
+            iptr n, hc;
+            n = symbolin(pstrbuf, 0, f, &hc);
+            *x = S_intern_sc_hc(&STRIT(*pstrbuf, 0), n, hc, Sfalse);
             return;
         }
         case fasl_type_gensym: {
-            iptr pn, un;
+            iptr pn, un, hc;
             pn = stringin(pstrbuf, 0, f);
-            un = stringin(pstrbuf, pn, f);
-            *x = S_intern3(&STRIT(*pstrbuf, 0), pn, &STRIT(*pstrbuf, pn), un, Sfalse, Sfalse);
+            un = symbolin(pstrbuf, pn, f, &hc);
+            *x = S_intern3_hc(&STRIT(*pstrbuf, 0), pn, &STRIT(*pstrbuf, pn), un, hc, Sfalse, Sfalse);
             return;
         }
         case fasl_type_uninterned_symbol: {
             iptr i, n;
             ptr str;
             n = sizein(f);
-            str = S_string((char *)0, n);
+            str = fasl_string(tc, n);
             for (i = 0; i != n; i += 1) Sstring_set(str, i, uptrin(f));
             STRTYPE(str) |= string_immutable_flag;
             *x = S_uninterned(str);
             return;
         }
         case fasl_type_ratnum:
-            *x = S_rational(FIX(0), FIX(0));
+            *x = fasl_ratnum(tc);
             faslin(tc, &RATNUM(*x), t, pstrbuf, f);
             faslin(tc, &RATDEN(*x), t, pstrbuf, f);
             return;
         case fasl_type_exactnum:
-            *x = S_exactnum(FIX(0), FIX(0));
+            *x = fasl_exactnum(tc);
             faslin(tc, &EXACTNUM_REAL_PART(*x), t, pstrbuf, f);
             faslin(tc, &EXACTNUM_IMAG_PART(*x), t, pstrbuf, f);
             return;
@@ -863,7 +1255,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
         case fasl_type_immutable_vector: {
             iptr n; ptr *p;
             n = sizein(f);
-            *x = S_vector(n);
+            *x = fasl_vector(tc, n);
             p = &INITVECTIT(*x, 0);
             while (--n >= 0) faslin(tc, p++, t, pstrbuf, f);
             if (ty == fasl_type_immutable_vector) {
@@ -877,7 +1269,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
         case fasl_type_fxvector: {
             iptr n; ptr *p;
             n = sizein(f);
-            *x = S_fxvector(n);
+            *x = fasl_fxvector(tc, n);
             p = &FXVECTIT(*x, 0);
             while (--n >= 0) {
               iptr t = iptrin(f);
@@ -889,7 +1281,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
         case fasl_type_flvector: {
             iptr n; double *p;
             n = sizein(f);
-            *x = S_flvector(n);
+            *x = fasl_flvector(tc, n);
             p = &FLVECTIT(*x, 0);
             while (--n >= 0) {
               ptr fl;
@@ -904,7 +1296,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
         case fasl_type_immutable_bytevector: {
             iptr n;
             n = sizein(f);
-            *x = S_bytevector(n);
+            *x = fasl_bytevector(tc, n);
             S_fasl_bytesin(&BVIT(*x,0), n, f);
             if (ty == fasl_type_immutable_bytevector) {
               if (Sbytevector_length(*x) == 0)
@@ -918,10 +1310,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
         case fasl_type_system_stencil_vector: {
             uptr mask; iptr n; ptr *p;
             mask = uptrin(f);
-            if (ty == fasl_type_stencil_vector)
-              *x = S_stencil_vector(mask);
-            else
-              *x = S_system_stencil_vector(mask);
+            *x = fasl_stencil_vector(tc, (ty == fasl_type_stencil_vector) ? type_stencil_vector : type_sys_stencil_vector, mask);
             p = &INITSTENVECTIT(*x, 0);
             n = Spopcount(mask);
             while (--n >= 0) faslin(tc, p++, t, pstrbuf, f);
@@ -985,8 +1374,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
               S_G.eq_ht_rtd = rtd = SYMVAL(S_intern((const unsigned char *)"$eq-ht-rtd"));
               if (!Srecordp(rtd)) S_error_abort("$eq-ht-rtd has not been set");
             }
-            *x = ht = S_record(size_record_inst(UNFIX(RECORDDESCSIZE(rtd))));
-            RECORDINSTTYPE(ht) = rtd;
+            *x = ht = fasl_record_alloc(tc, size_record_inst(UNFIX(RECORDDESCSIZE(rtd))), rtd);
             INITPTRFIELD(ht,eq_hashtable_type_disp) = S_G.eq_symbol;
             INITPTRFIELD(ht,eq_hashtable_mutablep_disp) = bytein(f) ? Strue : Sfalse;
             switch ((subtype = bytein(f))) {
@@ -1000,7 +1388,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             }
             INITPTRFIELD(ht,eq_hashtable_minlen_disp) = FIX(sizein(f));
             veclen = sizein(f);
-            INITPTRFIELD(ht,eq_hashtable_vec_disp) = v = S_vector(veclen);
+            INITPTRFIELD(ht,eq_hashtable_vec_disp) = v = fasl_vector(tc, veclen);
             n = sizein(f);
             INITPTRFIELD(ht,eq_hashtable_size_disp) = FIX(n);
             for (i = 0; i < veclen ; i += 1) { INITVECTIT(v, i) = FIX(i); }
@@ -1008,20 +1396,20 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
               ptr keyval;
               switch (subtype) {
               case eq_hashtable_subtype_normal:
-                keyval = Scons(FIX(0), FIX(0));
+                keyval = fasl_cons(tc, FIX(0), FIX(0));
                 break;
               case eq_hashtable_subtype_weak:
-                keyval = S_cons_in(tc, space_weakpair, 0, FIX(0), FIX(0));
+                keyval = fasl_weak_cons(tc);
                 break;
               case eq_hashtable_subtype_ephemeron:
               default:
-                keyval = S_ephemeron_cons_in(0, FIX(0), FIX(0));
+                keyval = fasl_ephemeron(tc);
                 break;
               }
               faslin(tc, &INITCAR(keyval), t, pstrbuf, f);
               faslin(tc, &INITCDR(keyval), t, pstrbuf, f);
               i = eq_hash(Scar(keyval)) & (veclen - 1);
-              INITVECTIT(v, i) = S_tlc(keyval, ht, Svector_ref(v, i));
+              INITVECTIT(v, i) = fasl_tlc(tc, keyval, ht, Svector_ref(v, i));
               n -= 1;
             }
             return;
@@ -1032,8 +1420,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
               S_G.symbol_ht_rtd = rtd = SYMVAL(S_intern((const unsigned char *)"$symbol-ht-rtd"));
               if (!Srecordp(rtd)) S_error_abort("$symbol-ht-rtd has not been set");
             }
-            *x = ht = S_record(size_record_inst(UNFIX(RECORDDESCSIZE(rtd))));
-            RECORDINSTTYPE(ht) = rtd;
+            *x = ht = fasl_record_alloc(tc, size_record_inst(UNFIX(RECORDDESCSIZE(rtd))), rtd);
             INITPTRFIELD(ht,symbol_hashtable_type_disp) = S_G.symbol_symbol;
             INITPTRFIELD(ht,symbol_hashtable_mutablep_disp) = bytein(f) ? Strue : Sfalse;
             INITPTRFIELD(ht,symbol_hashtable_minlen_disp) = FIX(sizein(f));
@@ -1070,19 +1457,19 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             }
             INITPTRFIELD(ht,symbol_hashtable_equivp_disp) = equiv;
             veclen = sizein(f);
-            INITPTRFIELD(ht,symbol_hashtable_vec_disp) = v = S_vector(veclen);
+            INITPTRFIELD(ht,symbol_hashtable_vec_disp) = v = fasl_vector(tc, veclen);
             n = sizein(f);
             INITPTRFIELD(ht,symbol_hashtable_size_disp) = FIX(n);
             for (i = 0; i < veclen ; i += 1) { INITVECTIT(v, i) = Snil; }
             while (n > 0) {
               ptr keyval;
-              keyval = Scons(FIX(0), FIX(0));
+              keyval = fasl_cons(tc, FIX(0), FIX(0));
               faslin(tc, &INITCAR(keyval), t, pstrbuf, f);
               if (!Ssymbolp(Scar(keyval)))
                 S_error1("", "invalid fasl symbol-hashtable key found in ~a", f->uf.path);
               faslin(tc, &INITCDR(keyval), t, pstrbuf, f);
               i = UNFIX(SYMHASH(Scar(keyval))) & (veclen - 1);
-              INITVECTIT(v, i) = Scons(keyval, Svector_ref(v, i));
+              INITVECTIT(v, i) = fasl_cons(tc, keyval, Svector_ref(v, i));
               n -= 1;
             }
             return;
@@ -1090,15 +1477,16 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
         case fasl_type_closure: {
             ptr cod; iptr offset;
             offset = uptrin(f);
-            *x = S_closure((ptr)0, 0);
+            *x = fasl_closure(tc, 0);
             faslin(tc, &cod, t, pstrbuf, f);
             if (offset != code_data_disp || !Scodep(cod))
               S_error1("", "malformed fasl closure found in ~a", f->uf.path);
             CLOSENTRY(*x) = (ptr)((uptr)cod + offset);
+            fasl_gen_log_complete(tc, *x, FG_CLOSURE);
             return;
         }
         case fasl_type_flonum: {
-            *x = Sflonum(doublein(f));
+            *x = fasl_flonum(tc, doublein(f));
             return;
         }
         case fasl_type_inexactnum: {
@@ -1107,14 +1495,14 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             faslin(tc, &ip, t, pstrbuf, f);
             if (!Sflonump(rp) || !Sflonump(ip))
               S_error1("", "malformed fasl inexactnum found in ~a", f->uf.path);
-            *x = S_inexactnum(FLODAT(rp), FLODAT(ip));
+            *x = fasl_inexactnum(tc, FLODAT(rp), FLODAT(ip));
             return;
         }
         case fasl_type_string:
         case fasl_type_immutable_string: {
             iptr i, n; ptr str;
             n = sizein(f);
-            str = S_string((char *)0, n);
+            str = fasl_string(tc, n);
             for (i = 0; i != n; i += 1) Sstring_set(str, i, uptrin(f));
             if (ty == fasl_type_immutable_string) {
               if (n == 0)
@@ -1125,26 +1513,28 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             *x = str;
             return;
         }
-        case fasl_type_small_integer:
-            *x = Sinteger(iptrin(f));
+        case fasl_type_small_integer: {
+            iptr n = iptrin(f);
+            *x = FIXRANGE(n) ? FIX(n) : Sinteger(n);
             return;
+        }
         case fasl_type_large_integer: {
             IBOOL sign; iptr n; ptr t; bigit *p;
             sign = bytein(f);
             n = sizein(f);
-            t = S_bignum(tc, n, sign);
+            t = fasl_bignum(tc, n, sign);
             p = &BIGIT(t, 0);
             while (--n >= 0) *p++ = (bigit)uptrin(f);
             *x = S_normalize_bignum(t);
             return;
         }
         case fasl_type_weak_pair:
-            *x = S_cons_in(tc, space_weakpair, 0, FIX(0), FIX(0));
+            *x = fasl_weak_cons(tc);
             faslin(tc, &INITCAR(*x), t, pstrbuf, f);
             faslin(tc, &INITCDR(*x), t, pstrbuf, f);
             return;
         case fasl_type_ephemeron:
-            *x = S_ephemeron_cons_in(0, FIX(0), FIX(0));
+            *x = fasl_ephemeron(tc);
             faslin(tc, &INITCAR(*x), t, pstrbuf, f);
             faslin(tc, &INITCDR(*x), t, pstrbuf, f);
             return;
@@ -1154,7 +1544,7 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             flags = bytein(f);
             free = sizein(f);
             n = sizein(f) /* length in bytes of code */;
-            *x = co = S_code(tc, type_code | (flags << code_flags_offset), n);
+            *x = co = fasl_code(tc, type_code | (flags << code_flags_offset), n);
             CODEFREE(co) = free;
             faslin(tc, &name, t, pstrbuf, f);
             if (Sstringp(name)) name = SYMNAME(S_intern_sc(&STRIT(name, 0), Sstring_length(name), name));
@@ -1171,7 +1561,11 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             swap_code_endian((octet *)&CODEIT(co, 0), n);
 #endif
             m = sizein(f);
-            CODERELOC(co) = reloc = S_relocation_table(m);
+            reloc = fasl_relocation_table(tc, m);
+            /* in an older generation, the table is attached when its
+               entries are written, so that an unfinished code object
+               has none (the heap checker reads every entry) */
+            if (FASL_GEN_K(tc, FG_CODE) == 0) CODERELOC(co) = reloc;
             RELOCCODE(reloc) = co;
             a = 0;
             n = 0;
@@ -1193,6 +1587,8 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
               faslin(tc, &obj, t, pstrbuf, f);
               S_set_code_obj("read", type, co, a, obj, item_off);
             }
+            if (FASL_GEN_K(tc, FG_CODE) != 0) CODERELOC(co) = reloc;
+            fasl_gen_log_complete(tc, co, FG_CODE);
             return;
         }
         case fasl_type_immediate:
@@ -1265,8 +1661,26 @@ static void fasl_record(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f, iptr si
   iptr n; uptr addr; ptr p; UINT padty;
 
   n = sizein(f);
-  *x = p = S_record(size_record_inst(size));
-  faslin(tc, &RECORDINSTTYPE(p), t, pstrbuf, f);
+  if (FASL_GEN_K(tc, FG_RECORD) == 0) {
+    *x = p = S_record(size_record_inst(size));
+    faslin(tc, &RECORDINSTTYPE(p), t, pstrbuf, f);
+  } else {
+    /* In an older generation, a record without its type cannot be
+       there when a read stops: the collector finds a record's size and
+       pointer fields through the type, also for a record that nothing
+       refers to (the dirty sweep walks `space_impure_record` from one
+       record to the next). So the type is read first. A reference to
+       this record from within its type's data would be read as 0: no
+       record type in the tree has one (it takes an extension of the
+       base record type with a field that holds an instance), and
+       generation 0, the default, reads it as before. */
+    ptr rtd;
+    *x = FIX(0);
+    faslin(tc, &rtd, t, pstrbuf, f);
+    if (!Srecordp(rtd) || (RECORDDESCSIZE(rtd) != FIX(size)))
+      S_error1("", "record size does not match its type in ~a", f->uf.path);
+    *x = p = fasl_record_alloc(tc, size_record_inst(size), rtd);
+  }
   addr = (uptr)TO_PTR(&RECORDINSTIT(p, 0));
   for (; n != 0; n -= 1) {
     padty = bytein(f);
@@ -1499,6 +1913,9 @@ void S_set_code_obj(char *who, IFASLCODE typ, ptr p, iptr n, ptr x, iptr o) {
     item = (uptr)x + o;
     switch (typ) {
         case reloc_abs:
+#ifdef AARCH64
+        case reloc_arm64_got: /* literal-pool slot: a plain 8-byte pointer store, not an instruction patch */
+#endif
             STORE_UNALIGNED_UPTR(address, item);
             break;
 #ifdef PORTABLE_BYTECODE
@@ -1612,6 +2029,9 @@ ptr S_get_code_obj(IFASLCODE typ, ptr p, iptr n, iptr o) {
     address = TO_VOIDP((uptr)p + n);
     switch (typ) {
         case reloc_abs:
+#ifdef AARCH64
+        case reloc_arm64_got: /* literal-pool slot: plain 8-byte pointer load */
+#endif
             item = LOAD_UNALIGNED_UPTR(address);
             break;
 #ifdef PORTABLE_BYTECODE

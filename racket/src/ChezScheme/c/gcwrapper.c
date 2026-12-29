@@ -505,6 +505,43 @@ void Scompact_heap(void) {
   THREAD_GC(tc)->during_alloc -= 1;
 }
 
+/* Ranges in code-space segments that hold no objects: the padding and
+   the GOT slots around a PIC GOT boot image, and a block abandoned
+   after a failed code mapping ("vfasl.c"). They are registered only
+   while booting, two for each vfasl entry that has a GOT (a few hundred
+   in all for Racket's boot files), and never released (the blocks are
+   static). The heap check walks code segments object by object, so it
+   skips them; it scans this table at each step, which is fine for a
+   debugging check. */
+static uptr *code_gaps; /* start, end, start, end, ... */
+static iptr code_gap_count, code_gap_alloc;
+
+void S_register_code_gap(ptr start, ptr end) {
+  if ((uptr)start >= (uptr)end) return;
+  if (code_gap_count == code_gap_alloc) {
+    iptr n = (code_gap_alloc ? 2 * code_gap_alloc : 16);
+    uptr *a = malloc(n * 2 * sizeof(uptr));
+    if (!a) S_error_abort("cannot allocate code gap table");
+    if (code_gap_count) memcpy(a, code_gaps, code_gap_count * 2 * sizeof(uptr));
+    if (code_gaps) free(code_gaps);
+    code_gaps = a;
+    code_gap_alloc = n;
+  }
+  code_gaps[2 * code_gap_count] = (uptr)start;
+  code_gaps[2 * code_gap_count + 1] = (uptr)end;
+  code_gap_count++;
+}
+
+/* `p` itself if it is not in a registered gap, otherwise the gap's end */
+static ptr skip_code_gap(ptr p) {
+  iptr i;
+  for (i = 0; i < code_gap_count; i++) {
+    if (((uptr)p >= code_gaps[2 * i]) && ((uptr)p < code_gaps[2 * i + 1]))
+      return (ptr)code_gaps[2 * i + 1];
+  }
+  return p;
+}
+
 /* S_check_heap checks for various kinds of heap consistency
    It currently checks for:
        dangling references in space_impure (generation > 0) and space_pure
@@ -612,6 +649,27 @@ static void check_pointer(ptr *pp, IBOOL address_is_meaningful, IBOOL is_referen
                (ptrdiff_t)p, (aftergc ? " after gc" : ""));
         printf("from: "); segment_tell(seg);
         printf("to:   "); segment_tell(ptr_get_segment(p));
+        /* automated forensics: dump the slot's neighborhood and the
+           target's remains so every report carries the scene */
+        if (address_is_meaningful) {
+          int fi;
+          uptr *fw = (uptr *)((uptr)TO_VOIDP(pp) & ~(uptr)7);
+          printf("from-context:");
+          for (fi = -6; fi <= 2; fi += 1)
+            printf(" ["PHtx"]="PHtx, (ptrdiff_t)(uptr)(fw + fi), (ptrdiff_t)fw[fi]);
+          printf("\n");
+        }
+        {
+          seginfo *tsi = MaybeSegInfo(ptr_get_segment(p));
+          if (tsi != NULL && tsi->space != space_empty) {
+            int ti;
+            uptr *tw = (uptr *)((uptr)TO_VOIDP(p) & ~(uptr)7);
+            printf("to-remains:");
+            for (ti = 0; ti <= 3; ti += 1)
+              printf(" "PHtx, (ptrdiff_t)tw[ti]);
+            printf("\n");
+          }
+        }
         {
           ptr l;
           for (l = S_G.locked_objects[psi->generation]; l != Snil; l = Scdr(l))
@@ -881,6 +939,13 @@ void S_check_heap(IBOOL aftergc, IGEN mcg) {
                   } else {
                     seginfo *before_si = MaybeSegInfo(before_seg);
                     while (((ptr *)TO_VOIDP(start)) < before_pp2) {
+                      if (s == space_code) {
+                        ptr gap_end = skip_code_gap(start);
+                        if (gap_end != start) {
+                          start = gap_end;
+                          continue;
+                        }
+                      }
                       if (before_si->marked_mask) {
                         if (before_si->marked_mask[segment_bitmap_byte(start)] & segment_bitmap_bit(start)) {
                           start = (ptr)((uptr)start + size_object(TYPE(start, type_typed_object)));
@@ -911,6 +976,13 @@ void S_check_heap(IBOOL aftergc, IGEN mcg) {
               }  else {
                 pp1 = TO_VOIDP(start);
                 while (pp1 < pp2) {
+                  if (s == space_code) {
+                    ptr *gap_end = TO_VOIDP(skip_code_gap(TO_PTR(pp1)));
+                    if (gap_end != pp1) {
+                      pp1 = gap_end;
+                      continue;
+                    }
+                  }
                   if (si->marked_mask) {
                     if (si->marked_mask[segment_bitmap_byte(TO_PTR(pp1))] & segment_bitmap_bit(TO_PTR(pp1))) {
                       p = TYPE(TO_PTR(pp1), type_typed_object);
@@ -1087,7 +1159,12 @@ void S_check_heap(IBOOL aftergc, IGEN mcg) {
 
   if (S_checkheap_errors) {
     printf("heap check failed%s\n", (aftergc ? " after gc" : ""));
-    abort();
+    /* report-only mode for hunting intermittent corruption: keep the
+       process alive so one run yields many reports and the Scheme
+       level can still be probed afterwards */
+    if (getenv("CHEZ_CHECK_HEAP_NO_ABORT") == NULL)
+      abort();
+    S_checkheap_errors = 0;
   }
 }
 

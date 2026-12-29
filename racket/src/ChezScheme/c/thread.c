@@ -82,6 +82,9 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
         S_parking_init_thread(tgc, 1);
         tgc->region_edges = NULL;
         tgc->region_edges_cap = 0;
+        /* like `region_edges`, a reused thread_gc keeps its buffer */
+        tgc->fasl_log = NULL;
+        tgc->fasl_log_cap = 0;
       }
     }
 
@@ -114,6 +117,9 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
     tgc->preserve_ownership = 0;
     S_parking_init_thread(tgc, 0);
     tgc->region_edges_n = 0;
+    tgc->fasl_gen = 0;
+    tgc->fasl_gen_mask = (uptr)-1;
+    tgc->fasl_log_n = 0;
 
     v = S_vector_in(tc, space_new, 0, n);
 
@@ -282,6 +288,10 @@ static IBOOL destroy_thread(ptr tc) {
 
      /* process remembered set before dropping allocation area */
       S_scan_dirty((ptr *)TO_VOIDP(EAP(tc)), (ptr *)TO_VOIDP(REAL_EAP(tc)));
+
+     /* objects of a read that stopped with an error (see "fasl.c"); a
+        reused thread_gc starts with an empty log */
+      S_fasl_log_flush(THREAD_GC(tc));
 
      /* close off thread-local allocation */
       S_thread_start_code_write(tc, 0, 1, NULL, 0);

@@ -100,6 +100,7 @@ static void s_nanosleep(ptr sec, ptr nsec);
 static ptr s_set_collect_trip_bytes(ptr n);
 static void c_exit(I32 status);
 static ptr s_get_reloc(ptr co, IBOOL with_offsets);
+static void s_set_fasl_gen(iptr g, iptr mask);
 #ifdef PTHREADS
 static s_thread_rv_t s_backdoor_thread_start(void *p);
 static iptr s_backdoor_thread(ptr p);
@@ -2319,6 +2320,7 @@ void S_prim5_init(void) {
 #endif /* LOG1P */
 
     Sforeign_symbol("(cs)s_get_reloc", (void *)s_get_reloc);
+    Sforeign_symbol("(cs)s_set_fasl_gen", (void *)s_set_fasl_gen);
     Sforeign_symbol("(cs)getenv", (void *)s_getenv);
     Sforeign_symbol("(cs)putenv", (void *)s_putenv);
     Sforeign_symbol("(cs)byte-copy", (void *)s_byte_copy);
@@ -2371,6 +2373,21 @@ void S_prim5_init(void) {
     S_install_c_entry(CENTRY_flsqrt, proc2ptr(s_sqrt));
 
     S_check_c_entry_vector();
+}
+
+/* generation into which this thread's fasl reads allocate; see "fasl.c" */
+static void s_set_fasl_gen(iptr g, iptr mask) {
+  ptr tc = get_thread_context();
+  if ((g < 0) || (g > static_generation)) g = 0;
+#if defined(WRITE_XOR_EXECUTE_CODE)
+  /* a write window for a generation other than 0 makes all code
+     unexecutable for all threads (see `enable_code_write` in
+     "segment.c"), which is safe only while no other thread runs, so
+     products of a load are allocated young as usual */
+  g = 0;
+#endif
+  THREAD_GC(tc)->fasl_gen = (IGEN)g;
+  THREAD_GC(tc)->fasl_gen_mask = (uptr)mask;
 }
 
 static ptr s_get_reloc(ptr co, IBOOL with_offsets) {

@@ -352,6 +352,12 @@ typedef struct _bucket_pointer_list {
 #define FIXRANGE(x) (Sfixnum_value(Sfixnum(x)) == x)
 */
 
+/* Symbol-name hash, shared by the symbol table (intern.c) and the fasl
+   reader, which computes it while decoding a symbol's characters. */
+#define SYM_HASH_INIT(n) ((uptr)(n) + 401887359)
+#define SYM_HASH_MIX(hc) (hc += (hc << 10), hc ^= (hc >> 6))
+
+
 #define DIRTYSET(lhs,rhs) S_dirty_set(lhs, rhs);
 
 typedef struct _dirtycardinfo {
@@ -622,6 +628,15 @@ typedef struct thread_gc {
   seginfo *dirty_segments[DIRTY_SEGMENT_LISTS];
 
   iptr bitmask_overhead[static_generation+1];
+
+  /* "fasl.c": generation that a fasl read allocates into (0 normally),
+     and the pointer-holding objects it allocated there, whose cards
+     are marked dirty when the read completes */
+  IGEN fasl_gen;
+  uptr fasl_gen_mask; /* which kinds of object use fasl_gen; see "fasl.c" */
+  ptr *fasl_log;
+  iptr fasl_log_n;
+  iptr fasl_log_cap;
 
   /* memory regions, after the fields that every collection uses, which
      keep their layout: `alloc_region` is where the thread allocates;
