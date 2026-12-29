@@ -799,6 +799,9 @@
     (un-exact 7.0 'flimag-part 10.0+7.0i #t)
     (check-error-message 'flimag-part (eval `(lambda (x) (flimag-part x))) #:bad-value 1+2i)
     (check-error-message 'flimag-part (eval `(lambda (x) (flimag-part x))) #:bad-value 1.0)
+    ;; BC's `make-flrectangular` accepts non-flonum arguments
+    (when (eq? 'chez-scheme (system-type 'vm))
+      (check-error-message 'make-flrectangular (eval `(lambda (x) (make-flrectangular x 1.0))) #:bad-value 1))
 
     (bin 1+2i 'make-rectangular 1 2)
     (bin-exact 1.0+2.0i 'make-rectangular 1 2.0)

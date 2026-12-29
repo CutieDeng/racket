@@ -67,7 +67,7 @@
                 fxarithmetic-shift-left fxlshift
                 fxsll/wraparound fxlshift/wraparound
                 fxsrl fxrshift/logical
-                fl-make-rectanglular flmake-rectanglular
+                fl-make-rectangular make-flrectangular
                 cfl-imag-part flimag-part
                 cfl-real-part flreal-part
                 exact inexact->exact
