@@ -129,10 +129,14 @@ EXTRA_REPOS_BASE =
 # to include in a distribution; if "{}" appears at the start,
 # then the content of "build/PKGS" can override when that file
 # exists:
-PKGS = {} main-distribution main-distribution-test
+PKGS = {} main-distribution main-distribution-test expeditor-lib xrepl-lib parser-tools-lib readline-lib scribble-text-lib syntax-color-lib option-contract-lib scheme-lib rackunit-lib testing-util-lib errortrace-lib source-syntax scribble-lib scribble-html-lib srfi-lite-lib compatibility-lib planet-lib draw-lib
 
-# Needed for any distribution (not meant to be configured):
-REQUIRED_PKGS = racket-lib
+# Needed for any distribution (not meant to be configured);
+# `expeditor-lib`, `xrepl-lib`, `parser-tools-lib` and the packages of the
+# Homebrew source profile (readline-lib ... draw-lib) are carried in-tree
+# (see their `pkgs/*/info.rkt`)
+# and must be linked from here rather than fetched from the catalog:
+REQUIRED_PKGS = racket-lib expeditor-lib xrepl-lib parser-tools-lib readline-lib scribble-text-lib syntax-color-lib option-contract-lib scheme-lib rackunit-lib testing-util-lib errortrace-lib source-syntax scribble-lib scribble-html-lib srfi-lite-lib compatibility-lib planet-lib draw-lib
 
 # Needed for distro-build (not meant to be configured):
 DISTRO_BUILD_PKGS = distro-build-lib
