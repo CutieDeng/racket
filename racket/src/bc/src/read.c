@@ -974,10 +974,16 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
   SCHEME_USE_FUEL(1);
 
   if (SAME_TYPE(SCHEME_TYPE(obj), scheme_placeholder_type)) {
-    Scheme_Object *start = obj;
+    /* `slow` moves at half the speed, so it is reached again if the
+       placeholders are a cycle, even when the first one is outside it */
+    Scheme_Object *slow = obj;
+    int move_slow = 0;
     while (SAME_TYPE(SCHEME_TYPE(obj), scheme_placeholder_type)) {
       obj = (Scheme_Object *)SCHEME_PTR_VAL(obj);
-      if (SAME_OBJ(start, obj)) {
+      if (move_slow)
+        slow = (Scheme_Object *)SCHEME_PTR_VAL(slow);
+      move_slow = !move_slow;
+      if (SAME_OBJ(slow, obj)) {
         scheme_contract_error("make-reader-graph",
                               "illegal placeholder cycle in value",
                               "value", 1, top,
@@ -1133,6 +1139,38 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
                                            clone, tail_depth + 1);
       if (!SAME_OBJ(rr, obj)) {
         scheme_pvector_shell_sync(shell, rr);
+        result = shell;
+      } else {
+        result = obj;
+        scheme_hash_set(dht, obj, result);
+      }
+    }
+  } else if (clone && scheme_is_core_intmap(obj)) {
+    intptr_t n;
+    n = scheme_intmap_count_val(obj);
+    if (!n) {
+      result = obj;
+      scheme_hash_set(dht, obj, result);
+    } else {
+      Scheme_Object *lst, *shell, *acc, *pr;
+      int diff = 0;
+      lst = scheme_intmap_to_alist(obj);
+      shell = scheme_make_intmap_shell();
+      acc = obj;
+      scheme_hash_set(dht, obj, shell);
+      for (pr = lst; SCHEME_PAIRP(pr); pr = SCHEME_CDR(pr)) {
+        Scheme_Object *kv, *v, *rr;
+        kv = SCHEME_CAR(pr);
+        v = SCHEME_CDR(kv);
+        rr = resolve_references(v, top, dht, tht, self_contained_ht,
+                                clone, tail_depth + 1);
+        if (!SAME_OBJ(rr, v)) {
+          diff = 1;
+          acc = scheme_intmap_set(acc, SCHEME_CAR(kv), rr);
+        }
+      }
+      if (diff) {
+        scheme_intmap_shell_sync(shell, acc);
         result = shell;
       } else {
         result = obj;
@@ -3358,6 +3396,39 @@ static Scheme_Object *read_compact(CPort *port, int use_stack)
         case scheme_cache_wrap_type:
           {
             return scheme_make_cache_wrap(read_compact(port, 1));
+          }
+        case CPT_OTHER_INTMAP:
+          {
+            intptr_t len;
+            len = read_compact_number(port);
+            if (len < 0)
+              scheme_ill_formed_code(port);
+            if (len == 0)
+              return scheme_empty_core_intmap;
+            /* each entry is a key and a value, at least one byte each */
+            RANGE_CHECK(len, <= (intptr_t)((port->size - port->pos) / 2));
+            {
+              /* Collect the entries in a list and size the vector after
+                 reading them, so that a claimed length allocates nothing
+                 until the entries are actually present (a vector of the
+                 claimed length at every level of nesting would allocate
+                 quadratically in the input size). */
+              Scheme_Object *snap, *lst = scheme_null;
+              intptr_t i;
+              for (i = 0; i < len; i++) {
+                Scheme_Object *k, *val, *pr;
+                k = read_compact(port, 0);
+                val = read_compact(port, 0);
+                pr = scheme_make_pair(k, val);
+                lst = scheme_make_pair(pr, lst);
+              }
+              snap = scheme_make_vector(len, NULL);
+              for (i = len; i--; ) {
+                SCHEME_VEC_ELS(snap)[i] = SCHEME_CAR(lst);
+                lst = SCHEME_CDR(lst);
+              }
+              return scheme_intmap_from_compact_pairs(snap, port);
+            }
           }
         default:
           scheme_ill_formed_code(port);

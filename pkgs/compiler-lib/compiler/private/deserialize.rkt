@@ -4,7 +4,8 @@
          compiler/zo-marshal
          compiler/faslable-correlated
          racket/phase+space
-         racket/list)
+         racket/list
+         (only-in '#%kernel core-intmap-empty core-sorted-vector->intmap))
 
 ;; Re-implement just enough deserialization to deal with 'decl
 ;; linklets, so we can get `required`, etc.
@@ -92,6 +93,17 @@
               (define-values (a a-rest) (loop r))
               (values (cons a accum) a-rest)))
           (values (vector->immutable-vector (list->vector (reverse rev))) rest)]
+         [(#:intmap)
+          ;; the entry count, then each key and value, keys increasing
+          (define-values (rev rest)
+            (for/fold ([accum '()] [r (cddr r)]) ([i (in-range (cadr r))])
+              (define-values (k k-rest) (loop r))
+              (define-values (v v-rest) (loop k-rest))
+              (values (cons (cons k v) accum) v-rest)))
+          (values (if (null? rev)
+                      (core-intmap-empty)
+                      (core-sorted-vector->intmap (list->vector (reverse rev))))
+                  rest)]
          [(#:box)
           (define-values (v rest) (loop (cdr r)))
           (values (box-immutable v) rest)]

@@ -9,7 +9,8 @@
          racket/fasl
          ffi/unsafe/vm
          "private/opaque.rkt"
-         "private/pvector-compact.rkt")
+         "private/pvector-compact.rkt"
+         "private/intmap-compact.rkt")
 
 (provide zo-parse)
 (provide (all-from-out compiler/zo-structs))
@@ -212,6 +213,8 @@
     [(23) 'inline-variant-type]
     [(25) 'linklet-type]
     [(88) 'prefix-type]
+    ;; not a type in "stypes.h": the intmap subtag under CPT_OTHER_FORM
+    [(1000) 'intmap]
     [else (error 'int->type "unknown type: ~e" i)]))
 
 ;; ----------------------------------------
@@ -682,6 +685,22 @@
               (read-compact cp))]
            [(prefix-type)
             (read-compact-number cp)]
+           [(intmap)
+            ;; the entry count, then each key and value (see
+            ;; "private/intmap-compact.rkt"); as for a pvector,
+            ;; `make-reader-graph` does not look inside an intmap, so resolve
+            ;; the entries here before the intmap is built
+            (define n (read-compact-number cp))
+            ;; each entry takes at least two bytes; check the count against
+            ;; the rest of the input before allocating, as the BC reader does
+            (when (or (negative? n)
+                      ((* 2 n) . > . (- (cport-size cp) (cport-pos cp))))
+              (error 'zo-parse "ill-formed intmap in compiled code"))
+            (compact-entries->intmap
+             (make-reader-graph
+              (for/vector #:length n ([i (in-range n)])
+                (define k (read-compact cp))
+                (cons k (read-compact cp)))))]
            [(boxenv-type)
             (make-boxenv (read-compact cp) (read-compact cp))]
            [(with-immed-mark-type)

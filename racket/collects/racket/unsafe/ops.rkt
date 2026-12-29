@@ -30,7 +30,8 @@
                  core-fresh-vector->pvector
                  core-immutable-vector->pvector
                  core-pvector-literal-emit!
-                 core-pvector-install-struct-property!)
+                 core-pvector-install-struct-property!
+                 core-intmap-install-struct-property!)
                 (unsafe-undefined
                      check-not-unsafe-undefined
                      check-not-unsafe-undefined/assign

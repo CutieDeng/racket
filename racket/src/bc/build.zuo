@@ -164,6 +164,7 @@
       "portfun.c"
       "print.c"
       "pvector.c"
+      "intmap.c"
       "rational.c"
       "read.c"
       "regexp.c"

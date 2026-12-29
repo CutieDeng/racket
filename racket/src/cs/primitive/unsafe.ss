@@ -7,6 +7,7 @@
   ;; ownership of their argument, or change shared record types
   [core-fresh-vector->pvector (known-procedure/single-valued 2)]
   [core-immutable-vector->pvector (known-procedure/single-valued 2)]
+  [core-intmap-install-struct-property! (known-procedure/single-valued 4)]
   [core-pvector-install-struct-property! (known-procedure/single-valued 4)]
   [core-pvector-literal-emit! (known-procedure/single-valued 4)]
   [core-unsafe-pvector-first (known-procedure/then-pure 2)]

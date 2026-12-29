@@ -329,6 +329,8 @@ static void init_startup_env(void)
   init_foreign(env);
   init_unsafe_internal(env);
   scheme_init_pvector_late(env);
+  scheme_init_intmap(env);
+  scheme_init_intmap_unsafe(env);
   
 #if USE_COMPILED_STARTUP
   if (builtin_ref_counter != EXPECTED_PRIM_COUNT) {
@@ -484,6 +486,7 @@ static Scheme_Env *place_instance_init(void *stack_base, int initial_main_os_thr
   }
 
   scheme_init_stx_places(initial_main_os_thread);
+  scheme_init_intmap_places();
 
 #ifdef TIME_STARTUP_PROCESS
   printf("process @ %" PRIdPTR "\n", scheme_get_process_milliseconds());

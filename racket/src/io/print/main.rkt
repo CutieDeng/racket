@@ -30,10 +30,13 @@
          "regexp.rkt"
          "recur-handler.rkt"
          (only-in '#%kernel
+                  core-intmap-count
+                  core-intmap-range->list
                   core-pvector-length
                   core-pvector->list
                   core-pvector-literal-body-shape)
          (only-in '#%unsafe
+                  core-intmap-install-struct-property!
                   core-pvector-install-struct-property!
                   core-pvector-literal-emit!))
 
@@ -66,6 +69,18 @@
            do-global-print
 
            install-do-global-print!))
+
+(define (core-intmap-custom-write m out mode)
+  (cond
+    [mode
+     (write-string "#intmap" out)
+     (write (core-intmap-range->list m #f #f #t #f) out)]
+    [else
+     (write-string "#<intmap:" out)
+     (write-string (number->string (core-intmap-count m)) out)
+     (write-string ">" out)]))
+
+(void (core-intmap-install-struct-property! prop:custom-write core-intmap-custom-write))
 
 ;; A pvector prints readably from startup, before racket/pvector is
 ;; loaded (`read` accepts `#pvector` literals by default), and in the

@@ -936,6 +936,11 @@ scheme_init_list (Scheme_Startup_Env *env)
 						      "placeholder?",
 						      1, 1, 1),
 			     env);
+  scheme_addto_prim_instance("core-intmap-literal->intmap",
+			     scheme_make_immed_prim(scheme_core_intmap_literal_to_intmap,
+						    "core-intmap-literal->intmap",
+						    3, 3),
+			     env);
   scheme_addto_prim_instance("make-hash-placeholder",
 			     scheme_make_prim_w_arity(make_hash_placeholder,
 						      "make-hash-placeholder",

@@ -52,6 +52,9 @@ enum {
   _CPT_COUNT_
 };
 
+/* Extended subtag under CPT_OTHER_FORM for core-intmap literals */
+#define CPT_OTHER_INTMAP 1000
+
 #define CPT_SMALL_NUMBER_START 49
 #define CPT_SMALL_NUMBER_END   74
 
