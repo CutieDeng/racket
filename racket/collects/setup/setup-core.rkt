@@ -2068,6 +2068,31 @@
                      [(hash-ref installed-libs k #f)
                       ;; just installed it, so keep it
                       (hash-set ht k v)]
+                     [(and (not user?)
+                           (pair? v)
+                           (list? v)
+                           (andmap path-string? v)
+                           (not coll-path)
+                           (null? (get-links-search-files)))
+                      ;; the recorded collection doesn't resolve, and this
+                      ;; setup's configuration has no installation-wide
+                      ;; links files, which means that it cannot see
+                      ;; package-provided collections at all (the core
+                      ;; build's `raco setup` pass of an in-place build
+                      ;; runs that way); we can't tell whether the lib is
+                      ;; stale, so keep it. In any other configuration, a
+                      ;; collection that doesn't resolve is gone (its
+                      ;; package was removed), and the `else` clause
+                      ;; deletes what it installed.
+                      ;; Limitation, as in upstream: a links file that
+                      ;; exists but does not list a package (emptied or
+                      ;; rebuilt without registering the package again)
+                      ;; is not that case, so the files that the
+                      ;; package registered are deleted by the next
+                      ;; setup that tidies the main installation; a
+                      ;; library installed by `move-foreign-libs` has
+                      ;; no other copy.
+                      (hash-set ht k v)]
                      [(and coll-path
                            ;; If we set up this collection, then the lib
                            ;; must be in the installed list if it's to be kept:

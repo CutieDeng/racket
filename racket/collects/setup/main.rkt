@@ -142,7 +142,7 @@
                               "--doc-typst-pdf" "--doc-markdown"
                               "-j" "--jobs" "--workers"
                               "--error-in" "--error-out"
-                              "--recompile-cache"))
+                              "--recompile-cache" "--compiled-cache-root"))
                     (if (pair? (cdr flags))
                         (cons (cons (car flags) (cadr flags))
                               (filter-flags queued-flags (cddr flags)))

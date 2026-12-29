@@ -132,6 +132,56 @@
 ;; But only treat this re-entry like a recursive calls if the compilation environment
 ;; hasn't changed (since a change suggests that a macro is trying to do some other
 ;; sort of evaluation or compilation).
+;; Whether `exn` reports a file that does not exist. A failed open of a
+;; module file is re-raised as a missing-module error (a syntax error
+;; during expansion) whose message carries the system error code:
+;; "errno=2" (ENOENT), "rkt_err=3" (rktio's does-not-exist) or, on
+;; Windows, "win_err=2" or "=3". Another code, such as a permission
+;; error or too many open files, does not mean that the compiled file
+;; was replaced, and is not retried.
+(define (not-found-error? exn)
+  (cond
+    [(exn:fail:filesystem:errno? exn)
+     (let ([e (exn:fail:filesystem:errno-errno exn)])
+       (case (cdr e)
+         [(posix) (eqv? (car e) 2)]
+         [(windows) (and (memv (car e) '(2 3)) #t)]
+         [else #f]))]
+    [(regexp-match #rx"\n  system error: [^\n]*; (errno|rkt_err|win_err)=([0-9]+)" (exn-message exn))
+     => (lambda (m)
+          (define code (string->number (caddr m)))
+          (cond
+            [(equal? (cadr m) "errno") (eqv? code 2)]
+            [(equal? (cadr m) "rkt_err") (eqv? code 3)]
+            [else (and (memv code '(2 3)) #t)]))]
+    [else #f]))
+
+;; Whether `exn`, raised by a failed open, names a compiled file that
+;; the default load handler may have chosen for source `path` (or its
+;; ".ss" alternative) under the current roots and modes. The path is
+;; the "path:" field of the open error's message. The file need not be
+;; gone now: a concurrent builder may already have put a new one there.
+(define (vanished-compiled-file? exn path)
+  (define m (regexp-match #rx"\n  path: ([^\n]*)\n" (exn-message exn)))
+  (and m
+       (let ([p (simplify-path (path->complete-path (string->path (cadr m))) #f)]
+             [srcs (let ([alt (rkt->ss path)])
+                     (if (eq? alt path) (list path) (list path alt)))])
+         (for*/or ([src (in-list srcs)]
+                   [root (in-list (current-compiled-file-roots))]
+                   [mode (in-list (use-compiled-file-paths))])
+           (define-values (base name dir?) (split-path (path->complete-path src)))
+           (and (path? base)
+                (path? name)
+                (equal? p (simplify-path
+                           (build-path (cond
+                                         [(eq? root 'same) base]
+                                         [(relative-path? root) (build-path base root)]
+                                         [else (reroot-path base root)])
+                                       mode
+                                       (path-add-extension name #".zo"))
+                           #f)))))))
+
 (define (make-compilation-manager-load/use-compiled-handler/table cache collection-cache
                                                                   delete-zos-when-rkt-file-does-not-exist?
                                                                   #:security-guard [security-guard #f])
@@ -148,6 +198,7 @@
         [roots (current-compiled-file-roots)]
         [orig-target-machine (current-compile-target-machine)])
     (define (compilation-manager-load-handler path mod-name)
+      (let retry-loop ([remaining-attempts 6])
       (parameterize ([current-compile-target-machine
                       ;; In case we get here by an optimization demand during
                       ;; a cross compile, always go back to the original target; it's
@@ -207,7 +258,59 @@
                (parameterize ([compiler-security-guard security-guard])
                  (compile-root path->mode roots path cache collection-cache read-syntax #hash()))
                (trace-printf "done: ~a" path)]))
-      (default-handler path mod-name))
+      ;; The optimistic checks above (and the date-based choice inside
+      ;; `default-handler`) are lock-free, while a concurrent builder can
+      ;; republish this module's compiled file at any moment. If the chosen
+      ;; compiled file vanishes between the up-to-date check and the open,
+      ;; drop the memoized verdict and re-enter the coordinated path (which
+      ;; consults the parallel lock: either this process rebuilds the file,
+      ;; or it waits for the builder), instead of treating a cache miss as
+      ;; a fatal error.
+      ;; Only that case is retried: a module load whose open of this
+      ;; module's own compiled file failed. The
+      ;; handler wraps the whole load, so other failures (a file error of
+      ;; the loaded code, a non-module script, a missing dependency,
+      ;; whose load has its own handler) surface after one run.
+      (with-handlers ([(lambda (exn)
+                         (and mod-name
+                              (or (exn:fail:filesystem? exn)
+                                  ;; the expansion-time variant of a failed
+                                  ;; module load is an `exn:fail:syntax`:
+                                  (exn:missing-module? exn))
+                              (not-found-error? exn)
+                              (vanished-compiled-file? exn path)
+                              (or (file-exists? path)
+                                  (let ([p2 (rkt->ss path)])
+                                    (and (not (eq? path p2))
+                                         (file-exists? p2))))))
+                       (lambda (exn)
+                         (cond
+                           [(remaining-attempts . > . 1)
+                            (trace-printf "compiled file vanished; retrying: ~a" path)
+                            ;; Small growing backoff so that retries can
+                            ;; make progress even against a continuous
+                            ;; external eviction; the first retry is
+                            ;; immediate, which covers the common case of
+                            ;; a writer that has just republished this
+                            ;; entry.
+                            (sleep (* 0.005 (- 6 remaining-attempts)))
+                            (let* ([main-path (simple-form-path path)]
+                                   [alt-path (rkt->ss main-path)])
+                              (hash-remove! cache main-path)
+                              (unless (eq? alt-path main-path)
+                                (hash-remove! cache alt-path)))
+                            (retry-loop (sub1 remaining-attempts))]
+                           [(or (not (pair? mod-name)) (car mod-name))
+                            ;; Terminal fallback: the compiled file keeps
+                            ;; vanishing, so give up on it for this load
+                            ;; and load the source directly. This is the
+                            ;; same computation performed without caching
+                            ;; the result, so progress is guaranteed as
+                            ;; long as the source exists.
+                            (trace-printf "compiled file kept vanishing; loading source directly: ~a" path)
+                            (orig-load (if (file-exists? path) path (rkt->ss path)) mod-name)]
+                           [else (raise exn)]))])
+        (default-handler path mod-name))))
     (when (null? roots)
       (raise-arguments-error 'make-compilation-manager-...
                              "empty current-compiled-file-roots list"))
@@ -847,29 +950,51 @@
            (write-compiled-code zo-name out tmp-name path recompile-from code-or-bytes)])
         ;; Redundant, but close as early as possible:
         (close-output-port out)
-        ;; Note that we check time and write ".dep" before returning from
-        ;; with-compile-output...
         (verify-times path tmp-name)
         (when (equal? recompile-from zo-name)
-          (trace-printf "recompiling in-place: ~a" zo-name)
-          ;; In the case of recompiling, make sure that any concurrent
-          ;; process always sees recompile possibilities by writing
-          ;; the expected sha1 into ".dep" before deleting the ".zo"
+          ;; In the case of recompiling in place, the SHA-1 of the
+          ;; machine-independent ".zo" is what dependents recorded, and
+          ;; it stops being computable from the ".zo" as soon as the
+          ;; rename below replaces the file. So, before the rename,
+          ;; write a ".dep" that carries that SHA-1 to assume (and that
+          ;; still describes a machine-independent file, which is what
+          ;; is on disk at this point). A concurrent process that
+          ;; checks dependency SHA-1s without the lock then gets the
+          ;; same answer before, during, and after the replacement.
           (write-updated-deps use-existing-deps assume-compiled-sha1 zo-name
-                              #:target-machine #f))
-        ;; Explicitly delete target file before writing ".dep", just so
-        ;; ".dep" doesn't claim a description of the wrong file
-        (when (file-exists? zo-name)
-          (try-delete-file zo-name #f))
-        (cond
-          [use-existing-deps
-           (write-updated-deps use-existing-deps assume-compiled-sha1 zo-name)]
-          [else
-           (when (bytes? code-or-bytes)
-             (error 'compile-zo "internal error: expected compiled code instead of cached bytes"))
-           (write-deps code-or-bytes zo-name path->mode dest-roots path src-sha1
-                       external-deps external-module-deps reader-deps 
-                       up-to-date collection-cache read-src-syntax)])))
+                              #:target-machine #f)
+          (trace-printf "recompiling in-place: ~a" zo-name))))
+    ;; The new ".zo" is now atomically in place (the rename performed by
+    ;; `with-compile-output` replaces any previous version), so the
+    ;; compiled file is never absent for a concurrent reader. Write the
+    ;; final ".dep" only after the ".zo" it describes exists: a reader
+    ;; that pairs the new ".zo" with the previous ".dep" sees a
+    ;; detectable mismatch (machine kind or source sha1) and falls back
+    ;; to the coordinated rebuild path, whereas a ".dep" must never
+    ;; describe a compiled file that is missing. (The recorded
+    ;; dependency sha1s stay valid across an in-place
+    ;; machine-independent-to-specific recompile by the
+    ;; `assume-compiled-sha1` protocol; see the ".dep" written before
+    ;; the rename above.)
+    ;;
+    ;; Known limitation: for an in-place recompile, a process that is
+    ;; killed between the rename and the write below leaves a
+    ;; machine-specific ".zo" next to a ".dep" that says machine #f.
+    ;; A later build for the current machine repairs that (it
+    ;; recompiles the file and writes the final ".dep"), but a later
+    ;; machine-independent build takes the pair as up to date and
+    ;; keeps a ".zo" that is not machine-independent. (Upstream
+    ;; deletes the ".zo" before writing the final ".dep", so its
+    ;; window has no ".zo" instead of a mislabeled one.)
+    (cond
+      [use-existing-deps
+       (write-updated-deps use-existing-deps assume-compiled-sha1 zo-name)]
+      [else
+       (when (bytes? code-or-bytes)
+         (error 'compile-zo "internal error: expected compiled code instead of cached bytes"))
+       (write-deps code-or-bytes zo-name path->mode dest-roots path src-sha1
+                   external-deps external-module-deps reader-deps
+                   up-to-date collection-cache read-src-syntax)])
     (trace-printf "wrote zo file: ~a" zo-name))
 
   (unless code-or-bytes
@@ -895,7 +1020,11 @@
           (load-cached-recompile-summary (managed-recompile-cache-dir) assume-compiled-sha1 path)])]
       [else code-or-bytes]))
 
-  (when (and code-or-bytes (not (bytes? code-or-bytes)) use-recompile-cache?)
+  ;; A machine-independent compile has no target-machine summary to
+  ;; cache (its linklets are still correlated forms), so skip the cache
+  ;; in that case instead of asking for a summary that cannot exist
+  (when (and code-or-bytes (not (bytes? code-or-bytes)) use-recompile-cache?
+             (current-compile-target-machine))
     (save-cached-recompile (managed-recompile-cache-dir) assume-compiled-sha1 zo-name
                            (compiled-expression-summarize-target-machine code)))
 
