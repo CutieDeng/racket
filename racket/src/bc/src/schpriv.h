@@ -343,6 +343,8 @@ void scheme_init_file(Scheme_Startup_Env *env);
 void scheme_init_proc(Scheme_Startup_Env *env);
 void scheme_init_vector(Scheme_Startup_Env *env);
 void scheme_init_unsafe_vector(Scheme_Startup_Env *env);
+void scheme_init_pvector(Scheme_Startup_Env *env);
+void scheme_init_pvector_late(Scheme_Startup_Env *env);
 void scheme_init_string(Scheme_Startup_Env *env);
 void scheme_init_internal_string(Scheme_Startup_Env *env);
 void scheme_init_number(Scheme_Startup_Env *env);
@@ -1405,6 +1407,32 @@ int scheme_stx_list_length(Scheme_Object *list);
 int scheme_stx_proper_list_length(Scheme_Object *list);
 
 Scheme_Object *scheme_resolve_placeholders(Scheme_Object *obj);
+/* a table placeholder of this kind resolves to a pvector of its list */
+#define SCHEME_PVECTOR_PLACEHOLDER_KIND 4
+Scheme_Object *scheme_list_to_pvector(Scheme_Object *list);
+#define SCHEME_PVECTOR_LITERAL_PLAIN 0
+#define SCHEME_PVECTOR_LITERAL_ELEMENTS 1
+#define SCHEME_PVECTOR_LITERAL_RAW 2
+int scheme_pvector_literal_body_shape(Scheme_Object *e1, Scheme_Object *e2);
+Scheme_Object *scheme_pvector_set(Scheme_Object *pv, intptr_t i, Scheme_Object *v);
+Scheme_Object *scheme_vector_to_pvector(Scheme_Object *vec);
+Scheme_Object *scheme_make_pvector_shell(void);
+typedef Scheme_Object *(*Scheme_PVector_Resolve_Proc)(Scheme_Object *obj,
+                                                      Scheme_Object *top,
+                                                      Scheme_Hash_Table *dht,
+                                                      Scheme_Hash_Table *tht,
+                                                      Scheme_Hash_Table *self_contained_ht,
+                                                      int clone,
+                                                      int tail_depth);
+Scheme_Object *scheme_pvector_resolve_elements(Scheme_Object *pv,
+                                               Scheme_PVector_Resolve_Proc resolve,
+                                               Scheme_Object *top,
+                                               Scheme_Hash_Table *dht,
+                                               Scheme_Hash_Table *tht,
+                                               Scheme_Hash_Table *self_contained_ht,
+                                               int clone,
+                                               int tail_depth);
+XFORM_NONGCING void scheme_pvector_shell_sync(Scheme_Object *shell, Scheme_Object *src);
 
 #define SCHEME_STX_VAL(s) ((Scheme_Stx *)s)->val
 
@@ -3866,6 +3894,12 @@ Scheme_Object *scheme_checked_byte_string_ref(int argc, Scheme_Object *argv[]);
 Scheme_Object *scheme_checked_byte_string_set(int argc, Scheme_Object *argv[]);
 Scheme_Object *scheme_vector_length(Scheme_Object *v);
 Scheme_Object *scheme_vector_star_length(Scheme_Object *v);
+Scheme_Object *scheme_pvector_to_vector(Scheme_Object *pv);
+Scheme_Object *scheme_pvector_to_compact_items(Scheme_Object *pv);
+Scheme_Object *scheme_pvector_from_compact_items(Scheme_Object *items);
+THREAD_LOCAL_DECL(extern Scheme_Object *scheme_pvector_custom_writer);
+extern Scheme_Object *scheme_pvector_empty;
+Scheme_Object *scheme_unsafe_pvector_ref(Scheme_Object *pv, Scheme_Object *index);
 Scheme_Object *scheme_checked_flvector_ref(int argc, Scheme_Object **argv);
 Scheme_Object *scheme_checked_flvector_set(int argc, Scheme_Object **argv);
 Scheme_Object *scheme_flvector_length(Scheme_Object *v);

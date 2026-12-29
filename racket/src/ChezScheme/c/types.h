@@ -504,6 +504,14 @@ typedef struct {
 #define AS_IMPLICIT_ATOMIC(T, X) X
 #endif
 
+/* an object that "fasl.c" allocated directly into an older generation
+   and that may still refer to younger objects; `youngest` bounds the
+   generation of what it refers to, like a dirty card's youngest byte */
+typedef struct young_ref_entry {
+  ptr obj;
+  IGEN youngest;
+} young_ref_entry;
+
 /* A memory region (see `S_region_new`). Regions form a tree, and a
    region's count includes its subregions, so that a limit covers a
    subtree. */

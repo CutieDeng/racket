@@ -6353,6 +6353,287 @@
                                     (if ,(%type-check mask-nil snil ,%xp)
                                         (goto ,Ldone)
                                         ,(load-regs (cdr regs)))))))))))]
+           [($apply-pvector-procedure)
+            ;; (p n args pv rtd2): write the fixed arguments in the list `args`
+            ;; followed by the elements of the large-finger pvector `pv` into
+            ;; the argument registers and frame slots, then call `p`.  `n` is
+            ;; the total argument count, which the caller knows.  `rtd2` is the
+            ;; record-type descriptor of a 2-child node; the middle tree is
+            ;; walked here, so the descriptor has to be supplied rather than
+            ;; embedded, because it is created after this code is generated.
+            ;; The middle is a finger tree: empty, a node, or a Deep record
+            ;; of the same type as `pv` whose digits hold nodes and whose
+            ;; middle is a tree again, so the walk recognizes a Deep by
+            ;; comparing its type with the type of `pv`.
+            ;;
+            ;; The first `asm-arg-reg-cnt` values belong in registers, so they
+            ;; are staged just past the frame arguments and moved into the
+            ;; registers at the end; later values go straight to their final
+            ;; frame slots.  The walk's own stack sits just past the staging
+            ;; area.  Nothing is allocated, so no collection can happen while
+            ;; those areas hold live pointers.
+            (let ([Largs (make-local-label 'apply-pvector-args)]
+                  [Largs-done (make-local-label 'apply-pvector-args-done)]
+                  [Lnode (make-local-label 'apply-pvector-node)]
+                  [stage-end (list-ref arg-registers 0)]
+                  [stack-ptr (list-ref arg-registers 1)]
+                  [node (list-ref arg-registers 2)]
+                  ;; each Deep level leaves at most four pending suffix
+                  ;; items and each node level two pending children
+                  [walk-stack-words 512])
+              (define fld
+                (lambda (i)
+                  (fx+ (constant record-data-disp) (fx* (constant ptr-bytes) i))))
+              (define emit
+                (lambda (src)
+                  (with-output-language (L13.5 Effect)
+                    (%seq
+                      (set! ,(%mref ,%td 0) ,src)
+                      (set! ,%td ,(%inline + ,%td ,(%constant ptr-bytes)))
+                      (if ,(%inline eq? ,%td ,stage-end)
+                          (set! ,%td ,(%inline + ,%sfp ,(%constant ptr-bytes)))
+                          (nop))))))
+              (define emit-field
+                (lambda (base i)
+                  (emit (with-output-language (L13.5 Rhs) (%mref ,base ,(fld i))))))
+              (define push
+                (lambda (i)
+                  (with-output-language (L13.5 Effect)
+                    (%seq
+                      (set! ,(%mref ,stack-ptr 0) ,(%mref ,node ,(fld i)))
+                      (set! ,stack-ptr ,(%inline + ,stack-ptr ,(%constant ptr-bytes)))))))
+              ;; push a Deep's digit items in reverse, so that the first
+              ;; item comes off the walk stack first
+              (define push-digit-reversed
+                (lambda (count-field first-field)
+                  (with-output-language (L13.5 Effect)
+                    (%seq
+                      (set! ,%ts ,(%mref ,node ,(fld count-field)))
+                      (set! ,%ts ,(%inline sra ,%ts ,(%constant fixnum-offset)))
+                      (if ,(%inline > ,%ts (immediate 3)) ,(push (fx+ first-field 3)) (nop))
+                      (if ,(%inline > ,%ts (immediate 2)) ,(push (fx+ first-field 2)) (nop))
+                      (if ,(%inline > ,%ts (immediate 1)) ,(push (fx+ first-field 1)) (nop))
+                      ,(push first-field)))))
+              ;; %ts holds the digit count; the digits are consecutive fields
+              (define emit-digits
+                (lambda (count-field first-field)
+                  (with-output-language (L13.5 Effect)
+                    (%seq
+                      (set! ,%ts ,(%mref ,%xp ,(fld count-field)))
+                      (set! ,%ts ,(%inline sra ,%ts ,(%constant fixnum-offset)))
+                      ,(emit-field %xp first-field)
+                      (if ,(%inline > ,%ts (immediate 1))
+                          ,(%seq
+                             ,(emit-field %xp (fx+ first-field 1))
+                             (if ,(%inline > ,%ts (immediate 2))
+                                 ,(%seq
+                                    ,(emit-field %xp (fx+ first-field 2))
+                                    (if ,(%inline > ,%ts (immediate 3))
+                                        ,(emit-field %xp (fx+ first-field 3))
+                                        (nop)))
+                                 (nop)))
+                          (nop))))))
+              ;; %ts holds rtd2 throughout the walk
+              (define is-node2
+                (lambda ()
+                  (with-output-language (L13.5 Pred)
+                    (%inline eq? ,(%mref ,node ,(constant typed-object-type-disp)) ,%ts))))
+              (define walk-middle
+                (with-output-language (L13.5 Effect)
+                  (%seq
+                    (set! ,%ts ,(ref-reg %ac1))
+                    (set! ,stack-ptr ,stage-end)
+                    (set! ,(%mref ,stack-ptr 0) ,(%mref ,%xp ,(fld 2)))
+                    (set! ,stack-ptr ,(%inline + ,stack-ptr ,(%constant ptr-bytes)))
+                    (label ,Lnode)
+                    (set! ,stack-ptr ,(%inline - ,stack-ptr ,(%constant ptr-bytes)))
+                    (set! ,node ,(%mref ,stack-ptr 0))
+                    ;; an inner Deep has the record type of `pv`: push its
+                    ;; suffix items, its middle unless empty (#f), and its
+                    ;; prefix items, in reverse
+                    (set! ,%ts ,(%mref ,node ,(constant typed-object-type-disp)))
+                    (if ,(%inline eq? ,(%mref ,%xp ,(constant typed-object-type-disp)) ,%ts)
+                        ,(%seq
+                           ,(push-digit-reversed 3 8)
+                           (set! ,%ts ,(%mref ,node ,(fld 2)))
+                           (if ,(%inline eq? ,%ts ,(%constant sfalse))
+                               (nop)
+                               ,(push 2))
+                           ,(push-digit-reversed 1 4))
+                        ;; a node: field 0 is the packed (measure<<6)|level
+                        ;; fixnum; masking with the fixnum-encoded 63 leaves
+                        ;; the fixnum-encoded level.  %td is the emit
+                        ;; destination pointer, so the scratch here is %ts,
+                        ;; which caches the node descriptor; each branch
+                        ;; reloads it from its thread-context slot before the
+                        ;; descriptor comparison.
+                        ,(%seq
+                           (set! ,%ts ,(%mref ,node ,(fld 0)))
+                           (set! ,%ts ,(%inline logand ,%ts (immediate ,(fix 63))))
+                           (if ,(%inline eq? ,%ts (immediate ,(fix 1)))
+                               ;; a level-1 node's children are elements
+                               ,(%seq
+                                  (set! ,%ts ,(ref-reg %ac1))
+                                  ,(emit-field node 1)
+                                  ,(emit-field node 2)
+                                  (if ,(is-node2)
+                                      (nop)
+                                      ,(emit-field node 3)))
+                               ;; otherwise they are nodes: push them in reverse
+                               ,(%seq
+                                  (set! ,%ts ,(ref-reg %ac1))
+                                  (if ,(is-node2)
+                                      (nop)
+                                      ,(push 3))
+                                  ,(push 2)
+                                  ,(push 1)))))
+                    (if ,(%inline eq? ,stack-ptr ,stage-end)
+                        (nop)
+                        (goto ,Lnode)))))
+              `(lambda ,(make-info "$apply-pvector" '(5)) 0 ()
+                 ,(%seq
+                    (set! ,(ref-reg %cp) ,(make-arg-opnd 1))
+                    (set! ,%ac0 ,(make-arg-opnd 2))
+                    (set! ,%ts ,(make-arg-opnd 3))
+                    (set! ,%xp ,(make-arg-opnd 4))
+                    (set! ,%ac0 ,(%inline sra ,%ac0 ,(%constant fixnum-offset)))
+                    ;; park the node descriptor before the stack can be grown,
+                    ;; since that may relocate the incoming frame arguments
+                    (set! ,%td ,(make-arg-opnd 5))
+                    (set! ,(ref-reg %ac1) ,%td)
+                    ;; room for the arguments, the staging words, and the walk stack
+                    (set! ,%td ,(%inline + ,%ac0 (immediate ,(fx+ (constant asm-arg-reg-cnt) 1 walk-stack-words))))
+                    (set! ,%td ,(%inline sll ,%td ,(%constant log2-ptr-bytes)))
+                    (set! ,%td ,(%inline + ,%td ,%sfp))
+                    (if ,(%inline > ,%td ,(ref-reg %esp))
+                        (seq (pariah)
+                          ,(with-saved-ret-reg
+                             (with-saved-scheme-state
+                               ;; %ts holds the fixed-argument list and %ac1 the
+                               ;; node descriptor, so both must survive the call
+                               (in %cp %xp %ac0 %ts %ac1)
+                               (out %yp %td scheme-args extra-regs)
+                               `(inline ,(make-info-c-simple-call #f (lookup-c-entry handle-apply-overflood)) ,%c-simple-call))))
+                        (nop))
+                    ;; staging area starts one slot past the last frame argument
+                    (set! ,%td ,(%inline sll ,%ac0 ,(%constant log2-ptr-bytes)))
+                    (set! ,%td ,(%inline + ,%td ,%sfp))
+                    (set! ,%td ,(%inline + ,%td ,(%constant ptr-bytes)))
+                    (set! ,stage-end ,(%inline + ,%td (immediate ,(fx* (constant ptr-bytes) (constant asm-arg-reg-cnt)))))
+                    (label ,Largs)
+                    (if ,(%type-check mask-nil snil ,%ts)
+                        (goto ,Largs-done)
+                        ,(%seq
+                           ,(emit (with-output-language (L13.5 Rhs) (%mref ,%ts ,(constant pair-car-disp))))
+                           (set! ,%ts ,(%mref ,%ts ,(constant pair-cdr-disp)))
+                           (goto ,Largs)))
+                    (label ,Largs-done)
+                    ,(emit-digits 1 4)
+                    ;; the middle is empty exactly when length - suffix = prefix
+                    (set! ,%ts ,(%mref ,%xp ,(fld 0)))
+                    (set! ,%ts ,(%inline - ,%ts ,(%mref ,%xp ,(fld 3))))
+                    (if ,(%inline eq? ,%ts ,(%mref ,%xp ,(fld 1)))
+                        (nop)
+                        ,walk-middle)
+                    ,(emit-digits 3 8)
+                    ;; move the staged values into the argument registers
+                    (set! ,%ts ,(%inline sll ,%ac0 ,(%constant log2-ptr-bytes)))
+                    (set! ,%ts ,(%inline + ,%ts ,%sfp))
+                    (set! ,%ts ,(%inline + ,%ts ,(%constant ptr-bytes)))
+                    ,(let load-regs ([regs arg-registers] [i 0])
+                       (with-output-language (L13.5 Effect)
+                         (if (null? regs)
+                             `(nop)
+                             `(if ,(%inline > ,%ac0 (immediate ,i))
+                                  ,(%seq
+                                     (set! ,(car regs) ,(%mref ,%ts ,(fx* (constant ptr-bytes) i)))
+                                     ,(load-regs (cdr regs) (fx+ i 1)))
+                                  (nop)))))
+                    ,(do-call))))]
+           [($apply-vector-procedure)
+            ;; (p n args vec m): write the arguments in the list `args`
+            ;; followed by the `m` elements of `vec` into the argument
+            ;; registers and frame slots, then call `p`.  `n` is the total
+            ;; argument count, which the caller knows.  Staging works as in
+            ;; `$apply-pvector`: the values that belong in registers are put
+            ;; just past the frame arguments and moved into the registers at
+            ;; the end.  Nothing is allocated.
+            (let ([Largs (make-local-label 'apply-vector-args)]
+                  [Largs-done (make-local-label 'apply-vector-args-done)]
+                  [Lelems (make-local-label 'apply-vector-elems)]
+                  [Lelems-done (make-local-label 'apply-vector-elems-done)]
+                  [stage-end (list-ref arg-registers 0)]
+                  [args (list-ref arg-registers 1)])
+              (define emit
+                (lambda (src)
+                  (with-output-language (L13.5 Effect)
+                    (%seq
+                      (set! ,(%mref ,%td 0) ,src)
+                      (set! ,%td ,(%inline + ,%td ,(%constant ptr-bytes)))
+                      (if ,(%inline eq? ,%td ,stage-end)
+                          (set! ,%td ,(%inline + ,%sfp ,(%constant ptr-bytes)))
+                          (nop))))))
+              `(lambda ,(make-info "$apply-vector" '(5)) 0 ()
+                 ,(%seq
+                    (set! ,(ref-reg %cp) ,(make-arg-opnd 1))
+                    (set! ,%ac0 ,(make-arg-opnd 2))
+                    (set! ,args ,(make-arg-opnd 3))
+                    (set! ,%xp ,(make-arg-opnd 4))
+                    (set! ,%ac0 ,(%inline sra ,%ac0 ,(%constant fixnum-offset)))
+                    ;; read the element count before any frame slot is written,
+                    ;; since growing the stack may relocate the arguments
+                    (set! ,%ts ,(make-arg-opnd 5))
+                    (set! ,%ts ,(%inline sra ,%ts ,(%constant fixnum-offset)))
+                    (set! ,(ref-reg %ac1) ,%ts)
+                    (set! ,%td ,(%inline + ,%ac0 (immediate ,(fx+ (constant asm-arg-reg-cnt) 1))))
+                    (set! ,%td ,(%inline sll ,%td ,(%constant log2-ptr-bytes)))
+                    (set! ,%td ,(%inline + ,%td ,%sfp))
+                    (if ,(%inline > ,%td ,(ref-reg %esp))
+                        (seq (pariah)
+                          ,(with-saved-ret-reg
+                             (with-saved-scheme-state
+                               (in %cp %xp %ac0 %ac1 scheme-args)
+                               (out %yp %ts %td extra-regs)
+                               `(inline ,(make-info-c-simple-call #f (lookup-c-entry handle-apply-overflood)) ,%c-simple-call))))
+                        (nop))
+                    (set! ,%td ,(%inline sll ,%ac0 ,(%constant log2-ptr-bytes)))
+                    (set! ,%td ,(%inline + ,%td ,%sfp))
+                    (set! ,%td ,(%inline + ,%td ,(%constant ptr-bytes)))
+                    (set! ,stage-end ,(%inline + ,%td (immediate ,(fx* (constant ptr-bytes) (constant asm-arg-reg-cnt)))))
+                    (label ,Largs)
+                    (if ,(%type-check mask-nil snil ,args)
+                        (goto ,Largs-done)
+                        ,(%seq
+                           ,(emit (with-output-language (L13.5 Rhs) (%mref ,args ,(constant pair-car-disp))))
+                           (set! ,args ,(%mref ,args ,(constant pair-cdr-disp)))
+                           (goto ,Largs)))
+                    (label ,Largs-done)
+                    ;; walk the elements as a contiguous run
+                    (set! ,%ts ,(ref-reg %ac1))
+                    (set! ,%ts ,(%inline sll ,%ts ,(%constant log2-ptr-bytes)))
+                    (set! ,%xp ,(%inline + ,%xp ,(%constant vector-data-disp)))
+                    (set! ,%ts ,(%inline + ,%ts ,%xp))
+                    (label ,Lelems)
+                    (if ,(%inline eq? ,%xp ,%ts)
+                        (goto ,Lelems-done)
+                        ,(%seq
+                           ,(emit (with-output-language (L13.5 Rhs) (%mref ,%xp 0)))
+                           (set! ,%xp ,(%inline + ,%xp ,(%constant ptr-bytes)))
+                           (goto ,Lelems)))
+                    (label ,Lelems-done)
+                    (set! ,%ts ,(%inline sll ,%ac0 ,(%constant log2-ptr-bytes)))
+                    (set! ,%ts ,(%inline + ,%ts ,%sfp))
+                    (set! ,%ts ,(%inline + ,%ts ,(%constant ptr-bytes)))
+                    ,(let load-regs ([regs arg-registers] [i 0])
+                       (with-output-language (L13.5 Effect)
+                         (if (null? regs)
+                             `(nop)
+                             `(if ,(%inline > ,%ac0 (immediate ,i))
+                                  ,(%seq
+                                     (set! ,(car regs) ,(%mref ,%ts ,(fx* (constant ptr-bytes) i)))
+                                     ,(load-regs (cdr regs) (fx+ i 1)))
+                                  (nop)))))
+                    ,(do-call))))]
            [(list*-procedure) (make-list*-procedure "list*")]
            [(cons*-procedure) (make-list*-procedure "cons*")]
            [($record-procedure)
@@ -6395,6 +6676,168 @@
                                         (set! ,%ac0 ,%xp)
                                         (jump ,%ref-ret (,%ac0)))
                                      ,(f (cdr reg*) (fx+ i 1))))))))))]
+           [($pvector-args-procedure)
+            ;; The pvector constructor: collect the n arguments into a fresh
+            ;; vector exactly as `vector` does, then tail-call the
+            ;; `$pvector-from-fresh-vector` library entry with that vector,
+            ;; which forwards to the finisher installed by the layer that
+            ;; knows the pvector record types.  Going through a vector keeps
+            ;; this one entry independent of the pvector representation and
+            ;; correct for every argument count, including through `apply`
+            ;; and `call-with-values`.
+            (let* ([Ltop (make-local-label 'ltop)]
+                   [Lfin (make-local-label 'lfin)]
+                   [Lfinish (make-libspec-label 'pvector-from-fresh-vector
+                                                (lookup-libspec $pvector-from-fresh-vector)
+                                                (reg-cons* %ret %ac0 arg-registers))])
+              `(lambda ,(make-info "pvector" '(-1) #t) 0 ()
+                 ,(%seq
+                    (if ,(%inline eq? ,%ac0 (immediate 0))
+                        ,(%seq
+                           (set! ,%ac0 (literal ,(make-info-literal #f 'object '#() 0)))
+                           (goto ,Lfin))
+                        ,(%seq
+                           (set! ,%ac0 ,(%inline sll ,%ac0 ,(%constant log2-ptr-bytes)))
+                           (set! ,%td ,(%inline + ,%ac0 (immediate ,(fx+ (constant ptr-bytes) (fx- (constant byte-alignment) 1)))))
+                           (set! ,%td ,(%inline logand ,%td (immediate ,(- (constant byte-alignment)))))
+                           (set! ,%xp (alloc ,(make-info-alloc (constant type-typed-object) #f #f) ,%td))
+                           ,(let ([delta (fx- (constant vector-length-offset) (constant log2-ptr-bytes))])
+                              (safe-assert (fx>= delta 0))
+                              (if (fx= delta 0)
+                                  (if (fx= (constant type-vector) 0)
+                                      `(set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%ac0)
+                                      (%seq
+                                        (set! ,%td ,(%inline logor ,%ac0 (immediate ,(constant type-vector))))
+                                        (set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%td)))
+                                  (%seq
+                                    (set! ,%td ,(%inline sll ,%ac0 (immediate ,delta)))
+                                    ,(if (fx= (constant type-vector) 0)
+                                         `(set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%td)
+                                         (%seq
+                                           (set! ,%td ,(%inline logor ,%td (immediate ,(constant type-vector))))
+                                           (set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%td))))))
+                           ,(let f ([reg* arg-registers] [i 0])
+                              (if (null? reg*)
+                                  (%seq
+                                    ; point xp to last element of vector
+                                    (set! ,%xp ,(%inline + ,%xp ,%ac0))
+                                    ; point ac0 to last stack argument
+                                    (set! ,%ac0
+                                      ,(%lea ,%sfp ,%ac0
+                                         (fx* i (fx- (constant ptr-bytes)))))
+                                    (label ,Ltop)
+                                    (set! ,(%mref ,%xp ,(fx- (constant vector-data-disp) (constant ptr-bytes)))
+                                      ,(%mref ,%ac0 0))
+                                    (set! ,%ac0 ,(%inline - ,%ac0 ,(%constant ptr-bytes)))
+                                    (if ,(%inline eq? ,%ac0 ,%sfp)
+                                        ,(%seq
+                                           (set! ,%ac0 ,(%inline - ,%xp (immediate ,(fx* (fx+ i 1) (constant ptr-bytes)))))
+                                           (goto ,Lfin))
+                                        ,(%seq
+                                           (set! ,%xp ,(%inline - ,%xp ,(%constant ptr-bytes)))
+                                           (goto ,Ltop))))
+                                  (%seq
+                                    (set! ,(%mref ,%xp
+                                             ,(fx+ (fx* i (constant ptr-bytes)) (constant vector-data-disp)))
+                                      ,(car reg*))
+                                    (if ,(%inline eq? ,%ac0 (immediate ,(fx* (fx+ i 1) (constant ptr-bytes))))
+                                        ,(%seq
+                                           (set! ,%ac0 ,%xp)
+                                           (goto ,Lfin))
+                                        ,(f (cdr reg*) (fx+ i 1))))))))
+                    ;; the fresh vector is in ac0: hand it to the finisher
+                    (label ,Lfin)
+                    (set! ,(car arg-registers) ,%ac0)
+                    (set! ,%ac0 (immediate 1))
+                    (goto ,Lfinish))))]
+           [(pvector-rest-wrapper)
+            ;; Code object placed in the closures made by
+            ;; `$make-pvector-rest-procedure`; the closure layout is
+            ;; [code, proc, arity-mask], as for `$make-wrapper-procedure`,
+            ;; and this name must be listed in `hand-coded-closure?` so
+            ;; that `$hand-coded` produces the raw code object that the
+            ;; closure's code slot needs.  Collect the n arguments into a
+            ;; fresh vector exactly as the `pvector` constructor does,
+            ;; then tail-call the `$pvector-rest-invoke` library entry
+            ;; with the wrapped procedure and that vector; the entry
+            ;; turns the vector into a pvector and calls the procedure.
+            (let* ([Ltop (make-local-label 'ltop)]
+                   [Lfin (make-local-label 'lfin)]
+                   [Linvoke (make-libspec-label 'pvector-rest-invoke
+                                                (lookup-libspec $pvector-rest-invoke)
+                                                (reg-cons* %ret %ac0 arg-registers))]
+                   [info (make-info "pvector-rest-wrapper" '())])
+              (info-lambda-fv*-set! info '(proc arity-mask))
+              (info-lambda-flags-set! info (constant code-flag-arity-in-closure))
+              `(lambda ,info 0 ()
+                 ,(%seq
+                    (if ,(%inline eq? ,%ac0 (immediate 0))
+                        ,(%seq
+                           (set! ,%ac0 (literal ,(make-info-literal #f 'object '#() 0)))
+                           (goto ,Lfin))
+                        ,(%seq
+                           (set! ,%ac0 ,(%inline sll ,%ac0 ,(%constant log2-ptr-bytes)))
+                           (set! ,%td ,(%inline + ,%ac0 (immediate ,(fx+ (constant ptr-bytes) (fx- (constant byte-alignment) 1)))))
+                           (set! ,%td ,(%inline logand ,%td (immediate ,(- (constant byte-alignment)))))
+                           (set! ,%xp (alloc ,(make-info-alloc (constant type-typed-object) #f #f) ,%td))
+                           ,(let ([delta (fx- (constant vector-length-offset) (constant log2-ptr-bytes))])
+                              (safe-assert (fx>= delta 0))
+                              (if (fx= delta 0)
+                                  (if (fx= (constant type-vector) 0)
+                                      `(set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%ac0)
+                                      (%seq
+                                        (set! ,%td ,(%inline logor ,%ac0 (immediate ,(constant type-vector))))
+                                        (set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%td)))
+                                  (%seq
+                                    (set! ,%td ,(%inline sll ,%ac0 (immediate ,delta)))
+                                    ,(if (fx= (constant type-vector) 0)
+                                         `(set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%td)
+                                         (%seq
+                                           (set! ,%td ,(%inline logor ,%td (immediate ,(constant type-vector))))
+                                           (set! ,(%mref ,%xp ,(constant vector-type-disp)) ,%td))))))
+                           ,(let f ([reg* arg-registers] [i 0])
+                              (if (null? reg*)
+                                  (%seq
+                                    ; point xp to last element of vector
+                                    (set! ,%xp ,(%inline + ,%xp ,%ac0))
+                                    ; point ac0 to last stack argument
+                                    (set! ,%ac0
+                                      ,(%lea ,%sfp ,%ac0
+                                         (fx* i (fx- (constant ptr-bytes)))))
+                                    (label ,Ltop)
+                                    (set! ,(%mref ,%xp ,(fx- (constant vector-data-disp) (constant ptr-bytes)))
+                                      ,(%mref ,%ac0 0))
+                                    (set! ,%ac0 ,(%inline - ,%ac0 ,(%constant ptr-bytes)))
+                                    (if ,(%inline eq? ,%ac0 ,%sfp)
+                                        ,(%seq
+                                           (set! ,%ac0 ,(%inline - ,%xp (immediate ,(fx* (fx+ i 1) (constant ptr-bytes)))))
+                                           (goto ,Lfin))
+                                        ,(%seq
+                                           (set! ,%xp ,(%inline - ,%xp ,(%constant ptr-bytes)))
+                                           (goto ,Ltop))))
+                                  (%seq
+                                    (set! ,(%mref ,%xp
+                                             ,(fx+ (fx* i (constant ptr-bytes)) (constant vector-data-disp)))
+                                      ,(car reg*))
+                                    (if ,(%inline eq? ,%ac0 (immediate ,(fx* (fx+ i 1) (constant ptr-bytes))))
+                                        ,(%seq
+                                           (set! ,%ac0 ,%xp)
+                                           (goto ,Lfin))
+                                        ,(f (cdr reg*) (fx+ i 1))))))))
+                    ;; the fresh vector is in ac0; fetch the wrapped
+                    ;; procedure from this wrapper's own closure and
+                    ;; tail-call the invoke entry with (proc vector)
+                    (label ,Lfin)
+                    (set! ,(make-arg-opnd 2) ,%ac0)
+                    ,(meta-cond
+                       [(real-register? '%cp)
+                        `(set! ,(make-arg-opnd 1) ,(%mref ,%cp ,(constant closure-data-disp)))]
+                       [else
+                        (%seq
+                          (set! ,%td ,(ref-reg %cp))
+                          (set! ,(make-arg-opnd 1) ,(%mref ,%td ,(constant closure-data-disp))))])
+                    (set! ,%ac0 (immediate 2))
+                    (goto ,Linvoke))))]
            [(vector-procedure immutable-vector-procedure)
             (let* ([Ltop (make-local-label 'ltop)]
                    [mut? (eq? sym 'vector-procedure)]

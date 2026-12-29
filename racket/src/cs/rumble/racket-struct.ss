@@ -120,7 +120,7 @@
                     '#,(cond
                          [(null? (#%syntax->datum #'uid))
                           (#%datum->syntax #'name ((current-generate-id) (datum name)))]
-                         [else (car (#%syntax->datum #'uid))])
+                         [else (#%datum->syntax #'name (car (#%syntax->datum #'uid)))])
                     sealed?
                     #f     ; opaque?
                     '#((kind field-name)

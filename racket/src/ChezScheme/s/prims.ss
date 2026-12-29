@@ -33,6 +33,33 @@
 (define cons* ($hand-coded 'cons*-procedure))
 (define list* ($hand-coded 'list*-procedure))
 (define $apply ($hand-coded '$apply-procedure))
+;; These entries stage the values that belong in argument registers just past
+;; the frame arguments, which needs a few registers to hold the staging bounds
+;; and the walk state.  On a target with fewer argument registers than that,
+;; they are not generated at all, and the layer above falls back to building a
+;; list.
+;; A reference to a primitive is assumed to be true, so availability has to be
+;; reported by a call rather than by testing the entry itself.
+(meta-cond
+ [(fx>= (constant asm-arg-reg-cnt) 3)
+  (define $apply-pvector ($hand-coded '$apply-pvector-procedure))
+  (define $apply-vector ($hand-coded '$apply-vector-procedure))
+  (define ($apply-entries-available?) #t)]
+ [else
+  (define $apply-pvector #f)
+  (define $apply-vector #f)
+  (define ($apply-entries-available?) #f)])
+
+;; The pvector constructor collects its arguments into a fresh vector by
+;; hand-coded code and hands that vector to `$pvector-finisher`, which a
+;; higher layer installs, since the pvector record types are created there.
+;; Unlike the apply entries above, the collector walks whatever argument
+;; registers the machine has, so these exist on every target.
+(define $pvector-finisher
+  (lambda (v) ($oops 'pvector "pvector runtime is not initialized")))
+(define $set-pvector-finisher!
+  (lambda (p) (set! $pvector-finisher p)))
+(define $pvector-args ($hand-coded '$pvector-args-procedure))
 
 ;;; basic C-coded primitives
 
@@ -42,6 +69,7 @@
     void))
 (define errorf $oops)
 (define assertion-violationf $oops)
+
 
 (define $lookup-library-entry
   (foreign-procedure "(cs)lookup_library_entry"
@@ -3013,6 +3041,12 @@
     (unless (procedure? proc) ($oops who "~s is not a procedure" proc))
     (unless (or (fixnum? arity-mask) (bignum? arity-mask)) ($oops who "~s is not an arity mask" arity-mask))
     (#3%$make-wrapper-procedure proc arity-mask)))
+
+(define-who $make-pvector-rest-procedure
+  (lambda (proc arity-mask)
+    (unless (procedure? proc) ($oops who "~s is not a procedure" proc))
+    (unless (or (fixnum? arity-mask) (bignum? arity-mask)) ($oops who "~s is not an arity mask" arity-mask))
+    (#3%$make-pvector-rest-procedure proc arity-mask)))
 
 (define-who make-wrapper-procedure
   (lambda (proc arity-mask data)

@@ -1,5 +1,8 @@
 
 (define-record placeholder (val))
+(define-record-type (pvector-placeholder create-pvector-placeholder pvector-placeholder?)
+  (fields (mutable elements)))
+
 (define-record-type (hash-placeholder create-hash-placeholder hash-placeholder?)
   (fields (mutable alist)))
 (define-record-type (hasheq-placeholder create-hasheq-placeholder hasheq-placeholder?)
@@ -19,6 +22,13 @@
 (define/who (placeholder-get ph)
   (check who placeholder? ph)
   (placeholder-val ph))
+
+(define/who (make-pvector-placeholder lst)
+  (check who
+         :test (list? lst)
+         :contract "list?"
+         lst)
+  (create-pvector-placeholder lst))
 
 (define/who (make-hash-placeholder alst)
   (check who
@@ -53,7 +63,9 @@
   (create-hashalw-placeholder alst))
 
 (define/who (make-reader-graph orig-v)
-  (let ([ht (make-eq-hashtable)])
+  (let ([ht (make-eq-hashtable)]
+        ;; results for the nodes of pvectors, which are not values
+        [node-ht (make-eq-hashtable)])
     (let loop ([v orig-v])
       (cond
        [(hashtable-ref ht v #f)
@@ -65,6 +77,57 @@
                                    "illegal placeholder cycle in value"
                                    "value" orig-v))
           (loop next))]
+       [(pvector-placeholder? v)
+        ;; A pvector is immutable, but a graph reference inside its
+        ;; elements can refer back to it, so a shell is registered
+        ;; before the elements are resolved, as for the other kinds of
+        ;; immutable values here. The shell is a pvector of the same
+        ;; length, which has the same top-level record type as the
+        ;; result; its fields are replaced by the result's at the end.
+        (let ([es (pvector-placeholder-elements v)])
+          (cond
+           [(null? es)
+            (let ([p (core-list->pvector '())])
+              (hashtable-set! ht v p)
+              p)]
+           [else
+            (let ([shell (core-list->pvector (#%map (lambda (e) #f) es))])
+              (hashtable-set! ht v shell)
+              (core-pvector-shell-sync!
+               shell
+               (core-list->pvector
+                (let eloop ([es es])
+                  (if (null? es)
+                      '()
+                      (cons (loop (car es)) (eloop (cdr es)))))))
+              shell)]))]
+       [(core-pvector? v)
+        ;; Like an immutable vector, a pvector is copied when an element
+        ;; changes, in the same shape. A shell is registered first, as
+        ;; for a placeholder above, since a resolved element can refer
+        ;; back to it; such an element is changed, so an unchanged
+        ;; pvector was not handed out as a shell.
+        ;;
+        ;; The elements are reached node by node, and a node that is
+        ;; shared, in this pvector or with another one in the value, is
+        ;; resolved once: a pvector built by appending has a length that
+        ;; is exponential in its number of nodes, so its elements cannot
+        ;; be listed, and one with nothing to resolve has to be returned
+        ;; as it is in time proportional to the nodes. The shell, for the
+        ;; same reason, is a copy of the top-level record only.
+        (cond
+         [(core-pvector-empty? v) v]
+         [else
+          (let ([shell (core-pvector-shell v)])
+            (hashtable-set! ht v shell)
+            (let ([new-v (core-pvector-map/shared v loop node-ht)])
+              (cond
+               [(eq? new-v v)
+                (hashtable-set! ht v v)
+                v]
+               [else
+                (core-pvector-shell-sync! shell new-v)
+                shell])))])]
        [(pair? v)
         (let ([p (cons #f #f)])
           (hashtable-set! ht v p)

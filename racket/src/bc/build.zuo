@@ -163,6 +163,7 @@
       "port.c"
       "portfun.c"
       "print.c"
+      "pvector.c"
       "rational.c"
       "read.c"
       "regexp.c"

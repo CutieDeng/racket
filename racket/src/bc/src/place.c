@@ -68,6 +68,9 @@ static Scheme_Object *places_deep_copy_worker(Scheme_Object *so, Scheme_Hash_Tab
 # define mzPDC_DIRECT_UNCOPY 3
 # define mzPDC_DESER 4
 # define mzPDC_CLEAN 5
+/* internal to places_deep_copy_worker: check mode for a value that is
+   the content of a pvector, with a table that holds only such values */
+# define mzPDC_PV_CHECK 6
 
 #endif
 
@@ -1479,6 +1482,29 @@ static MZ_INLINE Scheme_Object *inf_get(Scheme_Object **instack, int pos, uintpt
    cannot use the usual stack overflow mechanism or raise exceptions
    in that case. Therefore, it must use its own stack implementation
    for recursion. */
+/* A pvector is a place message only when everything reachable from
+   its elements could be passed without copying, which is the rule of
+   Racket CS (see "thread/place-message.rkt"): immutable, unchaperoned
+   data. This is the test for one value; the worker applies it to each
+   value that it reaches inside a pvector. A structure passes here
+   because the worker itself requires an all-immutable prefab. */
+XFORM_NONGCING static int pvector_content_ok(Scheme_Object *v)
+{
+  if (SCHEME_NUMBERP(v) || SCHEME_CHARP(v) || SCHEME_BOOLP(v)
+      || SCHEME_KEYWORDP(v) || SCHEME_VOIDP(v) || SCHEME_SYMBOLP(v)
+      || SCHEME_NULLP(v) || SCHEME_PAIRP(v) || SCHEME_PVECTORP(v)
+      || SCHEME_HASHTRP(v) || SCHEME_STRUCTP(v))
+    return 1;
+
+  if (SCHEME_CHAR_STRINGP(v) || SCHEME_BOXP(v) || SCHEME_VECTORP(v))
+    return SCHEME_IMMUTABLEP(v);
+
+  if (SCHEME_BYTE_STRINGP(v))
+    return SCHEME_IMMUTABLEP(v) || SHARED_ALLOCATEDP(v);
+
+  return 0;
+}
+
 static Scheme_Object *places_deep_copy_worker(Scheme_Object *so, Scheme_Hash_Table **ht, 
                                               int mode, int gcable, int can_raise_exn,
                                               Scheme_Object **master_chain,
@@ -1532,9 +1558,28 @@ static Scheme_Object *places_deep_copy_worker(Scheme_Object *so, Scheme_Hash_Tab
 
   Scheme_Object *new_so = so;
   int ctr = 0;
+  /* number of pvectors that enclose the value being visited, and the
+     values that were visited inside a pvector: */
+  /* The pvector rule is enforced while walking only in the check
+     modes. In copy mode, an outermost pvector is checked by a separate
+     pass in mzPDC_PV_CHECK mode before it is copied (see the pvector
+     case below), so that the copying pass can share one table of
+     visited values and a value keeps a single copy whether it is
+     reached outside or inside a pvector. Every such pass of one
+     copying pass uses the table `pv_pre_ht`, which therefore holds
+     only values that passed as pvector content, and `pv_all` makes
+     that table count as `pv_ht`. */
+  int pv_all = (mode == mzPDC_PV_CHECK);
+  int pv_depth = (pv_all ? 1 : 0);
+  Scheme_Hash_Table *pv_ht = NULL;
+  int pv_check = ((mode == mzPDC_CHECK) || pv_all);
+  Scheme_Hash_Table *pv_pre_ht = NULL;
   /* placeholders for hash-table copies that a reference back to the
      table has received (see the hash-table case below): */
   Scheme_Hash_Table *ph_taken = NULL;
+
+  if (pv_all)
+    mode = mzPDC_CHECK;
 
   /* First, check for simple values that don't need to be hashed: */
   new_so = shallow_types_copy(so, *ht, &fd_accumulators, delayed_err, delayed_errno, delayed_errkind,
@@ -1569,11 +1614,23 @@ DEEP_DO:
   ctr++;
     
   so = GET_R0();
+
+  if (pv_depth && pv_check && !pvector_content_ok(so)) {
+    bad_place_message2(so, fd_accumulators, can_raise_exn, 0, 0, 0);
+    if (invalid_object) *invalid_object = so;
+    new_so = NULL;
+    ABORT;
+  }
+
   new_so = trivial_copy(so, master_chain);
   if (new_so) RETURN;
 
   if (*ht) {
-    if ((new_so = scheme_hash_get(*ht, so))) {
+    /* A value that was reached only outside of a pvector has content
+       that was not checked against the pvector rule, so an earlier
+       visit counts inside a pvector only when it was also inside one */
+    if ((!pv_depth || !pv_check || pv_all || (pv_ht && scheme_hash_get(pv_ht, so)))
+        && (new_so = scheme_hash_get(*ht, so))) {
       if (set_mode && SAME_TYPE(SCHEME_TYPE(new_so), scheme_hash_tree_indirection_type)) {
         /* possibly the placeholder of a table whose copy is still
            being built; it has to stay the table's copy */
@@ -1587,6 +1644,15 @@ DEEP_DO:
       SET_R0(new_so);
       RETURN;
     }
+  }
+
+  if (pv_depth && pv_check && !pv_all) {
+    if (!pv_ht) {
+      Scheme_Hash_Table *_pv_ht;
+      _pv_ht = scheme_make_hash_table(SCHEME_hash_ptr);
+      pv_ht = _pv_ht;
+    }
+    scheme_hash_set(pv_ht, so, scheme_true);
   }
 
   new_so = shallow_types_copy(so, *ht, &fd_accumulators, delayed_err, delayed_errno, delayed_errkind,
@@ -1668,17 +1734,50 @@ DEEP_BOX1_L:
       RETURN;
       break;
 
-      /* --------- vector ----------- */
+      /* --------- vector, and pvector as a sequence of elements ----------- */
+      /* a pvector is walked like a vector of its elements -- it is
+         immutable, so a copy is rebuilt from the copied elements */
+    case scheme_pvector_type:
     case scheme_vector_type:
-      size = SCHEME_VEC_SIZE(so);
+      if (SCHEME_PVECTORP(so)) {
+        size = SCHEME_PVECTOR_LENGTH(so);
+        if (!pv_depth && (mode == mzPDC_COPY)) {
+          /* Check the content of an outermost pvector before copying
+             anything in it. The pass records the refused value in
+             `invalid_object` and does not raise, so that the refusal
+             is reported here, where the descriptors that this pass
+             has duplicated so far are known and get closed. */
+          if (!places_deep_copy_worker(so, &pv_pre_ht, mzPDC_PV_CHECK, gcable, 0,
+                                       NULL, invalid_object,
+                                       delayed_err, delayed_errno, delayed_errkind)) {
+            bad_place_message2(so, fd_accumulators, can_raise_exn, 0, 0, 0);
+            new_so = NULL;
+            ABORT;
+          }
+        }
+        pv_depth++;
+      } else
+        size = SCHEME_VEC_SIZE(so);
 
-      if ((mode == mzPDC_COPY) || (mode == mzPDC_UNCOPY) || (mode == mzPDC_DIRECT_UNCOPY))
+      /* a vector is updated in place in mzPDC_DESER mode, but a
+         pvector has no element slots to update, so its elements are
+         always collected in a fresh vector */
+      if ((mode == mzPDC_COPY) || (mode == mzPDC_UNCOPY) || (mode == mzPDC_DIRECT_UNCOPY)
+          || (set_mode && SCHEME_PVECTORP(so)))
         vec = scheme_make_vector(size, 0);
       else
         vec = so;
 
-      /* handle cycles: */
-      scheme_hash_set(*ht, so, vec);
+      /* handle cycles: a vector's copy exists already; a pvector is
+         built from its copied elements at the end, so a shell is
+         recorded as its copy, and the shell takes over the content of
+         the pvector that is built */
+      if (SCHEME_PVECTORP(so) && set_mode) {
+        Scheme_Object *shell;
+        shell = scheme_make_pvector_shell();
+        scheme_hash_set(*ht, so, shell);
+      } else
+        scheme_hash_set(*ht, so, vec);
       i = 0;
       
       IFS_PUSH(vec);
@@ -1687,7 +1786,10 @@ DEEP_BOX1_L:
       IFS_PUSH(scheme_make_integer(i));
       
       if (i < size) {
-        SET_R0(SCHEME_VEC_ELS(so)[i]);
+        if (SCHEME_PVECTORP(so))
+          SET_R0(scheme_unsafe_pvector_ref(so, scheme_make_integer(i)));
+        else
+          SET_R0(SCHEME_VEC_ELS(so)[i]);
         GOTO_NEXT_CONT(DEEP_DO, DEEP_VEC1);
       }
       else {
@@ -1706,7 +1808,10 @@ DEEP_VEC1_L:
       i++;
       if (i < size) {
         IFS_SET(0, scheme_make_integer(i));
-        SET_R0(SCHEME_VEC_ELS(so)[i]);
+        if (SCHEME_PVECTORP(so))
+          SET_R0(scheme_unsafe_pvector_ref(so, scheme_make_integer(i)));
+        else
+          SET_R0(SCHEME_VEC_ELS(so)[i]);
         GOTO_NEXT_CONT(DEEP_DO, DEEP_VEC1);
       }
       else {
@@ -1719,7 +1824,22 @@ DEEP_VEC2:
       so   = IFS_POP;
       vec  = IFS_POP;
 
-      if (set_mode) {
+      if (SCHEME_PVECTORP(so)) {
+        --pv_depth;
+        if (set_mode) {
+          if (size) {
+            Scheme_Object *built;
+            built = scheme_vector_to_pvector(vec);
+            new_so = scheme_hash_get(*ht, so);
+            scheme_pvector_shell_sync(new_so, built);
+          } else {
+            /* the empty pvector is a single object */
+            new_so = scheme_vector_to_pvector(vec);
+            scheme_hash_set(*ht, so, new_so);
+          }
+        } else
+          new_so = so;
+      } else if (set_mode) {
         SCHEME_SET_IMMUTABLE(vec);
         new_so = vec;
       } else
@@ -2087,9 +2207,9 @@ static Scheme_Object *strip_chaperones_k(void);
 
 /* Recognizes the same container shapes as places_deep_copy_worker,
    while also stripping chaperones and impersonators. Any disallowed
-   or atomic value is left as `so` so that a subsequent
-   places_deep_copy_worker pass either copies it or rejects the exact
-   disallowed value. */
+   or atomic value (including pvectors and their contents) is left as
+   `so` so that a subsequent places_deep_copy_worker pass either
+   copies it or rejects the exact disallowed value. */
 static Scheme_Object *strip_chaperones_worker(Scheme_Object *so,
                                               Scheme_Hash_Table *ht,
                                               Scheme_Hash_Table *taken)
@@ -2771,7 +2891,7 @@ static Scheme_Object *places_serialize(Scheme_Object *so, void **msg_memory, Sch
     if (!new_so && !*delayed_err && SCHEME_CHAPERONEP(*invalid_object) && !stripped) {
       /* try again after removing chaperones; one pass removes every
          chaperone that can be removed, so a chaperone that is still
-         refused afterward (one on a procedure, for example) means
+         refused afterward (one inside a pvector, for example) means
          that the message is refused */
       so = strip_chaperones(so);
       if (!so)

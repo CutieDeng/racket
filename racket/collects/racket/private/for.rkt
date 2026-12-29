@@ -4,12 +4,16 @@
              "core-syntax.rkt"
              "letstx-scheme.rkt"
              (only "pico.rkt" alt-reverse)
+             (only "more-scheme.rkt" with-handlers)
              "sort.rkt"
              "performance-hint.rkt"
              "promise.rkt"
+             "pvector-walk.rkt"
              '#%unsafe
              '#%flfxnum
              (for-syntax '#%kernel
+                         ;; for `identifier-binding` checks on unsafe pvector operations
+                         '#%unsafe
                          "stx.rkt"
                          "qqstx.rkt"
                          "core-syntax.rkt"
@@ -95,13 +99,20 @@
              stream-rest
              prop:stream
              stream-ref stream-via-prop? ; only provided for racket/stream
+             sequence-via-prop? ; only provided for racket/stream
              sequence->stream
              empty-stream make-do-stream
 
              sequence?
              sequence-generate
              sequence-generate*
+             prop:gen-sequence
              prop:sequence
+             range-sequence->exact-nonnegative-integer
+             range-sequence->exact-integer-range-info
+             range-sequence-exact-integer-range-start
+             range-sequence-exact-integer-range-step
+             range-sequence-exact-integer-range-length
 
              define-sequence-syntax
              make-do-sequence
@@ -251,7 +262,11 @@
                pre-guard
                post-guard
                (loop-arg ...))
-              #'body]
+              (let ([r #'body])
+                (cond
+                  [(syntax-property clause 'pvector-direct-fold)
+                   => (lambda (v) (syntax-property r 'pvector-direct-fold v))]
+                  [else r]))]
              [(([(outer-id ...) outer-rhs] ...)
                outer-check
                ([loop-id loop-expr] ...)
@@ -260,15 +275,19 @@
                pre-guard
                post-guard
                (loop-arg ...))
-              #'(([(outer-id ...) outer-rhs] ...)
-                 outer-check
-                 ([loop-id loop-expr] ...)
-                 pos-guard
-                 ([(inner-id ...) inner-rhs] ...)
-                 (begin)
-                 pre-guard
-                 post-guard
-                 (loop-arg ...))]
+              (let ([r #'(([(outer-id ...) outer-rhs] ...)
+                          outer-check
+                          ([loop-id loop-expr] ...)
+                          pos-guard
+                          ([(inner-id ...) inner-rhs] ...)
+                          (begin)
+                          pre-guard
+                          post-guard
+                          (loop-arg ...))])
+                (cond
+                  [(syntax-property clause 'pvector-direct-fold)
+                   => (lambda (v) (syntax-property r 'pvector-direct-fold v))]
+                  [else r]))]
              [else (raise-syntax-error #f "bad :do-in clause" orig-stx clause)])]
           [[(id) (values rhs)]
            (expand-clause orig-stx #'[(id) rhs] flatten-ok?)]
@@ -548,6 +567,31 @@
               s))
            s)))))
 
+  (define core-pvector-walk-min-length 32768)
+
+  (define core-pvector-procs
+    (vector core-pvector?
+            core-pvector-empty?
+            core-unsafe-pvector-length
+            core-unsafe-pvector-ref
+            core-pvector-drop
+            core-pvector-cursor-start
+            core-pvector-cursor-next
+            core-pvector-for-each
+            core-pvector-cursor-value+next
+            core-pvector-fold-left
+            core-unsafe-pvector-for-each
+            core-unsafe-pvector-fold-left))
+
+  (define (load-core-pvector-procs)
+    core-pvector-procs)
+
+  (define (core-pvector-procs-for v)
+    (let ([procs (load-core-pvector-procs)])
+      (and procs
+           ((unsafe-vector-ref procs 0) v)
+           procs)))
+
   (define-syntax define-sequence-syntax
     (syntax-rules ()
       [(_ id expr-transformer-expr clause-transformer-expr)
@@ -557,26 +601,34 @@
 
   (define (stream? v)
     (or (list? v)
-        (stream-via-prop? v)))
+        (stream-via-prop? v)
+        (and (core-pvector-procs-for v) #t)))
 
   (define (unsafe-stream-not-empty? v)
-    (if (null? v)
-        #f
-        (or (pair? v)
-            (not ((unsafe-vector-ref (stream-ref v) 0) v)))))
+    (cond
+      [(null? v) #f]
+      [(pair? v) #t]
+      [(core-pvector-procs-for v)
+       => (lambda (procs) (not ((unsafe-vector-ref procs 1) v)))]
+      [else (not ((unsafe-vector-ref (stream-ref v) 0) v))]))
 
   (define (stream-empty? v)
     (or (null? v)
         (if (stream? v)
             (if (pair? v)
                 #f
-                ((unsafe-vector-ref (stream-ref v) 0) v))
+                (let ([procs (core-pvector-procs-for v)])
+                  (if procs
+                      ((unsafe-vector-ref procs 1) v)
+                      ((unsafe-vector-ref (stream-ref v) 0) v))))
             (raise-argument-error 'stream-empty?
                                   "stream?"
                                   v))))
 
   (define (unsafe-stream-first v)
     (cond [(pair? v) (car v)]
+          [(core-pvector-procs-for v)
+           => (lambda (procs) ((unsafe-vector-ref procs 3) v 0))]
           [else ((unsafe-vector-ref (stream-ref v) 1) v)]))
 
   (define (stream-first v)
@@ -589,6 +641,8 @@
 
   (define (unsafe-stream-rest v)
     (cond [(pair? v) (cdr v)]
+          [(core-pvector-procs-for v)
+           => (lambda (procs) ((unsafe-vector-ref procs 4) v 1))]
           [else (let ([r ((unsafe-vector-ref (stream-ref v) 2) v)])
                   (unless (stream? r)
                     (raise-mismatch-error 'stream-rest-guard
@@ -608,8 +662,8 @@
     (or (exact-nonnegative-integer? v)
         (do-sequence? v)
         (sequence-via-prop? v)
-        (stream? v)
         (mpair? v)
+        (list? v)
         (vector? v)
         (flvector? v)
         (fxvector? v)
@@ -617,7 +671,37 @@
         (bytes? v)
         (input-port? v)
         (hash? v)
+        (stream? v)
         (and (:sequence? v) (not (struct-type? v)))))
+
+  (define (:core-pvector-gen v procs)
+    (let ([len ((unsafe-vector-ref procs 2) v)])
+      (cond
+        [(and (unsafe-vector-ref procs 5)
+              (unsafe-vector-ref procs 8)
+              (unsafe-fx>= len core-pvector-walk-min-length)
+              (pvector-walk-length? len))
+         ;; the position is the index, so that it is a value; a walk
+         ;; beside it makes a step constant-time (see
+         ;; "pvector-walk.rkt")
+         (let ([walk (make-pvector-walk)])
+           (values
+            (lambda (index) (pvector-walk-ref walk v index #f))
+            #f
+            add1
+            0
+            (lambda (index) (unsafe-fx< index len))
+            #f
+            #f))]
+        [else
+         (values
+          (lambda (index) ((unsafe-vector-ref procs 3) v index))
+          #f
+          add1
+          0
+          (lambda (index) (unsafe-fx< index len))
+          #f
+          #f)])))
 
   (define (make-sequence who v)
     (cond
@@ -642,6 +726,7 @@
                               hash-iterate-next)]
       [(sequence-via-prop? v) ((sequence-ref v) v)]
       [(:sequence? v) (make-sequence who ((:sequence-ref v) v))]
+      [(core-pvector-procs-for v) => (lambda (procs) (:core-pvector-gen v procs))]
       [(stream? v) (:stream-gen v)]
       [else (raise
              (exn:fail:contract
@@ -657,7 +742,7 @@
                   range?
                   range-ref
                   range-set!)
-    (make-struct-type 'stream #f 3 0 #f
+    (make-struct-type 'stream #f 5 0 #f
                       (list (cons prop:stream
                                   (vector
                                    (lambda (v)
@@ -668,7 +753,9 @@
                                    (lambda (v) (make-range
                                                 ((range-ref v 1) (range-ref v 0))
                                                 (range-ref v 1)
-                                                (range-ref v 2)))))
+                                                (range-ref v 2)
+                                                #f
+                                                #f))))
                             (cons prop:gen-sequence
                                   (lambda (v)
                                     (values
@@ -679,6 +766,46 @@
                                      (range-ref v 2)
                                      #f
                                      #f))))))
+
+  (define (exact-integer-range-info a b step)
+    (and (exact-integer? a)
+         (exact-integer? b)
+         (exact-integer? step)
+         (cond
+           [(step . > . 0)
+            (let ([delta (- b a)])
+              (vector a
+                      step
+                      (if (delta . <= . 0)
+                          0
+                          (quotient (+ delta step -1) step))))]
+           [(step . < . 0)
+            (let ([delta (- a b)]
+                  [neg-step (- step)])
+              (vector a
+                      step
+                      (if (delta . <= . 0)
+                          0
+                          (quotient (+ delta neg-step -1) neg-step))))]
+           [else #f])))
+
+  (define (range-sequence->exact-nonnegative-integer v)
+    (and (range? v)
+         (range-ref v 3)))
+
+  (define (range-sequence->exact-integer-range-info v)
+    (and (range? v)
+         (let ([info (range-ref v 4)])
+           (and (vector? info) info))))
+
+  (define (range-sequence-exact-integer-range-start info)
+    (vector-ref info 0))
+
+  (define (range-sequence-exact-integer-range-step info)
+    (vector-ref info 1))
+
+  (define (range-sequence-exact-integer-range-length info)
+    (vector-ref info 2))
 
   (define (check-range a b step)
     (check-range-generic 'in-range a b step))
@@ -697,8 +824,16 @@
        (let* ([cont? (if (step . >= . 0)
                          (lambda (x) (< x b))
                          (lambda (x) (> x b)))]
-              [inc (lambda (x) (+ x step))])
-         (make-range a inc cont?))]))
+              [inc (lambda (x) (+ x step))]
+              [fast-len
+               (and (eqv? a 0)
+                    (eqv? step 1)
+                    (exact-nonnegative-integer? b)
+                    b)]
+              [fast-info
+               (and (not fast-len)
+                    (exact-integer-range-info a b step))])
+         (make-range a inc cont? fast-len fast-info))]))
 
   (define in-inclusive-range
     (case-lambda
@@ -709,7 +844,7 @@
                          (lambda (x) (<= x b))
                          (lambda (x) (>= x b)))]
               [inc (lambda (x) (+ x step))])
-         (make-range a inc cont?))]))
+         (make-range a inc cont? #f #f))]))
 
   (define (:integer-gen v)
     (values values #f add1 0 (lambda (i) (i . < . v)) #f #f))
@@ -728,7 +863,7 @@
       [() (in-naturals 0)]
       [(n)
        (check-naturals n)
-       (make-range n add1 #f)]))
+       (make-range n add1 #f #f #f)]))
 
   (define-values (struct:list-stream
                   make-list-stream
@@ -1682,6 +1817,269 @@
       [(bind ...) #`(letrec-syntax (bind ...)
                       #,body)]))
 
+  (define-for-syntax (direct-pvector-rest-supported? rest)
+    (let loop ([rest rest])
+      (syntax-case rest ()
+        [() #t]
+        [(#:do (form ...) . more)
+         (loop #'more)]
+        [(kw expr . more)
+         (let ([kw (syntax-e #'kw)])
+           (cond
+             [(or (eq? kw '#:when)
+                  (eq? kw '#:unless)
+                  (eq? kw '#:break)
+                  (eq? kw '#:final))
+              (loop #'more)]
+             [else #f]))]
+        [_ #f])))
+
+  (define-for-syntax (direct-pvector-inner-recur-supported? inner-recur)
+    (or (not (syntax-e inner-recur))
+        (and (identifier? inner-recur)
+             (free-identifier=? inner-recur #'inner-recur/fold))))
+
+  ;; Whether an iteration can stop the loop: `rest` or `body` has
+  ;; `#:break` or `#:final`, or an enclosing `#:final` may be pending
+  ;; in `final?-id`
+  (define-for-syntax (direct-pvector-escapes? rest body final?-id)
+    (or (and (syntax-e final?-id) #t)
+        (let loop ([rest rest])
+          (syntax-case rest ()
+            [() #f]
+            [(#:do (form ...) . more)
+             (loop #'more)]
+            [(kw expr . more)
+             (or (eq? (syntax-e #'kw) '#:break)
+                 (eq? (syntax-e #'kw) '#:final)
+                 (loop #'more))]
+            [_ #f]))
+        (let ([forms (syntax->list body)])
+          (and forms
+               (let loop ([forms forms])
+                 (cond
+                   [(null? forms) #f]
+                   [(memq (syntax-e (car forms)) '(#:break #:final)) #t]
+                   [else (loop (cdr forms))]))))))
+
+  ;; Whether a `#:final` can be pending when the body of an iteration
+  ;; is done: `rest` or `body` has `#:final`, or an enclosing one may
+  ;; be pending in `final?-id`. A loop that stops only by `#:break`
+  ;; has no such state to pass along.
+  (define-for-syntax (direct-pvector-finals? rest body final?-id)
+    (or (and (syntax-e final?-id) #t)
+        (let loop ([rest rest])
+          (syntax-case rest ()
+            [() #f]
+            [(#:do (form ...) . more)
+             (loop #'more)]
+            [(kw expr . more)
+             (or (eq? (syntax-e #'kw) '#:final)
+                 (loop #'more))]
+            [_ #f]))
+        (let ([forms (syntax->list body)])
+          (and forms
+               (let loop ([forms forms])
+                 (cond
+                   [(null? forms) #f]
+                   [(eq? (syntax-e (car forms)) '#:final) #t]
+                   [else (loop (cdr forms))]))))))
+
+  ;; An expression for the values of one element: the new
+  ;; accumulators, followed by whether the loop stops after this
+  ;; element when `finals?` is true. `int-vars` are the current
+  ;; accumulators, `fold-vars` are names to bind the new ones to, and
+  ;; `break` leaves the loop with the current ones. `final` is an
+  ;; expression for whether an enclosing `#:final` is pending. That
+  ;; state is passed along as a value and not kept in a variable that
+  ;; is assigned, so that a continuation captured between the clauses
+  ;; and entered again goes on from the state it captured.
+  ;;
+  ;; As in the generic expansion, a `#:when` that skips the body goes
+  ;; on with the next element even if a `#:final` is pending, a
+  ;; `#:unless` that skips the body stops the loop in that case, and
+  ;; the body can have `#:break` and `#:final` between its forms.
+  (define-for-syntax (direct-pvector-fold-values rest body int-vars fold-vars break final finals?)
+    (letrec ([skip
+              (lambda (final)
+                (if finals?
+                    #`(values #,@int-vars #,final)
+                    #`(values #,@int-vars)))]
+             [body-loop
+              (lambda (forms pre final)
+                (cond
+                  [(null? forms)
+                   (if finals?
+                       #`(let-values ([(#,@fold-vars) (let () #,@(reverse pre))])
+                           (values #,@fold-vars #,final))
+                       #`(let () #,@(reverse pre)))]
+                  [(and (eq? (syntax-e (car forms)) '#:break)
+                        (pair? (cdr forms)))
+                   #`(let-values ()
+                       #,@(reverse pre)
+                       (if #,(cadr forms)
+                           #,break
+                           #,(body-loop (cddr forms) null final)))]
+                  [(and (eq? (syntax-e (car forms)) '#:final)
+                        (pair? (cdr forms)))
+                   #`(let-values ()
+                       #,@(reverse pre)
+                       (let ([final-value (or #,(cadr forms) #,final)])
+                         #,(body-loop (cddr forms) null #'final-value)))]
+                  [else
+                   (body-loop (cdr forms) (cons (car forms) pre) final)]))])
+      (let loop ([rest rest] [final final])
+        (syntax-case rest ()
+          [(#:do (form ...) . more)
+           #`(let ()
+               form ...
+               #,(loop #'more final))]
+          [(#:when expr . more)
+           #`(if expr
+                 #,(loop #'more final)
+                 #,(skip #'#f))]
+          [(#:unless expr . more)
+           #`(if expr
+                 #,(skip final)
+                 #,(loop #'more final))]
+          [(#:break expr . more)
+           #`(if expr
+                 #,break
+                 #,(loop #'more final))]
+          [(#:final expr . more)
+           #`(let ([final-value (or expr #,final)])
+               #,(loop #'more #'final-value))]
+          [_
+           (body-loop (or (syntax->list body) (list body)) null final)]))))
+
+  ;; A `for` clause that steps through a kernel pvector and has no
+  ;; other clause beside it runs the kernel's traversal of the
+  ;; pvector. The accumulators are the accumulator of the kernel's
+  ;; fold (two of them in a pair, more in a vector), so an
+  ;; iteration starts from values and not from variables that other
+  ;; iterations assign: a continuation that is captured in the body
+  ;; and entered again goes on from the element and the accumulators
+  ;; that it captured, as it does for a list.
+  ;;
+  ;; `next-k` continues after the last element and `break-k` stops the
+  ;; whole `for`; both refer to the accumulators as the `int-var`s.
+  ;; Either can be a call that goes on with an enclosing loop, so when
+  ;; an iteration can stop the loop, the traversal produces a thunk to
+  ;; call in tail position, and an iteration that stops escapes with
+  ;; one.
+  (define-for-syntax (direct-pvector-traversal fold-bind
+                                               bind-init
+                                               rest
+                                               body
+                                               pv-id
+                                               elem
+                                               next-k
+                                               break-k
+                                               final?-id
+                                               fallback)
+    (with-syntax ([(direct-pv direct-accums direct-done direct-final?)
+                   (generate-temporaries
+                    #'(direct-pv direct-accums direct-done direct-final?))]
+                  [([int-var fold-var] ...) fold-bind]
+                  [pv-id pv-id]
+                  [elem elem]
+                  [next-k next-k]
+                  [break-k break-k]
+                  [final?-id final?-id])
+      (let* ([int-vars (syntax->list #'(int-var ...))]
+             [fold-vars (syntax->list #'(fold-var ...))]
+             [count (length int-vars)]
+             [escapes? (direct-pvector-escapes? rest body #'final?-id)]
+             [finals? (direct-pvector-finals? rest body #'final?-id)])
+        (with-syntax ([(index ...)
+                       (let loop ([i 0])
+                         (if (= i count)
+                             '()
+                             (cons i (loop (add1 i)))))]
+                      [fold-values
+                       (direct-pvector-fold-values
+                        rest
+                        body
+                        int-vars
+                        fold-vars
+                        #'(direct-done (lambda () break-k))
+                        #'final?-id
+                        finals?)])
+          (with-syntax ([;; the accumulators as one value
+                         packed-int-vars
+                         (cond
+                           [(= count 1) (car int-vars)]
+                           [(= count 2) #'(cons int-var ...)]
+                           [else #'(vector int-var ...)])]
+                        [packed-fold-vars
+                         (cond
+                           [(= count 0) #'(void)]
+                           [(= count 1) (car fold-vars)]
+                           [(= count 2) #'(cons fold-var ...)]
+                           [else #'(vector fold-var ...)])]
+                        ;; binds the `int-var`s from that value
+                        [accums-id
+                         (if (= count 1)
+                             (car int-vars)
+                             #'direct-accums)]
+                        [(unpack-binding ...)
+                         (cond
+                           [(= count 1) #'()]
+                           [(= count 2)
+                            (with-syntax ([(int-var1 int-var2) int-vars])
+                              #'([int-var1 (unsafe-car direct-accums)]
+                                 [int-var2 (unsafe-cdr direct-accums)]))]
+                           [else
+                            #'([int-var (unsafe-vector-ref direct-accums index)] ...)])])
+            (with-syntax ([step
+                           (cond
+                             [finals?
+                              #'(let-values ([(fold-var ... direct-final?) fold-values])
+                                  (if direct-final?
+                                      (let ([int-var fold-var] ...)
+                                        (direct-done (lambda () break-k)))
+                                      packed-fold-vars))]
+                             [(= count 1) #'fold-values]
+                             [else
+                              #'(let-values ([(fold-var ...) fold-values])
+                                  packed-fold-vars)])])
+              (with-syntax ([after-traversal
+                             (if (= count 0)
+                                 ;; no accumulators: nothing to allocate or pass along
+                                 #'(begin
+                                     (core-unsafe-pvector-for-each
+                                      direct-pv
+                                      (lambda (elem)
+                                        step))
+                                     next-k)
+                                 #'(let ([accums-id
+                                          (core-unsafe-pvector-fold-left
+                                           direct-pv
+                                           packed-int-vars
+                                           (lambda (accums-id elem)
+                                             (let (unpack-binding ...)
+                                               step)))])
+                                     (let (unpack-binding ...)
+                                       next-k)))])
+                ;; `direct-pv` is checked and then used by an unsafe
+                ;; operation, so it must be a variable that user code
+                ;; (such as `bind-init`) cannot set
+                #`(let ([direct-pv pv-id])
+                    (if (core-pvector? direct-pv)
+                        #,(wrap-init
+                           bind-init
+                           (if escapes?
+                               ;; `next-k` moves under a `lambda`, so that it is
+                               ;; called after the escape continuation is gone
+                               (syntax-case #'after-traversal ()
+                                 [(form ... last)
+                                  #'(let ()
+                                      ((let/ec direct-done
+                                         (form ... (lambda () last)))))])
+                               #'(let ()
+                                   after-traversal)))
+                        #,fallback)))))))))
+
   ;; For checking that parallel sequences end together; `state` for each sequence
   ;; got to `#f` when it has terminated
   (define-syntax (if/c stx)
@@ -1914,9 +2312,59 @@
                                                                     [(#:on-length-mismatch . _) #f]
                                                                     [(kw . _) (keyword? (syntax-e #'kw)) #t]
                                                                     [(_ . rest) (loop #'rest)]))))])
-         (let ([r #`(for/foldX/derived [orig-stx inner-recur nested? nested? (bind . binds) ragged]
-                      fold-bind bind-init next-k break-k final?-id rest . body)]
-               [d (syntax-property #'bind 'disappeared-use)])
+         (let* ([generic-r
+                 #`(for/foldX/derived [orig-stx inner-recur nested? nested? (bind . binds) ragged]
+                     fold-bind bind-init next-k break-k final?-id rest . body)]
+                [direct-pvector?
+                 (and (syntax-property #'bind 'pvector-direct-fold)
+                      (null? (syntax-e #'binds))
+                      (direct-pvector-rest-supported? #'rest)
+                      (direct-pvector-inner-recur-supported? #'inner-recur)
+                      (not (syntax-e #'nested?)))]
+                [r (if direct-pvector?
+                       (syntax-case #'bind ()
+                         [(([(pv-id) pv-rhs] outer-binding ...)
+                           outer-check
+                           (loop-binding ...)
+                           pos-guard
+                           ([(elem elem-extra ...) inner-rhs] inner-binding ...)
+                           inner-check
+                           pre-guard
+                           post-guard
+                           (loop-arg ...))
+                          (syntax-case #'fold-bind ()
+                            [([int-var fold-var] ...)
+                             (with-syntax ([generic-bind
+                                            #'(()
+                                               (begin)
+                                               (loop-binding ...)
+                                               pos-guard
+                                               ([(elem elem-extra ...) inner-rhs] inner-binding ...)
+                                               inner-check
+                                               pre-guard
+                                               post-guard
+                                               (loop-arg ...))])
+                               (with-syntax ([direct-loop
+                                              (direct-pvector-traversal
+                                               #'fold-bind
+                                               #'bind-init
+                                               #'rest
+                                               #'body
+                                               #'pv-id
+                                               #'elem
+                                               #'next-k
+                                               #'break-k
+                                               #'final?-id
+                                               #'(for/foldX/derived [orig-stx inner-recur nested? #t (generic-bind) ragged]
+                                                   fold-bind bind-init next-k break-k final?-id rest . body))])
+                                 (quasisyntax/loc #'orig-stx
+                                   (let-values ([(pv-id) pv-rhs] outer-binding ...)
+                                     outer-check
+                                     direct-loop))))]
+                            [_ generic-r])]
+                         [_ generic-r])
+                       generic-r)]
+                [d (syntax-property #'bind 'disappeared-use)])
            (if d
                (syntax-property r 'disappeared-use d)
                r)))]

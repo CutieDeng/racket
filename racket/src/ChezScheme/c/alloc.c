@@ -427,6 +427,59 @@ void S_dirty_set(ptr *loc, ptr x) {
   }
 }
 
+/* Register objects allocated directly into an older generation (see
+   "fasl.c"); "gc.c" sweeps the list as roots */
+/* `g` is the generation the objects were allocated in; each entry
+   starts with youngest 0, since a freshly read object may refer to
+   anything (symbols interned during the read, externals, rtds) */
+void S_young_ref_add(ptr *v, iptr n, IGEN g) {
+  iptr i;
+  alloc_mutex_acquire();
+  if (S_G.young_ref_n + n > S_G.young_ref_cap) {
+    iptr cap = (S_G.young_ref_cap == 0) ? 4096 : S_G.young_ref_cap;
+    young_ref_entry *nv;
+    while (S_G.young_ref_n + n > cap) cap *= 2;
+    nv = realloc(S_G.young_ref, cap * sizeof(young_ref_entry));
+    if (nv == NULL) S_error_abort("out of memory for the young-reference list");
+    S_G.young_ref = nv;
+    S_G.young_ref_cap = cap;
+  }
+  for (i = 0; i < n; i++) {
+    S_G.young_ref[S_G.young_ref_n + i].obj = v[i];
+    S_G.young_ref[S_G.young_ref_n + i].youngest = 0;
+  }
+  S_G.young_ref_n += n;
+  if (g > S_G.young_ref_max_gen) S_G.young_ref_max_gen = g;
+  alloc_mutex_release();
+}
+
+/* Initialize field i of record r, which may already be in an older
+   generation, without a write barrier: the record can be in a space
+   whose dirty cards a collection cannot sweep (`space_pure_typed_object`,
+   where records go when they are copied with backreferences on). When v
+   is younger than r or in another region, r is registered like an object
+   that fasl reads into an older generation, so that collections sweep it
+   whole until nothing it refers to is younger (see `young_ref` in
+   "gc.c"). Used to fill in a shell for `make-reader-graph`. */
+void S_record_init_old(ptr r, iptr i, ptr v) {
+  seginfo *rsi, *vsi;
+  RECORDINSTIT(r, i) = v;
+  if (FIXMEDIATE(v)
+      || ((rsi = MaybeSegInfo(ptr_get_segment(r))) == NULL)
+      || ((vsi = MaybeSegInfo(ptr_get_segment(v))) == NULL)
+      || (rsi->generation == 0))
+    return;
+  if ((vsi->generation < rsi->generation) || (vsi->region != rsi->region)) {
+    /* a shell's fields are written one after the other, so a record
+       registered by the previous write is the last entry */
+    IBOOL last;
+    alloc_mutex_acquire();
+    last = ((S_G.young_ref_n > 0) && (S_G.young_ref[S_G.young_ref_n - 1].obj == r));
+    alloc_mutex_release();
+    if (!last) S_young_ref_add(&r, 1, rsi->generation);
+  }
+}
+
 /* only called by GC, so no other thread is running */
 void S_mark_card_dirty(uptr card, IGEN to_g) {
   uptr loc = card << card_offset_bits;

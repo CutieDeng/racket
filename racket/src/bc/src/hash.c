@@ -2066,8 +2066,14 @@ static uintptr_t equal_hash_key(Scheme_Object *o, uintptr_t k, Hash_Info *hi)
   default:
     {
       Scheme_Primary_Hash_Proc h1 = scheme_type_hash1s[t];
-      if (h1)
+      if (h1) {
+        /* the procedure recurs through scheme_recur_equal_hash_key();
+           counting the value as a level of depth, as for the built-in
+           containers above, bounds the work for a value that reaches
+           itself */
+        hi->depth += 2;
         return h1(o, k, hi);
+      }
       else
         return k + PTR_TO_LONG(o);
     }
@@ -2734,8 +2740,10 @@ static uintptr_t equal_hash_key2(Scheme_Object *o, Hash_Info *hi)
   default:
     {
       Scheme_Secondary_Hash_Proc h2 = scheme_type_hash2s[t];
-      if (h2)
+      if (h2) {
+        hi->depth += 2;
         return h2(o, hi);
+      }
       else
         return t;
     }

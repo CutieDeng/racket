@@ -1232,9 +1232,47 @@ typedef struct count_root_t {
   IBOOL weak;
 } count_root_t;
 
+/* youngest generation among the objects a code object refers to,
+   for the young-reference root table; called right after the code
+   object was swept, so every reference is already updated */
+static IGEN young_ref_code_youngest(ptr p) {
+  IGEN y = static_generation;
+  ptr t = CODERELOC(p);
+#define YOUNG_REF_CHECK(obj) do {                                  \
+    ptr o_ = (obj);                                                \
+    if (!FIXMEDIATE(o_)) {                                         \
+      seginfo *si_ = MaybeSegInfo(ptr_get_segment(o_));            \
+      if ((si_ != NULL) && (si_->generation < y)) y = si_->generation; \
+    }                                                              \
+  } while (0)
+  YOUNG_REF_CHECK(CODENAME(p));
+  YOUNG_REF_CHECK(CODEARITYMASK(p));
+  YOUNG_REF_CHECK(CODEINFO(p));
+  YOUNG_REF_CHECK(CODEPINFOS(p));
+  if (t != (ptr)0) {
+    iptr m = RELOCSIZE(t), n = 0, a = 0;
+    while (n < m) {
+      uptr entry = RELOCIT(t, n), item_off, code_off;
+      n += 1;
+      if (RELOC_EXTENDED_FORMAT(entry)) {
+        item_off = RELOCIT(t, n); n += 1;
+        code_off = RELOCIT(t, n); n += 1;
+      } else {
+        item_off = RELOC_ITEM_OFFSET(entry);
+        code_off = RELOC_CODE_OFFSET(entry);
+      }
+      a += code_off;
+      YOUNG_REF_CHECK(S_get_code_obj(RELOC_TYPE(entry), p, a, item_off));
+    }
+  }
+#undef YOUNG_REF_CHECK
+  return y;
+}
+
 ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     thread_gc *tgc = THREAD_GC(tc);
     IGEN g; ISPC s;
+    IGEN cw_maxg; /* generation bound for enabling code writes during this collection */
     seginfo *oldspacesegments, *oldweakspacesegments, *si, *nextsi;
     ptr ls;
     bucket_pointer_list *buckets_to_rebuild;
@@ -1279,7 +1317,11 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     tgc->region_edges_n = 0;
 #endif
 
-    S_thread_start_code_write(tc, MAX_TG, 0, NULL, 0);
+    /* code objects that "fasl.c" allocated into an older generation are
+       swept as roots below and may be written to; the window names the
+       oldest generation that is written to, so cover theirs too */
+    cw_maxg = (S_G.young_ref_max_gen > MAX_TG) ? S_G.young_ref_max_gen : MAX_TG;
+    S_thread_start_code_write(tc, cw_maxg, 0, NULL, 0);
 
    /* flush instruction cache: effectively clear_code_mod but safer */
     for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
@@ -1738,6 +1780,66 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
         sweep_dirty_object_if_space_new(tgc, Scar(ls));
       for (ls = S_G.unlocked_objects[g]; ls != Snil; ls = Scdr(ls))
         sweep_dirty_object_if_space_new(tgc, Scar(ls));
+    }
+
+  /* sweep the objects that "fasl.c" allocated directly into an older
+     generation and that may still refer to younger objects. One whose
+     segment is being collected is handled like any other object of
+     its space (its segment already carries the target generation, so
+     only `old_space` tells); the rest act as roots here, swept whole.
+     Afterwards every target is in MAX_TG or older, so an entry whose
+     object is in MAX_TG or younger is done. */
+    {
+      iptr i, j = 0;
+      for (i = 0; i < S_G.young_ref_n; i++) {
+        young_ref_entry e = S_G.young_ref[i];
+        ptr p = e.obj;
+        seginfo *p_si = SegInfo(ptr_get_segment(p));
+        if (!p_si->old_space) {
+          IGEN pg = p_si->generation;
+          /* sweep only when something it refers to may be collected
+             now; afterwards everything it refers to is in MIN_TG or
+             older, so remember that and skip collections that do not
+             reach MIN_TG. The entry is done once nothing it refers to
+             is younger than the object itself: ordinary dirty tracking
+             covers later mutations. */
+          if (e.youngest <= MAX_CG) {
+            if (Scodep(p)) {
+              /* sweeping a static code object normally drops its
+                 relocation table, since static code is assumed to be
+                 final; this one still refers to younger objects and
+                 will be swept again, so keep the table until nothing
+                 it refers to is younger than the code itself */
+              IBOOL retain = S_G.retain_static_relocation;
+              S_G.retain_static_relocation = 1;
+              SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space, p_si->generation));
+              SET_SWEEP_OBJECT(p);
+              sweep_code_object(tgc, p, pg);
+              remset_code_reloc(tgc, p);
+              SET_SWEEP_OBJECT((ptr)0);
+              S_G.retain_static_relocation = retain;
+              e.youngest = young_ref_code_youngest(p);
+              if ((e.youngest >= pg) && (pg == static_generation) && !retain
+                  && !(CODETYPE(p) & (code_flag_template << code_flags_offset)))
+                CODERELOC(p) = (ptr)0;
+            } else {
+              SET_SWEEP_REGION(SWEEP_REGION_OF(p_si->region, p_si->space, p_si->generation));
+              PEND_OBJECT(p);
+              /* an object whose fields cannot be scanned by card (a record
+                 in `space_pure_typed_object`, see `S_record_init_old`) is
+                 remembered by object, also as a pending entry */
+              if (region_by_object_space(p_si->space)) SET_SWEEP_OBJECT(p);
+              sweep(tgc, p, pg);
+              SET_SWEEP_OBJECT((ptr)0);
+              e.youngest = MIN_TG;
+            }
+          }
+          if (e.youngest < pg)
+            S_G.young_ref[j++] = e;
+        }
+      }
+      S_G.young_ref_n = j;
+      if (j == 0) S_G.young_ref_max_gen = 0;
     }
 
 #ifdef ENABLE_REGION_GC
@@ -2205,7 +2307,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
 #endif
 
     S_flush_instruction_cache(tc);
-    S_thread_end_code_write(tc, MAX_TG, 0, NULL, 0);
+    S_thread_end_code_write(tc, cw_maxg, 0, NULL, 0);
 
 #ifndef NO_DIRTY_NEWSPACE_POINTERS
     /* mark dirty those newspace cards to which we've added wrong-way pointers */

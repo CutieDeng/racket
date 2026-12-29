@@ -1086,6 +1086,60 @@ static Scheme_Object *resolve_references(Scheme_Object *obj,
       scheme_hash_set(dht, obj, result);
     }
   } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
+             && (SCHEME_PINT_VAL(obj) == SCHEME_PVECTOR_PLACEHOLDER_KIND)) {
+    /* a `#pvector` literal with graph references: a pvector is
+       immutable, but a graph reference inside its elements can refer
+       back to it, so a shell is registered before the elements are
+       resolved, and the shell takes over the content of the pvector
+       that is built from the resolved elements */
+    Scheme_Object *lst, *shell;
+
+    lst = SCHEME_IPTR_VAL(obj);
+    if (SCHEME_NULLP(lst)) {
+      result = scheme_list_to_pvector(lst);
+      scheme_hash_set(dht, obj, result);
+    } else {
+      shell = scheme_make_pvector_shell();
+      scheme_hash_set(dht, obj, shell);
+      lst = resolve_references(lst, top, dht, tht, self_contained_ht,
+                               clone, tail_depth + 1);
+      result = scheme_list_to_pvector(lst);
+      scheme_pvector_shell_sync(shell, result);
+      result = shell;
+    }
+  } else if (clone && SCHEME_PVECTORP(obj)) {
+    /* `make-reader-graph` looks inside a pvector, as inside an
+       immutable vector, and copies it when an element changes, in the
+       same shape; a shell is registered first, since a resolved
+       element can refer back to the pvector (and such an element is
+       changed).
+
+       The elements are reached node by node, and a node that is
+       shared, in this pvector or with another one in the value, is
+       resolved once: a pvector built by appending has a length that is
+       exponential in its number of nodes, so its elements cannot be
+       listed, and one with nothing to resolve has to be returned as it
+       is in time proportional to the nodes. */
+    Scheme_Object *shell, *rr;
+
+    if (!SCHEME_PVECTOR_LENGTH(obj)) {
+      result = obj;
+      scheme_hash_set(dht, obj, result);
+    } else {
+      shell = scheme_make_pvector_shell();
+      scheme_hash_set(dht, obj, shell);
+      rr = scheme_pvector_resolve_elements(obj, resolve_references,
+                                           top, dht, tht, self_contained_ht,
+                                           clone, tail_depth + 1);
+      if (!SAME_OBJ(rr, obj)) {
+        scheme_pvector_shell_sync(shell, rr);
+        result = shell;
+      } else {
+        result = obj;
+        scheme_hash_set(dht, obj, result);
+      }
+    }
+  } else if (SAME_TYPE(SCHEME_TYPE(obj), scheme_table_placeholder_type)
              || SCHEME_HASHTRP(obj)
              || (clone && SCHEME_NP_CHAPERONEP(obj) 
                  && (SCHEME_HASHTP(SCHEME_CHAPERONE_VAL(obj))
@@ -2805,6 +2859,22 @@ static Scheme_Object *read_compact(CPort *port, int use_stack)
         SCHEME_SET_IMMUTABLE(vec);
 
 	return vec;
+      }
+      break;
+    case CPT_PVECTOR:
+      {
+	Scheme_Object *vec;
+	unsigned int i;
+
+	l = read_compact_number(port);
+	vec = scheme_make_vector(l, NULL);
+
+	for (i = 0; i < l; i++) {
+	  v = read_compact(port, 0);
+	  SCHEME_VEC_ELS(vec)[i] = v;
+	}
+
+	return scheme_pvector_from_compact_items(vec);
       }
       break;
     case CPT_HASH_TABLE:

@@ -4515,9 +4515,12 @@ static Scheme_Object *make_hashalw_placeholder(int argc, Scheme_Object *argv[])
   return do_make_hash_placeholder("make-hashalw-placeholder", 3, argc, argv);
 }
 
+
+
 static Scheme_Object *table_placeholder_p(int c, Scheme_Object *p[])
 {
-  return (SAME_TYPE(SCHEME_TYPE(p[0]), scheme_table_placeholder_type)
+  return ((SAME_TYPE(SCHEME_TYPE(p[0]), scheme_table_placeholder_type)
+           && (SCHEME_PINT_VAL(p[0]) != SCHEME_PVECTOR_PLACEHOLDER_KIND))
           ? scheme_true 
           : scheme_false);
 }

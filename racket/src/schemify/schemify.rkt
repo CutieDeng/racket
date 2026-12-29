@@ -1182,7 +1182,8 @@
                     ;; a mapping that says the variable is ready by now
                     `(check-not-unsafe-undefined ,v ',(too-early-mutated-state-name state u-v))]
                    [else v])]))])))
-      (optimize s-v prim-knowns primitives knowns imports mutated target compiler-query))
+      (optimize s-v prim-knowns primitives knowns imports mutated target compiler-query
+                #:schemified? #t))
 
     (define (schemify-body* l wcm-state [unsafe-mode? unsafe-mode?])
       (cond

@@ -418,13 +418,77 @@
           vector->immutable-vector
           vector->list
 	  vector-extend
+
+          ;; pvector runtime candidate
+          core-pvector?
+          core-pvector-apply
+          core-pvector-args
+          core-procedure->pvector-rest
+          core-pvector-place-atomics?
+          core-pvector-reverse
+          core-vector-apply
+          core-pvector-empty
+          core-pvector-empty?
+          core-pvector-length
+          core-pvector-shape-stats
+          core-vector->pvector
+          core-immutable-vector->pvector
+          core-fresh-vector->pvector
+          core-list->pvector
+          core-make-single-pvector
+          core-make-deep2-pvector
+          core-make-deep3-pvector
+          core-make-deep4-pvector
+          core-make-pvector
+          core-pvector->vector
+          core-pvector->list
+          core-pvector-ref
+          core-unsafe-pvector-length
+          core-unsafe-pvector-ref
+          core-unsafe-pvector-view-left
+          core-unsafe-pvector-view-right
+          core-unsafe-pvector-first
+          core-unsafe-pvector-last
+          core-pvector-cursor-start
+          core-pvector-cursor-value
+          core-pvector-cursor-next
+          core-pvector-cursor-value+next
+          core-pvector-view-left
+          core-pvector-view-right
+          core-pvector-set
+          core-pvector-cons-left
+          core-pvector-cons-right
+          core-pvector-pop-left
+          core-pvector-pop-right
+          core-pvector-append
+          core-pvector-map
+          core-pvector-for-each
+          core-pvector-fold-left
+          core-unsafe-pvector-for-each
+          core-unsafe-pvector-fold-left
+          core-pvector-split-at
+          core-pvector-split-at-right
+          core-pvector-split
+          core-pvector-insert
+          core-pvector-delete
+          core-pvector-take
+          core-pvector-drop
+          core-pvector-take-right
+          core-pvector-drop-right
+          core-pvector-copy
+          core-pvector-install-struct-property!
+          core-pvector-literal-emit!
+          core-pvector-literal->pvector
+          core-pvector-literal-body-shape
+          core-pvector-structure-table
+
           vector*-length
           vector*-ref
           vector*-set!
           vector*-copy
           vector*-append
           vector*-set/copy
-	  vector*-extend
+	        vector*-extend
 
           impersonate-vector
           impersonate-vector*
@@ -543,6 +607,7 @@
           placeholder-get
           hash-placeholder?
           make-hash-placeholder
+          make-pvector-placeholder
           make-hasheq-placeholder
           make-hasheqv-placeholder
           make-hashalw-placeholder
@@ -952,6 +1017,7 @@
   (include "rumble/char-range.ss")
   (include "rumble/list.ss")
   (include "rumble/vector.ss")
+  (include "rumble/pvector.ss")
   (include "rumble/box.ss")
   (include "rumble/immutable.ss")
   (include "rumble/keyword.ss")
@@ -998,6 +1064,8 @@
   (set-impersonator-applicables!)
   (set-mpair-hash!)
   (set-hash-hash!)
+  (set-core-pvector-record-properties!)
+  (install-pvector-args-finisher!)
   (set-extflonum-print!)
   (set-impersonator-hash!)
   (set-procedure-impersonator-hash!)
