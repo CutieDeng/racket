@@ -25,7 +25,8 @@
 ;; A future with state #f is available to run, but it must be either
 ;; would-be (never in the queue, only run by a Racket thread) or
 ;; currently in a queue for a future pthread to take ownership of the
-;; future.
+;; future. See `parallel*` in "future-object.rkt" for the exceptions for
+;; a future that implements a parallel thread.
 
 (provide with-lock
          make-lock

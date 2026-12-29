@@ -135,6 +135,9 @@
                                     (values #f #f)]))))]))
 
 ;; in atomic mode
+;; Every addition to the get queue must be followed by a call to this
+;; function, so that a semaphore result of `channel-put-poll-or-semaphore`
+;; is posted
 (define (post-queued-get ch)
   (define sema (channel-get-queued-sema ch))
   (when sema
@@ -219,6 +222,9 @@
                                     (values #f #f)]))))]))
 
 ;; in atomic mode
+;; Every addition to the put queue must be followed by a call to this
+;; function, so that a semaphore result of `channel-get-poll-or-semaphore`
+;; is posted
 (define (post-queued-put ch)
   (define sema (channel-put-queued-sema ch))
   (when sema

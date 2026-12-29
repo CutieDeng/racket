@@ -54,7 +54,7 @@
                 (accept-ready? listener))))
          ;; in atomic and in rktio-sleep-relevant, must not start nested rktio
          (lambda (ps)
-           (rktio_poll_add_accept rktio (tcp-listener-lnr listener) ps))))
+           (poll-add-accept listener ps))))
        (loop)])))
 
 (define/who (tcp-accept-ready? listener)
@@ -84,11 +84,13 @@
    (lambda (self poll-ctx)
      (define listener (accept-evt-listener self))
      (define custodian (accept-evt-custodian self))
+     (define (closed-result)
+       (error-result (lambda () ; out of atomic mode
+                       (start-rktio)
+                       (closed-error 'tcp-accept-evt listener))))
      (cond
        [(tcp-listener-closed? listener)
-        (error-result (lambda () ; out of atomic mode
-                        (start-rktio)
-                        (closed-error 'tcp-accept-evt listener)))]
+        (closed-result)]
        [(custodian-shut-down? custodian)
         (let ([c (accept-evt-listener self)])
           (error-result (lambda () ; out of atomic mode
@@ -97,6 +99,9 @@
        [else
         (start-rktio)
         (cond
+          [(tcp-listener-closed? listener) ; check again in rktio mode
+           (end-rktio)
+           (closed-result)]
           [(accept-ready? listener)
            (define fd (rktio_accept rktio (tcp-listener-lnr listener)))
            (cond
@@ -119,7 +124,7 @@
                                           (schedule-info-current-exts sched-info)
                                           ;; in atomic and in rktio-sleep-relevant, must not start nested rktio
                                           (lambda (ps)
-                                            (rktio_poll_add_accept rktio (tcp-listener-lnr listener) ps)))))
+                                            (poll-add-accept listener ps)))))
            (values #f self)])])))
   #:reflection-name 'tcp-accept-evt)
 

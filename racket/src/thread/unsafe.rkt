@@ -5,10 +5,10 @@
          "schedule.rkt"
          "custodian-object.rkt"
          "evt.rkt"
+         "future.rkt"
          (only-in "host.rkt"
                   threaded?
                   host:make-mutex
-                  host:mutex-acquire
                   host:mutex-release))
 
 (provide unsafe-start-atomic
@@ -60,7 +60,7 @@
 (define (unsafe-uninterruptible-lock-acquire m)
   (start-uninterruptible)
   (when (threaded?)
-    (host:mutex-acquire m)))
+    (mutex-acquire/shutdown-continues m)))
 (define (unsafe-uninterruptible-lock-release m)
   (when (threaded?)
     (host:mutex-release m))

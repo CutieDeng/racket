@@ -410,8 +410,8 @@ static int out_of_line(Scheme_Object *a)
       return 1; 
   }
 
-  /* Suspended by user? */
-  if ((p->running & MZTHREAD_USER_SUSPENDED)
+  /* Suspended by user, or a killed nested thread? */
+  if ((p->running & (MZTHREAD_USER_SUSPENDED | MZTHREAD_KILLED))
       || scheme_main_was_once_suspended)
     return 1;
 
@@ -769,6 +769,15 @@ int scheme_wait_semas_chs(int n, Scheme_Object **o, int just_try, Syncing *synci
 	if (is_main_thread_or_nestee(scheme_current_thread)) {
 	  void **a;
 
+	  /* A nested thread can be killed or suspended on its own, and then
+	     it needs to get out of line, just like the main thread does for
+	     a break. The flags make sure that it's swapped in for that. */
+	  int nestee_cleanup = 0;
+	  if (scheme_current_thread->nester)
+	    nestee_cleanup = ((MZTHREAD_NEED_KILL_CLEANUP | MZTHREAD_NEED_SUSPEND_CLEANUP)
+			      & ~scheme_current_thread->running);
+	  scheme_current_thread->running |= nestee_cleanup;
+
 	  /* We're not allowed to suspend the main thread. Delay
 	     breaks so we get a chance to clean up. */
 	  scheme_current_thread->suspend_break++;
@@ -783,6 +792,8 @@ int scheme_wait_semas_chs(int n, Scheme_Object **o, int just_try, Syncing *synci
 	  scheme_block_until(out_of_line, NULL, (Scheme_Object *)a, (float)0.0);
 	  
 	  --scheme_current_thread->suspend_break;
+
+	  scheme_current_thread->running &= ~nestee_cleanup;
 	} else {
 	  /* Mark the thread to indicate that we need to clean up
 	     if the thread is killed. */

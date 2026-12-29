@@ -171,8 +171,9 @@
   (sandman-wakeup (place-wakeup-handle p)))
 
 ;; called with place's lock held or for the current place
-(define (place-wait-activity p)
-  (sandman-sleep #f))
+(define (place-wait-activity p timeout-at)
+  (sandman-sleep (and timeout-at
+                      (sandman-merge-timeout #f timeout-at))))
 
 (void
  (set-check-place-activity!
@@ -199,7 +200,9 @@
         ;; If we have pending callbacks, re-post them, so they don't get dropped:
         (host:post-as-asynchronous-callback (lambda ()
                                               (for ([callback (in-list callbacks)])
-                                                (callback))))
+                                                (if (box? callback)
+                                                    ((unbox callback))
+                                                    (callback)))))
         ;; Exit the place:
         (force-exit queued-result))
       (for ([s (in-list dequeue-semas)])
@@ -501,8 +504,8 @@
 (void (set-place-future-procs!
        (lambda ()
          (place-has-activity! current-place))
-       (lambda ()
-         (place-wait-activity current-place))
+       (lambda (timeout-at)
+         (place-wait-activity current-place timeout-at))
        ;; in atomic mode
        (lambda ()
          (ensure-wakeup-handle!))))

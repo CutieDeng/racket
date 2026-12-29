@@ -1672,5 +1672,429 @@
   (test (void) thread-wait posting-thread (lambda () #f)))
 
 ; --------------------
+;; Check `semaphore-try-wait?` and polling when parallel threads
+;; use the same semaphore at the same time
+
+(let ()
+  (local-require (only-in ffi/unsafe/atomic start-uninterruptible end-uninterruptible))
+  ;; a semaphore that is always ready is never reported as not ready,
+  ;; including in uninterruptible mode
+  (define (check-ready poll)
+    (define ts
+      (for/list ([i 4])
+        (thread #:pool 'own
+                #:keep 'results
+                (lambda ()
+                  (for/sum ([i (in-range 100000)])
+                    (if (poll) 0 1))))))
+    (test '(0 0 0 0) map thread-wait ts))
+  (define s (make-semaphore 1))
+  (define peek-evt (semaphore-peek-evt s))
+  (check-ready (lambda () (sync/timeout 0 peek-evt)))
+  (check-ready (lambda ()
+                 (start-uninterruptible)
+                 (begin0
+                   (sync/timeout 0 peek-evt)
+                   (end-uninterruptible))))
+  (test #t semaphore-try-wait? s)
+  (test #f semaphore-try-wait? s))
+
+(let ()
+  ;; only one thread at a time can take a semaphore whose count is 1
+  (define s (make-semaphore 1))
+  (define holders (box 0))
+  (define (add-holder! n)
+    (define v (unbox holders))
+    (if (box-cas! holders v (+ v n))
+        (+ v n)
+        (add-holder! n)))
+  (define (take-many)
+    (let loop ([n 50000] [bad 0])
+      (cond
+        [(zero? n) bad]
+        [(semaphore-try-wait? s)
+         (define count (add-holder! 1))
+         (add-holder! -1)
+         (semaphore-post s)
+         (loop (sub1 n) (if (= count 1) bad (add1 bad)))]
+        [else (loop n bad)])))
+  (define ts
+    (cons (thread #:keep 'results take-many)
+          (for/list ([i 4])
+            (thread #:pool 'own #:keep 'results take-many))))
+  (test '(0 0 0 0 0) map thread-wait ts)
+  (test #t semaphore-try-wait? s)
+  (test #f semaphore-try-wait? s))
+
+; --------------------
+;; Regression check that a custodian shutdown can kill a parallel thread
+;; whose future has just resumed after a `sync` timeout; an internal
+;; error would exit the process
+
+(test #t 'shutdown-during-sync/timeout
+      (for/and ([i (in-range 1500)])
+        (define c (make-custodian))
+        (define ts
+          (parameterize ([current-custodian c])
+            (for/list ([j (in-range 3)])
+              (thread #:pool 'own
+                      (lambda ()
+                        (let loop ()
+                          (sync/timeout 0.0001 never-evt)
+                          (loop)))))))
+        (sync/timeout (* 0.0005 (modulo i 7)) never-evt)
+        (custodian-shutdown-all c)
+        (andmap thread-dead? ts)))
+
+;; --------------------
+;; Touching a future that is not done in a parallel thread
+
+(require (prefix-in f: (only-in racket/future future touch would-be-future current-future
+                               futures-enabled?)))
+
+(let ()
+  (define WAIT 20)
+  (define pool (make-parallel-thread-pool 2))
+  (define ok? #t)
+  ;; Lets other threads run until they wait; without the repair, the
+  ;; parallel thread never waits
+  (define (settle) (sync/timeout 1 (system-idle-evt)))
+  (define (spin ms)
+    (define end (+ ms (current-inexact-milliseconds)))
+    (let loop ()
+      (when (< (current-inexact-milliseconds) end)
+        (loop))))
+  ;; Calls `(make-body s)` for the body of a future that is created by
+  ;; `make` in the main thread or, if `in?`, in the parallel thread, and
+  ;; posts to `s` after the parallel thread has had time to touch it
+  (define (check . args)
+    (when ok? ; a failure can leave locks held
+      (apply do-check args)))
+  (define (do-check expected make in? pool make-body)
+    (define s (make-semaphore))
+    (define ready (make-semaphore))
+    (define body (make-body s))
+    (define out-f (and (not in?) (make body)))
+    (define t (thread #:pool pool #:keep 'results
+                      (lambda ()
+                        (define f (or out-f (make body)))
+                        (semaphore-post ready)
+                        (define (touch)
+                          (with-handlers ([symbol? (lambda (x) (list 'raised x))]
+                                          [exn:fail? (lambda (x) 'fail)])
+                            (call-with-values (lambda () (f:touch f)) list)))
+                        (define r1 (touch))
+                        (list r1 (touch)))))
+    (sync ready)
+    (settle)
+    (semaphore-post s)
+    (define r (and (sync/timeout WAIT t)
+                   (thread-wait t)))
+    (unless (equal? r expected)
+      (set! ok? #f))
+    (test expected (list 'touch-in-parallel-thread make in? pool) r))
+
+  (for* ([pool (list 'own pool)]
+         [in? '(#t #f)])
+    (check '((done) (done)) f:future in? pool
+           (lambda (s) (lambda () (semaphore-wait s) 'done)))
+    (check '((done) (done)) f:would-be-future in? pool
+           (lambda (s) (lambda () (semaphore-wait s) 'done)))
+    (check '((1 2) (1 2)) f:future in? pool
+           (lambda (s) (lambda () (spin 50) (values 1 2))))
+    (check '((done) (done)) f:future in? pool
+           (lambda (s) (lambda () (semaphore-wait s) (spin 20) (sleep) (spin 20) 'done)))
+    (check '((raised oops) fail) f:future in? pool
+           (lambda (s) (lambda () (semaphore-wait s) (raise 'oops))))
+    (check '((inner) (inner)) f:future in? pool
+           (lambda (s) (lambda ()
+                         (f:touch (f:future (lambda () (semaphore-wait s) 'inner)))))))
+
+  ;; Two threads touch the same future
+  (when ok?
+    (define s (make-semaphore))
+    (define f (f:future (lambda () (semaphore-wait s) (spin 20) 'both)))
+    (define ts (for/list ([pool (list 'own pool #f 'own)])
+                 (thread #:pool pool #:keep 'results (lambda () (f:touch f)))))
+    (settle)
+    (semaphore-post s)
+    (define rs (for/list ([t (in-list ts)])
+                 (and (sync/timeout WAIT t) (thread-wait t))))
+    (unless (equal? rs '(both both both both))
+      (set! ok? #f))
+    (test '(both both both both) 'touch-in-several-threads rs))
+
+  ;; The body of a touched future sees that future
+  (when ok?
+    (for* ([make (list f:future f:would-be-future)]
+           [pool (list #f 'own pool)])
+      (define t (thread #:pool pool #:keep 'results
+                        (lambda ()
+                          (define s (make-semaphore))
+                          (define f (make (lambda ()
+                                            (semaphore-wait s)
+                                            (f:current-future))))
+                          (semaphore-post s)
+                          (list (eq? f (f:touch f)) (f:current-future)))))
+      (define r (and (sync/timeout WAIT t) (thread-wait t)))
+      (unless (equal? r '(#t #f))
+        (set! ok? #f))
+      (test '(#t #f) (list 'current-future-in-touch make pool) r)))
+
+  ;; A parallel thread continues a would-be future that was started by a
+  ;; coroutine thread, which is then killed or suspended
+  (when (f:futures-enabled?)
+    (for* ([pool (list #f 'own pool)]
+           [stop (list kill-thread thread-suspend)]
+           #:when ok?)
+      (define go? (box #f))
+      (define started? (box #f))
+      (define g (f:future (lambda ()
+                            (set-box! started? #t)
+                            (let loop ()
+                              (unless (unbox go?) (loop)))
+                            'g)))
+      (define f (f:would-be-future (lambda ()
+                                     (define v (f:touch g))
+                                     (sleep)
+                                     (spin 5)
+                                     (list 'f v))))
+      ;; if `g` is not running, then `t0` would run it and never finish it
+      (define end (+ (current-inexact-milliseconds) (* 1000 WAIT)))
+      (let loop ()
+        (unless (or (unbox started?)
+                    (> (current-inexact-milliseconds) end))
+          (sleep)
+          (loop)))
+      (define t0 (thread (lambda () (f:touch f))))
+      (settle)
+      (stop t0)
+      (define t (thread #:pool pool #:keep 'results
+                        (lambda ()
+                          (define r (f:touch f))
+                          ;; the thread still works as a parallel thread
+                          (define s (make-semaphore 1))
+                          (for ([i (in-range 200)])
+                            (call-with-semaphore s void))
+                          (sleep 0.001)
+                          r)))
+      (settle)
+      (set-box! go? #t)
+      (define r (and (sync/timeout WAIT t) (thread-wait t)))
+      (unless (equal? r '(f g))
+        (set! ok? #f))
+      (test '(f g) (list 'continue-would-be-future stop pool) r)))
+
+  ;; Without the repair, killing, suspending, or breaking the thread does
+  ;; not return, so try only if the checks above succeeded
+  (when ok?
+    (for* ([pool (list 'own pool)]
+           [act '(kill suspend break shutdown)])
+      (define s (make-semaphore))
+      (define c (make-custodian))
+      (define f (f:future (lambda () (semaphore-wait s) 'done)))
+      (define t (parameterize ([current-custodian c])
+                  (thread #:pool pool #:keep 'results
+                          (lambda ()
+                            (with-handlers ([exn:break? (lambda (x) 'break)])
+                              (f:touch f))))))
+      (settle)
+      (define r
+        (case act
+          [(kill) (kill-thread t) (thread-wait t (lambda () 'killed))]
+          [(shutdown) (custodian-shutdown-all c) (thread-wait t (lambda () 'killed))]
+          [(break) (break-thread t) (sync/timeout WAIT t) (thread-wait t (lambda () 'killed))]
+          [(suspend)
+           (thread-suspend t)
+           (semaphore-post s)
+           (settle)
+           (define stopped? (not (sync/timeout 0 t)))
+           (thread-resume t)
+           (and stopped? (sync/timeout WAIT t) (thread-wait t))]))
+      (test (case act [(kill shutdown) 'killed] [(break) 'break] [else 'done])
+            (list 'touch-in-parallel-thread act pool) r)))
+
+  (parallel-thread-pool-close pool))
+
+;; --------------------
+;; Stopping a parallel thread at any point (by a break, a suspend and
+;; resume, or a custodian) does not lose track of it
+
+(let ()
+  (define WAIT 20)
+  (define ROUNDS 1000)
+  ;; Stopping is a race with a future pthread only on CS; elsewhere, a
+  ;; suspend and resume takes about a thread quantum, so use fewer
+  (define STOPS (if (eq? 'chez-scheme (system-type 'vm)) 20000 100))
+  (define (spin n) (unless (zero? n) (spin (sub1 n))))
+  ;; Runs `(make i)` to get a thread for `ROUNDS` rounds, calls
+  ;; `(act t i)`, and checks that the thread ends
+  (define (check name make act)
+    (test 'ok name
+          (let loop ([i 0])
+            (cond
+              [(= i ROUNDS) 'ok]
+              [else
+               (define t (make i))
+               (spin (* 20 (modulo i 200)))
+               (act t i)
+               (if (sync/timeout WAIT t)
+                   (loop (add1 i))
+                   (begin
+                     (kill-thread t)
+                     (list 'stuck i)))]))))
+  (define pool (make-parallel-thread-pool 2))
+  (for ([pool (list 'own pool)]
+        [pool-name '(own shared)])
+    (define (make-waiting i)
+      (define s (make-semaphore))
+      (thread #:pool pool
+              (lambda ()
+                (with-handlers ([exn:break? void])
+                  (semaphore-wait s)))))
+    (check (list 'break pool-name)
+           make-waiting
+           (lambda (t i) (break-thread t)))
+    (check (list 'suspend+resume+break pool-name)
+           make-waiting
+           (lambda (t i)
+             (thread-suspend t)
+             (spin (modulo i 37))
+             (thread-resume t)
+             (break-thread t)))
+    ;; a thread that doesn't stop makes progress after each resume
+    (for ([op-name '(semaphore poll)]
+          [op (let ([s (make-semaphore 1)])
+                (list (lambda () (semaphore-wait s) (semaphore-post s))
+                      (lambda () (sync/timeout 0 never-evt))))])
+      (define count (box 0))
+      (define t (thread #:pool pool
+                        (lambda ()
+                          (let loop ([n 1])
+                            (op)
+                            (set-box! count n)
+                            (loop (add1 n))))))
+      (define (progress?)
+        (define before (unbox count))
+        (define end (+ (current-inexact-milliseconds) (* 1000 WAIT)))
+        (let loop ()
+          (cond
+            [(> (unbox count) (add1 before)) #t]
+            [(> (current-inexact-milliseconds) end) #f]
+            [else (sleep) (loop)])))
+      (test 'ok (list 'suspend+resume op-name pool-name)
+            (let loop ([i 0])
+              (cond
+                [(= i STOPS) 'ok]
+                [else
+                 (thread-suspend t)
+                 (thread-resume t)
+                 (for ([k (in-range (random 4))]) (sleep))
+                 (if (progress?)
+                     (loop (add1 i))
+                     (list 'stuck i))])))
+      (kill-thread t)))
+  (parallel-thread-pool-close pool)
+
+  ;; A thread that is created while its custodian is shut down either
+  ;; isn't created or is stopped
+  (test 0 'running-after-shutdown
+        (for/sum ([i (in-range 1000)])
+          (define c (make-custodian))
+          (define ticks (box 0))
+          (define stop? (box #f))
+          (define made #f)
+          (define start (make-semaphore 0))
+          (define t
+            (thread #:pool 'own
+                    (lambda ()
+                      (semaphore-post start)
+                      (with-handlers ([exn:fail? void])
+                        (parameterize ([current-custodian c])
+                          (set! made
+                                (thread #:pool 'own
+                                        (lambda ()
+                                          (let loop ()
+                                            (set-box! ticks (add1 (unbox ticks)))
+                                            (unless (unbox stop?)
+                                              (loop)))))))))))
+          (semaphore-wait start)
+          (spin (* 4000 (modulo i 200)))
+          (custodian-shutdown-all c)
+          (sync t)
+          (define running?
+            (and made
+                 (let ([before (unbox ticks)])
+                   (sleep 0.001)
+                   (not (= before (unbox ticks))))))
+          (set-box! stop? #t)
+          (if running? 1 0)))
+
+  ;; A thread in a closed pool isn't created, and closed pools don't
+  ;; affect others
+  (let ([pool (make-parallel-thread-pool 1)]
+        [s (make-semaphore)])
+    (define t (thread #:pool pool #:keep 'results (lambda () (semaphore-wait s) 'done)))
+    (parallel-thread-pool-close pool)
+    (err/rt-test/once (thread #:pool pool void) exn:fail:contract?)
+    (semaphore-post s)
+    (test t sync/timeout WAIT t)
+    (test 'done thread-wait t)))
+
+;; Try in another process, since a failure is an internal error
+(let ()
+  (define (check expected-out expected-err expected-status name expr)
+    (define exe (find-system-path 'exec-file))
+    (define-values (sp o i e)
+      (subprocess #f #f #f
+                  (or (find-executable-path exe) exe)
+                  "-l" "racket/base" "-e" (format "~s" expr)))
+    (close-output-port i)
+    (define out (open-output-bytes))
+    (define err (open-output-bytes))
+    (define (copy in out)
+      (thread (lambda ()
+                (let loop ()
+                  (define b (read-bytes 1 in))
+                  (unless (eof-object? b)
+                    (write-bytes b out)
+                    (loop))))))
+    (define copy-out (copy o out))
+    (define copy-err (copy e err))
+    (define done? (sync/timeout 30 sp))
+    (unless done?
+      (subprocess-kill sp #t))
+    (sync copy-out)
+    (sync copy-err)
+    (sync sp)
+    (close-input-port o)
+    (close-input-port e)
+    (test (list expected-out expected-err expected-status) name
+          (list (get-output-string out)
+                (get-output-string err)
+                (and done? (subprocess-status sp)))))
+
+  ;; The box is either refused or empty, depending on the VM
+  (check "shut-down" "" 0 'custodian-box
+         '(let ([c (make-custodian)])
+            (custodian-shutdown-all c)
+            (write (thread-wait
+                    (thread #:pool 'own #:keep 'results
+                            (lambda ()
+                              (with-handlers ([exn:fail? (lambda (x) 'shut-down)])
+                                (or (custodian-box-value (make-custodian-box c 1))
+                                    'shut-down))))))))
+
+  ;; Other threads don't run anymore when a parallel thread exits
+  (for ([i (in-range 10)])
+    (check "" "" 3 'exit
+           '(begin
+              (void (thread #:pool 'own (lambda () (sleep 0.01) (exit 3))))
+              (let ([file (collection-file-path "base.rkt" "racket")])
+                (let loop ()
+                  (close-input-port (open-input-file file))
+                  (loop)))))))
+
+; --------------------
 
 (report-errs)

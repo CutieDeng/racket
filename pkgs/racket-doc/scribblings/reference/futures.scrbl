@@ -53,7 +53,18 @@ to understand the behavior of system operations.
 
 A future never runs in parallel if all of the @tech{custodians} that
 allow its creating thread to run are shut down. Such futures can
-execute through a call to @racket[touch], however.
+execute through a call to @racket[touch], however. If a future is in a
+foreign call at the time of the shutdown, then the shutdown does not
+wait for the foreign call to return, and the future stops running in
+parallel when the foreign call returns; if the foreign call is in
+@tech[#:doc '(lib "scribblings/foreign/foreign.scrbl")]{uninterruptible
+mode}, the future stops at the end of that mode. The same applies to a
+future that is waiting for an uninterruptible lock. Otherwise, the
+shutdown waits for a future in uninterruptible mode to reach the end of
+that mode.
+When a @tech{place} exits, a future of the place that is in a foreign
+call does not continue after the call. An exit of the Racket process
+does not wait for futures.
 
 @section{Creating and Touching Futures}
 

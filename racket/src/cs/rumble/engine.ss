@@ -94,7 +94,9 @@
      (lambda ()
        (current-engine-complete-or-expire complete-or-expire)
        (current-engine-cell-state cell-state)
-       (timer-interrupt-handler engine-block-via-timer)
+       (unless (eq? (timer-interrupt-handler) engine-timer-handler)
+         (timer-interrupt-handler engine-timer-handler))
+       (thread-slot-set! engine-timer-slot #t)
        (end-implicit-engine-uninterrupted 'create)
        (set-timer ticks)
        (proc prefix)))]))
@@ -130,6 +132,15 @@
       (engine-return (void))
       (#%exit 1)))
 
+;; Stays installed as the timer handler once an engine has started in
+;; a pthread; `engine-timer-slot` says whether a timer expiration
+;; blocks the running engine. Setting `timer-interrupt-handler`, a Chez
+;; Scheme thread parameter, takes the thread-context mutex, and an
+;; engine start and block would set it twice per thread swap.
+(define (engine-timer-handler)
+  (when (thread-slot-ref engine-timer-slot)
+    (engine-block-via-timer)))
+
 (define (engine-block-via-timer)
   (cond
    [(current-in-engine-uninterrupted)
@@ -141,7 +152,7 @@
   (case-lambda
    [(timeout?)
     (assert-not-in-engine-uninterrupted 'engine-block)
-    (timer-interrupt-handler void)
+    (thread-slot-set! engine-timer-slot #f)
     (let ([complete-or-expire (current-engine-complete-or-expire)]
           [cell-state (current-engine-cell-state)]
           [remain-ticks (let ([n (set-timer 0)])
@@ -177,7 +188,7 @@
 
 (define (engine-return . results)
   (assert-not-in-engine-uninterrupted 'engine-return)
-  (timer-interrupt-handler void)
+  (thread-slot-set! engine-timer-slot #f)
   (let ([complete-or-expire (current-engine-complete-or-expire)])
     (unless complete-or-expire
       (error 'engine-return "not currently running an engine"))

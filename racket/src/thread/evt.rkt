@@ -1,5 +1,6 @@
 #lang racket/base
-(require "atomic.rkt")
+(require "atomic.rkt"
+         "schedule-info.rkt")
 
 (provide prop:evt
          evt?
@@ -96,6 +97,15 @@
 ;; If a `poller` callback keeps `select-proc` for asynchronous use,
 ;; then it should return a `control-state-evt` to ensure that
 ;; `select-proc` is not called if the event is abandoned.
+;; Calling `select-proc` with 'notify is for an event that the
+;; synchronizing thread itself can make unready again, such as
+;; `thread-receive-evt`, and it requires a `retry-proc` in the
+;; `control-state-evt`. When the thread is blocked in the
+;; synchronization, the call selects the event. Otherwise, the thread
+;; can be running a procedure of another event that uses up whatever
+;; made the event ready; so, instead of selecting the event, the call
+;; counts as an interrupt of the event, and `retry-proc` is called when
+;; the thread polls next.
 
 (struct never-evt ()
   #:property prop:evt (poller (lambda (self poll-ctx)
@@ -205,6 +215,9 @@
                    ;; out of atomic mode:
                    (lambda ()
                      (let ([v (call-with-continuation-barrier (lambda () (v evt)))])
+                       ;; The procedure may have done anything, including
+                       ;; work that makes another thread's event ready
+                       (schedule-info-did-work! (poll-ctx-sched-info poll-ctx))
                        (cond
                          [(evt? v) v]
                          [(poller? v) (poller-evt v)]

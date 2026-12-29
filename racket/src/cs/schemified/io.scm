@@ -2774,6 +2774,8 @@
      (if (custodian-shut-down? (current-custodian))
        (begin
          (|#%app| unlock1_0)
+         (unsafe-start-atomic)
+         (unsafe-end-atomic)
          (raise
           (let ((app_0
                  (string-append
@@ -3498,6 +3500,9 @@
            ltps_0
            (lambda (ltps_1)
              (begin
+               (start-rktio)
+               (start-rktio-sleep-relevant)
+               (shared-ltps-reset!)
                (|#%app|
                 rktio_ltps_remove_all
                 (unsafe-place-local-ref cell.1)
@@ -3506,7 +3511,8 @@
                 rktio_ltps_close
                 (unsafe-place-local-ref cell.1)
                 ltps_1)
-               (shared-ltps-reset!)))
+               (end-rktio-sleep-relevant)
+               (end-rktio)))
            #f
            #f))
         (if (vector? ltps_0) rktio_NULL ltps_0)))))
@@ -10959,30 +10965,32 @@
                (port-lock-slow port_1))
              (memory-order-acquire))
            (begin0
-             (begin
-               (start-rktio)
-               (begin0
-                 (begin
-                   (start-rktio-sleep-relevant)
-                   (if (1/input-port? port_1)
-                     (begin
-                       (|#%app|
-                        (fd-input-port-methods-on-close.1
-                         (core-port-vtable port_1))
-                        port_1)
-                       (wake-fd-input-waiters! port_1))
-                     (begin
-                       (|#%app|
-                        (fd-output-port-methods-on-close.1
-                         (core-port-vtable port_1))
-                        port_1)
-                       (temp20.1 port_1)
-                       (wake-fd-output-waiters! port_1)))
-                   (void (fd-close fd_0 fd-refcount_0))
-                   (set-closed-state! port_1)
-                   (end-rktio-sleep-relevant)
-                   (if (1/input-port? port_1) (temp8.1 port_1) (void)))
-                 (end-rktio)))
+             (if (core-port-closed? port_1)
+               (void)
+               (begin
+                 (start-rktio)
+                 (begin0
+                   (begin
+                     (start-rktio-sleep-relevant)
+                     (if (1/input-port? port_1)
+                       (begin
+                         (|#%app|
+                          (fd-input-port-methods-on-close.1
+                           (core-port-vtable port_1))
+                          port_1)
+                         (wake-fd-input-waiters! port_1))
+                       (begin
+                         (|#%app|
+                          (fd-output-port-methods-on-close.1
+                           (core-port-vtable port_1))
+                          port_1)
+                         (temp20.1 port_1)
+                         (wake-fd-output-waiters! port_1)))
+                     (void (fd-close fd_0 fd-refcount_0))
+                     (set-closed-state! port_1)
+                     (end-rktio-sleep-relevant)
+                     (if (1/input-port? port_1) (temp8.1 port_1) (void)))
+                   (end-rktio))))
              (begin
                (memory-order-release)
                (if (unsafe-struct*-cas! port_1 2 #t #f)
@@ -18098,7 +18106,13 @@
                                                   cust_0
                                                   (current-custodian))
                                                 converter_0
-                                                close-converter
+                                                (lambda (converter_1)
+                                                  (begin
+                                                    (start-rktio)
+                                                    (begin0
+                                                      (close-converter
+                                                       converter_1)
+                                                      (end-rktio))))
                                                 #f
                                                 #f)))
                                           (begin
@@ -37849,7 +37863,14 @@
                                                                                                          1/unsafe-custodian-register
                                                                                                          (current-custodian)
                                                                                                          sp_0
-                                                                                                         close_0
+                                                                                                         (lambda (sp_1)
+                                                                                                           (begin
+                                                                                                             (start-rktio)
+                                                                                                             (begin0
+                                                                                                               (|#%app|
+                                                                                                                close_0
+                                                                                                                sp_1)
+                                                                                                               (end-rktio))))
                                                                                                          #t
                                                                                                          #f)))
                                                                                                      (void))
@@ -39655,6 +39676,7 @@
                                                       (lambda ()
                                                         (begin
                                                           (unsafe-uninterruptible-custodian-lock-release)
+                                                          (end-rktio)
                                                           (unsafe-end-uninterruptible)))))
                                                  (check-current-custodian.1
                                                   temp14_0
@@ -39703,9 +39725,13 @@
                                                                (current-custodian)
                                                                lnr_0
                                                                (lambda (fd_0)
-                                                                 (do-tcp-close
-                                                                  lnr_0
-                                                                  closed_0))
+                                                                 (begin
+                                                                   (start-rktio)
+                                                                   (begin0
+                                                                     (do-tcp-close
+                                                                      lnr_0
+                                                                      closed_0)
+                                                                     (end-rktio))))
                                                                #f
                                                                #f)))
                                                          (begin
@@ -39762,10 +39788,10 @@
          (raise-argument-error 'tcp-close "tcp-listener?" listener_0))
        (let ((closed_0 (tcp-listener-closed listener_0)))
          (begin
-           (unsafe-start-uninterruptible)
+           (start-rktio)
            (if (unbox closed_0)
              (begin
-               (unsafe-end-uninterruptible)
+               (end-rktio)
                (raise-arguments-error
                 'tcp-close
                 "listener is closed"
@@ -39778,29 +39804,41 @@
                   1/unsafe-custodian-unregister
                   lnr_0
                   (tcp-listener-custodian-reference listener_0))
-                 (unsafe-end-uninterruptible))))))))))
+                 (end-rktio))))))))))
 (define tcp-listener-closed?
   (lambda (listener_0) (unbox (tcp-listener-closed listener_0))))
+(define poll-add-accept
+  (lambda (listener_0 ps_0)
+    (if (unbox (tcp-listener-closed listener_0))
+      (|#%app| rktio_poll_set_add_nosleep (unsafe-place-local-ref cell.1) ps_0)
+      (let ((app_0 (unsafe-place-local-ref cell.1)))
+        (|#%app|
+         rktio_poll_add_accept
+         app_0
+         (tcp-listener-lnr listener_0)
+         ps_0)))))
 (define poll-listener
   (lambda (l_0 ctx_0)
-    (if (unbox (tcp-listener-closed l_0))
+    (if (begin
+          (start-rktio)
+          (begin0
+            (let ((or-part_0 (unbox (tcp-listener-closed l_0))))
+              (if or-part_0
+                or-part_0
+                (eqv?
+                 (let ((app_0 (unsafe-place-local-ref cell.1)))
+                   (|#%app|
+                    rktio_poll_accept_ready
+                    app_0
+                    (tcp-listener-lnr l_0)))
+                 1)))
+            (end-rktio)))
       (values (list l_0) #f)
-      (if (eqv?
-           (let ((app_0 (unsafe-place-local-ref cell.1)))
-             (|#%app| rktio_poll_accept_ready app_0 (tcp-listener-lnr l_0)))
-           1)
-        (values (list l_0) #f)
-        (begin
-          (sandman-poll-ctx-add-poll-set-adder!
-           ctx_0
-           (lambda (ps_0)
-             (let ((app_0 (unsafe-place-local-ref cell.1)))
-               (|#%app|
-                rktio_poll_add_accept
-                app_0
-                (tcp-listener-lnr l_0)
-                ps_0))))
-          (values #f l_0))))))
+      (begin
+        (sandman-poll-ctx-add-poll-set-adder!
+         ctx_0
+         (lambda (ps_0) (poll-add-accept l_0 ps_0)))
+        (values #f l_0)))))
 (define 1/tcp-accept
   (|#%name|
    tcp-accept
@@ -39872,13 +39910,7 @@
                                  or-part_0
                                  (accept-ready? listener4_0)))
                              (end-rktio))))
-                       (lambda (ps_0)
-                         (let ((app_0 (unsafe-place-local-ref cell.1)))
-                           (|#%app|
-                            rktio_poll_add_accept
-                            app_0
-                            (tcp-listener-lnr listener4_0)
-                            ps_0)))))
+                       (lambda (ps_0) (poll-add-accept listener4_0 ps_0))))
                      (loop_0)))))))))
         (loop_0))))))
 (define 1/tcp-accept-ready?
@@ -39903,7 +39935,7 @@
          (raise-argument-error 'tcp-accept-evt "tcp-listener?" listener_0))
        (check-current-custodian.1 void 'tcp-accept-evt)
        (accept-evt6.1 listener_0 (current-custodian))))))
-(define finish_1939
+(define finish_2780
   (make-struct-type-install-properties
    '(tcp-accept-evt)
    2
@@ -39917,70 +39949,76 @@
       (lambda (self_0 poll-ctx_0)
         (let ((listener_0 (accept-evt-listener self_0)))
           (let ((custodian_0 (accept-evt-custodian self_0)))
-            (if (unbox (tcp-listener-closed listener_0))
-              (error-result
-               (lambda ()
-                 (begin
-                   (start-rktio)
-                   (closed-error 'tcp-accept-evt listener_0))))
-              (if (custodian-shut-down? custodian_0)
-                (let ((c_0 (accept-evt-listener self_0)))
-                  (error-result
-                   (lambda ()
-                     (with-continuation-mark*
-                      authentic
-                      parameterization-key
-                      (extend-parameterization
-                       (continuation-mark-set-first #f parameterization-key)
-                       current-custodian
-                       custodian_0)
-                      (check-current-custodian.1 void 'tcp-accept-evt)))))
-                (begin
-                  (start-rktio)
-                  (if (accept-ready? listener_0)
-                    (let ((fd_0
-                           (let ((app_0 (unsafe-place-local-ref cell.1)))
-                             (|#%app|
-                              rktio_accept
-                              app_0
-                              (tcp-listener-lnr listener_0)))))
-                      (if (vector? fd_0)
+            (let ((closed-result_0
+                   (|#%name|
+                    closed-result
+                    (lambda ()
+                      (error-result
+                       (lambda ()
+                         (begin
+                           (start-rktio)
+                           (closed-error 'tcp-accept-evt listener_0))))))))
+              (if (unbox (tcp-listener-closed listener_0))
+                (closed-result_0)
+                (if (custodian-shut-down? custodian_0)
+                  (let ((c_0 (accept-evt-listener self_0)))
+                    (error-result
+                     (lambda ()
+                       (with-continuation-mark*
+                        authentic
+                        parameterization-key
+                        (extend-parameterization
+                         (continuation-mark-set-first #f parameterization-key)
+                         current-custodian
+                         custodian_0)
+                        (check-current-custodian.1 void 'tcp-accept-evt)))))
+                  (begin
+                    (start-rktio)
+                    (if (unbox (tcp-listener-closed listener_0))
+                      (begin (end-rktio) (closed-result_0))
+                      (if (accept-ready? listener_0)
+                        (let ((fd_0
+                               (let ((app_0 (unsafe-place-local-ref cell.1)))
+                                 (|#%app|
+                                  rktio_accept
+                                  app_0
+                                  (tcp-listener-lnr listener_0)))))
+                          (if (vector? fd_0)
+                            (begin
+                              (end-rktio)
+                              (error-result
+                               (lambda ()
+                                 (raise-network-error
+                                  'tcp-accept-evt
+                                  fd_0
+                                  "accept from listener failed"))))
+                            (let ((results_0
+                                   (call-with-values
+                                    (lambda ()
+                                      (open-input-output-accepted-tcp.1
+                                       custodian_0
+                                       fd_0))
+                                    list)))
+                              (begin
+                                (end-rktio)
+                                (values (list results_0) #f)))))
                         (begin
                           (end-rktio)
-                          (error-result
-                           (lambda ()
-                             (raise-network-error
-                              'tcp-accept-evt
-                              fd_0
-                              "accept from listener failed"))))
-                        (let ((results_0
-                               (call-with-values
-                                (lambda ()
-                                  (open-input-output-accepted-tcp.1
-                                   custodian_0
-                                   fd_0))
-                                list)))
-                          (begin (end-rktio) (values (list results_0) #f)))))
-                    (begin
-                      (end-rktio)
-                      (let ((sched-info_0
-                             (|#%app| poll-ctx-sched-info poll-ctx_0)))
-                        (begin
-                          (if sched-info_0
-                            (|#%app|
-                             schedule-info-current-exts
-                             sched-info_0
-                             (sandman-add-poll-set-adder
-                              (|#%app| schedule-info-current-exts sched-info_0)
-                              (lambda (ps_0)
-                                (let ((app_0 (unsafe-place-local-ref cell.1)))
+                          (let ((sched-info_0
+                                 (|#%app| poll-ctx-sched-info poll-ctx_0)))
+                            (begin
+                              (if sched-info_0
+                                (|#%app|
+                                 schedule-info-current-exts
+                                 sched-info_0
+                                 (sandman-add-poll-set-adder
                                   (|#%app|
-                                   rktio_poll_add_accept
-                                   app_0
-                                   (tcp-listener-lnr listener_0)
-                                   ps_0)))))
-                            (void))
-                          (values #f self_0))))))))))))))
+                                   schedule-info-current-exts
+                                   sched-info_0)
+                                  (lambda (ps_0)
+                                    (poll-add-accept listener_0 ps_0))))
+                                (void))
+                              (values #f self_0))))))))))))))))
    (current-inspector)
    #f
    '(0 1)
@@ -39996,11 +40034,11 @@
    #f
    '(2 . 0)
    'make-struct-type
-   (finish_1939 'proc)
-   (finish_1939 'arity)
+   (finish_2780 'proc)
+   (finish_2780 'arity)
    #f
    |#%system-inspector|))
-(define effect_2608 (finish_1939 struct:accept-evt))
+(define effect_2608 (finish_2780 struct:accept-evt))
 (define accept-evt6.1
   (|#%name|
    accept-evt

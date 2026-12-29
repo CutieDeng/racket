@@ -201,6 +201,33 @@
   (test #f weak-box-value b)
   (test #f weak-box-value bb))
 
+;; A break that is pending when atomic mode starts is not delivered in
+;; atomic mode, even when breaks are enabled there (which checks for a
+;; break); it stays pending, and it is delivered after atomic mode ends
+(let ()
+  (define start-atomic (dynamic-require 'ffi/unsafe/atomic 'start-atomic))
+  (define end-atomic (dynamic-require 'ffi/unsafe/atomic 'end-atomic))
+  (define (enable-breaks)
+    (with-handlers ([exn:break? (lambda (exn) 'break)])
+      (parameterize-break #t 'no-break)))
+  (for ([depth (in-range 0 4)])
+    (define results #f)
+    (thread-wait
+     (thread
+      (lambda ()
+        (parameterize-break #f
+          (break-thread (current-thread))
+          (for ([i (in-range depth)]) (start-atomic))
+          (define during (enable-breaks))
+          (for ([i (in-range depth)]) (end-atomic))
+          (define after (enable-breaks))
+          (set! results (list depth during after))))))
+    (test (if (eqv? depth 0)
+              '(0 break no-break)
+              (list depth 'no-break 'break))
+          values
+          results)))
+
 (test #t custodian? cm)
 (test #f custodian? 1)
 (arity-test custodian? 1 1)
@@ -549,6 +576,90 @@
   (test "ok" read-string 100 out)
   (close-input-port out)
   (close-input-port err))
+
+;; Check that a nested thread that is killed by a memory limit while it
+;; waits gets out of line, so that a post goes to the next waiter. As
+;; above, `system-idle-evt` needs a separate process.
+(when (custodian-memory-accounting-available?)
+  (let ([self (parameterize ([current-directory (find-system-path 'orig-dir)])
+                (find-executable-path (find-system-path 'exec-file) #f))])
+    (define-values (sp out in err)
+      (subprocess #f #f #f
+                  self
+                  "-e"
+                  (string-append
+                   "(define s (make-semaphore))"
+                   "(define c (make-custodian))"
+                   "(custodian-limit-memory c 50000000 c)"
+                   "(define t2 #f)"
+                   "(void (thread (lambda ()"
+                   "  (sync (system-idle-evt))"
+                   "  (set! t2 (thread (lambda () (semaphore-wait s))))"
+                   "  (sync (system-idle-evt))"
+                   "  (parameterize ([current-custodian c])"
+                   "    (thread (lambda ()"
+                   "      (define v (for/vector ([i 100]) (make-bytes 1000000 1)))"
+                   "      (collect-garbage)"
+                   "      (sleep 0.05)"
+                   "      (collect-garbage)"
+                   "      (semaphore-wait (make-semaphore))"
+                   "      (vector-ref v 0)))))))"
+                   "(with-handlers ([exn:fail? void])"
+                   "  (call-in-nested-thread (lambda () (semaphore-wait s)) c))"
+                   "(semaphore-post s)"
+                   "(display (if (sync/timeout 10 t2) \"ok\" \"lost\"))")))
+    (close-output-port in)
+    (sync sp)
+    (test "ok" read-string 100 out)
+    (close-input-port out)
+    (close-input-port err)))
+
+;; Check that a nested thread that is killed or suspended while it waits
+;; gets out of line, so that a post goes to another waiter, and that a
+;; suspended one continues after it is resumed
+(for ([wait (in-list (list semaphore-wait
+                           sync
+                           (lambda (s) (sync s (make-semaphore)))))]
+      [mode (in-list '(semaphore-wait sync sync-two))])
+  (let ([s (make-semaphore)]
+        [ch (make-channel)])
+    (thread (lambda ()
+              (define t (channel-get ch))
+              (sync (system-idle-evt))
+              (kill-thread t)))
+    (test 'killed `(nested-killed ,mode)
+          (with-handlers ([exn:fail? (lambda (exn) 'killed)])
+            (call-in-nested-thread (lambda ()
+                                     (channel-put ch (current-thread))
+                                     (wait s)))))
+    (define w (thread (lambda () (wait s))))
+    (sync (system-idle-evt))
+    (semaphore-post s)
+    (test w `(post-after-nested-killed ,mode) (sync/timeout 5 w))
+    (kill-thread w))
+  (let ([s (make-semaphore)]
+        [ch (make-channel)]
+        [result #f])
+    (define c
+      (thread (lambda ()
+                (define t (channel-get ch))
+                (sync (system-idle-evt))
+                (thread-suspend t)
+                (define w (thread (lambda () (wait s))))
+                (sync (system-idle-evt))
+                (semaphore-post s)
+                (set! result (and (sync/timeout 5 w) 'other))
+                (thread-resume t)
+                (semaphore-post s)
+                (unless result
+                  (semaphore-post s)))))
+    (test 'done `(nested-resumed ,mode)
+          (call-in-nested-thread (lambda ()
+                                   (channel-put ch (current-thread))
+                                   (wait s)
+                                   'done)))
+    (test c sync c)
+    (test 'other `(post-while-nested-suspended ,mode) result)))
 
 ;; Make sure queueing works, and check kill/wait interaction:
 (let* ([s (make-semaphore)]
@@ -1744,6 +1855,69 @@
   (sync (system-idle-evt))
   (test (void) break-thread t)
   (test #t thread-dead? t))
+
+;; --------------------
+;; Ending a thread that has work for other threads, and ending the main
+;; thread; the scheduler sleeps forever in case of a failure, so use
+;; another process
+
+(let ()
+  (define (check expected-out expected-status name . exprs)
+    (define exe (find-system-path 'exec-file))
+    ;; `subprocess` needs a file-stream port, `#f` or 'stdout for stderr, and the
+    ;; current error port is neither when the suite runs through `quiet.rktl`, so
+    ;; take a pipe and copy it along instead
+    (define-values (sp o i e)
+      (apply subprocess #f #f #f
+             (or (find-executable-path exe) exe)
+             "-l" "racket/base"
+             (let loop ([l exprs])
+               (if (null? l)
+                   null
+                   (list* "-e" (format "~s" (car l)) (loop (cdr l)))))))
+    (close-output-port i)
+    ;; drain the pipe as it fills, so that a child writing to stderr cannot block
+    (define e-copy (thread (lambda () (copy-port e (current-error-port)))))
+    (define done? (sync/timeout 30 sp))
+    (unless done?
+      (subprocess-kill sp #t)
+      (sync sp))
+    (define r (read-bytes 1000 o))
+    (close-input-port o)
+    (thread-wait e-copy)
+    (close-input-port e)
+    (test (list expected-out expected-status) name
+          (list (if (eof-object? r) "" (bytes->string/utf-8 r))
+                (and done? (subprocess-status sp)))))
+
+  ;; `a` writes for `t` and doesn't return normally
+  (for ([end '((kill-thread (current-thread))
+               (custodian-shutdown-all c)
+               (thread-suspend (current-thread))
+               (void))])
+    (check "7" 0 (list 'work-before-end end)
+           `(begin
+              (define-values (i o) (make-pipe))
+              (define c (make-custodian))
+              (define t (thread (lambda () (sync i) (write (read-byte i)))))
+              (define a
+                (parameterize ([current-custodian c])
+                  (thread (lambda ()
+                            (for ([k 5]) (sleep)) ; let `t` poll
+                            (write-byte 7 o)
+                            ,end))))
+              (void (sync t)))))
+
+  ;; the main thread is killed by a thread that then ends
+  (for ([other '((void)
+                 (thread (lambda () (sync never-evt)))
+                 (thread #:pool 'own (lambda () (let loop () (loop)))))])
+    (check "" 0 (list 'main-thread-killed other)
+           `(begin
+              (define main (current-thread))
+              (void ,other)
+              (void (thread (lambda () (kill-thread main))))
+              (sync never-evt)))))
 
 ; --------------------
 ;; regression test for a channel operation that arrives after a

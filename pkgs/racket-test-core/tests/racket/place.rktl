@@ -222,6 +222,29 @@
   (test 'done place-channel-get (dynamic-place fn 'main))
   (delete-file fn))
 
+
+;; ----------------------------------------
+;; Ways for a place to end
+
+(when (place-enabled?)
+  (define fn (make-temporary-file "place~a.rkt"))
+  (call-with-output-file fn #:exists 'truncate
+    (lambda (out)
+      (displayln "#lang racket/base" out)
+      (for ([e '((require racket/place ffi/unsafe/atomic)
+                 (provide main-killed)
+                 ;; The place's main thread is killed by a thread that then ends
+                 (define (main-killed pch)
+                   (define main (current-thread))
+                   (thread (lambda () (kill-thread main)))
+                   (sync never-evt)))])
+        (writeln e out))))
+
+  (let ([p (dynamic-place fn 'main-killed)])
+    (test #t 'place-main-thread-killed (and (sync/timeout 20 (place-dead-evt p)) #t))
+    (place-kill p))
+  (delete-file fn))
+
 ;; ----------------------------------------
 
 (report-errs)

@@ -5088,6 +5088,13 @@ static Scheme_Object *do_thread_block()
   return scheme_false;
 }
 
+/* A killed thread that is still in line for a semaphore or channel
+   must return to the blocked operation, which gets out of line and
+   then blocks again to die: */
+#define KILLED_NEEDS_CLEANUP(p) \
+  (((p)->running & (MZTHREAD_KILLED | MZTHREAD_NEED_KILL_CLEANUP)) \
+   == (MZTHREAD_KILLED | MZTHREAD_NEED_KILL_CLEANUP))
+
 void scheme_thread_block(float sleep_time)
      /* If we're blocked, `sleep_time' is a max sleep time,
 	not a min sleep time. Otherwise, it's a min & max sleep time.
@@ -5099,6 +5106,9 @@ void scheme_thread_block(float sleep_time)
   int skip_sleep;
 
   if (p->return_marks_to) /* just in case we get here */
+    return;
+
+  if (KILLED_NEEDS_CLEANUP(p))
     return;
 
   if (p->running & MZTHREAD_KILLED) {
@@ -5120,6 +5130,9 @@ void scheme_thread_block(float sleep_time)
 
   /* Check scheduled_kills early and often. */
   check_scheduled_kills();
+
+  if (KILLED_NEEDS_CLEANUP(p))
+    return;
 
   /* Reap zombie processes: */
   rktio_reap_processes(scheme_rktio);
@@ -5162,6 +5175,9 @@ void scheme_thread_block(float sleep_time)
 
   /* Check scheduled_kills early and often. */
   check_scheduled_kills();
+
+  if (KILLED_NEEDS_CLEANUP(p))
+    return;
 
 #ifdef MZ_USE_FUTURES
   if (!do_atomic)
@@ -6907,7 +6923,14 @@ static void set_sync_target(Syncing *syncing, int i, Scheme_Object *target,
     } else
       wts = (Evt_Set *)target;
 
-    if (wts->argc == 1) {
+    if (wts->argc == 0) {
+      /* An empty set is like `never-evt`; keep its position, so that
+         a NACK or other information for it stays */
+      Evt *ww;
+      ww = find_evt(scheme_never_ready_evt);
+      evt_set->argv[i] = scheme_never_ready_evt;
+      evt_set->ws[i] = ww;
+    } else if (wts->argc == 1) {
       /* 1 thing in set? Flattening is easy! */
       evt_set->argv[i] = wts->argv[0];
       evt_set->ws[i] = wts->ws[0];

@@ -254,9 +254,12 @@
   ;; should be swapped out
   (post-shutdown-action))
 
+;; Does not leave atomic mode, because the process is about to exit; if
+;; another thread could run, it would find that everything is shut down,
+;; and it might even exit with a different status
 (define (custodian-shutdown-root-at-exit)
-  (atomically
-   (do-custodian-shutdown-all root-custodian #t)))
+  (start-atomic)
+  (do-custodian-shutdown-all root-custodian #t))
 
 ;; Custodians across all places that have a queued shutdown. Hold the
 ;; memory-limit lock and also disable interrupts (or OK as a GC
@@ -328,13 +331,28 @@
 (define (custodian-this-place? c)
   (eq? (custodian-place c) current-place))
 
-;; In atomic mode (as promised with `custodian-shut-down?`
+;; In atomic mode (as promised with `custodian-shut-down?`), and not
+;; with the custodian lock held.
+;; Callbacks take other locks, such as port locks and the rktio lock,
+;; and a parallel thread can hold one of those while it waits for the
+;; custodian lock. So, the lock is held only to mark the custodian as
+;; shut down and to finish the shutdown, not while calling callbacks.
+;; Once the custodian is marked, nothing is added to or removed from
+;; `custodian-children` until the shutdown finishes. A parallel thread
+;; can release a child explicitly before or while its callback is
+;; called, so a callback must check for that using the child's own lock.
 (define (do-custodian-shutdown-all c [only-at-exit? #f])
+  ;; make sure that `in-atomic-mode?` is true for callbacks, even when
+  ;; the scheduler shuts down a custodian
+  (start-uninterruptible)
   (lock-custodians)
-  (unless (custodian-shut-down? c)
-    (set-custodian-shut-down! c)
+  (define already? (custodian-shut-down? c))
+  (unless already?
+    (set-custodian-shut-down! c))
+  (unlock-custodians)
+  (unless already?
     (when (custodian-sync-futures? c)
-      (futures-sync-for-custodian-shutdown))
+      (futures-sync-for-custodian-shutdown only-at-exit?))
     (for ([(child callback) (in-hash (custodian-children c) #f)])
       (when child
         (cond
@@ -347,12 +365,16 @@
            (if (procedure-arity-includes? callback 2)
                (callback child c)
                (callback child))])))
+    (lock-custodians)
     (hash-clear! (custodian-children c))
     (when (custodian-gc-roots c)
       (hash-clear! (custodian-gc-roots c)))
-    (for ([proc (in-list (custodian-post-shutdown c))])
-      (proc))
+    (define post-shutdown (custodian-post-shutdown c))
     (set-custodian-post-shutdown! c null)
+    (unlock-custodians)
+    (for ([proc (in-list post-shutdown)])
+      (proc))
+    (lock-custodians)
     (let ([sema (custodian-shutdown-sema c)])
       (when sema
         (semaphore-post-all sema)))
@@ -362,8 +384,9 @@
     (host:disable-interrupts)
     (remove-limit-custodian! c)
     (set-custodian-memory-limits! c null)
-    (host:enable-interrupts))
-  (unlock-custodians))
+    (host:enable-interrupts)
+    (unlock-custodians))
+  (end-uninterruptible))
 
 (define (custodian-get-shutdown-sema c)
   (lock-custodians)
@@ -371,11 +394,15 @@
     (or (custodian-shutdown-sema c)
         (let ([sema (make-semaphore)])
           (set-custodian-shutdown-sema! c sema)
-          (when (custodian-shut-down? c)
-            (semaphore-post-all sema))
           sema)))
+  (define shut-down? (custodian-shut-down? c))
   (unlock-custodians)
-  sema)  
+  ;; Not with the lock held, since posting needs atomic mode, which a
+  ;; parallel thread cannot enter from uninterruptible mode; it's ok if
+  ;; the shutdown posts, too
+  (when shut-down?
+    (semaphore-post-all sema))
+  sema)
 
 (define/who (unsafe-add-post-custodian-shutdown proc [custodian #f])
   (check who (procedure-arity-includes/c 0) proc)
@@ -422,9 +449,11 @@
                            "second custodian" super-c))
   (lock-custodians)
   (define lst
-    (for/list ([v (in-hash-keys (custodian-children c) #f)]
-               #:when (and v (not (custodian-box? v))))
-      v))
+    (if (custodian-shut-down? c)
+        null ; children are not removed until the end of a shutdown
+        (for/list ([v (in-hash-keys (custodian-children c) #f)]
+                   #:when (and v (not (custodian-box? v))))
+          v)))
   (unlock-custodians)
   lst)
 
@@ -516,7 +545,7 @@
 
 ;; ----------------------------------------
 
-(define futures-sync-for-custodian-shutdown (lambda () (void)))
+(define futures-sync-for-custodian-shutdown (lambda (process-exit?) (void)))
 (define future-scheduler-add-thread-custodian-mapping! (lambda (s ht) (void)))
 
 (define (set-custodian-future-callbacks! sync-shutdown add-custodian-mapping)

@@ -9,7 +9,9 @@
          "thread.rkt"
          "parameter.rkt"
          (only-in (submod "thread.rkt" scheduling)
-                  thread-descheduled?)
+                  thread-descheduled?
+                  is-thread-dead?
+                  thread-poll-not-done!)
          "schedule-info.rkt"
          "pre-poll.rkt")
 
@@ -28,13 +30,13 @@
                  syncers  ; linked list of `syncer`s
                  wakeup   ; a callback for when something is selected
                  disable-break ; #f or a thunk that disables breaks
-                 need-retry?) ; queued trigger to `syncing-retry!`
+                 need-retry?) ; queued trigger to `syncing-retry!`; for a nested syncing, see `syncing-notify!`
         #:mutable)
 
 (struct syncer (evt   ; the evt to sync; can get updated in sync loop
                 wraps ; list of wraps to apply if selected
                 commits ; list of thunks to run atomically when selected
-                interrupted? ; kill/break in progress?
+                interrupted? ; kill/break in progress, or notified?
                 interrupt ; #f or a thunk to run on kill/break initiation
                 abandons ; list of thunks to run on kill/break completion
                 retry ; #f or a thunk to run on retry: returns `(values _val _ready?)`
@@ -99,6 +101,15 @@
 
   ;; General polling loop
   (define (go #:thunk-result? [thunk-result? #t])
+    (define success-k
+      (cond
+        [local-break-cell
+         (lambda (thunk)
+           ;; tells the post thunk below that the end is normal
+           (set-syncing-disable-break! s #f)
+           thunk)]
+        [thunk-result? (lambda (thunk) thunk)]
+        [else #f]))
     (dynamic-wind
      (lambda ()
        (atomically
@@ -115,7 +126,7 @@
               (procedure? timeout))
           (let poll-loop ()
             (sync-poll s
-                       #:success-k (and thunk-result? (lambda (thunk) thunk))
+                       #:success-k success-k
                        #:fail-k (lambda (sched-info polled-all? no-wrappers?)
                                   (cond
                                     [(not polled-all?)
@@ -157,7 +168,7 @@
                   ;; yielding and without starting to wait on more events
                   (end-atomic)
                   (sync-poll s
-                             #:success-k (and thunk-result? (lambda (thunk) thunk))
+                             #:success-k success-k
                              #:just-poll? #t
                              #:done-after-poll? #f
                              #:fail-k (lambda (sched-info now-polled-all? no-wrappers?)
@@ -177,12 +188,18 @@
                (loop #f #t #t late-polls)]
               [else
                (sync-poll s
-                          #:success-k (and thunk-result? (lambda (thunk) thunk))
+                          #:success-k success-k
                           #:did-work? did-work?
                           #:fail-k (lambda (sched-info now-polled-all? no-wrappers?)
                                      (when timeout-at
                                        (schedule-info-add-timeout-at! sched-info timeout-at))
-                                     (thread-yield sched-info)
+                                     (thread-yield sched-info
+                                                   ;; In atomic mode; an event that was
+                                                   ;; polled already may have been selected
+                                                   ;; since, or a retry may have been queued
+                                                   (lambda ()
+                                                     (or (nested-need-retry? s)
+                                                         (selected-or-nested-selected? s))))
                                      (loop #f
                                            (or polled-all? now-polled-all?)
                                            now-polled-all?
@@ -193,6 +210,10 @@
         (thread-pop-kill-callback!)
         ;; On escape, post nacks, etc.:
         (syncing-abandon! s)
+        (when (and local-break-cell (syncing-disable-break s))
+          ;; Escaping after an event was selected, such as by an
+          ;; exception in a wrapper procedure; nothing uses the cell now
+          (thread-remove-ignored-break-cell! (current-thread/in-racket) local-break-cell))
         (void)))))
 
   ;; Result thunk (if needed) is called in tail position:
@@ -294,6 +315,7 @@
          [(eq? never-evt arg)
           (simplify-evts (cdr args))]
          [(and (choice-evt? arg)
+               (not (evt-impersonator? arg))
                ((length (choice-evt-evts arg)) . < . 3))
           (simplify-evts (append (choice-evt-evts arg) (cdr args)))]
          [else
@@ -321,7 +343,8 @@
        (when who
          (check who evt? arg))
        (cond
-         [(choice-evt? arg)
+         [(and (choice-evt? arg)
+               (not (evt-impersonator? arg)))
           ;; Splice choice events eagerly to improve fairness
           ;; of selection
           (loop (append (choice-evt-evts arg) (cdr evts))
@@ -401,7 +424,14 @@
 ;; because a poll may be relying on an external signal to tigger
 ;; a re-poll, and we need to stay in a coroutine thread to make sure
 ;; that will happen; on success, a plain `end-atomic` is used, instead.
+;; For the nested syncing of a `replace-evt`, `root-s` is the outermost
+;; syncing, which is the one where a retry is queued, except for a retry
+;; of a single event by `syncing-notify!`. The retry must
+;; happen before any event is polled at any level; otherwise, an event
+;; could get into a queue of waiters while its syncer is still marked
+;; as interrupted, and the late retry would add it to the queue again.
 (define (sync-poll s
+                   #:root [root-s s]
                    #:fail-k none-k
                    #:success-k [success-k #f] ; non-#f => result thunk passed to `success-k`
                    #:just-poll? [just-poll? #f]
@@ -414,6 +444,8 @@
              [polled-all-so-far? #t]
              [no-wrappers? #t])
     (start-atomic)
+    (when (syncing-need-retry? root-s)
+      (syncing-retry! root-s))
     (when (syncing-need-retry? s)
       (syncing-retry! s))
     (cond
@@ -435,7 +467,7 @@
       [(nested-sync-evt? (syncer-evt sr))
        ;; Have to go out of atomic mode to continue:
        (end-atomic/no-barrier-exit)
-       (define-values (same? new-evt) (poll-nested-sync (syncer-evt sr) just-poll? fast-only? sched-info))
+       (define-values (same? new-evt) (poll-nested-sync (syncer-evt sr) root-s just-poll? fast-only? sched-info))
        (cond
          [same?
           (loop (syncer-next sr) 0 polled-all-so-far? no-wrappers?)]
@@ -454,14 +486,23 @@
             [else
              (loop sr (add1 retries) polled-all-so-far? no-wrappers?)])])]
       [else
+       (define t (current-thread/in-racket))
        (define ctx (poll-ctx just-poll?
                              ;; Call back for asynchronous selection,
                              ;; such as by a semaphore when it's posted
                              ;; in a different thread; this callback
                              ;; must be invoked in atomic mode
-                             (lambda ()
-                               (assert-atomic-mode)
-                               (syncing-done! s sr))
+                             (case-lambda
+                               [()
+                                (assert-atomic-mode)
+                                (syncing-done! s sr)
+                                ;; If the thread has polled all of its
+                                ;; events and yielded, then it must poll
+                                ;; again before the scheduler sleeps
+                                (thread-poll-not-done! t)]
+                               [(notify)
+                                (syncing-notify! s sr root-s)
+                                (thread-poll-not-done! t)])
                              ;; Information to propagate to the thread
                              ;; scheduler
                              sched-info
@@ -499,6 +540,13 @@
                   (set-syncer-evt! sr new-evt))
                 (void))
                (loop sr (add1 retries) polled-all-so-far? #f))])]
+         [(and (impersonator? new-evt) ; checked first, because it's faster
+               (evt-impersonator? new-evt))
+          ;; Poll again to call the impersonator's procedure; the cases
+          ;; below would look inside the event and skip the procedure
+          (set-syncer-evt! sr new-evt)
+          (end-atomic/no-barrier-exit)
+          (loop sr (add1 retries) polled-all-so-far? no-wrappers?)]
          [(choice-evt? new-evt)
           (when (or (syncer-interrupt sr)
                     (syncer-retry sr))
@@ -512,10 +560,11 @@
                                               (syncer-abandons sr))))
           (cond
             [(not new-syncers)
-             ;; Empty choice, so drop it:
-             (syncer-remove! sr s)
+             ;; Empty choice, which is the same as `never-evt`; it can't
+             ;; just be dropped, since there may be a NACK to post
+             (set-syncer-evt! sr never-evt)
              (end-atomic/no-barrier-exit)
-             (loop (syncer-next sr) 0 polled-all-so-far? no-wrappers?)]
+             (loop sr (add1 retries) polled-all-so-far? no-wrappers?)]
             [else
              ;; Splice in new syncers, and start there
              (syncer-replace! sr new-syncers s)
@@ -582,12 +631,19 @@
              (define generated (call-with-continuation-barrier
                                 (lambda ()
                                   ((poll-guard-evt-proc new-evt) just-poll?))))
+             ;; The procedure may have done anything, including work that
+             ;; makes another thread's event ready without selecting it,
+             ;; such as writing to a pipe. Normally, a procedure is called
+             ;; just once for each `sync`, so this does not cause endless
+             ;; polling; the exception is an unsafe poller that produces
+             ;; a new guard every time that it is polled.
+             (schedule-info-did-work! sched-info)
              (set-syncer-evt! sr (if (evt? generated)
                                      generated
-                                     (wrap-evt always-evt (lambda (a) generated))))
+                                     ;; the result is the guard event itself
+                                     (wrap-evt always-evt (lambda (a) new-evt))))
              (loop sr (add1 retries) polled-all-so-far? #f)])]
          [(and (never-evt? new-evt)
-               (not (evt-impersonator? new-evt))
                (not (syncer-interrupt sr))
                (null? (syncer-commits sr))
                (null? (syncer-abandons sr)))
@@ -652,7 +708,8 @@
           (abandon)))
       (set-syncer-interrupt! sr #f) ; in case an interrupt happens after done
       (loop (syncer-next sr))))
-  (when (syncing-disable-break s)
+  (when (and (syncing-disable-break s)
+             (not (eq? selected-sr none-syncer)))
     ((syncing-disable-break s)))
   ((syncing-wakeup s)))
 
@@ -702,6 +759,19 @@
 (define (syncing-queue-retry! s)
   (set-syncing-need-retry?! s #t))
 
+;; Called in atomic mode
+;;  Implements `poll-ctx-select-proc` with 'notify for the event of `sr`,
+;;  which is no longer in a queue of waiters
+(define (syncing-notify! s sr root-s)
+  (assert-atomic-mode)
+  (cond
+    [(eq? void (syncing-wakeup root-s))
+     ;; The thread is not blocked by `suspend-syncing-thread`
+     (set-syncer-interrupted?! sr #t)
+     (set-syncing-need-retry?! s #t)]
+    [else
+     (syncing-done! s sr)]))
+
 ;; ----------------------------------------
 
 ;; If everything we're waiting on is like a semaphore or channel,
@@ -719,6 +789,7 @@
                (and (nested-sync-evt? e)
                     (let ([s (nested-sync-evt-s e)])
                       (and (not (syncing-selected s))
+                           (not (syncing-need-retry? s))
                            (all-asynchronous? s)))))
            (not (evt-impersonator? e))
            (loop (syncer-next sr)))]))))
@@ -735,6 +806,18 @@
              (or (let ([e (syncer-evt sr)])
                    (and (nested-sync-evt? e)
                         (selected-or-nested-selected? (nested-sync-evt-s e))))
+                 (loop (syncer-next sr)))))))
+
+;; In atomic mode
+;; Checks for a queued retry in `s` or in a nested syncing
+(define (nested-need-retry? s)
+  (assert-atomic-mode)
+  (or (syncing-need-retry? s)
+      (let loop ([sr (syncing-syncers s)])
+        (and sr
+             (or (let ([e (syncer-evt sr)])
+                   (and (nested-sync-evt? e)
+                        (nested-need-retry? (nested-sync-evt-s e))))
                  (loop (syncer-next sr)))))))
 
 ;; In atomic mode
@@ -767,8 +850,12 @@
       (define nss (nested-syncings s s)) ; sets `syncing-wakeup` propagation
       (cond
        [(or (syncing-selected s)
+            ;; a suspend and resume or a break since the caller's check
+            ;; took all events out of their queues, so poll again
+            (syncing-need-retry? s)
             (for/or ([ns (in-list nss)])
-              (syncing-selected ns)))
+              (or (syncing-selected ns)
+                  (syncing-need-retry? ns))))
         ;; don't suspend after all
         future-barrier-exit]
        [else
@@ -779,8 +866,14 @@
          (lambda ()
            (set-syncing-wakeup! s void)
            ;; In case this callback is late, where the thread was
-           ;; already rescheduled for some reason:
-           (when (thread-descheduled? t)
+           ;; already rescheduled for some reason (such as a timeout).
+           ;; Before the thread gets to clear this callback, it may be
+           ;; descheduled again (for example, by a suspend, or because
+           ;; its future took over) and then killed, and `thread-dead!`
+           ;; can get here through the kill callback's
+           ;; `syncing-abandon!` or a post of the thread's dead event:
+           (when (and (thread-descheduled? t)
+                      (not (is-thread-dead? t)))
              (thread-reschedule! t))))
         ;; Suspend and resume callbacks will also
         ;; interrupt and queue a retry, but it's ok
@@ -838,8 +931,9 @@
              (lambda () (syncing-retry! s) (values #f #f)))))))
   orig-evt)
 
-(define (poll-nested-sync ns just-poll? fast-only? sched-info)
+(define (poll-nested-sync ns root-s just-poll? fast-only? sched-info)
   (sync-poll (nested-sync-evt-s ns)
+             #:root root-s
              #:fail-k (lambda (sched-info polled-all? no-wrappers?)
                         (values polled-all? ns))
              #:success-k (lambda (thunk)

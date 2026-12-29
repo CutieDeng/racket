@@ -7,6 +7,17 @@
                      (init-virtual-registers)
                      (set-place-registers! place-registers)
                      (thunk)))))
+  ;; Like `fork-pthread`, but `proc` receives a procedure to exit the
+  ;; pthread from any context, including an engine, without running
+  ;; anything else in the pthread
+  (define (fork-pthread/exit proc)
+    (fork-pthread
+     (lambda ()
+       (#%call/cc
+        (lambda (esc)
+          (proc (lambda ()
+                  (set-timer 0)
+                  (esc (void)))))))))
   (define pthread? thread?)
   (define in-original-host-thread?
     (let ([initial-thread-id (get-thread-id)])
@@ -25,6 +36,7 @@
  [else
   (define make-pthread-parameter #%make-parameter)
   (define (fork-pthread thunk) (thunk))
+  (define (fork-pthread/exit proc) (proc void))
   (define (get-initial-pthread) #f)
   (define (pthread?) #f)
   (define (in-original-host-thread?) #t)

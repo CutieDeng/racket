@@ -12,6 +12,16 @@
                                                          ;; Reset by `reset-async-callback-poll-wakeup!`:
                                                          void)))
 
+;; Called when a place is about to be destroyed: a foreign call may
+;; still be running in another pthread and may use a callback, which will
+;; never run, and the place can no longer be woken up
+(define (async-callback-place-done!)
+  (let* ([q (current-async-callback-queue)]
+         [m (async-callback-queue-lock q)])
+    (mutex-acquire m)
+    (set-async-callback-queue-wakeup! q void)
+    (mutex-release m)))
+
 (define (call-as-asynchronous-callback thunk)
   (async-callback-queue-call (current-async-callback-queue) (lambda (th) (th)) thunk #f #t #t #f))
 

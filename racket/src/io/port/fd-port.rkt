@@ -68,7 +68,7 @@
   [polled-box #f] ; #f or a box shared with `fd-evt`s, see `fd-input-wait-evt`
   
   #:public
-  [on-close (lambda () (void))] ; lock held, in rktio and rktio-sleep-relevant mode, and with custodian lock
+  [on-close (lambda () (void))] ; lock held, in rktio and rktio-sleep-relevant mode
   [raise-read-error (lambda (n)
                       (raise-filesystem-error #f n "error reading from stream port"))]
 
@@ -819,22 +819,25 @@
                                (when flush-handle
                                  (plumber-flush-handle-remove! flush-handle))
                                (with-lock port
-                                 (rktioly
-                                  (start-rktio-sleep-relevant)
-                                  (cond
-                                    [(input-port? port)
-                                     (send fd-input-port port on-close)
-                                     (wake-fd-input-waiters! port)]
-                                    [else
-                                     (send fd-output-port port on-close)
-                                     (send fd-output-port port drop-buffer!)
-                                     (wake-fd-output-waiters! port)])
-                                  (void (fd-close fd fd-refcount)) ; errors discarded
-                                  (set-closed-state! port)
-                                  (end-rktio-sleep-relevant)
-                                  ;; also makes progress evts ready
-                                  (when (input-port? port)
-                                    (send fd-input-port port close-peek-buffer)))))
+                                 ;; a parallel thread may have closed the port
+                                 ;; after the shutdown started
+                                 (unless (core-port-closed? port)
+                                   (rktioly
+                                    (start-rktio-sleep-relevant)
+                                    (cond
+                                      [(input-port? port)
+                                       (send fd-input-port port on-close)
+                                       (wake-fd-input-waiters! port)]
+                                      [else
+                                       (send fd-output-port port on-close)
+                                       (send fd-output-port port drop-buffer!)
+                                       (wake-fd-output-waiters! port)])
+                                    (void (fd-close fd fd-refcount)) ; errors discarded
+                                    (set-closed-state! port)
+                                    (end-rktio-sleep-relevant)
+                                    ;; also makes progress evts ready
+                                    (when (input-port? port)
+                                      (send fd-input-port port close-peek-buffer))))))
                              #f
                              #f))
 

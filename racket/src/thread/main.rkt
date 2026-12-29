@@ -201,6 +201,9 @@
          would-be-future
          current-future
          future-block
+         future-start-foreign
+         future-end-foreign
+         future-end-foreign-after-reset
          current-future-prompt
          reset-future-logs-for-tracing!
          mark-future-trace-end!

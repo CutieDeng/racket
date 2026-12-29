@@ -15,6 +15,10 @@
   
 (define (do-raise v)
   #;(#%printf "~s\n" (exn->string v))
+  ;; Getting an iterator below would block a future, but that's too
+  ;; late, because the marks would not include the exception handlers
+  ;; around the `touch` that resumes the future
+  (maybe-future-barricade the-root-continuation-prompt-tag)
   (let ([get-next-h (continuation-mark-set->iterator (current-continuation-marks/no-trace)
                                                      (list exception-handler-key)
                                                      #f
@@ -1229,6 +1233,10 @@
   (current-exception-state (create-exception-state))
   (base-exception-handler
    (lambda (v)
+     ;; This message suffix is the only sign of a stack reset:
+     (when (and (format-condition? v)
+                (string-prefix? "~?.  Some debugging context lost" (condition-message v)))
+       (end-foreign-after-reset))
      #;(#%printf "~s\n" (parameterize () (exn->string v)))
      #;(#%printf "~s\n" (continuation-mark-set-traces (current-continuation-marks)))
      (cond

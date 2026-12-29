@@ -38,6 +38,10 @@
    (set! allocating-places (+ allocating-places delta))
    (collect-trip-bytes (* allocating-places (* 8 1024 1024)))))
 
+;; Counts collections of any kind; a guardian gains values only
+;; during a collection (see "will-executor.ss")
+(define gc-epoch 0)
+
 ;; Replicate the counting that `(collect)` would do
 ;; so that we can report a generation to the notification
 ;; callback
@@ -134,6 +138,7 @@
                 ;; Plain old collection that does not necessairy promote to `gen`+1:
                 (collect gen 1 (fx+ gen 1))
                 #f])])
+        (set! gc-epoch (fx+ gc-epoch 1))
         (when (fx= gen (collect-maximum-generation))
           (set! request-incremental? #f))
         (let ([post-allocated (bytes-allocated)]
