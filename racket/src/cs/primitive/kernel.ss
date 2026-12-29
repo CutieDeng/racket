@@ -1073,6 +1073,7 @@
   [write (known-procedure/single-valued 6)]
   [write-byte (known-procedure/single-valued 6)]
   [write-bytes (known-procedure/single-valued 30)]
+  [write-bytes* (known-procedure/single-valued 6)]
   [write-bytes-avail (known-procedure/single-valued 30)]
   [write-bytes-avail* (known-procedure/single-valued 30)]
   [write-bytes-avail-evt (known-procedure/single-valued 30)]

@@ -26,9 +26,9 @@
        [(line col pos) 
         (unless (or (not line) (exact-positive-integer? line))
           (raise-result-error '|user port get-location| "(or/c #f exact-positive-integer?)" line))
-        (unless (or (not line) (exact-nonnegative-integer? col))
+        (unless (or (not col) (exact-nonnegative-integer? col))
           (raise-result-error '|user port get-location| "(or/c #f exact-nonnegative-integer?)" col))
-        (unless (or (not line) (exact-positive-integer? pos))
+        (unless (or (not pos) (exact-positive-integer? pos))
           (raise-result-error '|user port get-location| "(or/c #f exact-positive-integer?)" pos))
         (port-lock self)
         (values line col pos)]
@@ -58,10 +58,13 @@
       [(input-port? user-init-position) user-init-position]
       [(output-port? user-init-position) user-init-position]
       [(procedure? user-init-position)
+       ;; with lock held
        (lambda (self)
+         (port-unlock self)
          (define pos (user-init-position))
          (unless (or (not pos) (exact-positive-integer? pos))
            (raise-result-error '|user port init-position| "(or/c exact-positive-integer? #f)" pos))
+         (port-lock self)
          (and pos (sub1 pos)))]
       [else #f]))
 

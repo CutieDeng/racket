@@ -2735,6 +2735,15 @@
 (define-values
  (impersonator-prop:evt evt-impersonator? evt-impersonator-ref)
  (make-impersonator-property 'evt-impersonator))
+(define evt-impersonator-target
+  (lambda (evt_0)
+    (if (|#%app| evt-impersonator? evt_0)
+      (let ((new-evt_0
+             (call-with-continuation-barrier
+              (lambda ()
+                (|#%app| (|#%app| evt-impersonator-ref evt_0) evt_0)))))
+        (evt-impersonator-target (wrap-evt-evt new-evt_0)))
+      evt_0)))
 (define evt-poll
   (lambda (evt_0 poll-ctx_0)
     (let ((v_0
@@ -2763,13 +2772,17 @@
           (if (poller? v_1)
             (|#%app| (poller-proc v_1) evt_0 poll-ctx_0)
             (if (1/evt? v_1) (values #f v_1) (values #f the-never-evt))))))))
-(define finish_2478
+(define finish_2153
   (make-struct-type-install-properties
    '(delayed-poll)
    1
    0
    #f
-   (list (cons prop:authentic #t))
+   (list
+    (cons prop:authentic #t)
+    (cons
+     1/prop:evt
+     (poller2.1 (lambda (self_0 poll-ctx_0) (values #f self_0)))))
    (current-inspector)
    #f
    '(0)
@@ -2785,11 +2798,11 @@
    #f
    '(1 . 0)
    'make-struct-type
-   #f
-   #f
+   (finish_2153 'proc)
+   (finish_2153 'arity)
    #f
    |#%system-inspector|))
-(define effect_2263 (finish_2478 struct:delayed-poll))
+(define effect_2263 (finish_2153 struct:delayed-poll))
 (define delayed-poll12.1
   (|#%name|
    delayed-poll
@@ -10179,6 +10192,7 @@
                       (if or-part_4
                         or-part_4
                         (eq? the-never-evt evt_0)))))))))))))
+(define MAX-POLLS-AFTER-TIMEOUT 10)
 (define do-sync.1
   (|#%name|
    do-sync
@@ -10296,7 +10310,10 @@
                                  ((loop_0
                                    (|#%name|
                                     loop
-                                    (lambda (did-work?_0 polled-all?_0)
+                                    (lambda (did-work?_0
+                                             polled-all?_0
+                                             last-polled-all?_0
+                                             late-polls_0)
                                       (if (if polled-all?_0
                                             (if timeout10_0
                                               (<=
@@ -10306,8 +10323,47 @@
                                             #f)
                                         (begin
                                           (start-atomic)
-                                          (if (syncing-selected s_0)
-                                            (begin (end-atomic) (loop_0 #f #f))
+                                          (if (let ((or-part_0
+                                                     (syncing-selected s_0)))
+                                                (if or-part_0
+                                                  or-part_0
+                                                  (if (> late-polls_0 0)
+                                                    (let ((or-part_1
+                                                           (not
+                                                            last-polled-all?_0)))
+                                                      (if or-part_1
+                                                        or-part_1
+                                                        (selected-or-nested-selected?
+                                                         s_0)))
+                                                    #f)))
+                                            (begin
+                                              (end-atomic)
+                                              (let ((temp48_0
+                                                     (if thunk-result?38_0
+                                                       (|#%name|
+                                                        temp48
+                                                        (lambda (thunk_0)
+                                                          thunk_0))
+                                                       #f)))
+                                                (let ((temp51_0
+                                                       (lambda (sched-info_0
+                                                                now-polled-all?_0
+                                                                no-wrappers?_0)
+                                                         (loop_0
+                                                          #f
+                                                          #t
+                                                          now-polled-all?_0
+                                                          (sub1
+                                                           late-polls_0)))))
+                                                  (sync-poll.1
+                                                   #f
+                                                   #f
+                                                   temp51_0
+                                                   #f
+                                                   #t
+                                                   unsafe-undefined
+                                                   temp48_0
+                                                   s_0))))
                                             (begin
                                               (syncing-done! s_0 none-syncer)
                                               (end-atomic)
@@ -10324,14 +10380,14 @@
                                              s_0
                                              timeout-at_0)
                                             (set-syncing-wakeup! s_0 void)
-                                            (loop_0 #f #t))
-                                          (let ((temp48_0
+                                            (loop_0 #f #t #t late-polls_0))
+                                          (let ((temp53_0
                                                  (if thunk-result?38_0
                                                    (|#%name|
-                                                    temp48
+                                                    temp53
                                                     (lambda (thunk_0) thunk_0))
                                                    #f)))
-                                            (let ((temp50_0
+                                            (let ((temp55_0
                                                    (lambda (sched-info_0
                                                             now-polled-all?_0
                                                             no-wrappers?_0)
@@ -10347,17 +10403,19 @@
                                                         #f
                                                         (if polled-all?_0
                                                           polled-all?_0
-                                                          now-polled-all?_0))))))
+                                                          now-polled-all?_0)
+                                                        now-polled-all?_0
+                                                        late-polls_0)))))
                                               (sync-poll.1
                                                did-work?_0
                                                #t
-                                               temp50_0
+                                               temp55_0
                                                #f
                                                #f
                                                unsafe-undefined
-                                               temp48_0
+                                               temp53_0
                                                s_0)))))))))
-                                 (loop_0 #t #f))))))
+                                 (loop_0 #t #f #f 10))))))
                         (lambda ()
                           (begin
                             (start-atomic)
@@ -10378,7 +10436,7 @@
                       local-break-cell_0)
                      (1/check-for-break)
                      (|#%app| thunk_0)))
-                 (let ((temp52_0
+                 (let ((temp57_0
                         (lambda (sched-info_0 polled-all?_0 no-wrappers?_0)
                           (begin
                             (future-barrier-exit)
@@ -10396,7 +10454,7 @@
                    (sync-poll.1
                     #f
                     #t
-                    temp52_0
+                    temp57_0
                     #t
                     #t
                     unsafe-undefined
@@ -10408,15 +10466,15 @@
    (case-lambda
     ((evt_0)
      (if (|#%app| evt-impersonator? evt_0)
-       (let ((temp58_0 (list evt_0))) (do-sync.1 #f 'sync #f temp58_0))
+       (let ((temp63_0 (list evt_0))) (do-sync.1 #f 'sync #f temp63_0))
        (if (1/semaphore? evt_0)
          (begin (1/semaphore-wait evt_0) evt_0)
          (if (1/channel? evt_0)
            (channel-get evt_0)
            (if (channel-put-evt*? evt_0)
              (begin (channel-put-do evt_0) evt_0)
-             (let ((temp61_0 (list evt_0)))
-               (do-sync.1 #f 'sync #f temp61_0)))))))
+             (let ((temp66_0 (list evt_0)))
+               (do-sync.1 #f 'sync #f temp66_0)))))))
     (args_0
      (let ((simpler-args_0 (simplify-evts args_0)))
        (if (if (pair? simpler-args_0) (null? (cdr simpler-args_0)) #f)
@@ -10428,8 +10486,8 @@
    (case-lambda
     ((timeout_0 evt_0)
      (if (|#%app| evt-impersonator? evt_0)
-       (let ((temp67_0 (list evt_0)))
-         (do-sync.1 #f 'sync/timeout timeout_0 temp67_0))
+       (let ((temp72_0 (list evt_0)))
+         (do-sync.1 #f 'sync/timeout timeout_0 temp72_0))
        (if (if (eqv? timeout_0 0)
              (let ((or-part_0 (1/semaphore? evt_0)))
                (if or-part_0 or-part_0 (1/semaphore-peek-evt? evt_0)))
@@ -10446,10 +10504,10 @@
                (channel-get evt_0)
                (if (channel-put-evt*? evt_0)
                  (begin (channel-put-do evt_0) evt_0)
-                 (let ((temp70_0 (list evt_0)))
-                   (do-sync.1 #f 'sync/timeout #f temp70_0)))))
-           (let ((temp73_0 (list evt_0)))
-             (do-sync.1 #f 'sync/timeout timeout_0 temp73_0))))))
+                 (let ((temp75_0 (list evt_0)))
+                   (do-sync.1 #f 'sync/timeout #f temp75_0)))))
+           (let ((temp78_0 (list evt_0)))
+             (do-sync.1 #f 'sync/timeout timeout_0 temp78_0))))))
     ((timeout_0 . args_0)
      (let ((simpler-args_0 (simplify-evts args_0)))
        (if (if (pair? simpler-args_0) (null? (cdr simpler-args_0)) #f)
@@ -10727,29 +10785,38 @@
                                   (make-result sr_0 results_0 success-k19_0))
                                 (if (delayed-poll? new-evt_0)
                                   (begin
+                                    (if fast-only?21_0
+                                      (set-syncer-evt! sr_0 new-evt_0)
+                                      (void))
                                     (end-atomic/no-barrier-exit)
                                     (if fast-only?21_0
                                       (|#%app| fail-k18_0 sched-info_0 #f #f)
-                                      (let ((new-evt_1
-                                             (|#%app|
-                                              (delayed-poll-resume
-                                               new-evt_0))))
-                                        (begin
-                                          (start-atomic)
-                                          (begin0
-                                            (begin
-                                              (if (syncing-selected s32_0)
-                                                (void)
-                                                (set-syncer-evt!
-                                                 sr_0
-                                                 new-evt_1))
-                                              (void))
-                                            (end-atomic/no-barrier-exit))
-                                          (loop_0
-                                           sr_0
-                                           (add1 retries_0)
-                                           polled-all-so-far?_0
-                                           #f)))))
+                                      (begin
+                                        (if (eq? new-evt_0 (syncer-evt sr_0))
+                                          (set-schedule-info-did-work?!
+                                           sched-info_0
+                                           #t)
+                                          (void))
+                                        (let ((new-evt_1
+                                               (|#%app|
+                                                (delayed-poll-resume
+                                                 new-evt_0))))
+                                          (begin
+                                            (start-atomic)
+                                            (begin0
+                                              (begin
+                                                (if (syncing-selected s32_0)
+                                                  (void)
+                                                  (set-syncer-evt!
+                                                   sr_0
+                                                   new-evt_1))
+                                                (void))
+                                              (end-atomic/no-barrier-exit))
+                                            (loop_0
+                                             sr_0
+                                             (add1 retries_0)
+                                             polled-all-so-far?_0
+                                             #f))))))
                                   (if (choice-evt? new-evt_0)
                                     (begin
                                       (if (let ((or-part_0
@@ -11177,6 +11244,26 @@
                     #f)))))))
          (loop_0 (syncing-syncers s_0)))
         (end-atomic/no-barrier-exit)))))
+(define selected-or-nested-selected?
+  (lambda (s_0)
+    (let ((or-part_0 (syncing-selected s_0)))
+      (if or-part_0
+        or-part_0
+        (letrec*
+         ((loop_0
+           (|#%name|
+            loop
+            (lambda (sr_0)
+              (if sr_0
+                (let ((or-part_1
+                       (let ((e_0 (syncer-evt sr_0)))
+                         (if (nested-sync-evt? e_0)
+                           (selected-or-nested-selected?
+                            (nested-sync-evt-s e_0))
+                           #f))))
+                  (if or-part_1 or-part_1 (loop_0 (syncer-next sr_0))))
+                #f)))))
+         (loop_0 (syncing-syncers s_0)))))))
 (define nested-syncings
   (lambda (s_0 orig-s_0)
     (letrec*
@@ -11244,7 +11331,7 @@
                             (if (thread-descheduled? t_0)
                               (thread-reschedule! t_0)
                               (void)))))
-                       (let ((temp88_0
+                       (let ((temp93_0
                               (lambda ()
                                 (begin
                                   (set-syncing-wakeup! s_0 void)
@@ -11266,7 +11353,7 @@
                           void
                           t_0
                           timeout-at_0
-                          temp88_0))))))))))
+                          temp93_0))))))))))
           (retry_0))
          (end-atomic/no-barrier-exit))))))
 (define finish_2891
@@ -11442,9 +11529,9 @@
                (replacing-evt34.1
                 (lambda ()
                   (let ((s_0
-                         (let ((temp92_0
+                         (let ((temp97_0
                                 (evts->syncers 'replace-evt (list evt_0))))
-                           (make-syncing.1 #f temp92_0))))
+                           (make-syncing.1 #f temp97_0))))
                     (values
                      #f
                      (control-state-evt9.1
@@ -11452,15 +11539,16 @@
                       values
                       (lambda () (syncing-interrupt! s_0))
                       (lambda () (syncing-abandon! s_0))
-                      (lambda () (syncing-retry! s_0))))))))
+                      (lambda ()
+                        (begin (syncing-retry! s_0) (values #f #f)))))))))
              orig-evt_0)))))))
 (define poll-nested-sync
   (lambda (ns_0 just-poll?_0 fast-only?_0 sched-info_0)
-    (let ((temp93_0 (nested-sync-evt-s ns_0)))
-      (let ((temp94_0
+    (let ((temp98_0 (nested-sync-evt-s ns_0)))
+      (let ((temp99_0
              (lambda (sched-info_1 polled-all?_0 no-wrappers?_0)
                (values polled-all?_0 ns_0))))
-        (let ((temp95_0
+        (let ((temp100_0
                (lambda (thunk_0)
                  (let ((next_0 (nested-sync-evt-next ns_0)))
                    (let ((orig-evt_0 (nested-sync-evt-orig-evt ns_0)))
@@ -11479,16 +11567,16 @@
                        'reset
                        void
                        'reset)))))))
-          (let ((temp94_1 temp94_0) (temp93_1 temp93_0))
+          (let ((temp99_1 temp99_0) (temp98_1 temp98_0))
             (sync-poll.1
              #f
              #f
-             temp94_1
+             temp99_1
              fast-only?_0
              just-poll?_0
              sched-info_0
-             temp95_0
-             temp93_1)))))))
+             temp100_0
+             temp98_1)))))))
 (define 1/current-evt-pseudo-random-generator
   (make-parameter
    (make-pseudo-random-generator)
@@ -15173,6 +15261,8 @@
   (hasheq
    'thread
    make-thread
+   'unsafe-thread-at-root
+   1/unsafe-thread-at-root
    'thread-suspend-evt
    1/thread-suspend-evt
    'thread-dead-evt
@@ -15215,6 +15305,8 @@
    1/evt?
    'sync-atomic-poll-evt?
    sync-atomic-poll-evt?
+   'evt-impersonator-target
+   evt-impersonator-target
    'prop:evt
    1/prop:evt
    'prop:secondary-evt

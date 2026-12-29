@@ -951,6 +951,37 @@ static intptr_t user_read_result(const char *who, Scheme_Input_Port *port,
 /*   Main reader                                                 */
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+static int user_progress_ready(Scheme_Object *unless)
+/* `unless` is NULL or the result of a port's progress-evt procedure,
+   which can be any kind of evt */
+{
+  Scheme_Object *a[2], *sema;
+
+  if (!unless)
+    return 0;
+
+  sema = scheme_progress_evt_semaphore(unless);
+  if (sema)
+    return scheme_try_plain_sema(sema);
+
+  a[0] = scheme_make_integer(0);
+  a[1] = unless;
+  return !!scheme_sync_timeout(2, a);
+}
+
+static Scheme_Object *take_special(Scheme_Input_Port *port)
+/* All threads that use the port share `port->special`, so it must be set
+   only while no other thread can run until the caller of the port's
+   function takes it */
+{
+  Scheme_Object *special;
+
+  special = port->special;
+  port->special = NULL;
+
+  return special;
+}
+
 /* Call read-proc or peek-proc. */
 
 static intptr_t
@@ -961,7 +992,7 @@ user_get_or_peek_bytes(Scheme_Input_Port *port,
 		       Scheme_Object *unless,
 		       Scheme_Schedule_Info *sinfo)
 {
-  Scheme_Object *fun, *val, *a[3], *bstr;
+  Scheme_Object *fun, *val, *a[3], *bstr, *special;
   User_Input_Port *uip = (User_Input_Port *)port->port_data;
   intptr_t r;
   Scheme_Cont_Frame_Data cframe;
@@ -971,13 +1002,30 @@ user_get_or_peek_bytes(Scheme_Input_Port *port,
   else
     fun = uip->read_proc;
 
+  if (peek && user_progress_ready(unless))
+    return SCHEME_UNLESS_READY;
+
   if (SCHEME_INPUT_PORTP(fun)) {
-    return scheme_redirect_get_or_peek_bytes(port,
-                                             scheme_input_port_record(fun),
-                                             buffer, offset, size,
-                                             nonblock,
-                                             peek, peek_skip,
-                                             unless, sinfo);
+    r = scheme_redirect_get_or_peek_bytes(port,
+                                          scheme_input_port_record(fun),
+                                          buffer, offset, size,
+                                          nonblock,
+                                          peek, peek_skip,
+                                          unless, sinfo);
+
+    /* A peek that can block returns 0 only if `unless` is ready. The
+       other port may be unable to check `unless`; if it's not ready
+       now, then it wasn't ready when the other port was used. */
+    if (peek && unless) {
+      special = ((r == SCHEME_SPECIAL) ? take_special(port) : NULL);
+      if ((!r && (nonblock <= 0))
+          || user_progress_ready(unless))
+        return SCHEME_UNLESS_READY;
+      if (special)
+        port->special = special;
+    }
+
+    return r;
   }
 
   val = uip->peeked;
@@ -1017,6 +1065,9 @@ user_get_or_peek_bytes(Scheme_Input_Port *port,
                                           2, peek, peek_skip,
                                           unless);
         scheme_end_atomic_no_swap();
+        /* `unless` isn't from the pipe; see above on checking it afterward */
+        if (peek && user_progress_ready(unless))
+          return SCHEME_UNLESS_READY;
         return r;
       } else {
         /* Setting the pipe to NULL ensures that we don't start using it while
@@ -1062,7 +1113,10 @@ user_get_or_peek_bytes(Scheme_Input_Port *port,
 			 port, val, bstr, peek, nb,
 			 1, !!uip->peek_proc, !!unless, sinfo);
 
+    special = ((r == SCHEME_SPECIAL) ? take_special(port) : NULL);
     scheme_pop_break_enable(&cframe, 1);
+    if (special)
+      port->special = special;
 
     if (r > 0) {
       memcpy(buffer + offset, SCHEME_BYTE_STR_VAL(bstr), r);
@@ -1079,6 +1133,9 @@ user_get_or_peek_bytes(Scheme_Input_Port *port,
 	sinfo->spin = 1;
       return 0;
     }
+
+    if (peek && user_progress_ready(unless))
+      return SCHEME_UNLESS_READY;
   }
 }
 
@@ -1842,14 +1899,14 @@ static intptr_t pipe_get_or_peek_bytes(Scheme_Input_Port *p,
     if (!c) {
       if (size && pipe->eof)
 	return EOF;
-      if (!nonblock) {
+      if (nonblock <= 0) {
 	/* must have skipped too far;
 	   need to sleep until chars are ready */
 	Scheme_Object *my_sema, *wp;
 	my_sema = scheme_make_sema(0);
 	wp = scheme_make_pair(my_sema, pipe->wakeup_on_write);
 	pipe->wakeup_on_write = wp;
-	scheme_wait_sema(my_sema, (nonblock < 0) ? -1 : 0);
+	scheme_wait_sema_unless(my_sema, unless, nonblock);
       }
     } else if (c > 0) {
       if (pipe->bufmax) {

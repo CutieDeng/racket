@@ -23,12 +23,15 @@ rktio_forget
 rktio_std_fd
 rktio_create_console
 rktio_read
+rktio_writev
+rktio_writev_r
 rktio_write
 rktio_read_converted
 rktio_read_in
 rktio_write_in
 rktio_read_converted_in
 rktio_read_in_r
+rktio_read_in_or_wait_r
 rktio_write_in_r
 rktio_read_converted_in_r
 rktio_buffered_byte_count

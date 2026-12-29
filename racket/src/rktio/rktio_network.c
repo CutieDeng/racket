@@ -340,9 +340,36 @@ static void init_lookup(rktio_addrinfo_lookup_t *lookup)
 #   define RKTIO_LPTHREAD_START_ROUTINE void *(*)(void *)
 # endif
 
+/* The mode of a lookup determines who frees it and who closes the
+   client's end of its pipe (or the semaphore on Windows). The mode is
+   changed only with the lock held:
+
+    - GHBN_WAIT: the lookup is in the `ghbn_requests` list, or the
+      lookup thread has taken it from the list and uses it. The client
+      can free it only in the first case.
+
+    - GHBN_ABANDONED: the client gave up while the lookup thread was
+      using the lookup, so the lookup thread closes and frees.
+
+    - GHBN_FINISHED: the lookup thread won't use the lookup anymore, so
+      the client closes and frees.
+
+    - GHBN_DONE: like GHBN_FINISHED, but the client has closed its end
+      already, because it has seen that the lookup is ready. */
 #define GHBN_WAIT        1
-#define GHBN_DONE        2
-#define GHBN_ABANDONED   3
+#define GHBN_ABANDONED   2
+#define GHBN_FINISHED    3
+#define GHBN_DONE        4
+
+/* Closes the client's end of the lookup's pipe */
+static void close_lookup_done(rktio_addrinfo_lookup_t *lookup)
+{
+# ifdef RKTIO_SYSTEM_WINDOWS
+  CloseHandle(lookup->done_sema);
+# else
+  rktio_reliably_close(lookup->done_fd[0]);
+# endif
+}
 
 # ifdef RKTIO_SYSTEM_WINDOWS
 
@@ -437,13 +464,10 @@ static intptr_t getaddrinfo_in_thread(void *_data)
 # endif
 
       if (lookup->mode == GHBN_ABANDONED) {
-# ifdef RKTIO_SYSTEM_WINDOWS
-        CloseHandle(lookup->done_sema);
-# else
-        rktio_reliably_close(lookup->done_fd[0]);
-# endif
+        close_lookup_done(lookup);
         free_lookup(lookup);
-      }
+      } else
+        lookup->mode = GHBN_FINISHED;
     } else {
       ghbn_wait(rktio);
     }
@@ -560,36 +584,16 @@ static rktio_addrinfo_lookup_t *start_lookup(rktio_t *rktio, rktio_addrinfo_look
 
 int rktio_poll_addrinfo_lookup_ready(rktio_t *rktio, rktio_addrinfo_lookup_t *lookup)
 {
-  int done = 0;
+  int done;
   
   ghbn_lock(rktio);
 
-  if (lookup->mode == GHBN_DONE) {
-    ghbn_unlock(rktio);
-    return RKTIO_POLL_READY;
-  }
-
-# ifdef RKTIO_SYSTEM_WINDOWS
-  if (WaitForSingleObject(lookup->done_sema, 0) == WAIT_OBJECT_0) {
-    CloseHandle(lookup->done_sema);
-    done = 1;
-  }
-# else
-  {
-    long v;
-    int cr;
-    do {
-      cr = read(lookup->done_fd[0], &v, sizeof(long));
-    } while ((cr == -1) && (errno == EINTR));
-    if (cr > 0) {
-      rktio_reliably_close(lookup->done_fd[0]);
-      done = 1;
-    }
-  }
-# endif
-
-  if (done)
+  if (lookup->mode == GHBN_FINISHED) {
+    close_lookup_done(lookup);
     lookup->mode = GHBN_DONE;
+  }
+
+  done = (lookup->mode == GHBN_DONE);
 
   ghbn_unlock(rktio);
 
@@ -624,19 +628,34 @@ void rktio_poll_add_addrinfo_lookup(rktio_t *rktio, rktio_addrinfo_lookup_t *loo
 
 void rktio_addrinfo_lookup_stop(rktio_t *rktio, rktio_addrinfo_lookup_t *lookup)
 {
+  int mode;
+
   ghbn_lock(rktio);
-  if (lookup->mode != GHBN_DONE) {
-    lookup->mode = GHBN_ABANDONED;
-    ghbn_unlock(rktio);
-  } else {
-    ghbn_unlock(rktio);
-# ifdef RKTIO_SYSTEM_WINDOWS
-    CloseHandle(lookup->done_sema);
-# else
-    rktio_reliably_close(lookup->done_fd[0]);
+
+  mode = lookup->mode;
+  if (mode == GHBN_WAIT) {
+    rktio_addrinfo_lookup_t **prev = &rktio->ghbn_requests;
+
+    while (*prev && (*prev != lookup))
+      prev = &(*prev)->next;
+
+    if (*prev) {
+      /* The lookup thread hasn't started on it, and now it won't */
+      *prev = lookup->next;
+# ifndef RKTIO_SYSTEM_WINDOWS
+      rktio_reliably_close(lookup->done_fd[1]);
 # endif
-    free_lookup(lookup);
+      mode = GHBN_FINISHED;
+    } else
+      lookup->mode = GHBN_ABANDONED; /* so, don't use `lookup` after unlocking */
   }
+
+  ghbn_unlock(rktio);
+
+  if (mode == GHBN_FINISHED)
+    close_lookup_done(lookup);
+  if (mode != GHBN_WAIT)
+    free_lookup(lookup);
 }
 
 rktio_addrinfo_t *rktio_addrinfo_lookup_get(rktio_t *rktio, rktio_addrinfo_lookup_t *lookup)
@@ -949,7 +968,7 @@ int rktio_socket_close(rktio_t *rktio /* may be NULL */, rktio_fd_t *rfd, int se
   int err;
   UNREGISTER_SOCKET(s);
   err = closesocket(s);
-  if (!err && set_error)
+  if (err && set_error)
     get_socket_error();
   free(rfd);
 
@@ -1103,30 +1122,72 @@ rktio_fd_t *rktio_socket_dup(rktio_t *rktio, rktio_fd_t *rfd)
 #endif
 }
 
-intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, rktio_err_t *err)
+/* On a socket, recv and send with no flags are read and write. On macOS, read and write
+   are the shorter system calls: recvfrom and sendto build a msghdr and allocate a uio on each
+   call and go through recvit and sendit, while read and write hand a uio on the stack to
+   soo_read and soo_write, which call the same pru_soreceive and pru_sosend; an HTTP request
+   takes about 2k fewer instructions. On Linux, read and write go through the VFS layer and
+   cost about 1k more kernel instructions per request, so recv and send stay there. */
+#if defined(RKTIO_SYSTEM_UNIX) && defined(OS_X)
+# define SOCKET_RECV(s, buffer, len) read(s, buffer, len)
+# define SOCKET_SEND(s, buffer, len) write(s, buffer, len)
+#else
+# define SOCKET_RECV(s, buffer, len) recv(s, buffer, len, 0)
+# define SOCKET_SEND(s, buffer, len) send(s, buffer, len, 0)
+#endif
+
+intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, int will_wait, rktio_err_t *err)
 {
   rktio_socket_t s = rktio_fd_socket(rktio, rfd);
   int rn;
 
   len = LIMIT_REQUEST_SIZE(len);
 
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+  /* The last read took all there was, and no event has reported more
+     since: the read would find nothing (an EAGAIN per request saved),
+     except for input whose event `rktio_ltps_poll` has yet to take from
+     the OS. That event ends the wait of a caller that waits, but any
+     other caller would miss the input. */
+  if (will_wait && rktio_fd_can_skip_socket_read(rfd))
+    return 0;
+  rktio_fd_start_socket_read(rfd);
+#endif
+
   do {
-    rn = recv(s, buffer, len, 0);
+    rn = SOCKET_RECV(s, buffer, len);
   } while ((rn == -1) && NOT_WINSOCK(errno == EINTR));
 
-  if (rn > 0)
+  if (rn > 0) {
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+    if (rn < len)
+      rktio_fd_socket_read_short(rktio, rfd, rn);
+#endif
     return rn;
+  }
   else if (rn == 0)
     return RKTIO_READ_EOF;
   else {
     int errv = SOCK_ERRNO();
-    if (WAS_EAGAIN(errv))
+    if (WAS_EAGAIN(errv)) {
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+      rktio_fd_socket_read_empty(rfd);
+#endif
       return 0;
-    else {
+    } else {
       do_get_socket_error(err);
       return RKTIO_READ_ERROR;
     }
   }
+}
+
+int rktio_socket_is_tcp(rktio_t *rktio, rktio_fd_t *rfd)
+{
+  int v;
+  rktio_sockopt_len_t len = sizeof(v);
+
+  /* Other kinds of sockets don't have TCP options */
+  return !getsockopt(rktio_fd_socket(rktio, rfd), IPPROTO_TCP, TCP_NODELAY, (void *)&v, &len);
 }
 
 static intptr_t do_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t len,
@@ -1134,7 +1195,9 @@ static intptr_t do_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buf
                                 /* for UDP sendto: */
                                 rktio_addrinfo_t *addr,
                                 /* alternative address mode for UDP sendto: */
-                                const char *addr_bytes, intptr_t addr_bytes_len)
+                                const char *addr_bytes, intptr_t addr_bytes_len,
+                                /* set to 1 if 0 is returned because writing would block: */
+                                int *_would_block)
 {
   rktio_socket_t s = rktio_fd_socket(rktio, rfd);
   intptr_t sent;
@@ -1172,7 +1235,7 @@ static intptr_t do_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buf
         errid = SOCK_ERRNO();
     } else {
       do {
-        sent = send(s, buffer, len, 0);
+        sent = SOCKET_SEND(s, buffer, len);
       } while ((sent == -1) && NOT_WINSOCK(errno == EINTR));
 
       if (sent == -1)
@@ -1182,10 +1245,13 @@ static intptr_t do_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buf
     if (sent >= 0)
       return sent;
     
-    if (WAS_EAGAIN(errid))
+    if (WAS_EAGAIN(errid)) {
+      if (_would_block)
+        *_would_block = 1;
       return 0;
-    else if (SEND_BAD_MSG_SIZE(errid) && (len > 1)) {
-      /* split the message and try again: */
+    } else if (SEND_BAD_MSG_SIZE(errid) && (len > 1) && !rktio_fd_is_udp(rktio, rfd)) {
+      /* split the message and try again; a datagram is sent whole
+         or not at all, so a UDP socket reports the error, instead */
       len >>= 1;
     } else {
       do_get_socket_error(err);
@@ -1196,7 +1262,7 @@ static intptr_t do_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buf
 
 intptr_t rktio_socket_write(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t len, rktio_err_t *err)
 {
-  return do_socket_write(rktio, rfd, buffer, LIMIT_REQUEST_SIZE(len), err, NULL, NULL, 0);
+  return do_socket_write(rktio, rfd, buffer, LIMIT_REQUEST_SIZE(len), err, NULL, NULL, 0, NULL);
 }
 
 /*========================================================================*/
@@ -1286,6 +1352,11 @@ static rktio_connect_t *try_connect(rktio_t *rktio, rktio_connect_t *conn)
 
       return conn;
     }
+
+    /* bind() failed: record the error and close the socket that we opened,
+       instead of returning NULL with a stale error and a leaked descriptor */
+    get_socket_error();
+    closesocket(s);
   }
   
   return NULL;
@@ -1957,9 +2028,27 @@ int rktio_udp_connect(rktio_t *rktio, rktio_fd_t *rfd, rktio_addrinfo_t *addr)
   return 0;
 }
 
+static intptr_t do_udp_sendto(rktio_t *rktio, rktio_fd_t *rfd, rktio_addrinfo_t *addr,
+                              const char *addr_bytes, intptr_t addr_bytes_len,
+                              const char *buffer, intptr_t len)
+{
+  int would_block = 0;
+  intptr_t sent;
+
+  sent = do_socket_write(rktio, rfd, buffer, len, &rktio->err, addr, addr_bytes, addr_bytes_len, &would_block);
+
+  if (would_block && !len) {
+    /* a 0 result means that the empty datagram was sent */
+    set_racket_error(RKTIO_ERROR_TRY_AGAIN);
+    return RKTIO_WRITE_ERROR;
+  }
+
+  return sent;
+}
+
 intptr_t rktio_udp_sendto(rktio_t *rktio, rktio_fd_t *rfd, rktio_addrinfo_t *addr, const char *buffer, intptr_t len)
 {
-  return do_socket_write(rktio, rfd, buffer, len, &rktio->err, addr, NULL, 0);
+  return do_udp_sendto(rktio, rfd, addr, NULL, 0, buffer, len);
 }
 
 intptr_t rktio_udp_sendto_in(rktio_t *rktio, rktio_fd_t *rfd, rktio_addrinfo_t *addr, const char *buffer,
@@ -1971,7 +2060,7 @@ intptr_t rktio_udp_sendto_in(rktio_t *rktio, rktio_fd_t *rfd, rktio_addrinfo_t *
 intptr_t rktio_udp_sendto_addr_bytes(rktio_t *rktio, rktio_fd_t *rfd, const char *addr, intptr_t addr_len,
                                      const char *buffer, intptr_t start, intptr_t end)
 {
-  return do_socket_write(rktio, rfd, buffer + start, end - start, &rktio->err, NULL, addr, addr_len);
+  return do_udp_sendto(rktio, rfd, NULL, addr, addr_len, buffer + start, end - start);
 }
 
 static void *do_rktio_udp_recvfrom(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len, int decode_address)

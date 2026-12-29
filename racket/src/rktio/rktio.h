@@ -488,7 +488,10 @@ RKTIO_EXTERN rktio_fd_t *rktio_open_with_create_permissions(
    rktio_t *rktio, rktio_const_string_t src, int modes, int perm_bits);
 
 /**
- * Closes the file descriptor `rfd` and deallocates it.
+ * Closes the file descriptor `rfd` and deallocates it. The record is
+ * deallocated even when an error is reported, so `rfd` must not be
+ * used afterward in either case; in particular, a failed close cannot
+ * be retried.
  *
  * Can report `RKTIO_ERROR_EXISTS` in place of a system error,
  * and can report `RKTIO_ERROR_UNSUPPORTED_TEXT_MODE` on Windows.
@@ -561,6 +564,28 @@ RKTIO_EXTERN void rktio_create_console(void);
  */
 RKTIO_EXTERN_ERR(RKTIO_READ_ERROR) intptr_t rktio_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len);
 
+typedef struct rktio_iovec_t {
+  const char *base;
+  intptr_t len;
+} rktio_iovec_t;
+
+RKTIO_EXTERN_ERR(RKTIO_WRITE_ERROR)
+intptr_t rktio_writev(rktio_t *rktio, rktio_fd_t *fd, rktio_iovec_t *iov, intptr_t iovcnt);
+/* Scatter/gather write: writes the concatenation of the `iovcnt` slices
+   `iov[0..iovcnt)` in order, in a single `writev(2)` on POSIX file/pipe
+   fds. Returns the number of bytes written across all slices, possibly 0
+   (would block) and possibly a partial write ending in the middle of some
+   slice; the caller resumes by advancing past the written prefix.
+   `RKTIO_WRITE_ERROR` on error. Falls back to sequential per-slice writes
+   for sockets, pending opens, and on Windows, so semantics match
+   `rktio_write` for those cases. Empty slices (len 0) are skipped. */
+
+RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_writev_r(
+   rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt);
+/* Like `rktio_writev`, but using the `rktio_result_t` protocol, so the
+   error is kept with `rfd` instead of in `rktio`. Concurrency and
+   result validity are as for `rktio_write_in_r`. */
+
 /**
  * Writes up to `len` bytes from `buffer` to `rfd`.
  *
@@ -608,22 +633,37 @@ RKTIO_EXTERN_ERR(RKTIO_READ_ERROR) intptr_t rktio_read_converted_in(
 /**
  * Like `rktio_read_in`, but using the `rktio_result_t` protocol.
  * Concurrent calls with any other function must not supply the same
- * `rfd`, and the result is valid until `rfd` is used again.
+ * `rfd`. Reads, writes, read-readiness polls, and write-readiness
+ * polls (see `rktio_poll_read_ready_r`) each keep their own result,
+ * which is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_read_in_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end);
 
 /**
+ * Like `rktio_read_in_r`, but for a caller that will wait for input
+ * when the result is 0. For an `rfd` that is added to a long-term poll
+ * set with `RKTIO_LTPS_CREATE_READ_KEPT`, the result can be 0 without
+ * checking for input when the previous read left none; if input or EOF
+ * has arrived since then, adding `rfd` again in that mode creates a
+ * handle that the next `rktio_ltps_poll` signals. Do not use this
+ * function to find out whether input is available.
+ */
+RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_read_in_or_wait_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end);
+
+/**
  * Like `rktio_write_in`, but using the `rktio_result_t` protocol.
  * Concurrent calls with any other function must not supply the same
- * `rfd`, and the result is valid until `rfd` is used again.
+ * `rfd`. Reads, writes, read-readiness polls, and write-readiness
+ * polls (see `rktio_poll_read_ready_r`) each keep their own result,
+ * which is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_write_in_r(
    rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t start, intptr_t end);
 
 /**
  * Like `rktio_read_converted_in`, but using the `rktio_result_t`
- * protocol. Concurrent calls with any other function must not supply
- * the same `rfd`, and the result is valid until `rfd` is used again.
+ * protocol. Concurrency and result validity are as for
+ * `rktio_read_in_r`.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_read_converted_in_r(
    rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t len, char *is_converted, intptr_t converted_start);
@@ -664,24 +704,27 @@ RKTIO_EXTERN_ERR(RKTIO_POLL_ERROR) rktio_tri_t rktio_poll_write_flushed(rktio_t 
 /**
  * Like `rktio_poll_read_ready`, but using the `rktio_result_t`
  * protocol. Can be used concurrently with other rktio calls that are
- * not for the same `rfd`. The result is valid until `rfd` is used
- * again.
+ * not for the same `rfd`. Reads, writes, read-readiness polls, and
+ * write-readiness or flushed polls each keep their own result, which
+ * is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_poll_read_ready_r(rktio_t *rktio, rktio_fd_t *rfd);
 
 /**
  * Like `rktio_poll_write_ready`, but using the `rktio_result_t`
  * protocol. Can be used concurrently with other rktio calls that are
- * not for the same `rfd`. The result is valid until `rfd` is used
- * again.
+ * not for the same `rfd`. Reads, writes, read-readiness polls, and
+ * write-readiness or flushed polls each keep their own result, which
+ * is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_poll_write_ready_r(rktio_t *rktio, rktio_fd_t *rfd);
 
 /**
  * Like `rktio_poll_write_flushed`, but using the `rktio_result_t`
  * protocol. Can be used concurrently with other rktio calls that are
- * not for the same `rfd`. The result is valid until `rfd` is used
- * again.
+ * not for the same `rfd`. Reads, writes, read-readiness polls, and
+ * write-readiness or flushed polls each keep their own result, which
+ * is valid until `rfd` is used again for the same kind of call.
  */
 RKTIO_EXTERN_RESULT(rktio_result_integer) rktio_result_t *rktio_poll_write_flushed_r(rktio_t *rktio, rktio_fd_t *rfd);
 
@@ -975,6 +1018,10 @@ RKTIO_EXTERN rktio_ok_t rktio_udp_disconnect(rktio_t *rktio, rktio_fd_t *rfd);
 /**
  * Extends `rktio_write` to accept a destination `addr`, and binds `rfd` if it
  * is not bound already. The `addr` can be NULL if the socket is connected.
+ *
+ * When `len` is 0, the result 0 means that an empty datagram was
+ * sent. If sending it would block, the result is `RKTIO_WRITE_ERROR`,
+ * and the reported error is `RKTIO_ERROR_TRY_AGAIN`.
  */
 RKTIO_EXTERN_ERR(RKTIO_WRITE_ERROR) intptr_t rktio_udp_sendto(
    rktio_t *rktio, rktio_fd_t *rfd, RKTIO_NULLABLE rktio_addrinfo_t *addr, const char *buffer, intptr_t len);
@@ -1528,7 +1575,9 @@ enum {
   /* Internal, for filesystem-change events with kqueue: */
   RKTIO_LTPS_CREATE_VNODE,
   RKTIO_LTPS_CHECK_VNODE,
-  RKTIO_LTPS_REMOVE_VNODE
+  RKTIO_LTPS_REMOVE_VNODE,
+  /* Like `RKTIO_LTPS_CREATE_READ`, but keeps `rfd` registered: */
+  RKTIO_LTPS_CREATE_READ_KEPT
 };
 
 /**
@@ -1543,6 +1592,15 @@ enum {
  * successful remove reports `RKTIO_ERROR_LTPS_REMOVED` while
  * returning NULL. A `...CHECK...` or `...REMOVE...` mode that doesn't
  * find the handle reports `RKTIO_ERROR_LTPS_NOT_FOUND`.
+ *
+ * The `RKTIO_LTPS_CREATE_READ_KEPT` mode is like
+ * `RKTIO_LTPS_CREATE_READ`, but where the OS supports it, the file
+ * descriptor stays registered with the OS after the handle is
+ * signaled, so that waiting again after `rktio_read` (or a variant)
+ * has returned 0 needs no system call. It is for a socket, and
+ * `RKTIO_LTPS_REMOVE` must be used before `rfd` is closed or
+ * forgotten. A caller must not use this mode at the same time as a
+ * read from the same `rfd`.
  */
 RKTIO_EXTERN_POLL rktio_ltps_handle_t *rktio_ltps_add(rktio_t *rktio, rktio_ltps_t *lt, rktio_fd_t *rfd, int mode);
 

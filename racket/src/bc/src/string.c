@@ -2991,8 +2991,15 @@ static char *do_convert(rktio_converter_t *cd,
 	  return out;
 	}
       } else {
-	/* Either EINVAL (premature end) or EILSEQ (bad sequence) */
-	if (icerr == RKTIO_ERROR_CONVERT_BAD_SEQUENCE)
+	/* EINVAL (premature end) leaves the status as -1, which asks for
+	   more input. EILSEQ (bad sequence) is an error, and so is
+	   RKTIO_ERROR_CONVERT_OTHER (an errno that rktio does not know,
+	   as when the errno of an iconv DLL cannot be read): more input
+	   cannot help, and a caller that waits for it, such as the flush
+	   of `reencode-output-port`, would loop forever. Racket CS maps
+	   these codes the same way. */
+	if ((icerr == RKTIO_ERROR_CONVERT_BAD_SEQUENCE)
+	    || (icerr == RKTIO_ERROR_CONVERT_OTHER))
 	  *status = -2;
 	if (close_it)
           do_convert_close(cd, cache_mode, to_e, from_e);

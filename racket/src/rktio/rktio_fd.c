@@ -7,6 +7,7 @@
 # include <fcntl.h>
 # include <unistd.h>
 # include <sys/select.h>
+# include <sys/uio.h>
 #endif
 #ifdef RKTIO_SYSTEM_WINDOWS
 # include <windows.h>
@@ -51,7 +52,27 @@ struct rktio_fd_t {
   int w_buf_count; /* number of console wide chars in `buffer` pending to encode */
 #endif
 
-  rktio_result_t res;
+  /* Results of the `..._r` functions, one for each kind of call, so
+     that a call's result is not replaced by a call of another kind
+     for the same fd made at the same time: the io layer polls an fd
+     from one OS thread while another OS thread writes to it. The
+     calls share other state of the fd, such as a pending open. */
+  rktio_result_t res;   /* reads */
+  rktio_result_t wres;  /* writes */
+  rktio_result_t rpres; /* read-readiness polls */
+  rktio_result_t wpres; /* write-readiness and flushed polls */
+
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+  /* See `rktio_fd_count_read_event` in "rktio_private.h" */
+  unsigned read_events; /* updated by an OS thread that polls, atomic */
+  unsigned read_events_seen; /* `read_events` before the last read */
+  int read_empty; /* whether the last read found nothing, or all that `read_budget` allowed */
+  int read_kept; /* whether the ltps keeps an edge-triggered read registration */
+  int read_tcp; /* 1 for a TCP socket, -1 for any other, 0 if not checked, yet */
+  int read_final; /* whether an event reported EOF, an error, or urgent data; atomic */
+  intptr_t read_avail; /* bytes that the last event reported, 0 if the OS doesn't say; atomic */
+  intptr_t read_budget; /* `read_avail` for the event before the last read, less what reads took */
+#endif
 };
 
 struct rktio_fd_transfer_t {
@@ -395,6 +416,71 @@ int rktio_system_fd_is_terminal(rktio_t *rktio, intptr_t fd)
 #endif
 }
 
+#if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+void rktio_fd_count_read_event(rktio_fd_t *rfd, int final, intptr_t avail)
+{
+  /* the rest before the count, so that a read that sees the count sees them */
+  if (final)
+    __atomic_store_n(&rfd->read_final, 1, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&rfd->read_avail, avail, __ATOMIC_SEQ_CST);
+  __atomic_add_fetch(&rfd->read_events, 1, __ATOMIC_SEQ_CST);
+}
+
+void rktio_fd_set_read_kept(rktio_fd_t *rfd, int kept)
+{
+  rfd->read_kept = kept;
+}
+
+void rktio_fd_start_socket_read(rktio_fd_t *rfd)
+{
+  unsigned n = __atomic_load_n(&rfd->read_events, __ATOMIC_SEQ_CST);
+  rfd->read_empty = 0;
+  if (n != rfd->read_events_seen)
+    rfd->read_budget = __atomic_load_n(&rfd->read_avail, __ATOMIC_SEQ_CST);
+  rfd->read_events_seen = n;
+}
+
+void rktio_fd_socket_read_empty(rktio_fd_t *rfd)
+{
+  rfd->read_empty = 1;
+}
+
+/* A TCP socket's read that gets less than it asks for takes all that
+   the OS has, except before urgent data, EOF, or an error. On Linux, an
+   event that reports any of those makes `read_final` set, and then
+   nothing is known. macOS reports EOF and errors, but not urgent data,
+   at which a read stops; it does report the bytes there are, so reads
+   must take all of those first. Bytes that arrive after an event make
+   another event. A read from other sockets also stops at the end of a
+   datagram or record, or where a descriptor was passed along. */
+void rktio_fd_socket_read_short(rktio_t *rktio, rktio_fd_t *rfd, intptr_t got)
+{
+  rfd->read_budget -= got;
+  if ((rfd->read_budget <= 0)
+      && rfd->read_kept /* otherwise, the answer isn't used */
+      && !__atomic_load_n(&rfd->read_final, __ATOMIC_SEQ_CST)) {
+    if (!rfd->read_tcp)
+      rfd->read_tcp = (rktio_socket_is_tcp(rktio, rfd) ? 1 : -1);
+    if (rfd->read_tcp > 0)
+      rfd->read_empty = 1;
+  }
+}
+
+/* Nothing to read, and the OS will report new input with an event */
+int rktio_fd_can_skip_socket_read(rktio_fd_t *rfd)
+{
+  return (rfd->read_kept
+          && !(rfd->modes & RKTIO_OPEN_UDP)
+          && rktio_fd_is_read_empty(rfd));
+}
+
+int rktio_fd_is_read_empty(rktio_fd_t *rfd)
+{
+  return (rfd->read_empty
+          && (rfd->read_events_seen == __atomic_load_n(&rfd->read_events, __ATOMIC_SEQ_CST)));
+}
+#endif
+
 int rktio_fd_is_terminal(rktio_t *rktio, rktio_fd_t *rfd)
 {
 #ifdef RKTIO_USE_PENDING_OPEN
@@ -518,16 +604,21 @@ static rktio_ok_t do_close(rktio_t *rktio /* maybe NULL */, rktio_fd_t *rfd, int
 # endif
     cr = rktio_reliably_close_err(rfd->fd);
 
-# ifdef RKTIO_USE_FCNTL_AND_FORK_FOR_FILE_LOCKS
-  if (rktio && !(rfd->modes & RKTIO_OPEN_SOCKET) && (!cr || !set_error))
-    rktio_release_lockf(rktio, rfd->fd);
-# endif
-
   if (cr && set_error) {
     get_posix_error();   
     ok = 0;
   } else
     ok = 1;
+
+# ifdef RKTIO_USE_FCNTL_AND_FORK_FOR_FILE_LOCKS
+  /* Also after a failed close, and after the error is recorded,
+     since releasing can change `errno`: the table is keyed by fd
+     number, so an entry that stays would hold the file lock in the
+     forked process indefinitely, and it would be taken for a lock of
+     whichever later descriptor gets the same number */
+  if (rktio && !(rfd->modes & RKTIO_OPEN_SOCKET))
+    rktio_release_lockf(rktio, rfd->fd);
+# endif
 #endif
 #ifdef RKTIO_SYSTEM_WINDOWS
   if (rfd->modes & RKTIO_OPEN_SOCKET)
@@ -546,8 +637,11 @@ static rktio_ok_t do_close(rktio_t *rktio /* maybe NULL */, rktio_fd_t *rfd, int
   
 #endif
 
-  if (ok || !set_error)
-    free(rfd);
+  /* The record is freed even when closing fails. A failed close is
+     not retried: depending on the error and the platform, the
+     descriptor is already released (and its number possibly reused)
+     or was never valid, so there is nothing more to do with `rfd`. */
+  free(rfd);
 
   return ok;
 }
@@ -569,8 +663,9 @@ rktio_ok_t rktio_internal_close(rktio_t *rktio /* may be NULL */, rktio_fd_t *rf
 
 void rktio_forget(rktio_t *rktio, rktio_fd_t *rfd)
 {
-#ifdef RKTIO_WINDOWS_SYSTEM
-  deinit_fd(rfd, 1);
+#ifdef RKTIO_SYSTEM_WINDOWS
+  /* Stop the helper threads; 0 keeps the handle open */
+  deinit_fd(rfd, 0);
 #endif
   free(rfd);
 }
@@ -677,6 +772,12 @@ static int do_poll_read_ready(rktio_t *rktio, rktio_fd_t *rfd, rktio_err_t *err)
     } while ((r == -1) && (errno == EINTR));
 # endif
 
+# if defined(HAVE_KQUEUE_SYSCALL) || defined(HAVE_EPOLL_SYSCALL)
+    /* input is there, so the next read must look */
+    if (r > 0)
+      rfd->read_empty = 0;
+# endif
+
 # ifdef SOME_FDS_ARE_NOT_SELECTABLE
     /* Try a non-blocking read: */
     if (!r && !(rfd->modes & RKTIO_OPEN_SOCKET)) {
@@ -740,7 +841,7 @@ int rktio_poll_read_ready(rktio_t *rktio, rktio_fd_t *rfd)
 
 rktio_result_t *rktio_poll_read_ready_r(rktio_t *rktio, rktio_fd_t *rfd)
 {
-  return maybe_success(do_poll_read_ready(rktio, rfd, &rfd->res.err), &rfd->res, RKTIO_POLL_ERROR);
+  return maybe_success(do_poll_read_ready(rktio, rfd, &rfd->rpres.err), &rfd->rpres, RKTIO_POLL_ERROR);
 }
 
 static int poll_write_ready_or_flushed(rktio_t *rktio, rktio_fd_t *rfd, int check_flushed, rktio_err_t *err)
@@ -867,12 +968,12 @@ int rktio_poll_write_flushed(rktio_t *rktio, rktio_fd_t *rfd)
 
 rktio_result_t *rktio_poll_write_ready_r(rktio_t *rktio, rktio_fd_t *rfd)
 {
-  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 0, &rfd->res.err), &rfd->res, RKTIO_POLL_ERROR);
+  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 0, &rfd->wpres.err), &rfd->wpres, RKTIO_POLL_ERROR);
 }
 
 rktio_result_t *rktio_poll_write_flushed_r(rktio_t *rktio, rktio_fd_t *rfd)
 {
-  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 1, &rfd->res.err), &rfd->res, RKTIO_POLL_ERROR);
+  return maybe_success(poll_write_ready_or_flushed(rktio, rfd, 1, &rfd->wpres.err), &rfd->wpres, RKTIO_POLL_ERROR);
 }
 
 rktio_result_t *rktio_poll_read_ready_r(rktio_t *rktio, rktio_fd_t *rfd);
@@ -981,13 +1082,13 @@ void rktio_poll_add(rktio_t *rktio, rktio_fd_t *rfd, rktio_poll_set_t *fds, int 
 /*========================================================================*/
 
 static intptr_t do_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len,
-                                  char *is_converted, rktio_err_t *err)
+                                  char *is_converted, int will_wait, rktio_err_t *err)
 {
 #ifdef RKTIO_SYSTEM_UNIX
   intptr_t bc;
 
   if (rfd->modes & RKTIO_OPEN_SOCKET)
-    return rktio_socket_read(rktio, rfd, buffer, len, err);
+    return rktio_socket_read(rktio, rfd, buffer, len, will_wait, err);
 
 # ifdef SOME_FDS_ARE_NOT_SELECTABLE
   if (rfd->bufcount && len) {
@@ -1051,7 +1152,7 @@ static intptr_t do_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer,
 #endif
 #ifdef RKTIO_SYSTEM_WINDOWS
   if (rfd->modes & RKTIO_OPEN_SOCKET)
-    return rktio_socket_read(rktio, rfd, buffer, len, err);
+    return rktio_socket_read(rktio, rfd, buffer, len, will_wait, err);
 
   init_read_fd(rktio, rfd);
 
@@ -1188,20 +1289,20 @@ static intptr_t do_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer,
 intptr_t rktio_read_converted(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t len,
                               char *is_converted)
 {
-  return do_read_converted(rktio, rfd, buffer, len, is_converted, &rktio->err);
+  return do_read_converted(rktio, rfd, buffer, len, is_converted, 0, &rktio->err);
 }
 
 intptr_t rktio_read_converted_in(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end,
                                  char *is_converted, intptr_t converted_start)
 {
-  return do_read_converted(rktio, rfd, buffer+start, end-start, is_converted+converted_start, &rktio->err);
+  return do_read_converted(rktio, rfd, buffer+start, end-start, is_converted+converted_start, 0, &rktio->err);
 }
 
 rktio_result_t *rktio_read_converted_in_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end,
                                           char *is_converted, intptr_t converted_start)
 {
   return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, is_converted+converted_start,
-                                         &rfd->res.err),
+                                         0, &rfd->res.err),
                        &rfd->res,
                        RKTIO_READ_ERROR);
 }
@@ -1218,7 +1319,14 @@ intptr_t rktio_read_in(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t s
 
 rktio_result_t *rktio_read_in_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end)
 {
-  return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, NULL, &rfd->res.err),
+  return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, NULL, 0, &rfd->res.err),
+                       &rfd->res,
+                       RKTIO_READ_ERROR);
+}
+
+rktio_result_t *rktio_read_in_or_wait_r(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr_t start, intptr_t end)
+{
+  return maybe_success(do_read_converted(rktio, rfd, buffer+start, end-start, NULL, 1, &rfd->res.err),
                        &rfd->res,
                        RKTIO_READ_ERROR);
 }
@@ -1958,7 +2066,121 @@ intptr_t rktio_write_in(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, int
 
 rktio_result_t *rktio_write_in_r(rktio_t *rktio, rktio_fd_t *rfd, const char *buffer, intptr_t start, intptr_t end)
 {
-  return maybe_success(do_write(rktio, rfd, buffer+start, end-start, &rfd->res.err), &rfd->res, RKTIO_WRITE_ERROR);
+  return maybe_success(do_write(rktio, rfd, buffer+start, end-start, &rfd->wres.err), &rfd->wres, RKTIO_WRITE_ERROR);
+}
+
+/* Scatter/gather write. See `rktio_writev` in rktio.h for semantics. */
+
+/* Max iovec slices submitted per writev(2); more slices loop in the caller.
+   64 * sizeof(struct iovec) = 1KB on the stack. */
+#define RKTIO_WRITEV_MAX 64
+
+static intptr_t writev_sequential(rktio_t *rktio, rktio_fd_t *rfd,
+                                  rktio_iovec_t *iov, intptr_t iovcnt,
+                                  rktio_err_t *err)
+{
+  /* Reuse do_write per slice so sockets / pending-open / Windows text /
+     terminal conversion are all handled exactly as for rktio_write. Stop
+     at the first slice that partially writes, would block, or errors,
+     returning the cumulative count so the caller can resume. */
+  intptr_t i, acc = 0;
+  for (i = 0; i < iovcnt; i++) {
+    intptr_t l = iov[i].len, w;
+    if (l <= 0) continue;
+    w = do_write(rktio, rfd, iov[i].base, l, err);
+    if (w == RKTIO_WRITE_ERROR)
+      return (acc > 0) ? acc : RKTIO_WRITE_ERROR;
+    if (w == 0)
+      return acc;               /* would block (acc may be 0) */
+    acc += w;
+    if (w < l)
+      return acc;               /* partial: caller resumes past prefix */
+  }
+  return acc;
+}
+
+static intptr_t do_writev(rktio_t *rktio, rktio_fd_t *rfd,
+                          rktio_iovec_t *iov, intptr_t iovcnt,
+                          rktio_err_t *err)
+{
+  if (iovcnt <= 0)
+    return 0;
+
+#ifdef RKTIO_SYSTEM_UNIX
+  /* Fast path: a single writev(2) for plain file/pipe fds. */
+  if (!(rfd->modes & RKTIO_OPEN_SOCKET)
+# ifdef RKTIO_USE_PENDING_OPEN
+      && !rfd->pending
+# endif
+      ) {
+    struct iovec vec[RKTIO_WRITEV_MAX];
+    intptr_t i, n, total, result;
+    int flags, errsaved;
+
+    /* Collect up to RKTIO_WRITEV_MAX slices, capping the total request at
+       MAX_READ_WRITE_REQUEST_BYTES (matching do_write's LIMIT_REQUEST_SIZE);
+       a slice may be truncated at the cap and the rest left for the caller. */
+    n = 0; total = 0;
+    for (i = 0; (i < iovcnt) && (n < RKTIO_WRITEV_MAX); i++) {
+      intptr_t l = iov[i].len;
+      if (l <= 0) continue;      /* skip empty slices */
+      if (total + l > MAX_READ_WRITE_REQUEST_BYTES) {
+        l = MAX_READ_WRITE_REQUEST_BYTES - total;
+        vec[n].iov_base = (void *)iov[i].base;
+        vec[n].iov_len = l;
+        n++; total += l;
+        break;                   /* request is now capped */
+      }
+      vec[n].iov_base = (void *)iov[i].base;
+      vec[n].iov_len = l;
+      n++; total += l;
+    }
+
+    if (total == 0)
+      return 0;                  /* nothing to write (all slices empty) */
+
+    flags = fcntl(rfd->fd, F_GETFL, 0);
+    if (!(flags & RKTIO_NONBLOCKING))
+      fcntl(rfd->fd, F_SETFL, flags | RKTIO_NONBLOCKING);
+
+    do {
+      result = writev(rfd->fd, vec, n);
+    } while ((result == -1) && (errno == EINTR));
+
+    if (result == -1) {
+      errsaved = errno;
+      rktio_get_posix_error(err);
+    } else
+      errsaved = 0;
+
+    if (!(flags & RKTIO_NONBLOCKING))
+      fcntl(rfd->fd, F_SETFL, flags);
+
+    if ((rfd->modes & RKTIO_OPEN_TRACK_TERMINAL_OUTPUT) && (result > 0))
+      wrote_to_terminal(result);
+
+    if (result == -1) {
+      if (errsaved == EAGAIN)
+        return 0;
+      else
+        return RKTIO_WRITE_ERROR;
+    } else
+      return result;
+  }
+#endif
+
+  /* Sockets, pending opens, and all of Windows: sequential fallback. */
+  return writev_sequential(rktio, rfd, iov, iovcnt, err);
+}
+
+intptr_t rktio_writev(rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt)
+{
+  return do_writev(rktio, rfd, iov, iovcnt, &rktio->err);
+}
+
+rktio_result_t *rktio_writev_r(rktio_t *rktio, rktio_fd_t *rfd, rktio_iovec_t *iov, intptr_t iovcnt)
+{
+  return maybe_success(do_writev(rktio, rfd, iov, iovcnt, &rfd->wres.err), &rfd->wres, RKTIO_WRITE_ERROR);
 }
 
 void rktio_std_write_in_best_effort(rktio_t *rktio, int which, char *buffer, intptr_t start, intptr_t end) {

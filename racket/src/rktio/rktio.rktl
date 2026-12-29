@@ -75,6 +75,7 @@
 (define-constant RKTIO_LTPS_CREATE_VNODE 6)
 (define-constant RKTIO_LTPS_CHECK_VNODE 7)
 (define-constant RKTIO_LTPS_REMOVE_VNODE 8)
+(define-constant RKTIO_LTPS_CREATE_READ_KEPT 9)
 (define-constant RKTIO_LTPS_HANDLE_NONE 0)
 (define-constant RKTIO_LTPS_HANDLE_ZERO 1)
 (define-constant RKTIO_LTPS_HANDLE_FREE 2)
@@ -176,6 +177,7 @@
 (define-type rktio_bool_t int)
 (define-type rktio_char16_t unsigned-short)
 (define-type rktio_const_string_t (*ref char))
+(define-struct-type rktio_iovec_t (((ref char) base) (intptr_t len)))
 (define-type rktio_filesize_t rktio_int64_t)
 (define-struct-type
  rktio_length_and_addrinfo_t
@@ -367,6 +369,24 @@
  RKTIO_WRITE_ERROR
  ()
  intptr_t
+ rktio_writev
+ (((ref rktio_t) rktio)
+  ((ref rktio_fd_t) fd)
+  ((*ref rktio_iovec_t) iov)
+  (intptr_t iovcnt)))
+(define-function/result_t
+ rktio_result_integer
+ ()
+ (ref rktio_result_t)
+ rktio_writev_r
+ (((ref rktio_t) rktio)
+  ((ref rktio_fd_t) rfd)
+  ((*ref rktio_iovec_t) iov)
+  (intptr_t iovcnt)))
+(define-function/errno
+ RKTIO_WRITE_ERROR
+ ()
+ intptr_t
  rktio_write
  (((ref rktio_t) rktio)
   ((ref rktio_fd_t) rfd)
@@ -419,6 +439,16 @@
  ()
  (ref rktio_result_t)
  rktio_read_in_r
+ (((ref rktio_t) rktio)
+  ((ref rktio_fd_t) rfd)
+  ((*ref char) buffer)
+  (intptr_t start)
+  (intptr_t end)))
+(define-function/result_t
+ rktio_result_integer
+ ()
+ (ref rktio_result_t)
+ rktio_read_in_or_wait_r
  (((ref rktio_t) rktio)
   ((ref rktio_fd_t) rfd)
   ((*ref char) buffer)

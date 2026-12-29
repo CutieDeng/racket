@@ -257,6 +257,11 @@ void rktio_poll_add_fs_change(rktio_t *rktio, rktio_fs_change_t *fc, rktio_poll_
   {
     int fd = rktio_ltps_get_fd(fc->lt);
     rktio_poll_set_t *fds2;
+    if (!rktio_ltps_handle_get_data(rktio, fc->lth)) {
+      /* already signaled, so the handle no longer waits in `fc->lt` */
+      rktio_poll_set_add_nosleep(rktio, fds);
+      return;
+    }
     RKTIO_FD_SET(fd, fds);
     fds2 = RKTIO_GET_FDSET(fds, 2);
     RKTIO_FD_SET(fd, fds2);

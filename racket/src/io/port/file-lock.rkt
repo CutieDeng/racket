@@ -6,6 +6,7 @@
          "port.rkt"
          "input-port.rkt"
          "output-port.rkt"
+         "lock.rkt"
          "file-stream.rkt"
          "check.rkt")
 
@@ -27,11 +28,12 @@
   (define cp (cond
                [(input-port? p) (->core-input-port p)]
                [else (->core-output-port p)]))
-  (start-atomic)
+  (port-lock cp)
   (check-not-closed who cp)
   (define fd ((file-stream-ref cp) cp))
-  (define r (rktio_file_lock_try rktio fd exclusive?))
-  (end-atomic)
+  (define r (rktioly
+             (rktio_file_lock_try rktio fd exclusive?)))
+  (port-unlock cp)
   (when (rktio-error? r)
     (raise-rktio-error who
                        r
@@ -45,10 +47,11 @@
   (define cp (cond
                [(input-port? p) (->core-input-port p)]
                [else (->core-output-port p)]))
-  (start-atomic)
+  (port-lock cp)
   (check-not-closed who cp)
   (define fd ((file-stream-ref cp) cp))
-  (define r (rktio_file_unlock rktio fd))
-  (end-atomic)
+  (define r (rktioly
+             (rktio_file_unlock rktio fd)))
+  (port-unlock cp)
   (when (rktio-error? r)
     (raise-rktio-error who r "error unlocking file")))

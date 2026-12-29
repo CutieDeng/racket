@@ -75,7 +75,7 @@
 
   ;; with lock held
   [read-in
-   (lambda (dest-bstr start end copy?)
+   (lambda (dest-bstr start end copy? will-wait?)
      (define b buffer)
      (define len (direct-end b))
      (define i (in-buffer-pos))
@@ -93,15 +93,14 @@
        [else eof]))]
 
   ;; with lock held
-  ;; and in atomic mode if progress-evt
   [peek-in
-   (lambda (dest-bstr start end skip progress-evt copy?)
+   (lambda (dest-bstr start end skip progress-evt copy? will-wait?)
      (define b buffer)
      (define len (direct-end b))
      (define i (in-buffer-pos))
      (define at-pos (+ i skip))
      (cond
-       [(and progress-evt (sync/timeout 0 progress-evt))
+       [(and progress-evt (progress-made? progress-evt))
         #f]
        [(at-pos . < . len)
         (define amt (min (- end start) (fx- len at-pos)))
@@ -132,25 +131,33 @@
   ;; with lock held, and in atomic mode since we get progress-evt
   [commit
    (lambda (amt progress-evt ext-evt finish)
-     (wait-commit
-      progress-evt ext-evt
-      ;; in atomic mode, maybe in a different thread;
-      ;; since we have progress-evt, then the lock must
-      ;; requrire atomic mode
-      (lambda ()
-        (with-lock this
-          (define b buffer)
-          (define len (direct-end b))
-          (define i (in-buffer-pos))
-          (let ([amt (min amt (- len i))])
-            (define dest-bstr (make-bytes amt))
-            (bytes-copy! dest-bstr 0 bstr i (+ i amt))
-            ;; Keep/resume fast mode
-            (set-direct-pos! b (fx+ i amt))
-            (set-direct-bstr! b bstr)
-            (set! offset 0)
-            (progress!)
-            (finish dest-bstr))))))])
+     (cond
+       [(commit-to-closed? amt) #f]
+       [else
+        (wait-commit
+         progress-evt ext-evt
+         ;; in atomic mode, maybe in a different thread;
+         ;; since we have progress-evt, then the lock must
+         ;; requrire atomic mode
+         (lambda ()
+           (with-lock this
+             (cond
+               [(not bstr)
+                ;; closed, so `amt` is 0; claim success for 0 bytes
+                (finish #"")]
+               [else
+                (define b buffer)
+                (define len (direct-end b))
+                (define i (in-buffer-pos))
+                (let ([amt (min amt (- len i))])
+                  (define dest-bstr (make-bytes amt))
+                  (bytes-copy! dest-bstr 0 bstr i (+ i amt))
+                  ;; Keep/resume fast mode
+                  (set-direct-pos! b (fx+ i amt))
+                  (set-direct-bstr! b bstr)
+                  (set! offset 0)
+                  (progress!)
+                  (finish dest-bstr))]))))]))])
 
 (define (make-input-bytes bstr name)
   (finish-port/count
@@ -183,12 +190,16 @@
                  (set! max-pos 0)))]
 
   #:private
-  ;; with lock held
+  ;; with lock held and in slow mode
+  [install-larger!
+   (lambda (new-bstr)
+     (bytes-copy! new-bstr 0 bstr 0 max-pos)
+     (set! bstr new-bstr))]
+
+  ;; with lock held and in slow mode
   [enlarge!
    (lambda (len)
-     (define new-bstr (make-bytes (fx* 2 len)))
-     (bytes-copy! new-bstr 0 bstr 0 pos)
-     (set! bstr new-bstr))]
+     (install-larger! (make-bytes (fx* 2 len))))]
 
   ;; with lock held
   [slow-mode!
@@ -250,9 +261,17 @@
                                   "new position is too large"
                                   "port" this
                                   "position" new-pos))
-         (enlarge! len)
+         ;; The allocation can be large enough to fail, so release the
+         ;; lock for it; other threads can use the port meanwhile
+         (port-unlock this)
+         (define new-bstr (make-bytes (fxmax new-pos (fx* 2 len))))
+         (port-lock this)
+         (slow-mode!)
+         (when ((bytes-length new-bstr) . fx> . (bytes-length bstr))
+           (install-larger! new-bstr))
          (set! pos new-pos)
-         (set! max-pos new-pos)]
+         ;; bytes between the old and new end are 0
+         (set! max-pos (fxmax max-pos new-pos))]
         [else
          (set! pos new-pos)
          (set! max-pos (fxmax max-pos new-pos))])])])

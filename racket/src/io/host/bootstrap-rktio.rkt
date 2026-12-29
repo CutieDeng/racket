@@ -261,6 +261,14 @@
 (define (rktio_process_result_process r)
   (Rrktio_process_result_t-process (cast r _pointer _Rrktio_process_result_t-pointer)))
 
+;; The CS host pins the byte strings and calls `rktio_writev_r`; in demo
+;; mode, the slices are concatenated, which has the same result
+(define (rktio_writev_pinned rktio fd bstrs starts ends)
+  (define bstr (apply bytes-append
+                      (for/list ([b (in-vector bstrs)] [s (in-vector starts)] [e (in-vector ends)])
+                        (subbytes b s e))))
+  (rktio_write_in_r rktio fd bstr 0 (bytes-length bstr)))
+
 (define (rktio_status_running r)
   (Rrktio_status_t-running (cast r _pointer _Rrktio_status_t-pointer)))
 (define (rktio_status_result r)
@@ -336,6 +344,7 @@
                                           'rktio_to_shorts rktio_to_shorts
                                           'rktio_from_bytes_list rktio_from_bytes_list
                                           'rktio_free_bytes_list rktio_free_bytes_list
+                                          'rktio_writev_pinned rktio_writev_pinned
                                           'rktio_make_sha1_ctx rktio_make_sha1_ctx
                                           'rktio_make_sha2_ctx rktio_make_sha2_ctx
                                           'rktio_process_result_stdin_fd rktio_process_result_stdin_fd

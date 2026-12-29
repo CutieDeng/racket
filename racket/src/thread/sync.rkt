@@ -66,6 +66,11 @@
       (eq? always-evt evt)
       (eq? never-evt evt)))
 
+;; Bounds the number of polls that `sync/timeout` adds after its timeout
+;; to finish with a replacement from `replace-evt`; there must be a
+;; bound, because every replacement can lead to another one
+(define MAX-POLLS-AFTER-TIMEOUT 10)
+
 (define (do-sync who timeout args
                   #:enable-break? [enable-break? #f])
   (check who
@@ -132,17 +137,31 @@
           (define timeout-at
             (and timeout
                  (+ (* timeout 1000) (current-inexact-monotonic-milliseconds))))
-          (let loop ([did-work? #t] [polled-all? #f])
+          (let loop ([did-work? #t]
+                     [polled-all? #f] ; ever
+                     [last-polled-all? #f] ; in the most recent poll
+                     [late-polls MAX-POLLS-AFTER-TIMEOUT])
             (cond
               [(and polled-all?
                     timeout
                     (timeout-at . <= . (current-inexact-monotonic-milliseconds)))
                (start-atomic)
                (cond
-                 [(syncing-selected s)
-                  ;; Selected after all:
+                 [(or (syncing-selected s)
+                      (and (late-polls . > . 0)
+                           (or (not last-polled-all?)
+                               (selected-or-nested-selected? s))))
+                  ;; Selected after all, or the event of a `replace-evt`
+                  ;; was selected and its replacement is not polled
+                  ;; completely. Continue as for a zero timeout: without
+                  ;; yielding and without starting to wait on more events
                   (end-atomic)
-                  (loop #f #f)]
+                  (sync-poll s
+                             #:success-k (and thunk-result? (lambda (thunk) thunk))
+                             #:just-poll? #t
+                             #:done-after-poll? #f
+                             #:fail-k (lambda (sched-info now-polled-all? no-wrappers?)
+                                        (loop #f #t now-polled-all? (sub1 late-polls))))]
                  [else
                   (syncing-done! s none-syncer)
                   (end-atomic)
@@ -155,7 +174,7 @@
                     (not (syncing-need-retry? s)))
                (suspend-syncing-thread s timeout-at)
                (set-syncing-wakeup! s void)
-               (loop #f #t)]
+               (loop #f #t #t late-polls)]
               [else
                (sync-poll s
                           #:success-k (and thunk-result? (lambda (thunk) thunk))
@@ -164,7 +183,10 @@
                                      (when timeout-at
                                        (schedule-info-add-timeout-at! sched-info timeout-at))
                                      (thread-yield sched-info)
-                                     (loop #f (or polled-all? now-polled-all?))))]))]))
+                                     (loop #f
+                                           (or polled-all? now-polled-all?)
+                                           now-polled-all?
+                                           late-polls)))]))]))
      (lambda ()
        (atomically
         (thread-pop-suspend+resume-callbacks!)
@@ -455,11 +477,20 @@
           ;; `make-result` is responsible for leaving atomic mode
           (make-result sr results success-k)]
          [(delayed-poll? new-evt)
+          (when fast-only?
+            ;; The poll may have had an effect, such as discarding a
+            ;; port's buffer on a write error that `new-evt` reports,
+            ;; so continue with `new-evt` in the next poll
+            (set-syncer-evt! sr new-evt))
           ;; Have to go out of atomic mode to continue:
           (end-atomic/no-barrier-exit)
           (cond
             [fast-only? (none-k sched-info #f #f)]
             [else
+             (when (eq? new-evt (syncer-evt sr))
+               ;; Kept from a fast poll, so `resume` can report its work
+               ;; only to the `sched-info` of that poll
+               (schedule-info-did-work! sched-info))
              (let ([new-evt ((delayed-poll-resume new-evt))])
                ;; Since we left atomic mode, double-check that we're
                ;; still syncing before installing the replacement event:
@@ -693,6 +724,20 @@
            (loop (syncer-next sr)))]))))
 
 ;; In atomic mode
+;; Checks for a selection in `s` or in a nested syncing due to
+;; `replace-evt`; the latter does not select anything in `s`, but it
+;; means that polling `s` again will make progress
+(define (selected-or-nested-selected? s)
+  (assert-atomic-mode)
+  (or (syncing-selected s)
+      (let loop ([sr (syncing-syncers s)])
+        (and sr
+             (or (let ([e (syncer-evt sr)])
+                   (and (nested-sync-evt? e)
+                        (selected-or-nested-selected? (nested-sync-evt-s e))))
+                 (loop (syncer-next sr)))))))
+
+;; In atomic mode
 ;; Gets nested syncings due to `replace-evt`, where they must
 ;; all have only asynchronous events
 (define (nested-syncings s orig-s)
@@ -786,7 +831,11 @@
              ;; callback is preserved)
              (lambda () (syncing-interrupt! s))
              (lambda () (syncing-abandon! s))
-             (lambda () (syncing-retry! s)))))))
+             ;; A retry procedure returns (values result ready?), as
+             ;; `syncing-retry!` of the enclosing syncing expects. The
+             ;; nested syncing's own selection is found by the enclosing
+             ;; one through `nested-syncings` or its next poll.
+             (lambda () (syncing-retry! s) (values #f #f)))))))
   orig-evt)
 
 (define (poll-nested-sync ns just-poll? fast-only? sched-info)

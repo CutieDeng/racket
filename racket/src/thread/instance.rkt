@@ -21,6 +21,7 @@
 
 (define #%thread-instance
   (hasheq 'thread thread
+          'unsafe-thread-at-root unsafe-thread-at-root
           'thread-suspend-evt thread-suspend-evt
           'thread-dead-evt thread-dead-evt
           'current-thread current-thread
@@ -42,6 +43,7 @@
           'sync/timeout sync/timeout
           'evt? evt?
           'sync-atomic-poll-evt? sync-atomic-poll-evt?
+          'evt-impersonator-target evt-impersonator-target
           'prop:evt prop:evt
           'prop:secondary-evt prop:secondary-evt
           'poller poller

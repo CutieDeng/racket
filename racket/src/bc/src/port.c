@@ -966,6 +966,15 @@ XFORM_NONGCING static int pipe_char_count(Scheme_Object *p)
     return 0;
 }
 
+/* `kept_changes` counts the times that bytes or an EOF were added to or
+   taken from what is kept for a port, because it was peeked or
+   ungotten. A thread that waits or that has peeked a part of its result
+   compares the count to detect other threads' reads and peeks; the
+   number of kept bytes can be the same after a read and a peek. The
+   count wraps around so that it always fits a fixnum. */
+#define NEXT_KEPT_CHANGES(n) (((n) + 1) & 0x3FFFFFFF)
+#define KEPT_CHANGED(ip) ((ip)->kept_changes = NEXT_KEPT_CHANGES((ip)->kept_changes))
+
 int scheme_pipe_char_count(Scheme_Object *p)
 {
   return pipe_char_count(p);
@@ -977,25 +986,6 @@ static void post_progress(Scheme_Input_Port *ip)
 {
   scheme_post_sema_all(ip->progress_evt);
   ip->progress_evt = NULL;
-
-  if (ip->unless) {
-    /* Bytes were consumed, so any thread that is blocked in a read
-       or peek needs to start over */
-    SCHEME_CAR(ip->unless) = scheme_true;
-    ip->unless = NULL;
-
-    /* A blocked thread may be waiting on a semaphore for a file
-       descriptor, instead of polling its "unless" */
-    if (!ip->closed) {
-      rktio_fd_t *fd;
-      if (SAME_OBJ(ip->sub_type, fd_input_port_type))
-        fd = ((Scheme_FD *)ip->port_data)->fd;
-      else
-        fd = scheme_get_port_rktio_socket((Scheme_Object *)ip);
-      if (fd)
-        scheme_wake_fd_readers(fd);
-    }
-  }
 }
 
 XFORM_NONGCING static void inc_pos_for_special(Scheme_Port *ip)
@@ -1130,6 +1120,52 @@ void scheme_port_count_lines(Scheme_Port *ip, const char *buffer, intptr_t offse
     do_count_lines(ip, buffer, offset, got);
 }
 
+static void wake_fd_input_waiters(Scheme_Input_Port *ip);
+
+Scheme_Object *scheme_progress_evt_semaphore(Scheme_Object *evt)
+/* The progress evt of a port that forwards to another port usually
+   contains the progress evt of the other port, and so on. The result is
+   the semaphore at the end, or NULL if there's a different kind of evt. */
+{
+  while (evt && SAME_TYPE(SCHEME_TYPE(evt), scheme_progress_evt_type)) {
+    evt = SCHEME_PTR2_VAL(evt);
+  }
+
+  return (evt && SCHEME_SEMAP(evt)) ? evt : NULL;
+}
+
+static void get_kept_bytes(Scheme_Input_Port *ip,
+                           char *buffer, intptr_t offset, intptr_t size,
+                           int peek, Scheme_Object *peek_skip)
+/* Gets bytes from the pipe that keeps peeked bytes. The caller must have
+   checked that the pipe has enough of them. The pipe's functions are
+   called directly, because the general functions for ports can switch
+   threads first, and then another thread can take the bytes. */
+{
+  Scheme_Input_Port *pip = (Scheme_Input_Port *)ip->peeked_read;
+  intptr_t got;
+
+  if (peek) {
+    Scheme_Peek_String_Fun ps = pip->peek_string_fun;
+    got = ps(pip, buffer, offset, size, peek_skip, 1, NULL);
+  } else {
+    Scheme_Get_String_Fun gs = pip->get_string_fun;
+    got = gs(pip, buffer, offset, size, 1, NULL);
+  }
+
+  if (got != size)
+    scheme_signal_error("internal error: peeked bytes are missing");
+}
+
+static void keep_pending_eof(Scheme_Input_Port *ip)
+/* Makes the next read or peek after the kept bytes produce an EOF */
+{
+  ip->pending_eof = 2;
+  ip->slow = 1;
+  KEPT_CHANGED(ip);
+  wake_fd_input_waiters(ip);
+}
+
 intptr_t scheme_get_byte_string_unless(const char *who,
 				   Scheme_Object *port,
 				   char *buffer, intptr_t offset, intptr_t size,
@@ -1139,10 +1175,16 @@ intptr_t scheme_get_byte_string_unless(const char *who,
 {
   Scheme_Input_Port *ip;
   intptr_t got = 0, total_got = 0, gc;
-  int special_ok = special_is_ok, check_special, recheck_peeked = 0, depipe_short;
+  int special_ok = special_is_ok, check_special;
   Scheme_Get_String_Fun gs;
   Scheme_Peek_String_Fun ps;
-  Scheme_Object *orig_peek_skip;
+  intptr_t start_offset = offset, start_size = size;
+  Scheme_Object *start_peek_skip, *unless_sema;
+  int kept_changes = 0;
+
+  unless_sema = scheme_progress_evt_semaphore(unless_evt);
+  if (unless_evt && SAME_TYPE(SCHEME_TYPE(unless_evt), scheme_progress_evt_type))
+    unless_evt = SCHEME_PTR2_VAL(unless_evt); /* what the port's own procedures expect */
 
   /* See also get_one_byte, below. Any change to this function
      may require a change to 1-byte specialization of get_one_byte. */
@@ -1162,7 +1204,7 @@ intptr_t scheme_get_byte_string_unless(const char *who,
   }
   if (!peek_skip)
     peek_skip = scheme_make_integer(0);
-  orig_peek_skip = peek_skip;
+  start_peek_skip = peek_skip;
 
   ip = scheme_input_port_record(port);
 
@@ -1172,41 +1214,39 @@ intptr_t scheme_get_byte_string_unless(const char *who,
   while (1) {
     SCHEME_USE_FUEL(1);
 
-    depipe_short = 0;
-
-    if (ip->input_lock)
-      scheme_wait_input_allowed(ip, only_avail);
-
-    /* check progress evt before checking for closed; `unless_evt` is
-       unwrapped to its semaphore after the first iteration: */
-    if (unless_evt) {
-      Scheme_Object *usema = unless_evt;
-      if (SAME_TYPE(SCHEME_TYPE(usema), scheme_progress_evt_type))
-        usema = SCHEME_PTR2_VAL(usema);
-      if (SCHEME_SEMAP(usema) && scheme_try_plain_sema(usema))
-        return total_got;
-    }
-
-    CHECK_PORT_CLOSED(who, "input", port, ip->closed);
-
     if (only_avail == -1) {
-      /* We might need to break. */
+      /* We might need to break. This can switch threads, so it must be
+         before the checks below, which have to hold until we get the
+         kept bytes or call the port's function. */
       if (scheme_current_thread->external_break) {
 	scheme_thread_block_enable_break(0.0, 1);
 	scheme_current_thread->ran_some = 1;
       }
     }
 
-    if (recheck_peeked && peek && !ps) {
-      /* Another thread read or peeked while we were blocked, so the
-         bytes that we want next may have been moved to the peek
-         buffer; look there again, counting from the start: */
-      peek_skip = scheme_bin_plus(orig_peek_skip, scheme_make_integer(total_got));
-    } else
-      recheck_peeked = 0;
+    if (ip->input_lock)
+      scheme_wait_input_allowed(ip, only_avail);
+
+    /* check progress evt before checking for closed: */
+    if (unless_sema && scheme_try_plain_sema(unless_sema))
+      return total_got;
+
+    CHECK_PORT_CLOSED(who, "input", port, ip->closed);
+
+    if (peek && !ps) {
+      if (total_got && (kept_changes != ip->kept_changes)) {
+        /* Another thread peeked or read since the previous round, so
+           the position after the bytes that we have may be wrong. */
+        offset = start_offset;
+        size = start_size;
+        peek_skip = start_peek_skip;
+        total_got = 0;
+      }
+      kept_changes = ip->kept_changes;
+    }
 
     if ((ip->ungotten_count || pipe_char_count(ip->peeked_read))
-	&& (!total_got || !peek || recheck_peeked)) {
+	&& (!total_got || !peek)) {
       intptr_t l, i;
       unsigned char *s;
 
@@ -1236,8 +1276,6 @@ intptr_t scheme_get_byte_string_unless(const char *who,
       s = NULL;
 
       if (!peek) {
-        if ((i != ip->ungotten_count) && ip->progress_evt)
-          post_progress(ip);
 	ip->ungotten_count = i;
         ip->slow = 1;
       }
@@ -1251,33 +1289,18 @@ intptr_t scheme_get_byte_string_unless(const char *who,
 	    l = size;
 
 	  if (l) {
-            intptr_t n;
-            /* Don't block, and pass along `unless_evt`, since a
-               thread swap is possible in the nested call; that way,
-               we don't copy into `buffer` after a progress evt is
-               ready (which a caller can rely on to share a buffer
-               across threads), and we don't wait on the peek
-               pipe after another thread drains it */
-	    n = scheme_get_byte_string_unless("depipe", ip->peeked_read,
-                                              buffer, offset + got, l,
-                                              2, peek, peek_skip,
-                                              unless_evt);
-            if (n < l) {
-              /* Progress evt became ready or another thread took
-                 peeked bytes; try again */
-              depipe_short = 1;
-              l = (n > 0) ? n : 0;
-            }
-	    if (l) {
-              size -= l;
-              got += l;
-              peek_skip = scheme_make_integer(0);
-              if (!peek && ip->progress_evt)
-                post_progress(ip);
-            }
+	    get_kept_bytes(ip, buffer, offset + got, l, peek, peek_skip);
+	    size -= l;
+	    got += l;
+	    peek_skip = scheme_make_integer(0);
 	  }
 	} else
 	  peek_skip = scheme_bin_minus(peek_skip, scheme_make_integer(l));
+      }
+      if (!peek) {
+        KEPT_CHANGED(ip);
+        if (got && ip->progress_evt)
+          post_progress(ip);
       }
       check_special = (!got || peek);
     } else
@@ -1319,9 +1342,9 @@ intptr_t scheme_get_byte_string_unless(const char *who,
     /* If we get this far in peek mode, ps is NULL, peek_skip is non-zero, and
        we haven't gotten anything so far, it means that we need to read before we
        can actually peek. Handle this case with a recursive peek that starts
-       from the current position, then set peek_skip to 0 and go on. */
-    while (peek && !ps && (peek_skip != scheme_make_integer(0))
-           && (!total_got || recheck_peeked) && !got
+       from the current position, then start again, since other threads may
+       have peeked or read meanwhile. */
+    if (peek && !ps && (peek_skip != scheme_make_integer(0)) && !total_got && !got
 	   && (ip->pending_eof < 2)) {
       char *tmp;
       int v, pcc;
@@ -1363,19 +1386,15 @@ intptr_t scheme_get_byte_string_unless(const char *who,
 	ip->special = NULL;
 	scheme_bad_time_for_special(who, port);
       } else if (v > 0) {
-	peek_skip = scheme_bin_minus(peek_skip, scheme_make_integer(skip));
-	/* Ok... ready to continue (if skip == peek_skip) */
+	peek_skip = start_peek_skip;
+	continue;
       } else {
         /* This shouldn't happen, but just in case */
 	return 0;
       }
     }
 
-    /* If the peek pipe had fewer bytes than expected, start over
-       to look at the peek pipe again: */
-    recheck_peeked = depipe_short;
-
-    if (size && !depipe_short) {
+    if (size) {
       int nonblock;
 
       if (only_avail == 2) {
@@ -1388,12 +1407,10 @@ intptr_t scheme_get_byte_string_unless(const char *who,
       else
 	nonblock = 0;
 
-      if (unless_evt && SAME_TYPE(SCHEME_TYPE(unless_evt), scheme_progress_evt_type))
-	unless_evt = SCHEME_PTR2_VAL(unless_evt);
-
       if (ip->pending_eof > 1) {
         if (!peek) {
           ip->pending_eof = 1;
+          KEPT_CHANGED(ip);
           if (ip->progress_evt)
             post_progress(ip);
         }
@@ -1401,32 +1418,33 @@ intptr_t scheme_get_byte_string_unless(const char *who,
       } else {
 	/* Call port's get or peek function. But first, set up
 	   an "unless" to detect other accesses of the port
-	   if we block. */
-	Scheme_Object *unless;
-        int notified = 0;
+	   if we block. All threads that use the port meanwhile
+	   share the raw pair `ip->unless`, whose car says whether
+	   something happened. A progress evt is only for this
+	   thread, so it's in the cdr of a pair that isn't shared. */
+	Scheme_Object *unless, *shared;
 
-	if (nonblock > 0) {
-          /* We won't block, so there's no need to register. If we
-             get anything, threads that are registered are notified
-             below. */
-          unless = NULL;
-	} else if (ip->unless_cache) {
-	  if (ip->unless) {
-	    unless = ip->unless;
-	    /* Setting car to #f means that it can't be recycled */
-	    SCHEME_CAR(unless) = scheme_false;
-	  } else if (SCHEME_TRUEP(ip->unless_cache)) {
-	    unless = ip->unless_cache;
+	if (ip->unless) {
+	  shared = ip->unless;
+	  /* Setting car to #f means that it can't be recycled */
+	  SCHEME_CAR(shared) = scheme_false;
+	} else if ((nonblock > 0) || !ip->unless_cache) {
+	  shared = NULL;
+	} else {
+	  if (SCHEME_TRUEP(ip->unless_cache)) {
+	    shared = ip->unless_cache;
 	    ip->unless_cache = scheme_false;
-	    ip->unless = unless;
-	  } else {
-	    unless = scheme_make_raw_pair(NULL, NULL);
-	    ip->unless = unless;
-	  }
-	  if (unless_evt)
-	    SCHEME_CDR(unless) = unless_evt;
-	} else
+	  } else
+	    shared = scheme_make_raw_pair(NULL, NULL);
+	  ip->unless = shared;
+	}
+
+	if (!ip->unless_cache)
 	  unless = unless_evt;
+	else if ((nonblock > 0) || !unless_sema)
+	  unless = shared;
+	else
+	  unless = scheme_make_raw_pair(shared, unless_sema);
 
 	/* Finally, call port's get or peek: */
 	if (peek && ps)
@@ -1442,42 +1460,27 @@ intptr_t scheme_get_byte_string_unless(const char *who,
 
 	/* Let other threads know that something happened,
 	   and/or deregister this thread's request for information. */
-	if (ip->unless_cache) {
-          if (unless) {
-            if (SCHEME_CAR(unless) && SCHEME_TRUEP(SCHEME_CAR(unless))) {
-              /* Another thread got something or made progress while
-                 we were blocked, and it removed the registration;
-                 `ip->unless` may now belong to other threads, so
-                 leave it alone. gc should be SCHEME_UNLESS_READY. */
-              notified = 1;
-            } else if (SAME_OBJ(unless, ip->unless)) {
-              if (!SCHEME_CAR(unless)) {
-                /* Recycle "unless", since we were the only user */
-                ip->unless_cache = unless;
-                SCHEME_CDR(unless) = NULL;
-                ip->unless = NULL;
-              } else if (gc) {
-                /* Notify other threads that something happened */
-                SCHEME_CAR(unless) = scheme_true;
-                ip->unless = NULL;
-              }
-            }
-          }
-          if (gc && (gc != SCHEME_UNLESS_READY) && ip->unless) {
-            /* We got something without sharing the registration
-               of threads that are blocked, so notify them */
-            SCHEME_CAR(ip->unless) = scheme_true;
-            ip->unless = NULL;
-          }
+	if (shared) {
+	  if (!SCHEME_CAR(shared)) {
+	    /* Recycle the pair, since we were the only user */
+	    ip->unless_cache = shared;
+	    ip->unless = NULL;
+	  } else if (SCHEME_TRUEP(SCHEME_CAR(shared))) {
+	    /* gc should be SCHEME_UNLESS_READY; only a user
+	       port without a peek can incorrectly produce something
+	       else */
+	    if (gc == SCHEME_UNLESS_READY)
+	      gc = 0;
+	  }
 	}
-
-        if ((gc == SCHEME_UNLESS_READY) && notified) {
-          /* Unless our own progress evt is ready, which is checked
-             at the start of the loop, we need to try again --- but
-             the bytes that we want may now be in the peek buffer */
-          gc = 0;
-          recheck_peeked = 1;
-        }
+	if (gc && (gc != SCHEME_UNLESS_READY) && ip->unless) {
+	  /* Notify other threads that something happened. The pair can
+	     be one that we didn't have: other threads can start to wait
+	     while a user port's procedure runs, even if we don't block,
+	     and they need a new pair if ours was used up already. */
+	  SCHEME_CAR(ip->unless) = scheme_true;
+	  ip->unless = NULL;
+	}
       }
 
       if (gc == SCHEME_SPECIAL) {
@@ -1505,17 +1508,13 @@ intptr_t scheme_get_byte_string_unless(const char *who,
       } else if (gc == EOF) {
 	ip->p.utf8state = 0;
 	if (!got && !total_got) {
-	  if (peek && ip->pending_eof) {
-	    ip->pending_eof = 2;
-            ip->slow = 1;
-          }
+	  if (peek && (ip->pending_eof == 1))
+	    keep_pending_eof(ip);
 	  return EOF;
 	}
 	/* remember the EOF for next time */
-	if (ip->pending_eof) {
-	  ip->pending_eof = 2;
-          ip->slow = 1;
-        }
+	if (ip->pending_eof == 1)
+	  keep_pending_eof(ip);
 	gc = 0;
 	size = 0; /* so that we stop */
       } else if (gc == SCHEME_UNLESS_READY) {
@@ -1523,6 +1522,16 @@ intptr_t scheme_get_byte_string_unless(const char *who,
 	size = 0; /* so that we stop */
       }
       mzAssert(gc >= 0);
+
+      if (!gc && size && peek && !ps && (only_avail != 2)) {
+        /* Another thread peeked or read while we were waiting, so the
+           position after the bytes that we have so far may be wrong. */
+        offset = start_offset;
+        size = start_size;
+        peek_skip = start_peek_skip;
+        got = total_got = 0;
+        continue;
+      }
     } else
       gc = 0;
 
@@ -1563,6 +1572,9 @@ intptr_t scheme_get_byte_string_unless(const char *who,
 	  scheme_put_byte_string("peek", ip->peeked_write,
 				 buffer, offset + got - gc, gc, 0);
 	}
+        KEPT_CHANGED(ip);
+        kept_changes = NEXT_KEPT_CHANGES(kept_changes);
+        wake_fd_input_waiters(ip);
       }
     }
 
@@ -1607,11 +1619,20 @@ intptr_t scheme_get_byte_string(const char *who,
 }
 
 int scheme_unless_ready(Scheme_Object *unless)
+/* `unless` is a raw pair that threads share, or an unshared raw pair of
+   that pair and the semaphore of a progress evt; see
+   scheme_get_byte_string_unless() */
 {
+  Scheme_Object *happened;
+
   if (!unless)
     return 0;
 
-  if (SCHEME_CAR(unless) && SCHEME_TRUEP(SCHEME_CAR(unless)))
+  happened = SCHEME_CAR(unless);
+  if (happened && SCHEME_RPAIRP(happened))
+    happened = SCHEME_CAR(happened);
+
+  if (happened && SCHEME_TRUEP(happened))
     return 1;
 
   if (SCHEME_CDR(unless))
@@ -1620,6 +1641,27 @@ int scheme_unless_ready(Scheme_Object *unless)
   return 0;
 }
 
+void scheme_wait_sema_unless(Scheme_Object *sema, Scheme_Object *unless, int nonblock)
+/* Waits until `sema` or the progress evt of `unless` is ready. The
+   caller must check `unless` afterward. */
+{
+  if (unless && SCHEME_CDR(unless)) {
+    Scheme_Object *a[2];
+    Scheme_Cont_Frame_Data cframe;
+
+    a[0] = sema;
+    a[1] = SCHEME_CDR(unless);
+
+    if (nonblock)
+      scheme_push_break_enable(&cframe, 1, 1);
+
+    scheme_wait_semas_chs(2, a, 0, NULL);
+
+    if (nonblock)
+      scheme_pop_break_enable(&cframe, 0);
+  } else
+    scheme_wait_sema(sema, nonblock ? -1 : 0);
+}
 
 void scheme_wait_input_allowed(Scheme_Input_Port *ip, int nonblock)
 {
@@ -1694,6 +1736,8 @@ static int complete_peeked_read_via_get(Scheme_Input_Port *ip,
   buf = _buf;
 
   /* Target event is ready, so commit must succeed */
+
+  KEPT_CHANGED(ip);
 
   /* First remove ungotten_count chars */
   if (ip->ungotten_count) {
@@ -2316,16 +2360,18 @@ static intptr_t get_one_byte_slow(const char *who,
 
   if (ip->ungotten_count) {
     buffer[offset] = ip->ungotten[--ip->ungotten_count];
-    gc = 1;
+    KEPT_CHANGED(ip);
     if (ip->progress_evt)
       post_progress(ip);
+    gc = 1;
   } else if (ip->peeked_read && pipe_char_count(ip->peeked_read)) {
     int ch;
     ch = scheme_get_byte(ip->peeked_read);
     buffer[offset] = ch;
-    gc = 1;
+    KEPT_CHANGED(ip);
     if (ip->progress_evt)
       post_progress(ip);
+    gc = 1;
   } else if (ip->ungotten_special) {
     if (ip->progress_evt)
       post_progress(ip);
@@ -2344,6 +2390,7 @@ static intptr_t get_one_byte_slow(const char *who,
   } else {
     if (ip->pending_eof > 1) {
       ip->pending_eof = 1;
+      KEPT_CHANGED(ip);
       return EOF;
     } else {
       if (!ip->progress_evt && !ip->p.count_lines)
@@ -2545,6 +2592,8 @@ int scheme_peek_byte_skip(Scheme_Object *port, Scheme_Object *skip, Scheme_Objec
 
   if ((v == EOF) || (v == SCHEME_SPECIAL))
     return v;
+  else if (!v)
+    return 0; /* `unless_evt` is ready */
   else
     return ((unsigned char *)s)[0];
 }
@@ -2769,7 +2818,7 @@ scheme_ungetc (int ch, Scheme_Object *port)
 
   if (ch == EOF) {
     if (ip->pending_eof) /* non-zero means that EOFs are tracked */
-      ip->pending_eof = 2;
+      keep_pending_eof(ip);
     return;
   } else if (ch == SCHEME_SPECIAL) {
     ip->ungotten_special = ip->special;
@@ -2808,6 +2857,9 @@ scheme_ungetc (int ch, Scheme_Object *port)
     } else if (ch == '\t')
       ip->p.column = ip->p.oldColumn;
   }
+
+  KEPT_CHANGED(ip);
+  wake_fd_input_waiters(ip);
 }
 
 int byte_input_ready (Scheme_Object *port, Scheme_Schedule_Info *sinfo)
@@ -2852,35 +2904,42 @@ scheme_char_ready (Scheme_Object *port)
   return !unavail;
 }
 
-Scheme_Object *scheme_get_special(Scheme_Object *port,
-				  Scheme_Object *src, intptr_t line, intptr_t col, intptr_t pos,
-				  int peek, Scheme_Hash_Table **for_read)
+static Scheme_Object *do_get_ready_special(Scheme_Object *port,
+					   Scheme_Object *src,
+					   int peek)
 {
   int cnt;
+  intptr_t line, col, pos;
   Scheme_Object *a[4], *special;
   Scheme_Input_Port *ip;
 
-  SCHEME_USE_FUEL(1);
-
   ip = scheme_input_port_record(port);
 
-  /* Only `read' and similar internals should call this function. A
-     caller must should ensure that there are no ungotten
-     characters. */
+  /* Only `read' and similar internals should call this function, and
+     immediately after they get SCHEME_SPECIAL. A caller must ensure that
+     there are no ungotten characters. All threads that use the port share
+     `ip->special`, so it must be taken before anything that can switch
+     threads. */
 
   if (ip->ungotten_count) {
     scheme_signal_error("ungotten characters at get-special");
     return NULL;
   }
-  if (!ip->special) {
+
+  special = ip->special;
+  ip->special = NULL;
+
+  if (!special) {
     scheme_signal_error("no ready special");
     return NULL;
   }
 
   CHECK_PORT_CLOSED("#<primitive:get-special>", "input", port, ip->closed);
 
-  special = ip->special;
-  ip->special = NULL;
+  if (!src)
+    src = ip->name;
+
+  scheme_tell_all(port, &line, &col, &pos);
 
   if (peek) {
     /* do location increment, since read didn't */
@@ -2906,34 +2965,16 @@ Scheme_Object *scheme_get_special(Scheme_Object *port,
   return special;
 }
 
-static Scheme_Object *do_get_ready_special(Scheme_Object *port, 
-					   Scheme_Object *stxsrc,
-					   int peek,
-					   Scheme_Hash_Table **ht)
-{
-  intptr_t line, col, pos;
-
-  if (!stxsrc) {
-    Scheme_Input_Port *ip;
-    ip = scheme_input_port_record(port);
-    stxsrc = ip->name;
-  }
-
-  scheme_tell_all(port, &line, &col, &pos);
-
-  return scheme_get_special(port, stxsrc, line, col, pos, peek, ht);
-}
-
 Scheme_Object *scheme_get_ready_read_special(Scheme_Object *port, Scheme_Object *stxsrc, Scheme_Hash_Table **ht)
 {
-  return do_get_ready_special(port, stxsrc, 0, ht);
+  return do_get_ready_special(port, stxsrc, 0);
 }
 
 Scheme_Object *scheme_get_ready_special(Scheme_Object *port, 
 					Scheme_Object *stxsrc,
 					int peek)
 {
-  return do_get_ready_special(port, stxsrc, peek, NULL);
+  return do_get_ready_special(port, stxsrc, peek);
 }
 
 void scheme_bad_time_for_special(const char *who, Scheme_Object *port)
@@ -4433,6 +4474,7 @@ do_file_position(const char *who, int argc, Scheme_Object *argv[], int can_false
 	ip->peeked_read = NULL;
 	ip->peeked_write = NULL;
       }
+      KEPT_CHANGED(ip);
     }
 
     return scheme_void;
@@ -4999,6 +5041,72 @@ scheme_make_file_input_port(FILE *fp)
 /*                           fd input ports                               */
 /*========================================================================*/
 
+static void wake_fd_input_waiters(Scheme_Input_Port *ip)
+/* Called after peeked bytes or an EOF are kept, because the OS doesn't
+   report them to other threads that wait in `scheme_wait_for_fd_input` */
+{
+  rktio_fd_t *fd = NULL;
+
+  if (SAME_OBJ(ip->sub_type, fd_input_port_type))
+    scheme_get_port_rktio_file_descriptor((Scheme_Object *)ip, &fd);
+  else if (SAME_OBJ(ip->sub_type, scheme_tcp_input_port_type))
+    fd = scheme_get_port_rktio_socket((Scheme_Object *)ip);
+
+  if (fd)
+    scheme_wake_rktio_fd_readers(fd);
+}
+
+static int fd_input_or_peeked_ready(Scheme_Object *o)
+{
+  Scheme_Input_Port *ip = (Scheme_Input_Port *)((void **)o)[0];
+  Scheme_In_Ready_Fun_FPC f;
+
+  if (ip->kept_changes != SCHEME_INT_VAL((Scheme_Object *)((void **)o)[1]))
+    return 1;
+
+  f = (Scheme_In_Ready_Fun_FPC)ip->byte_ready_fun;
+  return f(ip, NULL);
+}
+
+static void fd_input_or_peeked_needs_wakeup(Scheme_Object *o, void *fds)
+{
+  scheme_need_wakeup((Scheme_Object *)((void **)o)[0], fds);
+}
+
+int scheme_wait_for_fd_input(Scheme_Input_Port *port, rktio_fd_t *fd,
+                             Scheme_Object *unless, int nonblock)
+/* Waits until `fd` or the buffer of `port` probably has input, `port`
+   is closed, or `unless` is ready, which the caller must check. The
+   result is 0 if another thread changed the kept bytes or EOF of the
+   port meanwhile. The get-string function of the port must then return
+   to `scheme_get_byte_string_unless`, which handles them; they come
+   before anything that can be read from `fd` or the buffer. */
+{
+  Scheme_Object *sema;
+  int kept_changes;
+
+  kept_changes = port->kept_changes;
+
+  sema = scheme_rktio_fd_to_semaphore(fd, MZFD_CREATE_READ);
+  if (sema)
+    scheme_wait_sema_unless(sema, unless, nonblock);
+  else {
+    void **a;
+    a = MALLOC_N(void *, 2);
+    a[0] = port;
+    a[1] = scheme_make_integer(kept_changes);
+    scheme_block_until_unless((Scheme_Ready_Fun)fd_input_or_peeked_ready,
+                              (Scheme_Needs_Wakeup_Fun)fd_input_or_peeked_needs_wakeup,
+                              (Scheme_Object *) mzALIAS a,
+                              0.0, unless,
+                              nonblock);
+  }
+
+  scheme_wait_input_allowed(port, nonblock);
+
+  return port->kept_changes == kept_changes;
+}
+
 static int
 fd_byte_ready (Scheme_Input_Port *port)
 {
@@ -5025,6 +5133,11 @@ fd_need_wakeup(Scheme_Input_Port *port, void *fds)
   rktio_poll_add(scheme_rktio, fip->fd, fds, RKTIO_POLL_READ);
 }
 
+static intptr_t fd_get_string(Scheme_Input_Port *port,
+                              char *buffer, intptr_t offset, intptr_t size,
+                              int nonblock,
+                              Scheme_Object *unless);
+
 MZ_DO_NOT_INLINE(static intptr_t fd_get_string_slow(Scheme_Input_Port *port,
                                                     char *buffer, intptr_t offset, intptr_t size,
                                                     int nonblock,
@@ -5042,37 +5155,33 @@ static intptr_t fd_get_string_slow(Scheme_Input_Port *port,
 
   while (1) {
     /* Loop until a read succeeds. */
-    int none_avail = 0, ext_target;
+    int none_avail = 0, ext_target, unchanged;
     intptr_t target_size, target_offset;
     char *target;
-    Scheme_Object *sema;
 
     /* If no chars appear to be ready, go to sleep. */
     while (!fd_byte_ready(port)) {
       if (nonblock > 0)
         return 0;
       
-      sema = scheme_rktio_fd_to_semaphore(fip->fd, MZFD_CREATE_READ);
-
-      if (sema)
-        scheme_wait_sema(sema, nonblock ? -1 : 0);
-      else 
-        scheme_block_until_unless((Scheme_Ready_Fun)fd_byte_ready,
-                                  (Scheme_Needs_Wakeup_Fun)fd_need_wakeup,
-                                  (Scheme_Object *)port,
-                                  0.0, unless,
-                                  nonblock);
-
-      scheme_wait_input_allowed(port, nonblock);
+      unchanged = scheme_wait_for_fd_input(port, fip->fd, unless, nonblock);
 
       if (scheme_unless_ready(unless))
         return SCHEME_UNLESS_READY;
+
+      if (!unchanged)
+        return 0; /* let the caller use the bytes that another thread peeked */
     }
 
     if (port->closed) {
       /* Another thread closed the input port while we were waiting. */
       /* Call scheme_getc to signal the error */
       scheme_get_byte((Scheme_Object *)port);
+    }
+
+    if (fip->bufcount) {
+      /* Another thread filled the buffer while we were waiting. */
+      return fd_get_string(port, buffer, offset, size, nonblock, unless);
     }
 
     if ((size >= MZPORT_FD_DIRECT_THRESHOLD) && (fip->flush != MZ_FLUSH_ALWAYS)) {
@@ -5103,13 +5212,6 @@ static intptr_t fd_get_string_slow(Scheme_Input_Port *port,
       bc = rktio_read_converted(scheme_rktio, fip->fd, fip->buffer, target_size, fip->bufwidths);
     } else {
       bc = rktio_read(scheme_rktio, fip->fd, target + target_offset, target_size);
-    }
-
-    if (bc && (bc != RKTIO_READ_ERROR)
-        && !rktio_fd_is_regular_file(scheme_rktio, fip->fd)) {
-      /* Since we took input, the file descriptor might not become
-         ready for other threads that are waiting on it */
-      scheme_wake_fd_readers(fip->fd);
     }
 
     if (bc == 0)
@@ -5154,6 +5256,10 @@ static intptr_t fd_get_string_slow(Scheme_Input_Port *port,
         memcpy(buffer + offset, fip->buffer, bc);
         fip->buffpos = bc;
         fip->bufcount -= bc;
+
+        /* other threads can no longer see the rest through the OS */
+        if (fip->bufcount)
+          scheme_wake_rktio_fd_readers(fip->fd);
 
         return bc;
       }
@@ -5216,8 +5322,11 @@ fd_close_input(Scheme_Input_Port *port)
   if (!rc) {
     (void)scheme_rktio_fd_to_semaphore(fip->fd, MZFD_REMOVE);
     rktio_close(scheme_rktio, fip->fd);
-  } else
+  } else {
+    /* the OS doesn't report the close, since the fd stays open */
+    scheme_wake_rktio_fd_readers(fip->fd);
     rktio_forget(scheme_rktio, fip->fd);
+  }
 }
 
 static void
@@ -5736,8 +5845,11 @@ fd_close_output(Scheme_Output_Port *port)
     if (!rc) {
       (void)scheme_rktio_fd_to_semaphore(fop->fd, MZFD_REMOVE);
       rktio_close(scheme_rktio, fop->fd);
-    } else
+    } else {
+      /* the OS doesn't report the close, since the fd stays open */
+      scheme_wake_rktio_fd_writers(fop->fd);
       rktio_forget(scheme_rktio, fop->fd);
+    }
   }
 }
 
@@ -6149,11 +6261,11 @@ intptr_t scheme_redirect_get_or_peek_bytes(Scheme_Input_Port *orig_port,
       p->ku.k.p2 = (void *)buffer;
       p->ku.k.p3 = (void *)peek_skip;
       p->ku.k.p4 = (void *)unless;
-      p->ku.k.p4 = (void *)orig_port;
+      p->ku.k.p5 = (void *)orig_port;
       p->ku.k.i1 = offset;
-      p->ku.k.i1 = size;
-      p->ku.k.i2 = nonblock;
-      p->ku.k.i3 = peek;
+      p->ku.k.i2 = size;
+      p->ku.k.i3 = nonblock;
+      p->ku.k.i4 = peek;
       
       n = scheme_handle_stack_overflow(redirect_get_or_peek_bytes_k);
       return SCHEME_INT_VAL(n);

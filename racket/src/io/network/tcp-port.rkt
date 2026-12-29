@@ -35,13 +35,15 @@
 ;; with custodian lock
 (define (make-tcp-input-port fd name
                              #:custodian [custodian (current-custodian)]
-                             #:fd-refcount [fd-refcount (box 1)])
+                             #:fd-refcount [fd-refcount (box 1)]
+                             #:wait-mode [wait-mode 'read])
   (finish-fd-input-port
    (new tcp-input-port
         #:field
         [name name]
         [fd fd]
-        [fd-refcount fd-refcount])
+        [fd-refcount fd-refcount]
+        [wait-mode wait-mode])
    #:custodian custodian))
 
 (class tcp-output-port #:extends fd-output-port
@@ -86,14 +88,23 @@
 ;; ----------------------------------------
 
 ;; in rktio mode or with custodian lock
+;; When `close?` is #f, closing the ports doesn't close the fd, so the
+;; fd's owner can close it while it's still registered with the OS;
+;; don't keep it registered between waits in that case. Also, the OS's
+;; report for a kept registration implies that a short read has taken all
+;; input, but that's true only for TCP; a read from another kind of
+;; socket can stop at the end of a message. So, use a true `tcp?` only
+;; when `fd` is known to be a TCP socket
 (define (open-input-output-tcp fd name
                                #:close? [close? #t]
+                               #:tcp? [tcp? #t]
                                #:custodian [custodian (current-custodian)])
   (define refcount (box (if close? 2 3)))
   (values
    (make-tcp-input-port fd name
                         #:fd-refcount refcount
-                        #:custodian custodian)
+                        #:custodian custodian
+                        #:wait-mode (if (and close? tcp?) 'read-kept 'read))
    (make-tcp-output-port fd name
                          #:fd-refcount refcount
                          #:custodian custodian)))
@@ -110,7 +121,7 @@
   (cond
     [(tcp-input-port? cp)
      (set-tcp-input-port-abandon?! cp #t)
-     (close-port p)]
+     (close-port cp)]
     [(tcp-output-port? cp)
      (set-tcp-output-port-abandon?! cp #t)
-     (close-port p)]))
+     (close-port cp)]))

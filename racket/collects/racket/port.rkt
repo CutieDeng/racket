@@ -1238,6 +1238,17 @@
           (choice-evt ch
                       (wrap-evt exn-ch (lambda (exn) (raise exn))))))))))
 
+;; The progress evt of a closed port can be always ready, and a peek that
+;; is given a ready progress evt returns 0, so a loop that tries again
+;; after progress would never end. The port that is closed can be one that
+;; `input-port` reads from. When the new progress evt is ready right away,
+;; a peek without it raises an exception if the port is closed.
+(define (progress-evt-of-open-port input-port)
+  (define progress-evt (port-progress-evt input-port))
+  (when (sync/timeout 0 progress-evt)
+    (peek-bytes-avail!* (make-bytes 1) 0 #f input-port))
+  progress-evt)
+
 (define (read-at-least-bytes!-evt orig-bstr input-port need-more? shrink combo
                                   peek-offset prog-evt)
   ;; go is the main reading function, either called directly for
@@ -1249,7 +1260,7 @@
       (let* ([progress-evt 
               ;; if no progress event is given, get one to ensure that
               ;; consecutive bytes are read and can be committed:
-              (or progress-evt prog-evt (port-progress-evt input-port))]
+              (or progress-evt prog-evt (progress-evt-of-open-port input-port))]
              [v (and 
                  ;; to implement weak support for reusing the buffer in `read-bytes!-evt',
                  ;; need to check nack after getting progress-evt:
@@ -1413,7 +1424,7 @@
     (let try-again ()
       (if (port-closed? input-port)
           #f
-          (let* ([progress-evt (port-progress-evt input-port)]
+          (let* ([progress-evt (progress-evt-of-open-port input-port)]
                  [m ((if poll?
                          regexp-match-peek-positions-immediate
                          regexp-match-peek-positions)

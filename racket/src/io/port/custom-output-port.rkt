@@ -71,18 +71,18 @@
                                          (if as-evt? " event" ""))
                                     "result" r))
            (unless (r . <= . (- end start))
-             (end-atomic)
+             (port-unlock self)
              (raise-arguments-error who "result integer is larger than the supplied byte string"
                                     "result" r
                                     "byte string length" (- end start))))]
       [(not r) r]
       [(pipe-output-port? r)
        (when (= start end)
-         (end-atomic)
+         (port-unlock self)
          (raise-arguments-error who "bad result for a flushing write"
                                 "result" r))
        (when non-block/buffer?
-         (end-atomic)
+         (port-unlock self)
          (raise-arguments-error who "bad result for a non-blocking write"
                                 "result" r))
        (port-lock-require-atomic! self #t)
@@ -93,19 +93,21 @@
       [(evt? r)
        (void)]
       [else
-       (end-atomic)
+       (port-unlock self)
        (raise-result-error who "(or/c exact-nonnegative-integer? #f evt?)" r)]))
   
 
   ;; possibly with lock held, which implies in atomic mode if `output-pipe` is a pipe
   (define (wrap-check-write-evt-result who evt self start end non-block/buffer?)
-    (wrap-evt evt (lambda (r)
-                    ;; atomic mode
+    (wrap-evt evt (lambda (orig-r)
+                    ;; not in atomic mode
+                    (define r (->pipe-output-port orig-r))
                     (port-lock self)
                     (check-write-result who r self start end non-block/buffer? #:as-evt? #t)
                     (port-unlock self)
                     (cond
-                      [(pipe-output-port? r) 0]
+                      ;; nothing is written, yet; try again to use the pipe
+                      [(pipe-output-port? r) #f]
                       [(evt? r)
                        (wrap-check-write-evt-result who r self start end non-block/buffer?)]
                       [else r]))))
@@ -137,7 +139,8 @@
          (let ([enable-break? (and (not non-block/buffer?) (break-enabled))])
            (parameterize-break #f
              (with-no-lock self
-               (user-write-out imm-bstr imm-start imm-end non-block/buffer? enable-break?)))))
+               (->pipe-output-port
+                (user-write-out imm-bstr imm-start imm-end non-block/buffer? enable-break?))))))
        (check-write-result '|user port write| r self imm-start imm-end non-block/buffer?)
        (cond
          [(pipe-output-port? r)
