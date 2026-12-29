@@ -330,6 +330,7 @@ static void init_startup_env(void)
   init_unsafe_internal(env);
   scheme_init_pvector_late(env);
   scheme_init_crypto(env);
+  scheme_init_rktrandom(env);
   scheme_init_intmap(env);
   scheme_init_intmap_unsafe(env);
   

@@ -17,6 +17,7 @@
 #ifndef RACKET_NO_RKTCRYPTO
 # include "rktcrypto.h"
 #endif
+#include "rktrandom.h"
 
 #ifdef WIN32
 # define RACKET_API_EXTERN __declspec(dllexport)
@@ -148,6 +149,7 @@ static void init_foreign(void)
 #ifndef RACKET_NO_RKTCRYPTO
 # include "rktcrypto.inc"
 #endif
+# include "rktrandom.inc"
 #ifdef WIN32
   Sforeign_symbol("(cs)ee_write_chars", ee_write_chars);
 #endif

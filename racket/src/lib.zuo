@@ -33,6 +33,7 @@
          setup-rktio
          setup-rktcrypto
          rktcrypto-windows-zig
+         setup-rktrandom
          setup-boot
          racket-version
          check-destdir
@@ -396,6 +397,18 @@
                                              (find-executable-path "zig.exe"))]
                 [else zig-setting]))
   (and zig triple (list zig triple)))
+
+;; Like rktcrypto: plain C99, no configure step.
+(define (setup-rktrandom random-src-dir random-dir config)
+  (define msvc? (eq? 'windows (hash-ref (runtime-env) 'toolchain-type)))
+  (mkdir-p random-dir)
+  (define random-targets
+    ((dynamic-require (build-path random-src-dir "build.zuo")
+                      'targets-at)
+     (make-at-dir random-dir)
+     config))
+  (find-target (~a "librktrandom." (if msvc? "lib" (hash-ref config 'LTA "a")))
+               random-targets))
 
 (define (setup-boot at-dir config
                     [options (hash)])
