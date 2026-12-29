@@ -32,6 +32,8 @@
                  core-pvector-literal-emit!
                  core-pvector-install-struct-property!
                  core-intmap-install-struct-property!
+                 core-sek-install-struct-property!
+                 core-mutable-sek-install-struct-property!
                  core-swisstable-install-struct-property!)
                 (unsafe-undefined
                      check-not-unsafe-undefined
