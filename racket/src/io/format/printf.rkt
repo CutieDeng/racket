@@ -11,8 +11,40 @@
 ;; Since this module implements formatting, it can't use the usual
 ;; error functions or other formatting functions.
 
-(define (do-printf who o fmt all-args)
+;; The format string is walked twice: the first pass counts the directives,
+;; to check that the arguments are exactly used up, and the second writes.
+;; The second pass writes to the port before it reads the next directive, so
+;; a custom port's `write-out` can change the format string between the two
+;; --- no concurrency needed, one callback into user code is enough. A second
+;; pass that then saw one more directive than the first counted reached for
+;; an argument that is not there, and this layer compiles `car` unchecked, so
+;; that was a read outside the object.
+;;
+;; Two things stop it. The format string is snapshotted, so both passes read
+;; the same characters whatever the port does in between; a literal format
+;; string is already immutable, which is the common case, so this usually
+;; copies nothing. The snapshot is also what keeps the second pass's own
+;; unchecked `(string-ref fmt i)` reads in range: they are bounded only
+;; because the first pass walked and validated these same characters.
+;;
+;; The second pass reaches arguments only through `arg` below, which answers
+;; for a list that has run out instead of reading past it. That covers the
+;; argument list and nothing else --- it is a backstop should the two passes
+;; ever disagree over how many arguments a directive takes, NOT a second,
+;; independent guarantee, and no substitute for the snapshot: a format string
+;; mutated to end in `~` overruns a `string-ref`, which `arg` cannot see.
+
+(define (do-printf who o fmt0 all-args)
+  (define fmt (if (immutable? fmt0)
+                  fmt0
+                  (string->immutable-string fmt0)))
   (define len (string-length fmt))
+
+  ;; The second pass's only way to an argument
+  (define (arg args)
+    (cond
+      [(pair? args) (car args)]
+      [else (too-few-arguments-error who fmt all-args)]))
   
   ;; First pass: check format and argument consistency
   (define (next args) (and (pair? args) (cdr args)))
@@ -89,44 +121,44 @@
               (write-string "\n" o)
               (next i args)]
              [(#\a #\A)
-              (display-via-handler who (car args) o)
+              (display-via-handler who (arg args) o)
               (next i (cdr args))]
              [(#\s #\S)
-              (write-via-handler who (car args) o)
+              (write-via-handler who (arg args) o)
               (next i (cdr args))]
              [(#\v #\V)
-              (print-via-handler who (car args) o PRINT-MODE/UNQUOTED)
+              (print-via-handler who (arg args) o PRINT-MODE/UNQUOTED)
               (next i (cdr args))]
              [(#\e #\E)
               (parameterize ([print-unreadable #t])
-                (write-string (error-value->string (car args))
+                (write-string (error-value->string (arg args))
                               o))
               (next i (cdr args))]
              [(#\.)
               (let ([i (add1 i)])
                 (case (string-ref fmt i)
                   [(#\a #\A)
-                   (do-display who (car args) (->core-output-port o) (error-print-width))
+                   (do-display who (arg args) (->core-output-port o) (error-print-width))
                    (next i (cdr args))]
                   [(#\s #\S)
-                   (do-write who (car args) (->core-output-port o) (error-print-width))
+                   (do-write who (arg args) (->core-output-port o) (error-print-width))
                    (next i (cdr args))]
                   [(#\v #\V)
                    ;; Intentionally using `do-print` instead of
                    ;; `do-global-print`:
-                   (do-print who (car args) (->core-output-port o) 0 (error-print-width))
+                   (do-print who (arg args) (->core-output-port o) 0 (error-print-width))
                    (next i (cdr args))]))]
              [(#\x #\X)
-              (write-string (number->string (car args) 16) o)
+              (write-string (number->string (arg args) 16) o)
               (next i (cdr args))]
              [(#\o #\O)
-              (write-string (number->string (car args) 8) o)
+              (write-string (number->string (arg args) 8) o)
               (next i (cdr args))]
              [(#\b #\B)
-              (write-string (number->string (car args) 2) o)
+              (write-string (number->string (arg args) 2) o)
               (next i (cdr args))]
              [(#\c #\C)
-              (write-string (string (car args)) o)
+              (write-string (string (arg args)) o)
               (next i (cdr args))]
              [else
               (cond
@@ -162,6 +194,13 @@
 
 (define (raise-error str)
   (raise (exn:fail:contract str (current-continuation-marks))))
+
+(define (too-few-arguments-error who fmt all-args)
+  (raise-error (string-append
+                (symbol->string who)
+                ": "
+                "format string requires more arguments than were given"
+                (arguments->string (cons fmt all-args)))))
 
 (define (check-conclusions who expected-count args error-thunk fmt all-args)
   (unless (null? args)
