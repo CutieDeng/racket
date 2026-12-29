@@ -17,6 +17,7 @@
 #include "system.h"
 
 #define GCENTRY S_gc_011_entry
+#define NO_REGIONS /* see "gc-011r.c" */
 #define MAX_CG 0
 #define MIN_TG 1
 #define MAX_TG 1

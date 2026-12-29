@@ -206,6 +206,19 @@ void S_freemem(void *addr, iptr bytes, UNUSED IBOOL for_code) {
 }
 #endif
 
+/* Gives the segments of released memory regions to the regions' heirs
+   (see "region.c"); at the end of a collection, while the other
+   threads are stopped, when every segment in use is on an occupied
+   list */
+void S_segments_to_heirs(void) {
+  IGEN g; ISPC s; seginfo *si;
+  for (g = 0; g <= static_generation; g++)
+    for (s = 0; s <= max_real_space; s++)
+      for (si = S_G.occupied_segments[g][s]; si != NULL; si = si->next)
+        if (S_region_is_released(si->region))
+          si->region = S_region_heir(si->region);
+}
+
 void S_move_to_chunk_list(chunkinfo *chunk, chunkinfo **pchunk_list) {
   if ((*chunk->prev = chunk->next) != NULL) chunk->next->prev = chunk->prev;
   add_to_chunk_list(chunk, pchunk_list);
@@ -257,8 +270,15 @@ static void initialize_seginfo(seginfo *si, NO_THREADS_UNUSED thread_gc *creator
 
   si->space = s;
   si->generation = g;
+  /* the allocation mutex is held (see `S_find_segments`) */
+  si->region = creator->find_region;
+  /* a region that goes over its limit requests a collection */
+  if ((si->region != 0) && S_region_add_segments(si->region, 1))
+    creator->queued_fire = 1;
   si->sorted = 0;
   si->old_space = 0;
+  si->xfer_out = 0;
+  si->remset_pending = 0;
   si->use_marks = 0;
   si->must_mark = 0;
 #ifdef PTHREADS

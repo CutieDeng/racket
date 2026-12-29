@@ -420,8 +420,11 @@
           ;; if the thread becomes unreachable, need an explicit termination
           ;; to exit the pool (which will maybe cause the pool to be shut down)
           (host:will-register parallel-thread-will-executor departure-box parallel-thread-unreachable)
-          ;; start
-          (future-external-resume me-f)]
+          ;; start, unless the custodian is suspended, in which case
+          ;; resuming the thread starts it
+          (thread-update-custodian-pause! th)
+          (unless (thread-suspended? th)
+            (future-external-resume me-f))]
          [else
           (set! pool-closed? #t)
           (do-kill-thread th)]))
@@ -1264,6 +1267,12 @@
 (define (run-future-in-worker f w s)
   (current-future f)
   (set-future*-worker! f w)
+  ;; The future allocates in the memory region of its custodian or
+  ;; parallel thread (see `make-memory-region-custodian`), and the
+  ;; worker in no region
+  (define memory-region (future-memory-region f))
+  (unless (eqv? memory-region 0)
+    (host:set-allocation-region! memory-region))
   ;; If we didn't need to check custodians, could be just
   ;;   (call-with-continuation-prompt
   ;;     (lambda () (run-future f))
@@ -1310,9 +1319,23 @@
                  (when (increment-place-parallel-count! -1)
                    (wakeup-this-place)))
                (done (void))]))))))
+  (unless (eqv? memory-region 0)
+    (host:set-allocation-region! 0))
   (log-future 'end-work (future*-id f))
   (current-future 'worker)
   (current-swapping-out-future #f))
+
+;; A parallel thread's future has no custodian; its thread has the region
+(define (future-memory-region f)
+  (define c (future*-custodian f))
+  (cond
+    [c (custodian-memory-region c)]
+    [else
+     (define p (future*-parallel f))
+     (define th (and p (parallel*-thread p)))
+     (if (thread? th)
+         (thread-memory-region th)
+         0)]))
 
 ;; in a future pthread, as an end-atomic callback
 (define (expire-future-engine)
@@ -1487,6 +1510,7 @@
      (add-end-atomic-callback! expire-future-engine)]
     [(eqv? ABANDONED (worker-foreign w))
      (before-exit)
+     (host:set-allocation-region! 0)
      ((worker-exit w))]
     [else (future-end-foreign/slow w before-exit)])) ; spurious failure
 
@@ -1523,19 +1547,33 @@
 
 ;; ----------------------------------------
 
-;; called in a GCing pthread with all other pthreads stopped
+;; called in a GCing pthread with all other pthreads stopped: maps a
+;; custodian to the pthreads running its futures and to its futures that
+;; wait in the scheduler's queue (whose continuations the queue would
+;; otherwise reach first, for the place's root custodian)
 (define (scheduler-add-thread-custodian-mapping! s ht)
+  (define (future-custodian f)
+    (or (future*-custodian f)
+        (let ([p (future*-parallel f)])
+          (and p
+               (let ([th (parallel*-thread p)])
+                 (and (thread? th)
+                      (thread-representative-custodian th)))))))
+  (define (add! c v)
+    (hash-set! ht c (cons v (hash-ref ht c null))))
   (when s
     (for ([w (in-list (scheduler-workers s))])
       (define f (unbox (worker-current-future-box w)))
       (when f
-        (define c (or (future*-custodian f)
-                      (let ([th (parallel*-thread (future*-parallel f))])
-                        (and th
-                             (thread-representative-custodian th)))))
+        (define c (future-custodian f))
         (when c
-          (hash-set! ht c (cons (worker-pthread w)
-                                (hash-ref ht c null))))))))
+          (add! c (worker-pthread w)))))
+    (let loop ([f (scheduler-futures-head s)])
+      (when f
+        (define c (future-custodian f))
+        (when c
+          (add! c f))
+        (loop (future*-next f))))))
 
 ;; ----------------------------------------
 

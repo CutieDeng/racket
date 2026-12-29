@@ -562,8 +562,15 @@
           set-phantom-bytes!
           set-garbage-collect-notify!             ; not exported to Racket
           set-reachable-size-increments-callback! ; not exported to Racket
+          set-accounting-trigger!                 ; not exported to Racket
           set-custodian-memory-use-proc!          ; not exported to Racket
           set-immediate-allocation-check-proc!    ; not exported to Racket
+          make-memory-region                      ; not exported to Racket
+          memory-region-bytes                     ; not exported to Racket
+          memory-region-ended!                    ; not exported to Racket
+          set-allocation-region!                  ; not exported to Racket
+          set-memory-region-limit!                ; not exported to Racket
+          set-region-limit-callback!              ; not exported to Racket
           set-incremental-collection-enabled!     ; not exported to Racket
           unsafe-add-collect-callbacks
           unsafe-remove-collect-callbacks
@@ -954,6 +961,7 @@
   (include "rumble/graph.ss")
   (include "rumble/time.ss")
   (include "rumble/random.ss")
+  (include "rumble/memory-region.ss")
   (include "rumble/memory.ss")
   (include "rumble/ephemeron.ss")
   (include "rumble/will-executor.ss")
