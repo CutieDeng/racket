@@ -17,17 +17,23 @@
          "../string/convert.rkt"
          "../locale/string.rkt"
          "../envvar/main.rkt"
-         "../sandman/main.rkt")
+         "../sandman/main.rkt"
+         "../error/message.rkt"
+         "../error/value-string.rkt")
 
 (provide (rename-out [do-subprocess subprocess])
          subprocess?
          subprocess-wait
          subprocess-status
          subprocess-kill
+         subprocess-signal
          subprocess-pid
+         subprocess-group?
          current-subprocess-custodian-mode
          subprocess-group-enabled
          current-subprocess-keep-file-descriptors
+         current-subprocess-reset-signals
+         current-subprocess-handshake-timeout
          shell-execute)
 
 (struct subprocess ([process #:mutable] ; locked by atomic mode
@@ -117,6 +123,8 @@
                                "exact command" (car args)))
 
       (define cust-mode (current-subprocess-custodian-mode))
+      (define handshake-timeout-msec
+        (handshake-timeout->msec (current-subprocess-handshake-timeout)))
       (define env-vars (environment-variables-copy (current-environment-variables)))
 
       (let* ([flags (if (eq? stderr 'stdout)
@@ -136,7 +144,11 @@
              [flags (case (current-subprocess-keep-file-descriptors)
                       [(all) (bitwise-ior flags RKTIO_PROCESS_NO_CLOSE_FDS)]
                       [(inherited) flags]
-                      [else (bitwise-ior flags RKTIO_PROCESS_NO_INHERIT_FDS)])])
+                      [else (bitwise-ior flags RKTIO_PROCESS_NO_INHERIT_FDS)])]
+             [flags (bitwise-ior flags
+                                 (bitwise-and
+                                  (reset-signals->flags (current-subprocess-reset-signals))
+                                  (rktio_process_allowed_flags rktio)))])
         
         (define command-bstr (->host (->path command) who '(execute)))
 
@@ -180,7 +192,8 @@
                                  (and stderr (not (eq? stderr 'stdout)) (fd-port-fd stderr))
                                  (and (subprocess? group) (subprocess-process group))
                                  (->host (current-directory) #f null)
-                                 envvars flags))
+                                 envvars flags
+                                 handshake-timeout-msec))
 
         (rktio_free_bytes_list send-args (length args))
         (when envvars
@@ -203,7 +216,11 @@
 
         (register-subprocess-finalizer sp)
         (when cust-mode
-          (let ([close (if (eq? cust-mode 'kill) kill-subprocess interrupt-subprocess)])
+          (let ([close (case cust-mode
+                         [(kill) kill-subprocess]
+                         [(interrupt) interrupt-subprocess]
+                         [else (let ([sig (signal-spec->signal cust-mode)])
+                                 (lambda (sp) (signal-subprocess sp sig)))])])
             (set-subprocess-cust-ref! sp (unsafe-custodian-register (current-custodian) sp close #t #f))))
 
         (rktio_free r)
@@ -249,6 +266,10 @@
   (rktioly
    (rktio_process_pid rktio (subprocess-process sp))))
 
+(define/who (subprocess-group? sp)
+  (check who subprocess? sp)
+  (subprocess-is-group? sp))
+
 ;; ----------------------------------------
 
 ;; in rktio mode
@@ -263,11 +284,56 @@
   (and p
        (rktio_process_interrupt rktio p)))
 
+;; in rktio mode
+(define (signal-subprocess sp sig)
+  (define p (subprocess-process sp))
+  (and p
+       (rktio_process_signal rktio p sig)))
+
+;; Maps a portable signal symbol or positive signal number to the
+;; `rktio_process_signal` encoding, returning #f for anything else
+(define (signal-spec->signal spec)
+  (case spec
+    [(hang-up) RKTIO_SIGNAL_HANGUP]
+    [(interrupt) RKTIO_SIGNAL_INTERRUPT]
+    [(quit) RKTIO_SIGNAL_QUIT]
+    [(kill) RKTIO_SIGNAL_KILL]
+    [(terminate) RKTIO_SIGNAL_TERMINATE]
+    [else (and (exact-integer? spec)
+               (<= 1 spec 255)
+               spec)]))
+
+(define signal-spec-contract
+  "(or/c 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))")
+
+;; A specifier of the right form can still name a signal that this
+;; platform cannot send, such as a number at or above the OS's signal
+;; count, or `'quit` on Windows
+(define (check-signal-supported who spec sig)
+  (unless (rktio_process_signal_supported rktio sig)
+    (raise (exn:fail:unsupported
+            (error-message->string
+             who
+             (string-append "signal not supported on this platform\n"
+                            "  signal: " (error-value->string spec)))
+            (current-continuation-marks)))))
+
+;; As in Racket v9.3 and earlier: any true value kills
 (define/who (subprocess-kill sp force?)
   (check who subprocess? sp)
   (define r (rktioly (if force?
                          (kill-subprocess sp)
                          (interrupt-subprocess sp))))
+  (when (rktio-error? r)
+    (raise-rktio-error who r "operation failed")))
+
+(define/who (subprocess-signal sp spec)
+  (check who subprocess? sp)
+  (define sig (signal-spec->signal spec))
+  (unless sig
+    (raise-argument-error who signal-spec-contract spec))
+  (check-signal-supported who spec sig)
+  (define r (rktioly (signal-subprocess sp sig)))
   (when (rktio-error? r)
     (raise-rktio-error who r "operation failed")))
 
@@ -303,8 +369,14 @@
 
 (define/who current-subprocess-custodian-mode
   (make-parameter #f (lambda (v)
-                       (unless (or (not v) (eq? v 'kill) (eq? v 'interrupt))
-                         (raise-argument-error who "(or/c #f 'kill 'interrupt)" v))
+                       (define sig (and v (signal-spec->signal v)))
+                       (unless (or (not v) sig)
+                         (raise-argument-error
+                          who
+                          "(or/c #f 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
+                          v))
+                       (when sig
+                         (check-signal-supported who v sig))
                        v)
                   'current-subprocess-custodian-mode))
 
@@ -318,6 +390,43 @@
                       (raise-argument-error who "(or/c '() 'uninherited 'all)" v))
                     v)
                   'current-subprocess-keep-file-descriptors))
+
+(define (reset-signals->flags l)
+  (for/fold ([flags 0]) ([s (in-list l)])
+    (bitwise-ior flags
+                 (case s
+                   [(interrupt) RKTIO_PROCESS_RESET_SIGINT]
+                   [(quit) RKTIO_PROCESS_RESET_SIGQUIT]
+                   [else RKTIO_PROCESS_RESET_SIGHUP]))))
+
+(define/who current-subprocess-reset-signals
+  (make-parameter '()
+                  (lambda (v)
+                    (unless (and (list? v)
+                                 (andmap (lambda (s) (memq s '(interrupt quit hang-up))) v))
+                      (raise-argument-error who "(listof (or/c 'interrupt 'quit 'hang-up))" v))
+                    v)
+                  'current-subprocess-reset-signals))
+
+;; How long `subprocess` waits for a new process in a group or with
+;; reset signal dispositions to report that it is set up; rktio takes
+;; the limit from its caller on each call, so the default is here
+(define/who current-subprocess-handshake-timeout
+  (make-parameter 1.0
+                  (lambda (v)
+                    (unless (or (not v)
+                                (and (real? v) (>= v 0)))
+                      (raise-argument-error who "(or/c #f (>=/c 0))" v))
+                    v)
+                  'current-subprocess-handshake-timeout))
+
+;; Converts to rktio's representation: milliseconds as a C `int`,
+;; where a negative value means no limit
+(define (handshake-timeout->msec v)
+  (cond
+    [(not v) -1]
+    [(v . >= . 2147483.0) 2147483647]
+    [else (inexact->exact (ceiling (* v 1000)))]))
 
 ;; ----------------------------------------
 

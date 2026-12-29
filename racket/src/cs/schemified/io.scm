@@ -54,8 +54,12 @@
                 (1/current-security-guard current-security-guard)
                 (1/current-subprocess-custodian-mode
                  current-subprocess-custodian-mode)
+                (1/current-subprocess-handshake-timeout
+                 current-subprocess-handshake-timeout)
                 (1/current-subprocess-keep-file-descriptors
                  current-subprocess-keep-file-descriptors)
+                (1/current-subprocess-reset-signals
+                 current-subprocess-reset-signals)
                 (1/current-write-relative-directory
                  current-write-relative-directory)
                 (1/custom-print-quotable-accessor
@@ -284,8 +288,10 @@
                 (1/string-utf-8-length string-utf-8-length)
                 (do-subprocess subprocess)
                 (1/subprocess-group-enabled subprocess-group-enabled)
+                (1/subprocess-group? subprocess-group?)
                 (1/subprocess-kill subprocess-kill)
                 (1/subprocess-pid subprocess-pid)
+                (1/subprocess-signal subprocess-signal)
                 (1/subprocess-status subprocess-status)
                 (1/subprocess-wait subprocess-wait)
                 (1/subprocess? subprocess?)
@@ -2838,6 +2844,14 @@
 (define RKTIO_PROCESS_WINDOWS_CHAIN_TERMINATION 8)
 (define RKTIO_PROCESS_NO_CLOSE_FDS 16)
 (define RKTIO_PROCESS_NO_INHERIT_FDS 32)
+(define RKTIO_PROCESS_RESET_SIGINT 64)
+(define RKTIO_PROCESS_RESET_SIGQUIT 128)
+(define RKTIO_PROCESS_RESET_SIGHUP 256)
+(define RKTIO_SIGNAL_HANGUP 1)
+(define RKTIO_SIGNAL_INTERRUPT 2)
+(define RKTIO_SIGNAL_QUIT 3)
+(define RKTIO_SIGNAL_KILL 9)
+(define RKTIO_SIGNAL_TERMINATE 15)
 (define RKTIO_FS_CHANGE_SUPPORTED 1)
 (define RKTIO_FS_CHANGE_SCALABLE 2)
 (define RKTIO_FS_CHANGE_LOW_LATENCY 4)
@@ -3068,6 +3082,9 @@
 (define rktio_process_kill (hash-ref rktio-table 'rktio_process_kill))
 (define rktio_process_interrupt
   (hash-ref rktio-table 'rktio_process_interrupt))
+(define rktio_process_signal (hash-ref rktio-table 'rktio_process_signal))
+(define rktio_process_signal_supported
+  (hash-ref rktio-table 'rktio_process_signal_supported))
 (define rktio_process_forget (hash-ref rktio-table 'rktio_process_forget))
 (define rktio_poll_process_done
   (hash-ref rktio-table 'rktio_poll_process_done))
@@ -35983,374 +36000,406 @@
                              (void))
                            (let ((cust-mode_0
                                   (1/current-subprocess-custodian-mode)))
-                             (let ((env-vars_0
-                                    (1/environment-variables-copy
-                                     (1/current-environment-variables))))
-                               (let ((flags_0 (if (eq? stderr_0 'stdout) 2 0)))
-                                 (let ((flags_1
-                                        (if exact?_0
-                                          (bitwise-ior flags_0 4)
-                                          flags_0)))
-                                   (let ((flags_2
-                                          (if (eq? group_0 'new)
-                                            (bitwise-ior flags_1 1)
-                                            flags_1)))
-                                     (let ((flags_3
-                                            (if (if (eq? cust-mode_0 'kill)
-                                                  (positive?
-                                                   (bitwise-and
-                                                    (|#%app|
-                                                     rktio_process_allowed_flags
-                                                     (unsafe-place-local-ref
-                                                      cell.1))
-                                                    8))
-                                                  #f)
-                                              (bitwise-ior flags_2 8)
-                                              flags_2)))
-                                       (let ((flags_4
-                                              (let ((tmp_0
-                                                     (1/current-subprocess-keep-file-descriptors)))
-                                                (if (eq? tmp_0 'all)
-                                                  (bitwise-ior flags_3 16)
-                                                  (if (eq? tmp_0 'inherited)
-                                                    flags_3
-                                                    (bitwise-ior
-                                                     flags_3
-                                                     32))))))
-                                         (let ((command-bstr_0
-                                                (->host
-                                                 (->path command_0)
-                                                 'subprocess
-                                                 '(execute))))
-                                           (let ((send-args-list_0
-                                                  (cons
-                                                   command-bstr_0
-                                                   (1/reverse
-                                                    (letrec*
-                                                     ((for-loop_0
-                                                       (|#%name|
-                                                        for-loop
-                                                        (lambda (fold-var_0
-                                                                 lst_0)
-                                                          (if (pair? lst_0)
-                                                            (let ((arg_0
-                                                                   (unsafe-car
-                                                                    lst_0)))
-                                                              (let ((rest_0
-                                                                     (unsafe-cdr
-                                                                      lst_0)))
-                                                                (let ((fold-var_1
-                                                                       (let ((fold-var_1
-                                                                              (cons
-                                                                               (if (string?
-                                                                                    arg_0)
-                                                                                 (1/string->bytes/locale
-                                                                                  arg_0
-                                                                                  63)
-                                                                                 (if (1/path?
-                                                                                      arg_0)
-                                                                                   (path-bytes
-                                                                                    arg_0)
-                                                                                   arg_0))
-                                                                               fold-var_0)))
-                                                                         (values
-                                                                          fold-var_1))))
-                                                                  (for-loop_0
-                                                                   fold-var_1
-                                                                   rest_0))))
-                                                            fold-var_0)))))
-                                                     (for-loop_0
-                                                      null
-                                                      args_0))))))
-                                             (let ((maybe-wait_0
-                                                    (|#%name|
-                                                     maybe-wait
-                                                     (lambda (port_0)
-                                                       (if (if port_0
-                                                             (1/port-waiting-peer?
-                                                              port_0)
-                                                             #f)
-                                                         (sync port_0)
-                                                         (void))))))
-                                               (begin
-                                                 (maybe-wait_0 stdout_0)
-                                                 (begin
-                                                   (if (eq? stderr_0 'stdout)
-                                                     (void)
-                                                     (maybe-wait_0 stderr_0))
+                             (let ((handshake-timeout-msec_0
+                                    (handshake-timeout->msec
+                                     (1/current-subprocess-handshake-timeout))))
+                               (let ((env-vars_0
+                                      (1/environment-variables-copy
+                                       (1/current-environment-variables))))
+                                 (let ((flags_0
+                                        (if (eq? stderr_0 'stdout) 2 0)))
+                                   (let ((flags_1
+                                          (if exact?_0
+                                            (bitwise-ior flags_0 4)
+                                            flags_0)))
+                                     (let ((flags_2
+                                            (if (eq? group_0 'new)
+                                              (bitwise-ior flags_1 1)
+                                              flags_1)))
+                                       (let ((flags_3
+                                              (if (if (eq? cust-mode_0 'kill)
+                                                    (positive?
+                                                     (bitwise-and
+                                                      (|#%app|
+                                                       rktio_process_allowed_flags
+                                                       (unsafe-place-local-ref
+                                                        cell.1))
+                                                      8))
+                                                    #f)
+                                                (bitwise-ior flags_2 8)
+                                                flags_2)))
+                                         (let ((flags_4
+                                                (let ((tmp_0
+                                                       (1/current-subprocess-keep-file-descriptors)))
+                                                  (if (eq? tmp_0 'all)
+                                                    (bitwise-ior flags_3 16)
+                                                    (if (eq? tmp_0 'inherited)
+                                                      flags_3
+                                                      (bitwise-ior
+                                                       flags_3
+                                                       32))))))
+                                           (let ((flags_5
+                                                  (bitwise-ior
+                                                   flags_4
+                                                   (let ((app_0
+                                                          (reset-signals->flags
+                                                           (1/current-subprocess-reset-signals))))
+                                                     (bitwise-and
+                                                      app_0
+                                                      (|#%app|
+                                                       rktio_process_allowed_flags
+                                                       (unsafe-place-local-ref
+                                                        cell.1)))))))
+                                             (let ((command-bstr_0
+                                                    (->host
+                                                     (->path command_0)
+                                                     'subprocess
+                                                     '(execute))))
+                                               (let ((send-args-list_0
+                                                      (cons
+                                                       command-bstr_0
+                                                       (1/reverse
+                                                        (letrec*
+                                                         ((for-loop_0
+                                                           (|#%name|
+                                                            for-loop
+                                                            (lambda (fold-var_0
+                                                                     lst_0)
+                                                              (if (pair? lst_0)
+                                                                (let ((arg_0
+                                                                       (unsafe-car
+                                                                        lst_0)))
+                                                                  (let ((rest_0
+                                                                         (unsafe-cdr
+                                                                          lst_0)))
+                                                                    (let ((fold-var_1
+                                                                           (let ((fold-var_1
+                                                                                  (cons
+                                                                                   (if (string?
+                                                                                        arg_0)
+                                                                                     (1/string->bytes/locale
+                                                                                      arg_0
+                                                                                      63)
+                                                                                     (if (1/path?
+                                                                                          arg_0)
+                                                                                       (path-bytes
+                                                                                        arg_0)
+                                                                                       arg_0))
+                                                                                   fold-var_0)))
+                                                                             (values
+                                                                              fold-var_1))))
+                                                                      (for-loop_0
+                                                                       fold-var_1
+                                                                       rest_0))))
+                                                                fold-var_0)))))
+                                                         (for-loop_0
+                                                          null
+                                                          args_0))))))
+                                                 (let ((maybe-wait_0
+                                                        (|#%name|
+                                                         maybe-wait
+                                                         (lambda (port_0)
+                                                           (if (if port_0
+                                                                 (1/port-waiting-peer?
+                                                                  port_0)
+                                                                 #f)
+                                                             (sync port_0)
+                                                             (void))))))
                                                    (begin
-                                                     (if stdout_0
-                                                       (port-insist-atomic-lock
-                                                        stdout_0)
-                                                       (void))
+                                                     (maybe-wait_0 stdout_0)
                                                      (begin
-                                                       (if stdin_0
-                                                         (port-insist-atomic-lock
-                                                          stdin_0)
-                                                         (void))
+                                                       (if (eq?
+                                                            stderr_0
+                                                            'stdout)
+                                                         (void)
+                                                         (maybe-wait_0
+                                                          stderr_0))
                                                        (begin
-                                                         (if (if stderr_0
-                                                               (not
-                                                                (eq?
-                                                                 stderr_0
-                                                                 'stdout))
-                                                               #f)
+                                                         (if stdout_0
                                                            (port-insist-atomic-lock
-                                                            stderr_0)
+                                                            stdout_0)
                                                            (void))
                                                          (begin
-                                                           (unsafe-start-atomic)
+                                                           (if stdin_0
+                                                             (port-insist-atomic-lock
+                                                              stdin_0)
+                                                             (void))
                                                            (begin
-                                                             (if stdout_0
-                                                               (check-not-closed.1
-                                                                unsafe-end-atomic
-                                                                'subprocess
-                                                                stdout_0)
+                                                             (if (if stderr_0
+                                                                   (not
+                                                                    (eq?
+                                                                     stderr_0
+                                                                     'stdout))
+                                                                   #f)
+                                                               (port-insist-atomic-lock
+                                                                stderr_0)
                                                                (void))
                                                              (begin
-                                                               (if stdin_0
-                                                                 (check-not-closed.1
-                                                                  unsafe-end-atomic
-                                                                  'subprocess
-                                                                  stdin_0)
-                                                                 (void))
+                                                               (unsafe-start-atomic)
                                                                (begin
-                                                                 (if (if stderr_0
-                                                                       (not
-                                                                        (eq?
-                                                                         stderr_0
-                                                                         'stdout))
-                                                                       #f)
+                                                                 (if stdout_0
                                                                    (check-not-closed.1
                                                                     unsafe-end-atomic
                                                                     'subprocess
-                                                                    stderr_0)
+                                                                    stdout_0)
                                                                    (void))
                                                                  (begin
-                                                                   (poll-subprocess-finalizations)
-                                                                   (begin
-                                                                     (check-current-custodian.1
+                                                                   (if stdin_0
+                                                                     (check-not-closed.1
                                                                       unsafe-end-atomic
-                                                                      'subprocess)
+                                                                      'subprocess
+                                                                      stdin_0)
+                                                                     (void))
+                                                                   (begin
+                                                                     (if (if stderr_0
+                                                                           (not
+                                                                            (eq?
+                                                                             stderr_0
+                                                                             'stdout))
+                                                                           #f)
+                                                                       (check-not-closed.1
+                                                                        unsafe-end-atomic
+                                                                        'subprocess
+                                                                        stderr_0)
+                                                                       (void))
                                                                      (begin
-                                                                       (start-rktio)
-                                                                       (let ((envvars_0
-                                                                              (|#%app|
-                                                                               rktio_empty_envvars
-                                                                               (unsafe-place-local-ref
-                                                                                cell.1))))
+                                                                       (poll-subprocess-finalizations)
+                                                                       (begin
+                                                                         (check-current-custodian.1
+                                                                          unsafe-end-atomic
+                                                                          'subprocess)
                                                                          (begin
-                                                                           (let ((lst_0
-                                                                                  (1/environment-variables-names
-                                                                                   env-vars_0)))
-                                                                             (letrec*
-                                                                              ((for-loop_0
-                                                                                (|#%name|
-                                                                                 for-loop
-                                                                                 (lambda (lst_1)
-                                                                                   (if (pair?
-                                                                                        lst_1)
-                                                                                     (let ((name_0
-                                                                                            (unsafe-car
-                                                                                             lst_1)))
-                                                                                       (let ((rest_0
-                                                                                              (unsafe-cdr
-                                                                                               lst_1)))
-                                                                                         (begin
-                                                                                           (let ((app_0
-                                                                                                  (unsafe-place-local-ref
-                                                                                                   cell.1)))
-                                                                                             (|#%app|
-                                                                                              rktio_envvars_set
-                                                                                              app_0
-                                                                                              envvars_0
-                                                                                              name_0
-                                                                                              (1/environment-variables-ref
-                                                                                               env-vars_0
-                                                                                               name_0)))
-                                                                                           (for-loop_0
-                                                                                            rest_0))))
-                                                                                     (values))))))
-                                                                              (for-loop_0
-                                                                               lst_0)))
-                                                                           (let ((send-args_0
+                                                                           (start-rktio)
+                                                                           (let ((envvars_0
                                                                                   (|#%app|
-                                                                                   rktio_from_bytes_list
-                                                                                   send-args-list_0)))
-                                                                             (let ((r_0
-                                                                                    (let ((app_0
-                                                                                           (unsafe-place-local-ref
-                                                                                            cell.1)))
-                                                                                      (let ((app_1
-                                                                                             (add1
-                                                                                              (length
-                                                                                               args_0))))
-                                                                                        (let ((app_2
-                                                                                               (if stdout_0
-                                                                                                 (fd-port-fd
-                                                                                                  stdout_0)
-                                                                                                 #f)))
-                                                                                          (let ((app_3
-                                                                                                 (if stdin_0
-                                                                                                   (fd-port-fd
-                                                                                                    stdin_0)
-                                                                                                   #f)))
-                                                                                            (let ((app_4
-                                                                                                   (if stderr_0
-                                                                                                     (if (not
-                                                                                                          (eq?
-                                                                                                           stderr_0
-                                                                                                           'stdout))
-                                                                                                       (fd-port-fd
-                                                                                                        stderr_0)
-                                                                                                       #f)
+                                                                                   rktio_empty_envvars
+                                                                                   (unsafe-place-local-ref
+                                                                                    cell.1))))
+                                                                             (begin
+                                                                               (let ((lst_0
+                                                                                      (1/environment-variables-names
+                                                                                       env-vars_0)))
+                                                                                 (letrec*
+                                                                                  ((for-loop_0
+                                                                                    (|#%name|
+                                                                                     for-loop
+                                                                                     (lambda (lst_1)
+                                                                                       (if (pair?
+                                                                                            lst_1)
+                                                                                         (let ((name_0
+                                                                                                (unsafe-car
+                                                                                                 lst_1)))
+                                                                                           (let ((rest_0
+                                                                                                  (unsafe-cdr
+                                                                                                   lst_1)))
+                                                                                             (begin
+                                                                                               (let ((app_0
+                                                                                                      (unsafe-place-local-ref
+                                                                                                       cell.1)))
+                                                                                                 (|#%app|
+                                                                                                  rktio_envvars_set
+                                                                                                  app_0
+                                                                                                  envvars_0
+                                                                                                  name_0
+                                                                                                  (1/environment-variables-ref
+                                                                                                   env-vars_0
+                                                                                                   name_0)))
+                                                                                               (for-loop_0
+                                                                                                rest_0))))
+                                                                                         (values))))))
+                                                                                  (for-loop_0
+                                                                                   lst_0)))
+                                                                               (let ((send-args_0
+                                                                                      (|#%app|
+                                                                                       rktio_from_bytes_list
+                                                                                       send-args-list_0)))
+                                                                                 (let ((r_0
+                                                                                        (let ((app_0
+                                                                                               (unsafe-place-local-ref
+                                                                                                cell.1)))
+                                                                                          (let ((app_1
+                                                                                                 (add1
+                                                                                                  (length
+                                                                                                   args_0))))
+                                                                                            (let ((app_2
+                                                                                                   (if stdout_0
+                                                                                                     (fd-port-fd
+                                                                                                      stdout_0)
                                                                                                      #f)))
-                                                                                              (let ((app_5
-                                                                                                     (if (1/subprocess?
-                                                                                                          group_0)
-                                                                                                       (subprocess-process
-                                                                                                        group_0)
+                                                                                              (let ((app_3
+                                                                                                     (if stdin_0
+                                                                                                       (fd-port-fd
+                                                                                                        stdin_0)
                                                                                                        #f)))
-                                                                                                (|#%app|
-                                                                                                 rktio_process
-                                                                                                 app_0
-                                                                                                 command-bstr_0
-                                                                                                 app_1
-                                                                                                 send-args_0
-                                                                                                 app_2
-                                                                                                 app_3
-                                                                                                 app_4
-                                                                                                 app_5
-                                                                                                 (->host
-                                                                                                  (current-directory$1)
-                                                                                                  #f
-                                                                                                  null)
-                                                                                                 envvars_0
-                                                                                                 flags_4)))))))))
-                                                                               (begin
-                                                                                 (|#%app|
-                                                                                  rktio_free_bytes_list
-                                                                                  send-args_0
-                                                                                  (length
-                                                                                   args_0))
-                                                                                 (begin
-                                                                                   (if envvars_0
-                                                                                     (|#%app|
-                                                                                      rktio_envvars_free
-                                                                                      (unsafe-place-local-ref
-                                                                                       cell.1)
-                                                                                      envvars_0)
-                                                                                     (void))
+                                                                                                (let ((app_4
+                                                                                                       (if stderr_0
+                                                                                                         (if (not
+                                                                                                              (eq?
+                                                                                                               stderr_0
+                                                                                                               'stdout))
+                                                                                                           (fd-port-fd
+                                                                                                            stderr_0)
+                                                                                                           #f)
+                                                                                                         #f)))
+                                                                                                  (let ((app_5
+                                                                                                         (if (1/subprocess?
+                                                                                                              group_0)
+                                                                                                           (subprocess-process
+                                                                                                            group_0)
+                                                                                                           #f)))
+                                                                                                    (|#%app|
+                                                                                                     rktio_process
+                                                                                                     app_0
+                                                                                                     command-bstr_0
+                                                                                                     app_1
+                                                                                                     send-args_0
+                                                                                                     app_2
+                                                                                                     app_3
+                                                                                                     app_4
+                                                                                                     app_5
+                                                                                                     (->host
+                                                                                                      (current-directory$1)
+                                                                                                      #f
+                                                                                                      null)
+                                                                                                     envvars_0
+                                                                                                     flags_5
+                                                                                                     handshake-timeout-msec_0)))))))))
                                                                                    (begin
-                                                                                     (if (vector?
-                                                                                          r_0)
+                                                                                     (|#%app|
+                                                                                      rktio_free_bytes_list
+                                                                                      send-args_0
+                                                                                      (length
+                                                                                       args_0))
+                                                                                     (begin
+                                                                                       (if envvars_0
+                                                                                         (|#%app|
+                                                                                          rktio_envvars_free
+                                                                                          (unsafe-place-local-ref
+                                                                                           cell.1)
+                                                                                          envvars_0)
+                                                                                         (void))
                                                                                        (begin
-                                                                                         (end-rktio)
-                                                                                         (unsafe-end-atomic)
-                                                                                         (let ((base-msg_0
-                                                                                                "process creation failed"))
-                                                                                           (raise
-                                                                                            (let ((app_0
-                                                                                                   (let ((msg_0
-                                                                                                          (string-append
-                                                                                                           base-msg_0
-                                                                                                           "\n  system error: "
-                                                                                                           (format-rktio-system-error-message
-                                                                                                            r_0))))
-                                                                                                     (error-message->adjusted-string
-                                                                                                      'subprocess
-                                                                                                      'racket/primitive
-                                                                                                      msg_0
-                                                                                                      'racket/primitive))))
-                                                                                              (|#%app|
-                                                                                               exn:fail
-                                                                                               app_0
-                                                                                               (current-continuation-marks))))))
-                                                                                       (void))
-                                                                                     (let ((in_0
-                                                                                            (let ((fd_0
-                                                                                                   (|#%app|
-                                                                                                    rktio_process_result_stdout_fd
-                                                                                                    r_0)))
-                                                                                              (if fd_0
-                                                                                                (open-input-fd.1
-                                                                                                 unsafe-undefined
-                                                                                                 unsafe-undefined
-                                                                                                 fd_0
-                                                                                                 'subprocess-stdout)
-                                                                                                #f))))
-                                                                                       (let ((out_0
-                                                                                              (let ((fd_0
-                                                                                                     (|#%app|
-                                                                                                      rktio_process_result_stdin_fd
-                                                                                                      r_0)))
-                                                                                                (if fd_0
-                                                                                                  (let ((temp21_0
-                                                                                                         (|#%app|
-                                                                                                          rktio_fd_is_terminal
-                                                                                                          (unsafe-place-local-ref
-                                                                                                           cell.1)
-                                                                                                          fd_0)))
-                                                                                                    (open-output-fd.1
-                                                                                                     'infer
-                                                                                                     unsafe-undefined
-                                                                                                     unsafe-undefined
-                                                                                                     temp21_0
-                                                                                                     unsafe-undefined
-                                                                                                     fd_0
-                                                                                                     'subprocess-stdin))
-                                                                                                  #f))))
-                                                                                         (let ((err_0
+                                                                                         (if (vector?
+                                                                                              r_0)
+                                                                                           (begin
+                                                                                             (end-rktio)
+                                                                                             (unsafe-end-atomic)
+                                                                                             (let ((base-msg_0
+                                                                                                    "process creation failed"))
+                                                                                               (raise
+                                                                                                (let ((app_0
+                                                                                                       (let ((msg_0
+                                                                                                              (string-append
+                                                                                                               base-msg_0
+                                                                                                               "\n  system error: "
+                                                                                                               (format-rktio-system-error-message
+                                                                                                                r_0))))
+                                                                                                         (error-message->adjusted-string
+                                                                                                          'subprocess
+                                                                                                          'racket/primitive
+                                                                                                          msg_0
+                                                                                                          'racket/primitive))))
+                                                                                                  (|#%app|
+                                                                                                   exn:fail
+                                                                                                   app_0
+                                                                                                   (current-continuation-marks))))))
+                                                                                           (void))
+                                                                                         (let ((in_0
                                                                                                 (let ((fd_0
                                                                                                        (|#%app|
-                                                                                                        rktio_process_result_stderr_fd
+                                                                                                        rktio_process_result_stdout_fd
                                                                                                         r_0)))
                                                                                                   (if fd_0
                                                                                                     (open-input-fd.1
                                                                                                      unsafe-undefined
                                                                                                      unsafe-undefined
                                                                                                      fd_0
-                                                                                                     'subprocess-stderr)
+                                                                                                     'subprocess-stdout)
                                                                                                     #f))))
-                                                                                           (let ((sp_0
-                                                                                                  (make-subprocess
+                                                                                           (let ((out_0
+                                                                                                  (let ((fd_0
+                                                                                                         (|#%app|
+                                                                                                          rktio_process_result_stdin_fd
+                                                                                                          r_0)))
+                                                                                                    (if fd_0
+                                                                                                      (let ((temp21_0
+                                                                                                             (|#%app|
+                                                                                                              rktio_fd_is_terminal
+                                                                                                              (unsafe-place-local-ref
+                                                                                                               cell.1)
+                                                                                                              fd_0)))
+                                                                                                        (open-output-fd.1
+                                                                                                         'infer
+                                                                                                         unsafe-undefined
+                                                                                                         unsafe-undefined
+                                                                                                         temp21_0
+                                                                                                         unsafe-undefined
+                                                                                                         fd_0
+                                                                                                         'subprocess-stdin))
+                                                                                                      #f))))
+                                                                                             (let ((err_0
+                                                                                                    (let ((fd_0
+                                                                                                           (|#%app|
+                                                                                                            rktio_process_result_stderr_fd
+                                                                                                            r_0)))
+                                                                                                      (if fd_0
+                                                                                                        (open-input-fd.1
+                                                                                                         unsafe-undefined
+                                                                                                         unsafe-undefined
+                                                                                                         fd_0
+                                                                                                         'subprocess-stderr)
+                                                                                                        #f))))
+                                                                                               (let ((sp_0
+                                                                                                      (make-subprocess
+                                                                                                       (|#%app|
+                                                                                                        rktio_process_result_process
+                                                                                                        r_0)
+                                                                                                       #f
+                                                                                                       (eq?
+                                                                                                        group_0
+                                                                                                        'new))))
+                                                                                                 (begin
+                                                                                                   (register-subprocess-finalizer
+                                                                                                    sp_0)
+                                                                                                   (if cust-mode_0
+                                                                                                     (let ((close_0
+                                                                                                            (if (eq?
+                                                                                                                 cust-mode_0
+                                                                                                                 'kill)
+                                                                                                              kill-subprocess
+                                                                                                              (if (eq?
+                                                                                                                   cust-mode_0
+                                                                                                                   'interrupt)
+                                                                                                                interrupt-subprocess
+                                                                                                                (let ((sig_0
+                                                                                                                       (signal-spec->signal
+                                                                                                                        cust-mode_0)))
+                                                                                                                  (|#%name|
+                                                                                                                   close
+                                                                                                                   (lambda (sp_1)
+                                                                                                                     (signal-subprocess
+                                                                                                                      sp_1
+                                                                                                                      sig_0))))))))
+                                                                                                       (set-subprocess-cust-ref!
+                                                                                                        sp_0
+                                                                                                        (|#%app|
+                                                                                                         1/unsafe-custodian-register
+                                                                                                         (current-custodian)
+                                                                                                         sp_0
+                                                                                                         close_0
+                                                                                                         #t
+                                                                                                         #f)))
+                                                                                                     (void))
                                                                                                    (|#%app|
-                                                                                                    rktio_process_result_process
+                                                                                                    rktio_free
                                                                                                     r_0)
-                                                                                                   #f
-                                                                                                   (eq?
-                                                                                                    group_0
-                                                                                                    'new))))
-                                                                                             (begin
-                                                                                               (register-subprocess-finalizer
-                                                                                                sp_0)
-                                                                                               (if cust-mode_0
-                                                                                                 (let ((close_0
-                                                                                                        (if (eq?
-                                                                                                             cust-mode_0
-                                                                                                             'kill)
-                                                                                                          kill-subprocess
-                                                                                                          interrupt-subprocess)))
-                                                                                                   (set-subprocess-cust-ref!
+                                                                                                   (end-rktio)
+                                                                                                   (unsafe-end-atomic)
+                                                                                                   (values
                                                                                                     sp_0
-                                                                                                    (|#%app|
-                                                                                                     1/unsafe-custodian-register
-                                                                                                     (current-custodian)
-                                                                                                     sp_0
-                                                                                                     close_0
-                                                                                                     #t
-                                                                                                     #f)))
-                                                                                                 (void))
-                                                                                               (|#%app|
-                                                                                                rktio_free
-                                                                                                r_0)
-                                                                                               (end-rktio)
-                                                                                               (unsafe-end-atomic)
-                                                                                               (values
-                                                                                                sp_0
-                                                                                                in_0
-                                                                                                out_0
-                                                                                                err_0))))))))))))))))))))))))))))))))))))))))))))))))))
+                                                                                                    in_0
+                                                                                                    out_0
+                                                                                                    err_0))))))))))))))))))))))))))))))))))))))))))))))))))))
 (define 1/subprocess-wait
   (|#%name|
    subprocess-wait
@@ -36423,6 +36472,15 @@
          (let ((app_0 (unsafe-place-local-ref cell.1)))
            (|#%app| rktio_process_pid app_0 (subprocess-process sp_0)))
          (end-rktio))))))
+(define 1/subprocess-group?
+  (|#%name|
+   subprocess-group?
+   (lambda (sp_0)
+     (begin
+       (if (1/subprocess? sp_0)
+         (void)
+         (raise-argument-error 'subprocess-group? "subprocess?" sp_0))
+       (subprocess-is-group? sp_0)))))
 (define kill-subprocess
   (lambda (sp_0)
     (let ((p_0 (subprocess-process sp_0)))
@@ -36435,6 +36493,53 @@
       (if p_0
         (|#%app| rktio_process_interrupt (unsafe-place-local-ref cell.1) p_0)
         #f))))
+(define signal-subprocess
+  (lambda (sp_0 sig_0)
+    (let ((p_0 (subprocess-process sp_0)))
+      (if p_0
+        (|#%app|
+         rktio_process_signal
+         (unsafe-place-local-ref cell.1)
+         p_0
+         sig_0)
+        #f))))
+(define signal-spec->signal
+  (lambda (spec_0)
+    (if (eq? spec_0 'hang-up)
+      1
+      (if (eq? spec_0 'interrupt)
+        2
+        (if (eq? spec_0 'quit)
+          3
+          (if (eq? spec_0 'kill)
+            9
+            (if (eq? spec_0 'terminate)
+              15
+              (if (exact-integer? spec_0)
+                (if (<= 1 spec_0 255) spec_0 #f)
+                #f))))))))
+(define signal-spec-contract
+  "(or/c 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))")
+(define check-signal-supported
+  (lambda (who_0 spec_0 sig_0)
+    (if (|#%app|
+         rktio_process_signal_supported
+         (unsafe-place-local-ref cell.1)
+         sig_0)
+      (void)
+      (raise
+       (let ((app_0
+              (let ((msg_0
+                     (string-append
+                      "signal not supported on this platform\n"
+                      "  signal: "
+                      (error-value->string spec_0))))
+                (error-message->adjusted-string
+                 who_0
+                 'racket/primitive
+                 msg_0
+                 'racket/primitive))))
+         (|#%app| exn:fail:unsupported app_0 (current-continuation-marks)))))))
 (define 1/subprocess-kill
   (|#%name|
    subprocess-kill
@@ -36467,6 +36572,44 @@
                         'racket/primitive))))
                 (|#%app| exn:fail app_0 (current-continuation-marks)))))
            (void)))))))
+(define 1/subprocess-signal
+  (|#%name|
+   subprocess-signal
+   (lambda (sp_0 spec_0)
+     (begin
+       (if (1/subprocess? sp_0)
+         (void)
+         (raise-argument-error 'subprocess-signal "subprocess?" sp_0))
+       (let ((sig_0 (signal-spec->signal spec_0)))
+         (begin
+           (if sig_0
+             (void)
+             (raise-argument-error
+              'subprocess-signal
+              signal-spec-contract
+              spec_0))
+           (begin
+             (check-signal-supported 'subprocess-signal spec_0 sig_0)
+             (let ((r_0
+                    (begin
+                      (start-rktio)
+                      (begin0 (signal-subprocess sp_0 sig_0) (end-rktio)))))
+               (if (vector? r_0)
+                 (let ((base-msg_0 "operation failed"))
+                   (raise
+                    (let ((app_0
+                           (let ((msg_0
+                                  (string-append
+                                   base-msg_0
+                                   "\n  system error: "
+                                   (format-rktio-system-error-message r_0))))
+                             (error-message->adjusted-string
+                              'subprocess-signal
+                              'racket/primitive
+                              msg_0
+                              'racket/primitive))))
+                      (|#%app| exn:fail app_0 (current-continuation-marks)))))
+                 (void))))))))))
 (define no-custodian!
   (lambda (sp_0)
     (if (subprocess-cust-ref sp_0)
@@ -36507,18 +36650,21 @@
   (make-parameter
    #f
    (lambda (v_0)
-     (begin
-       (if (let ((or-part_0 (not v_0)))
-             (if or-part_0
-               or-part_0
-               (let ((or-part_1 (eq? v_0 'kill)))
-                 (if or-part_1 or-part_1 (eq? v_0 'interrupt)))))
-         (void)
-         (raise-argument-error
-          'current-subprocess-custodian-mode
-          "(or/c #f 'kill 'interrupt)"
-          v_0))
-       v_0))
+     (let ((sig_0 (if v_0 (signal-spec->signal v_0) #f)))
+       (begin
+         (if (let ((or-part_0 (not v_0))) (if or-part_0 or-part_0 sig_0))
+           (void)
+           (raise-argument-error
+            'current-subprocess-custodian-mode
+            "(or/c #f 'kill 'interrupt 'terminate 'hang-up 'quit (integer-in 1 255))"
+            v_0))
+         (if sig_0
+           (check-signal-supported
+            'current-subprocess-custodian-mode
+            v_0
+            sig_0)
+           (void))
+         v_0)))
    'current-subprocess-custodian-mode))
 (define 1/subprocess-group-enabled
   (make-parameter #f (lambda (v_0) (if v_0 #t #f)) 'subprocess-group-enabled))
@@ -36539,6 +36685,65 @@
           v_0))
        v_0))
    'current-subprocess-keep-file-descriptors))
+(define reset-signals->flags
+  (lambda (l_0)
+    (letrec*
+     ((for-loop_0
+       (|#%name|
+        for-loop
+        (lambda (flags_0 lst_0)
+          (if (pair? lst_0)
+            (let ((s_0 (unsafe-car lst_0)))
+              (let ((rest_0 (unsafe-cdr lst_0)))
+                (let ((flags_1
+                       (let ((flags_1
+                              (bitwise-ior
+                               flags_0
+                               (if (eq? s_0 'interrupt)
+                                 64
+                                 (if (eq? s_0 'quit) 128 256)))))
+                         (values flags_1))))
+                  (for-loop_0 flags_1 rest_0))))
+            flags_0)))))
+     (for-loop_0 0 l_0))))
+(define 1/current-subprocess-reset-signals
+  (make-parameter
+   '()
+   (lambda (v_0)
+     (begin
+       (if (if (list? v_0)
+             (andmap_2814
+              (lambda (s_0) (memq s_0 '(interrupt quit hang-up)))
+              v_0)
+             #f)
+         (void)
+         (raise-argument-error
+          'current-subprocess-reset-signals
+          "(listof (or/c 'interrupt 'quit 'hang-up))"
+          v_0))
+       v_0))
+   'current-subprocess-reset-signals))
+(define 1/current-subprocess-handshake-timeout
+  (make-parameter
+   1.0
+   (lambda (v_0)
+     (begin
+       (if (let ((or-part_0 (not v_0)))
+             (if or-part_0 or-part_0 (if (real? v_0) (>= v_0 0) #f)))
+         (void)
+         (raise-argument-error
+          'current-subprocess-handshake-timeout
+          "(or/c #f (>=/c 0))"
+          v_0))
+       v_0))
+   'current-subprocess-handshake-timeout))
+(define handshake-timeout->msec
+  (lambda (v_0)
+    (if (not v_0)
+      -1
+      (if (>= v_0 2147483.0)
+        2147483647
+        (inexact->exact (ceiling (* v_0 1000)))))))
 (define 1/shell-execute
   (|#%name|
    shell-execute

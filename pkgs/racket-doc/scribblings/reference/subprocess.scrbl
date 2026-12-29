@@ -103,6 +103,29 @@ the same cases that @racket[subprocess-kill] would have an effect
 (i.e., the subprocess is not known to have terminated), otherwise it
 will fail silently.
 
+On Unix and Mac OS, a subprocess created as a new group or added to a
+group leaves the creating process's group before it unblocks signals,
+and it drops signals that arrived before that point. As a result, a
+signal sent to the creating process's group while the subprocess is
+being created does not reach the subprocess on Linux, and only rarely
+on Mac OS, where a signal already being delivered to the group's
+members can still arrive. A signal sent to the subprocess or its
+group after @racket[subprocess] returns is delivered with the signal
+dispositions that the new program starts with, while a signal sent
+to the subprocess's group before @racket[subprocess] returns may or
+may not reach the new subprocess. To provide the first of those
+guarantees, @racket[subprocess] waits until the new process has left
+the creating process's group and set its signal dispositions. The
+wait is limited by @racket[current-subprocess-handshake-timeout], so
+that a new process that is stopped in the meantime (by a stop signal
+sent to the group that it joins, for example) does not block the
+creating process indefinitely; when the limit is reached,
+@racket[subprocess] returns anyway, and a signal sent before the new
+process gets that far may or may not reach it. Adding to a group
+fails silently,
+as described above, and the subprocess then stays in the creating
+process's group.
+
 The @racket[subprocess] procedure returns four values:
 
 @itemize[
@@ -192,6 +215,9 @@ Example:
 ]
 
 @history[#:changed "6.11.0.1" @elem{Added the @racket[group] argument.}
+         #:changed "9.3.29" @elem{A new group member no longer receives
+         signals sent to the creating process's group while it is
+         created.}
          #:changed "7.4.0.5" @elem{Added waiting for a fifo without a reader
                                    as @racket[stdout] and/or @racket[stderr].}
          #:changed "8.3.0.4" @elem{Added @racket[current-subprocess-custodian-mode] support.}
@@ -262,7 +288,85 @@ current platform:
 
 ]
 
-If an error occurs during termination, the @exnraise[exn:fail].}
+If an error occurs during termination, the @exnraise[exn:fail].
+
+To send a signal other than a kill or an interrupt, use
+@racket[subprocess-signal].}
+
+
+@defproc[(subprocess-signal [subproc subprocess?]
+                            [signal-spec (or/c 'kill 'interrupt 'terminate 'hang-up 'quit
+                                               (integer-in 1 255))])
+         void?]{
+
+Sends a signal to the subprocess represented by @racket[subproc], or to
+its group if it was created as a new group, in the same cases as
+@racket[subprocess-kill] has an effect. The signal is selected by
+@racket[signal-spec]:
+
+@itemlist[
+
+ @item{@racket['kill] --- a kill signal: @tt{SIGKILL}
+       on Unix and Mac OS, @tt{TerminateProcess} on Windows. The
+       process cannot handle or ignore this signal.}
+
+ @item{@racket['interrupt] --- an interrupt signal:
+       @tt{SIGINT} on Unix and Mac OS. On Windows, all processes in
+       the group receive a CTRL-BREAK signal if @racket[subproc] was
+       created as a new group, otherwise no action is taken.}
+
+ @item{@racket['terminate] --- a termination request: @tt{SIGTERM} on
+       Unix and Mac OS, which by default terminates the process but
+       gives it a chance to clean up. On Windows, there is no direct
+       equivalent, and the signal is delivered best-effort: all
+       processes in the group receive a CTRL-BREAK signal if
+       @racket[subproc] was created as a new group, otherwise the
+       process is terminated as for @racket['kill].}
+
+ @item{@racket['hang-up] --- @tt{SIGHUP} on Unix and Mac OS. On
+       Windows, the @exnraise[exn:fail:unsupported].}
+
+ @item{@racket['quit] --- @tt{SIGQUIT} on Unix and Mac OS. On
+       Windows, the @exnraise[exn:fail:unsupported].}
+
+ @item{an exact integer --- the operating system's signal with that
+       number on Unix and Mac OS, which must be less than the
+       system's number of signals (32 on Mac OS, 65 on Linux), or the
+       @exnraise[exn:fail:unsupported]. On Windows, only @racket[2],
+       @racket[9], and @racket[15] are accepted, behaving as
+       @racket['interrupt], @racket['kill], and @racket['terminate],
+       respectively; for any other integer, the
+       @exnraise[exn:fail:unsupported].}
+
+]
+
+If the process was created in its own group by setting the
+@racket[subprocess-group-enabled] parameter to a true value (or with
+@racket['new] as the @racket[_group] argument to @racket[subprocess]),
+then on Unix and Mac OS the signal is sent to all processes in the
+group---but only if @racket[subprocess-status] has never produced a
+non-@racket['running] result for the subprocess and only if functions
+like @racket[subprocess-wait] and @racket[sync] have not detected the
+subprocess's completion. Otherwise, no action is taken (because the
+immediate process is known to have terminated while the continued
+existence of the group is unknown).
+
+Beware that an interrupt signal is not a reliable way to stop a
+process tree: POSIX shells start background jobs with @tt{SIGINT} (and
+@tt{SIGQUIT}) set to be ignored, and that disposition is inherited
+across @tt{exec}, so an entire subprocess tree can silently ignore
+@racket['interrupt] signals when the Racket process itself was started
+in the background. A @racket['terminate] signal is not affected by
+that default and still allows the target process to clean up, which
+makes it the usual choice for gracefully stopping a subprocess; a
+@racket['kill] signal is the non-graceful fallback. Alternatively, the
+@racket[current-subprocess-reset-signals] parameter can restore the
+default disposition of inherited-ignored signals when a subprocess is
+created.
+
+If an error occurs when sending the signal, the @exnraise[exn:fail].
+
+@history[#:added "9.3.29"]}
 
 
 @defproc[(subprocess-pid [subproc subprocess?]) exact-nonnegative-integer?]{
@@ -278,19 +382,37 @@ Returns @racket[#t] if @racket[v] is a subprocess value, @racket[#f]
 otherwise.}
 
 
-@defparam[current-subprocess-custodian-mode mode (or/c #f 'kill 'interrupt)]{
+@defproc[(subprocess-group? [subproc subprocess?]) boolean?]{
+
+Returns @racket[#t] if @racket[subproc] was created as a new OS-level
+process group (see @racket[subprocess] and
+@racket[subprocess-group-enabled]), @racket[#f] otherwise. A signal
+sent via @racket[subprocess-kill] or @racket[subprocess-signal]
+reaches all processes in the group
+only when the result is @racket[#t]; otherwise, it affects just the
+one process.
+
+@history[#:added "9.2.6"]}
+
+
+@defparam[current-subprocess-custodian-mode mode (or/c #f
+                                                       'kill 'interrupt 'terminate 'hang-up 'quit
+                                                       (integer-in 1 255))]{
 
 A @tech{parameter} that determines whether a subprocess (as created by
 @racket[subprocess] or wrappers like @racket[process]) is registered
 with the current @tech{custodian}. If the parameter value is
 @racket[#f], then the subprocess is not registered with the
-custodian---although any created ports are registered. If the
-parameter value is @racket['kill] or @racket['interrupt], then the
-subprocess is shut down through @racket[subprocess-kill], where
-@racket['kill] supplies a @racket[#t] value for the @racket[_force?]
-argument and @racket['interrupt] supplies a @racket[#f] value. The
-shutdown may occur either before or after ports created for the
-subprocess are closed.
+custodian---although any created ports are registered. For any other
+parameter value, the subprocess is shut down through
+@racket[subprocess-signal] with the parameter value as the
+@racket[_signal-spec] argument; for example, @racket['kill] forcibly
+terminates the subprocess, while @racket['terminate] sends a
+termination request (@tt{SIGTERM} on Unix and Mac OS). Setting the
+parameter to a value that @racket[subprocess-signal] would reject as
+not supported on the current platform raises
+@racket[exn:fail:unsupported]. The shutdown may occur either before or
+after ports created for the subprocess are closed.
 
 Custodian-triggered shutdown is limited by details of process handling
 in the host system. For example, @racket[process] and @racket[system]
@@ -299,7 +421,12 @@ case custodian-based termination shuts down the shell process and
 probably not the process started by the shell. See also
 @racket[subprocess-kill]. Process groups (see
 @racket[subprocess-group-enabled]) can address some limitations, but
-not all of them.}
+not all of them.
+
+@history[#:changed "9.2.6" @elem{Added the signal modes besides
+           @racket['kill] and @racket['interrupt].}
+         #:changed "9.3.29" @elem{Raises @racket[exn:fail:unsupported]
+           for a signal that the platform cannot send.}]}
 
 
 @defboolparam[subprocess-group-enabled on?]{
@@ -317,6 +444,61 @@ by @racket[subprocess] or wrappers like @racket[process]. See
 @racket[subprocess] for more information.
 
 @history[#:added "8.3.0.4"]}
+
+
+@defparam[current-subprocess-reset-signals signals (listof (or/c 'interrupt 'quit 'hang-up))]{
+
+A @tech{parameter} that determines which signals are reset to their
+default disposition in a subprocess as created by @racket[subprocess]
+or wrappers like @racket[process], before the new program is started
+in the subprocess. The default is @racket['()], which resets no
+signals.
+
+On Unix and Mac OS, a signal disposition of ``ignored'' is inherited
+across @tt{exec}: a shell starts background jobs with @tt{SIGINT}
+(@racket['interrupt]) and @tt{SIGQUIT} (@racket['quit]) ignored, and
+@exec{nohup} runs a program with @tt{SIGHUP} (@racket['hang-up])
+ignored, so when the Racket process itself was started in one of
+those ways, its subprocesses---and their subprocesses, and so
+on---ignore those signals, too. In particular, sending
+@racket['interrupt] through @racket[subprocess-signal] silently has no
+effect on such a subprocess. Resetting a signal via this parameter
+restores the subprocess's default disposition for the signal, making
+it receivable again.
+
+On Windows, this parameter has no effect, since there is no inherited
+signal disposition to reset.
+
+@history[#:added "9.2.6"]}
+
+
+@defparam[current-subprocess-handshake-timeout timeout (or/c #f (>=/c 0))]{
+
+A @tech{parameter} that determines how long @racket[subprocess] (or a
+wrapper like @racket[process]) waits, on Unix and Mac OS, for a new
+subprocess to report that it has left the creating process's group
+and set its signal dispositions. The wait applies only to a
+subprocess that is created as a new group, added to a group, or
+created with a non-empty @racket[current-subprocess-reset-signals];
+it normally takes well under a millisecond, and no other Racket
+thread in the same @tech{place} runs during the wait.
+
+The parameter's value is a number of seconds or @racket[#f], and the
+default is @racket[1.0]. When the subprocess does not report within
+that time---because it is stopped by a stop signal sent to the group
+that it joins, for example, or because the machine is heavily
+loaded---then @racket[subprocess] returns the subprocess anyway. In
+that case, a signal sent to the subprocess or its group before the
+subprocess gets to that point may be dropped or may act with a signal
+disposition of the creating process, instead of reaching the new
+program. A value of @racket[0] means that @racket[subprocess] never
+waits. A value of @racket[#f] means that there is no limit, so
+@racket[subprocess] blocks for as long as the new subprocess stays
+stopped.
+
+On Windows, this parameter has no effect.
+
+@history[#:added "9.3.33"]}
 
 
 @defproc[(shell-execute [verb (or/c string? #f)]

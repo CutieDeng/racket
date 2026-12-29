@@ -1228,6 +1228,15 @@ typedef struct rktio_process_result_t {
 #define RKTIO_PROCESS_WINDOWS_CHAIN_TERMINATION (1<<3)
 #define RKTIO_PROCESS_NO_CLOSE_FDS              (1<<4)
 #define RKTIO_PROCESS_NO_INHERIT_FDS            (1<<5)
+#define RKTIO_PROCESS_RESET_SIGINT              (1<<6)
+#define RKTIO_PROCESS_RESET_SIGQUIT             (1<<7)
+#define RKTIO_PROCESS_RESET_SIGHUP              (1<<8)
+/* The `RKTIO_PROCESS_RESET_...` flags reset the corresponding signal
+   to its default disposition in the new child process before `exec`
+   on Unix, which is relevant when the signal was inherited as
+   ignored (e.g., SIGINT and SIGQUIT for a shell background job, or
+   SIGHUP under `nohup`, since an ignored disposition survives
+   `exec`). On Windows, these flags have no effect. */
 
 /**
  * Creates a new process running `command` with arguments `argv`,
@@ -1236,6 +1245,19 @@ typedef struct rktio_process_result_t {
  * case a pipe is created for the new process's corresponding stream
  * and reported in the result. The given `stdin_fd` must not be a
  * pending-open descriptor.
+ *
+ * On Unix, a new process that is in a group or has signal
+ * dispositions reset reports when it has left the calling process's
+ * group and set its dispositions, and this function waits for that
+ * report before returning, so that a signal sent afterward reaches
+ * the new process with the dispositions that it starts with. The
+ * wait is limited to `handshake_timeout_msec` milliseconds, or it is
+ * unlimited when `handshake_timeout_msec` is negative. When the limit
+ * is reached (because the new process is stopped by a signal, for
+ * example), the function returns the process as usual, but a signal
+ * sent to it before it gets that far may be dropped or meet an old
+ * disposition. The limit is the caller's choice: nothing else can
+ * make progress in the calling thread during the wait.
  */
 RKTIO_EXTERN rktio_process_result_t *rktio_process(rktio_t *rktio,
    rktio_const_string_t command,
@@ -1247,7 +1269,8 @@ RKTIO_EXTERN rktio_process_result_t *rktio_process(rktio_t *rktio,
    RKTIO_NULLABLE rktio_process_t *group_proc,
    rktio_const_string_t current_directory,
    rktio_envvars_t *envvars,
-   int flags);
+   int flags,
+   int handshake_timeout_msec);
 
 /**
  * Reports the flags that are accepted by `rktio_process` on the
@@ -1272,6 +1295,31 @@ RKTIO_EXTERN rktio_ok_t rktio_process_kill(rktio_t *rktio, rktio_process_t *sp);
  * record.
  */
 RKTIO_EXTERN rktio_ok_t rktio_process_interrupt(rktio_t *rktio, rktio_process_t *sp);
+
+RKTIO_EXTERN rktio_ok_t rktio_process_signal(rktio_t *rktio, rktio_process_t *sp, int sig);
+/* Sends a signal to a process; does not deallocate the process
+   record. If the process was created as a group, the signal goes to
+   the whole group. The portable `RKTIO_SIGNAL_...` values below are
+   translated to the corresponding OS signal; on Unix, any other
+   positive `sig` is passed on to kill()/killpg() as-is, while on
+   Windows, any other value reports `RKTIO_ERROR_UNSUPPORTED`. On
+   Windows, `RKTIO_SIGNAL_KILL` terminates the process,
+   `RKTIO_SIGNAL_INTERRUPT` sends a Ctrl-Break event to a group (and
+   does nothing for a non-group process), and
+   `RKTIO_SIGNAL_TERMINATE` is best-effort: it sends Ctrl-Break to a
+   group and terminates a non-group process. */
+#define RKTIO_SIGNAL_HANGUP    1
+#define RKTIO_SIGNAL_INTERRUPT 2
+#define RKTIO_SIGNAL_QUIT      3
+#define RKTIO_SIGNAL_KILL      9
+#define RKTIO_SIGNAL_TERMINATE 15
+
+RKTIO_EXTERN_ATOMIC_NOERR rktio_bool_t rktio_process_signal_supported(rktio_t *rktio, int sig);
+/* Reports whether `rktio_process_signal` can send `sig` on this
+   platform: on Unix, a portable `RKTIO_SIGNAL_...` value or any OS
+   signal number from 1 up to (not including) the OS's signal count;
+   on Windows, only `RKTIO_SIGNAL_INTERRUPT`, `RKTIO_SIGNAL_KILL`, and
+   `RKTIO_SIGNAL_TERMINATE`. */
 
 /**
  * Deallocates a process record, whether or not the process has

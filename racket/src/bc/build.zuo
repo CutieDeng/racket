@@ -683,6 +683,7 @@
 
         ;; Phase2 "cstartup.inc" generation as a compiled form of "startup.inc"
         [:target ,phase2/cstartup.inc (,(at-source "src/startup.inc")
+                                       ,(at-source "src/schminc.h")
                                        ,(input-data-target 'cify cify-mode)
                                        ,(input-data-target 'version (racket-version)))
                  ,(lambda (path token)
@@ -1130,6 +1131,7 @@
 
         ;; Phase1 startup
         [:target ,startup1.o (,(at-source "src/startup.c") ,@common-headers
+                                                           ,(at-source "src/schminc.h")
                                                            ,phase1/cstartup.inc
                                                            ,(at-source "src/startup.inc"))
                  ,(lambda (path token)
@@ -1311,6 +1313,8 @@
                src-names)
 
         [:depend ,(at-dir "xsrc/startup.c") (,phase2/cstartup.inc)]
+        [:depend ,(at-dir "xsrc/env.c") (,(at-source "src/schminc.h"))]
+        [:depend ,(at-dir "xsrc/read.c") (,(at-source "src/schminc.h"))]
 
         ;; Main file compiled for 3m
         ,@(map (lambda (main.c gracket?)

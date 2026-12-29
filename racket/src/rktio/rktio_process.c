@@ -9,6 +9,7 @@
 # include <sys/wait.h>
 # include <errno.h>
 # include <unistd.h>
+# include <poll.h>
 # ifdef USE_ULIMIT
 #  include <ulimit.h>
 # endif
@@ -24,6 +25,8 @@
 #ifdef RKTIO_SYSTEM_UNIX
 static void reliably_copy_or_move_fd(int src_fd, int target_fd, int move);
 static void close_non_standard_fd(int fd);
+static void child_signal_dispositions(int flags);
+static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd, int timeout_msec);
 # ifdef RKTIO_HAS_CLOEXEC
 static void disable_fd_cloexec(int fd);
 #  ifdef RKTIO_USE_PTHREADS
@@ -854,9 +857,27 @@ rktio_status_t *rktio_process_status(rktio_t *rktio, rktio_process_t *sp)
   return result;
 }
 
-static int do_subprocess_kill(rktio_t *rktio, rktio_process_t *sp, int as_kill)
+static int do_subprocess_kill(rktio_t *rktio, rktio_process_t *sp, int sig)
 {
 #if defined(RKTIO_SYSTEM_UNIX)
+  /* Translate portable signal specifiers; other positive values are
+     passed on to kill()/killpg() as-is: */
+  switch (sig) {
+  case RKTIO_SIGNAL_HANGUP:    sig = SIGHUP;  break;
+  case RKTIO_SIGNAL_INTERRUPT: sig = SIGINT;  break;
+  case RKTIO_SIGNAL_QUIT:      sig = SIGQUIT; break;
+  case RKTIO_SIGNAL_KILL:      sig = SIGKILL; break;
+  case RKTIO_SIGNAL_TERMINATE: sig = SIGTERM; break;
+  default:
+    if (sig <= 0) {
+      /* Disallow, since 0 or negative values to kill() would mean
+         something different than signaling `sp`: */
+      set_racket_error(RKTIO_ERROR_UNSUPPORTED);
+      return 0;
+    }
+    break;
+  }
+
 # if defined(CENTRALIZED_SIGCHILD)
   {
     int status;
@@ -892,7 +913,7 @@ static int do_subprocess_kill(rktio_t *rktio, rktio_process_t *sp, int as_kill)
   while (1) {
 
     if (sp->is_group) {
-      if (!killpg(sp->pid, as_kill ? SIGKILL : SIGINT)) {
+      if (!killpg(sp->pid, sig)) {
         centralized_wait_resume();
         return 1;
       }
@@ -907,7 +928,7 @@ static int do_subprocess_kill(rktio_t *rktio, rktio_process_t *sp, int as_kill)
       }
 # endif
     } else {
-      if (!kill(sp->pid, as_kill ? SIGKILL : SIGINT)) {
+      if (!kill(sp->pid, sig)) {
         centralized_wait_resume();
         return 1;
       }
@@ -924,7 +945,26 @@ static int do_subprocess_kill(rktio_t *rktio, rktio_process_t *sp, int as_kill)
 
   return 0;
 #endif
-#if defined(RKTIO_SYSTEM_WINDOWS)  
+#if defined(RKTIO_SYSTEM_WINDOWS)
+  int as_kill;
+
+  switch (sig) {
+  case RKTIO_SIGNAL_KILL:
+    as_kill = 1;
+    break;
+  case RKTIO_SIGNAL_INTERRUPT:
+    as_kill = 0;
+    break;
+  case RKTIO_SIGNAL_TERMINATE:
+    /* Best effort: Ctrl-Break for a group, terminate a non-group
+       process: */
+    as_kill = !sp->is_group;
+    break;
+  default:
+    set_racket_error(RKTIO_ERROR_UNSUPPORTED);
+    return 0;
+  }
+
   if (as_kill || sp->is_group) {
     DWORD w;
 
@@ -953,12 +993,37 @@ static int do_subprocess_kill(rktio_t *rktio, rktio_process_t *sp, int as_kill)
 
 int rktio_process_kill(rktio_t *rktio, rktio_process_t *sp)
 {
-  return do_subprocess_kill(rktio, sp, 1);
+  return do_subprocess_kill(rktio, sp, RKTIO_SIGNAL_KILL);
 }
 
 int rktio_process_interrupt(rktio_t *rktio, rktio_process_t *sp)
 {
-  return do_subprocess_kill(rktio, sp, 0);
+  return do_subprocess_kill(rktio, sp, RKTIO_SIGNAL_INTERRUPT);
+}
+
+int rktio_process_signal(rktio_t *rktio, rktio_process_t *sp, int sig)
+{
+  return do_subprocess_kill(rktio, sp, sig);
+}
+
+rktio_bool_t rktio_process_signal_supported(rktio_t *rktio, int sig)
+{
+  switch (sig) {
+  case RKTIO_SIGNAL_INTERRUPT:
+  case RKTIO_SIGNAL_KILL:
+  case RKTIO_SIGNAL_TERMINATE:
+    return 1;
+  }
+#if defined(RKTIO_SYSTEM_UNIX)
+  switch (sig) {
+  case RKTIO_SIGNAL_HANGUP:
+  case RKTIO_SIGNAL_QUIT:
+    return 1;
+  }
+  return (sig >= 1) && (sig < NSIG);
+#else
+  return 0;
+#endif
 }
 
 void rktio_process_forget(rktio_t *rktio, rktio_process_t *sp)
@@ -1322,6 +1387,11 @@ int rktio_process_allowed_flags(rktio_t *rktio)
   flags |= (RKTIO_PROCESS_WINDOWS_EXACT_CMDLINE
             | RKTIO_PROCESS_WINDOWS_CHAIN_TERMINATION);
 #endif
+#ifdef RKTIO_SYSTEM_UNIX
+  flags |= (RKTIO_PROCESS_RESET_SIGINT
+            | RKTIO_PROCESS_RESET_SIGQUIT
+            | RKTIO_PROCESS_RESET_SIGHUP);
+#endif
   return flags;
 }
 
@@ -1334,7 +1404,7 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
                                       rktio_fd_t *stdout_fd, rktio_fd_t *stdin_fd, rktio_fd_t *stderr_fd,
                                       rktio_process_t *group_proc,
                                       const char *current_directory, rktio_envvars_t *envvars,
-                                      int flags)
+                                      int flags, int handshake_timeout_msec)
 {
   rktio_process_result_t *result;
   intptr_t to_subprocess[2], from_subprocess[2], err_subprocess[2];
@@ -1480,6 +1550,9 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
   /*--------------------------------------*/
 
   {
+    sigset_t fork_saved_sigs;
+    int need_hs;
+    intptr_t hs[2];
 #if defined(CENTRALIZED_SIGCHILD)
     centralized_starting_child();
 #else
@@ -1512,63 +1585,152 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
       new_argv[i] = NULL;
     }
 
-    /* avoid race in configuring file descriptors to have O_CLOEXEC */
-    rktio_cloexec_lock();
+    /* Signals and `fork`. Two goals:
+
+        (a) A signal sent to the child once this function has returned
+            acts with the disposition that the child `exec`s with. Its
+            handler in this process must not run in the child (it would
+            consume the signal), and a disposition being reset from an
+            inherited SIG_IGN must not discard it.
+
+        (b) A child in a new or existing process group does not get a
+            signal sent to this process's group around the `fork`: it
+            is not a member of that group once this function returns.
+
+       All signals are blocked across `fork`, so a signal for the child
+       stays pending there. A child in a process group leaves this
+       process's group first, while still blocked, and then discards
+       whatever is pending, since a pending signal cannot be told apart
+       by sender (b). It then sets its final dispositions and only then
+       unblocks. For (a), a child in a group or with reset dispositions
+       writes a byte to `hs` once its dispositions are final, and this
+       process waits for that byte before returning, so a signal it
+       sends afterward cannot be discarded or meet an old disposition.
+       Other children do not need `hs`: nothing in them discards a
+       signal, and a pending one is delivered when they unblock.
+
+       The wait is bounded by `handshake_timeout_msec`, because a
+       child can be stopped before it writes the byte: SIGSTOP cannot
+       be blocked, and a child that has joined an existing group gets
+       one that is sent to that group. This function is called with
+       the scheduler unable to run anything else, so it gives up
+       waiting and returns without (a) for that child. */
+    need_hs = (new_process_group || group_proc
+               || (flags & (RKTIO_PROCESS_RESET_SIGINT
+                            | RKTIO_PROCESS_RESET_SIGQUIT
+                            | RKTIO_PROCESS_RESET_SIGHUP)));
+
+    /* `rktio_make_os_pipe` sets O_CLOEXEC under the cloexec lock
+       itself, so it is called before taking that lock */
+    if (need_hs
+        && rktio_make_os_pipe(rktio, hs, RKTIO_NO_INHERIT_INPUT | RKTIO_NO_INHERIT_OUTPUT)) {
+      /* error is recorded; clean up as for a failed `fork` */
+      pid = -1;
+    } else {
+      /* avoid race in configuring file descriptors to have O_CLOEXEC */
+      rktio_cloexec_lock();
+
+      {
+        sigset_t all_sigs;
+        sigfillset(&all_sigs);
+        sigprocmask(SIG_BLOCK, &all_sigs, &fork_saved_sigs);
+      }
 
 #if defined(__QNX__)
-    pid = vfork();
+      pid = vfork();
 #elif defined(SUBPROCESS_USE_FORK1)
-    pid = fork1();
+      pid = fork1();
 #else
-    pid = fork();
+      pid = fork();
 #endif
 
-    if (pid > 0) {
-      /* This is the original process, which needs to manage the 
-         newly created child process. */
+      if (pid > 0) {
+        /* This is the original process, which needs to manage the 
+           newly created child process. */
 
-      rktio_cloexec_unlock();
+        sigprocmask(SIG_SETMASK, &fork_saved_sigs, NULL);
 
-      if (new_process_group || group_proc) {
-        /* there's a race condition between this use and the exec(),
-           and there's a race condition between the other setpgid() in
-           the child processand sending signals from the parent
-           process; so, we set in both, and at least one will
-           succeed; we could perform better error checking, since
-           EACCES is the only expected error */
-        int pgid = pid;
-        if (group_proc)
-          pgid = group_proc->pid;
-        setpgid(pid, pgid); /* note: silent failure */
-      }
+        if (need_hs)
+          rktio_reliably_close(hs[1]);
+
+        rktio_cloexec_unlock();
+
+        if (new_process_group || group_proc) {
+          /* there's a race condition between this use and the exec(),
+             and there's a race condition between the other setpgid() in
+             the child processand sending signals from the parent
+             process; so, we set in both, and at least one will
+             succeed; we could perform better error checking, since
+             EACCES is the only expected error */
+          int pgid = pid;
+          if (group_proc)
+            pgid = group_proc->pid;
+          setpgid(pid, pgid); /* note: silent failure */
+        }
+
+        if (need_hs) {
+          /* wait until the child's dispositions are final, up to a
+             time limit; EOF means that the child exited first, and
+             its status is collected as usual */
+          wait_for_child_handshake(rktio, hs[0], handshake_timeout_msec);
+          rktio_reliably_close(hs[0]);
+        }
 
 #if defined(CENTRALIZED_SIGCHILD)
-      {
-        rktio_signal_handle_t *signal_fd;
-        int status;
-        signal_fd = rktio_get_signal_handle(rktio);
-        centralized_register_child(pid, new_process_group || group_proc, signal_fd, &status);
+        {
+          rktio_signal_handle_t *signal_fd;
+          int status;
+          signal_fd = rktio_get_signal_handle(rktio);
+          centralized_register_child(pid, new_process_group || group_proc, signal_fd, &status);
 
-        /* printf("SUBPROCESS  %i\n", pid); */
-      }
+          /* printf("SUBPROCESS  %i\n", pid); */
+        }
 #else
-      sc->next = rktio->system_children;
-      rktio->system_children = sc;
-      sc->id = pid;
+        sc->next = rktio->system_children;
+        rktio->system_children = sc;
+        sc->id = pid;
 #endif
-    } else if (!pid) {
-      /* This is the new child process */
-      if (new_process_group || group_proc) {
-        /* see also setpgid above */
-        int actual_pid = getpid();
-        int pgid = actual_pid;
-        if (group_proc)
-          pgid = group_proc->pid;
-        setpgid(actual_pid, pgid); /* note: silent failure */
+      } else if (!pid) {
+        /* This is the new child process, with all signals blocked;
+           see the comment before `fork` */
+
+        if (new_process_group || group_proc) {
+          /* see also setpgid above */
+          int actual_pid = getpid();
+          int pgid = actual_pid;
+          if (group_proc)
+            pgid = group_proc->pid;
+          setpgid(actual_pid, pgid); /* note: silent failure */
+          rktio_discard_pending_signals();
+        }
+
+        child_signal_dispositions(flags);
+
+        if (need_hs) {
+          /* this process's copy of `hs[0]` is still open, so the
+             write cannot fail with EPIPE or raise SIGPIPE when the
+             parent has stopped waiting and closed its end */
+          char b = 0;
+          while ((write(hs[1], &b, 1) == -1) && (errno == EINTR)) {
+          }
+          rktio_reliably_close(hs[0]);
+          rktio_reliably_close(hs[1]);
+        }
+
+        {
+          sigset_t empty_sigs;
+          sigemptyset(&empty_sigs);
+          sigprocmask(SIG_SETMASK, &empty_sigs, NULL);
+        }
+      } else {
+        sigprocmask(SIG_SETMASK, &fork_saved_sigs, NULL);
+        get_posix_error();
+        if (need_hs) {
+          rktio_reliably_close(hs[0]);
+          rktio_reliably_close(hs[1]);
+        }
+        rktio_cloexec_unlock();
       }
-    } else {
-      get_posix_error();
-      rktio_cloexec_unlock();
     }
 
 #if !defined(CENTRALIZED_SIGCHILD)
@@ -1674,8 +1836,6 @@ rktio_process_result_t *rktio_process(rktio_t *rktio,
 
         rktio_close_fds_after_fork(close_after_len, 0, 1, 2);
       }
-
-      rktio_restore_modified_signal_handlers();
 
       /* Set real CWD: */
       if (!rktio_set_current_directory(rktio, current_directory)) {
@@ -1794,6 +1954,70 @@ static void reliably_copy_or_move_fd(int src_fd, int target_fd, int move)
     } while (errid == -1 && errno == EINTR);
     if (move) {
       rktio_reliably_close(src_fd);
+    }
+  }
+}
+
+/* In a new child, before `exec`: the dispositions it will `exec` with.
+   A signal that `flags` asks to reset gets SIG_DFL directly, without
+   first getting back its original disposition: when that is an
+   inherited SIG_IGN, setting it discards the signal if one is pending
+   (POSIX: blocked or not), such as a SIGINT the parent sent as soon as
+   `fork` returned, and setting SIG_DFL afterwards does not bring it
+   back. */
+static void child_signal_dispositions(int flags)
+{
+  int reset[3], n = 0, i;
+
+  if (flags & RKTIO_PROCESS_RESET_SIGINT)
+    reset[n++] = SIGINT;
+  if (flags & RKTIO_PROCESS_RESET_SIGQUIT)
+    reset[n++] = SIGQUIT;
+  if (flags & RKTIO_PROCESS_RESET_SIGHUP)
+    reset[n++] = SIGHUP;
+
+  rktio_restore_modified_signal_dispositions_except(reset, n);
+  for (i = 0; i < n; i++)
+    signal(reset[i], SIG_DFL);
+}
+
+/* in the parent: returns when the child's handshake byte or EOF is
+   available on `fd`, or when `timeout_msec` milliseconds have passed;
+   a negative `timeout_msec` means no time limit. This uses poll()
+   directly, independent of HAVE_POLL_SYSCALL: that setting selects
+   how rktio poll sets are implemented, not whether the system has
+   poll() (POSIX.1-2001), and select() cannot wait on a descriptor
+   numbered FD_SETSIZE or above. */
+static void wait_for_child_handshake(rktio_t *rktio, intptr_t fd, int timeout_msec)
+{
+  double start = 0.0;
+  int remaining = ((timeout_msec < 0) ? -1 : timeout_msec), r;
+  struct pollfd pfd;
+
+  if (timeout_msec >= 0)
+    start = rktio_get_inexact_monotonic_milliseconds(rktio);
+
+  while (1) {
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    r = poll(&pfd, 1, remaining);
+    if (r > 0) {
+      /* a byte, EOF, or an error is ready, so this does not block */
+      char b;
+      while ((read(fd, &b, 1) == -1) && (errno == EINTR)) {
+      }
+      return;
+    } else if (!r || ((errno != EINTR) && (errno != EAGAIN))) {
+      /* timeout, or `poll` itself failed in a way that trying again
+         does not help: don't wait */
+      return;
+    } else if (timeout_msec >= 0) {
+      /* interrupted, or a transient failure: wait for the rest */
+      double elapsed = rktio_get_inexact_monotonic_milliseconds(rktio) - start;
+      if ((elapsed < 0) || (elapsed >= timeout_msec))
+        return;
+      remaining = timeout_msec - (int)elapsed;
     }
   }
 }

@@ -48,6 +48,14 @@
 (define-constant RKTIO_PROCESS_WINDOWS_CHAIN_TERMINATION (<< 1 3))
 (define-constant RKTIO_PROCESS_NO_CLOSE_FDS (<< 1 4))
 (define-constant RKTIO_PROCESS_NO_INHERIT_FDS (<< 1 5))
+(define-constant RKTIO_PROCESS_RESET_SIGINT (<< 1 6))
+(define-constant RKTIO_PROCESS_RESET_SIGQUIT (<< 1 7))
+(define-constant RKTIO_PROCESS_RESET_SIGHUP (<< 1 8))
+(define-constant RKTIO_SIGNAL_HANGUP 1)
+(define-constant RKTIO_SIGNAL_INTERRUPT 2)
+(define-constant RKTIO_SIGNAL_QUIT 3)
+(define-constant RKTIO_SIGNAL_KILL 9)
+(define-constant RKTIO_SIGNAL_TERMINATE 15)
 (define-constant RKTIO_PROCESS_ERROR -2)
 (define-constant RKTIO_PROCESS_DONE 1)
 (define-constant RKTIO_PROCESS_RUNNING 0)
@@ -926,7 +934,8 @@
   ((ref (nullable rktio_process_t)) group_proc)
   (rktio_const_string_t current_directory)
   ((ref rktio_envvars_t) envvars)
-  (int flags)))
+  (int flags)
+  (int handshake_timeout_msec)))
 (define-function () int rktio_process_allowed_flags (((ref rktio_t) rktio)))
 (define-function
  ()
@@ -945,6 +954,17 @@
  rktio_ok_t
  rktio_process_interrupt
  (((ref rktio_t) rktio) ((ref rktio_process_t) sp)))
+(define-function/errno
+ #f
+ ()
+ rktio_ok_t
+ rktio_process_signal
+ (((ref rktio_t) rktio) ((ref rktio_process_t) sp) (int sig)))
+(define-function
+ ()
+ rktio_bool_t
+ rktio_process_signal_supported
+ (((ref rktio_t) rktio) (int sig)))
 (define-function
  ()
  void
