@@ -313,8 +313,10 @@
      (|#%app| (|#%app| 1/exit-handler) v)))
 
   (set-scheduler-lock-callbacks! (lambda () (1/make-semaphore 1))
-                                 unsafe-semaphore-wait
-                                 unsafe-semaphore-post)
+                                 unsafe-semaphore-wait/interruptible
+                                 unsafe-semaphore-post
+                                 scheduler-lock-break-cell
+                                 scheduler-lock-region-key)
 
   (set-scheduler-atomicity-callbacks! (lambda ()
                                         (start-atomic))
