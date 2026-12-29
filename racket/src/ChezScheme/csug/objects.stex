@@ -349,7 +349,9 @@ indiscriminately.
 %----------------------------------------------------------------------------
 \entryheader
 \formdef{car-cas!}{\categoryprocedure}{(car-cas! \var{pair} \var{old-obj} \var{new-obj})}
+\formdef{car-cas!}{\categoryprocedure}{(car-cas! \var{pair} \var{old-obj} \var{new-obj} \var{retries})}
 \formdef{cdr-cas!}{\categoryprocedure}{(cdr-cas! \var{pair} \var{old-obj} \var{new-obj})}
+\formdef{cdr-cas!}{\categoryprocedure}{(cdr-cas! \var{pair} \var{old-obj} \var{new-obj} \var{retries})}
 \returns \scheme{#t} if \var{pair} is changed, \scheme{#f} otherwise
 \listlibraries
 \endentryheader
@@ -364,6 +366,13 @@ If the content of \var{pair} that would be replaced is not \scheme{eq?} to \var{
 On an architecture with a weak memory model, \scheme{car-cas!} and \scheme{cdr-cas!} can
 spuriously fail, leaving \var{pair} unchanged and returning
 \scheme{#f} even if the current value in \var{pair} is \var{old-obj}.
+A spurious failure happens when a store-conditional instruction loses its
+reservation, which a write to nearby memory can cause.
+When an attempt fails and the old value is still in place, the operation
+tries again, up to \var{retries} times.
+The argument \var{retries} must be an exact integer between 0 and 255,
+and it defaults to 3.
+A spurious failure remains possible after the last attempt.
 On success, no memory ordering is implied, which means that
 \scheme{memory-order-acquire} and/or \scheme{memory-order-release} may be
 needed to complete an intended synchronization.
@@ -943,6 +952,7 @@ See also the description of fixnum-only vectors (fxvectors) below.
 %----------------------------------------------------------------------------
 \entryheader
 \formdef{vector-cas!}{\categoryprocedure}{(vector-cas! \var{vector} \var{n} \var{old-obj} \var{new-obj})}
+\formdef{vector-cas!}{\categoryprocedure}{(vector-cas! \var{vector} \var{n} \var{old-obj} \var{new-obj} \var{retries})}
 \returns \scheme{#t} if \var{vector} is changed, \scheme{#f} otherwise
 \listlibraries
 \endentryheader
@@ -958,7 +968,15 @@ is not \scheme{eq?} to \var{old-obj}, then
 On an architecture with a weak memory model, \scheme{vector-cas!} can
 spuriously fail, leaving \var{vector} unchanged and returning
 \scheme{#f} even if the current value of element \var{n} is
-\var{old-obj}. On success, no memory ordering is implied, which means
+\var{old-obj}.
+A spurious failure happens when a store-conditional instruction loses its
+reservation, which a write to nearby memory can cause.
+When an attempt fails and the old value is still in place, the operation
+tries again, up to \var{retries} times.
+The argument \var{retries} must be an exact integer between 0 and 255,
+and it defaults to 3.
+A spurious failure remains possible after the last attempt.
+On success, no memory ordering is implied, which means
 that \scheme{memory-order-acquire} and/or \scheme{memory-order-release}
 may be needed to complete an intended synchronization.
 
@@ -2059,6 +2077,7 @@ Any attempt to modify an immutable box causes an exception to be raised.
 %----------------------------------------------------------------------------
 \entryheader
 \formdef{box-cas!}{\categoryprocedure}{(box-cas! \var{box} \var{old-obj} \var{new-obj})}
+\formdef{box-cas!}{\categoryprocedure}{(box-cas! \var{box} \var{old-obj} \var{new-obj} \var{retries})}
 \returns \scheme{#t} if \var{box} is changed, \scheme{#f} otherwise
 \listlibraries
 \endentryheader
@@ -2073,6 +2092,13 @@ If the content of \var{box} that would be replaced is not \scheme{eq?} to \var{o
 On an architecture with a weak memory model, \scheme{box-cas!} can
 spuriously fail, leaving \var{box} unchanged and returning
 \scheme{#f} even if the current value in \var{box} is \var{old-obj}.
+A spurious failure happens when a store-conditional instruction loses its
+reservation, which a write to nearby memory can cause.
+When an attempt fails and the old value is still in place, the operation
+tries again, up to \var{retries} times.
+The argument \var{retries} must be an exact integer between 0 and 255,
+and it defaults to 3.
+A spurious failure remains possible after the last attempt.
 On success, no memory ordering is implied, which means that
 \scheme{memory-order-acquire} and/or \scheme{memory-order-release} may be
 needed to complete an intended synchronization.

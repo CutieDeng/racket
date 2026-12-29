@@ -60,6 +60,14 @@
         (loop)))
     (equal? x '(3 b)))
   (error? (car-cas! 'a 'b 'c))
+  ;; optional number of retries
+  (let ([x (cons 'a 'b)])
+    (and (not (car-cas! x 'c 'd 0))
+         (retry-for-spurious (car-cas! x 'a 1 0))
+         (retry-for-spurious (car-cas! x 1 (list 2) (string->number "255")))
+         (equal? (car x) '(2))))
+  (error? (car-cas! (cons 1 2) 'b 'c 256)) ; not a valid retry count
+  (error? (car-cas! 'a 'b 'c 0)) ; not a pair
   (let ()
     (define ps
       (let loop ([i 100])
@@ -98,6 +106,14 @@
         (loop)))
     (equal? x '(a . 3)))
   (error? (cdr-cas! 'a 'b 'c))
+  ;; optional number of retries
+  (let ([x (cons 'a 'b)])
+    (and (not (cdr-cas! x 'c 'd 0))
+         (retry-for-spurious (cdr-cas! x 'b 1 0))
+         (retry-for-spurious (cdr-cas! x 1 (list 2) (string->number "255")))
+         (equal? (cdr x) '(2))))
+  (error? (cdr-cas! (cons 1 2) 'b 'c 256)) ; not a valid retry count
+  (error? (cdr-cas! 'a 'b 'c 0)) ; not a pair
   (let ()
     (define ps
       (let loop ([i 100])

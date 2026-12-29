@@ -117,6 +117,10 @@ In both cases, it works like `test` but uses `compare` instead of `equal?`.
 
 (define wrong-result-retries (make-parameter 0))
 
+;; For a compare-and-set that is expected to succeed: operations like
+;; `box-cas!` are allowed to fail spuriously, leaving the old value in place
+(define cas-retries 10)
+
 (define-values (test test/compare)
   (let ()
     (define (test* expect fun args kws kvs cmp)
@@ -144,7 +148,7 @@ In both cases, it works like `test` but uses `compare` instead of `equal?`.
                     (positive? (wrong-result-retries)))
                (printf "TRY AGAIN\n")
                (parameterize ([wrong-result-retries (sub1 (wrong-result-retries))])
-                 (test* expect fun args kws kvs))]
+                 (test* expect fun args kws kvs cmp))]
               [else
                (unless ok?
                  (record-error (list res expect form))

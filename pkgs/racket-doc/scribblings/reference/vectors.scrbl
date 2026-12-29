@@ -123,12 +123,15 @@ Like @racket[vector-length], @racket[vector-ref], and
 @defproc[(vector-cas! [vec (and/c vector? (not/c immutable?) (not/c impersonator?))]
                       [pos exact-nonnegative-integer?]
                       [old-v any/c]
-                      [new-v any/c])
+                      [new-v any/c]
+                      [retries byte? 3])
          boolean?]{
 
-Compare and set operation for vectors. See @racket[box-cas!].
+Compare and set operation for vectors. See @racket[box-cas!], including
+for the meaning of @racket[retries].
 
-@history[#:added "6.11.0.2"]
+@history[#:added "6.11.0.2"
+         #:changed "9.3.41" @elem{Added the @racket[retries] argument.}]
 }
 
 @defproc[(vector->list [vec vector?]) list?]{

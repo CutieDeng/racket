@@ -359,6 +359,12 @@
 
 (define-constant scheme-version #x0a050001)
 
+;; A compare-and-set that is built from a load-exclusive and a
+;; store-exclusive instruction can fail even though the location holds
+;; the old value. The `*-cas!` operations try again up to this many
+;; times by default when that happens.
+(define-constant default-cas-retries 3)
+
 (define-syntax define-machine-types
   (lambda (x)
     (syntax-case x ()

@@ -18,12 +18,24 @@ primvars.mo:Expected error testing (environment (quote (chezscheme)) (quote (che
 primvars.mo:Expected error testing (environment (quote (chezscheme)) (quote (chezscheme)) (quote #f)): Exception in environment: invalid library reference #f
 primvars.mo:Expected error testing (base-exception-handler (quote 0)): Exception in default-exception-handler: 0 is not a procedure
 primvars.mo:Expected error testing (base-exception-handler (quote #f)): Exception in default-exception-handler: #f is not a procedure
+primvars.mo:Expected error testing (box-cas! &a 1.0+2.0i 1.0+2.0i (quote -1)): Exception: variable &a is not bound
+primvars.mo:Expected error testing (box-cas! &a 1.0+2.0i 1.0+2.0i (quote 256)): Exception: variable &a is not bound
+primvars.mo:Expected error testing (box-cas! &a 1.0+2.0i 1.0+2.0i (quote "a")): Exception: variable &a is not bound
+primvars.mo:Expected error testing (box-cas! &a 1.0+2.0i 1.0+2.0i (quote #f)): Exception: variable &a is not bound
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (quote 0)): Exception in call-in-continuation: 1.0+2.0i is not a continuation
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (quote #f)): Exception in call-in-continuation: 1.0+2.0i is not a continuation
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (quote 8) values): Exception in call-in-continuation: 1.0+2.0i is not a continuation
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (quote #f) values): Exception in call-in-continuation: 1.0+2.0i is not a continuation
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (current-continuation-marks) (quote 0)): Exception in call-in-continuation: 1.0+2.0i is not a continuation
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (current-continuation-marks) (quote #f)): Exception in call-in-continuation: 1.0+2.0i is not a continuation
+primvars.mo:Expected error testing (car-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote -1)): Exception in car-cas!: invalid retry count -1
+primvars.mo:Expected error testing (car-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote 256)): Exception in car-cas!: invalid retry count 256
+primvars.mo:Expected error testing (car-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote "a")): Exception in car-cas!: invalid retry count "a"
+primvars.mo:Expected error testing (car-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote #f)): Exception in car-cas!: invalid retry count #f
+primvars.mo:Expected error testing (cdr-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote -1)): Exception in cdr-cas!: invalid retry count -1
+primvars.mo:Expected error testing (cdr-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote 256)): Exception in cdr-cas!: invalid retry count 256
+primvars.mo:Expected error testing (cdr-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote "a")): Exception in cdr-cas!: invalid retry count "a"
+primvars.mo:Expected error testing (cdr-cas! (quote (quote (0 . 0))) 1.0+2.0i 1.0+2.0i (quote #f)): Exception in cdr-cas!: invalid retry count #f
 primvars.mo:Expected error testing (eval 1.0+2.0i (quote ((a . b)))): Exception in compile: ((a . b)) is not an environment
 primvars.mo:Expected error testing (eval 1.0+2.0i (quote #f)): Exception in compile: #f is not an environment
 primvars.mo:Expected error testing (expand 1.0+2.0i (quote ((a . b)))): Exception in sc-expand: ((a . b)) is not an environment
@@ -700,6 +712,10 @@ primvars.mo:Expected error in mat trace-output-port: "trace-output-port: #<input
 5_2.mo:Expected error in mat set-car!: "set-car!: a is not a pair".
 5_2.mo:Expected error in mat set-cdr!: "set-cdr!: a is not a pair".
 5_2.mo:Expected error in mat car-cas!: "car-cas!: a is not a pair".
+5_2.mo:Expected error in mat car-cas!: "car-cas!: invalid retry count 256".
+5_2.mo:Expected error in mat car-cas!: "car-cas!: a is not a pair".
+5_2.mo:Expected error in mat cdr-cas!: "cdr-cas!: a is not a pair".
+5_2.mo:Expected error in mat cdr-cas!: "cdr-cas!: invalid retry count 256".
 5_2.mo:Expected error in mat cdr-cas!: "cdr-cas!: a is not a pair".
 5_2.mo:Expected error in mat c....r-errors: "caar: incorrect list structure (a . b)".
 5_2.mo:Expected error in mat c....r-errors: "cadr: incorrect list structure (a . b)".
@@ -4559,6 +4575,9 @@ cp0.mo:Expected error in mat expand/optimize-output: "expand/optimize-output: #<
 5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 5 is not a valid index for #(4 5 3)".
 5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 67108864 is not a valid index for #(4 5 3)".
 5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 1099511627776 is not a valid index for #(4 5 3)".
+5_6.mo:Expected error in mat vector-cas!: "vector-cas!: invalid retry count -1".
+5_6.mo:Expected error in mat vector-cas!: "vector-cas!: invalid retry count 256".
+5_6.mo:Expected error in mat vector-cas!: "vector-cas!: 5 is not a valid index for #(4 5 3)".
 5_6.mo:Expected error in mat stencil-vector: "stencil-vector: invalid mask x".
 5_6.mo:Expected error in mat stencil-vector: "stencil-vector: invalid mask -1".
 5_6.mo:Expected error in mat stencil-vector: "stencil-vector: mask 0 does not match given number of items 1".
@@ -4633,6 +4652,10 @@ cp0.mo:Expected error in mat expand/optimize-output: "expand/optimize-output: #<
 5_8.mo:Expected error in mat box-cas!: "incorrect argument count in call (box-cas! bx1 1)".
 5_8.mo:Expected error in mat box-cas!: "box-cas!: 1 is not a mutable box".
 5_8.mo:Expected error in mat box-cas!: "box-cas!: #&1 is not a mutable box".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count -1".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count 256".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: invalid retry count a".
+5_8.mo:Expected error in mat box-cas!: "box-cas!: 1 is not a mutable box".
 6.mo:Expected error in mat port-operations: "open-input-file: failed for nonexistent file: no such file or directory".
 6.mo:Expected error in mat port-operations: "open-input-file: failed for nonexistent file: no such file or directory".
 6.mo:Expected error in mat port-operations: "open-output-file: failed for /nonexistent/directory/nonexistent/file: no such file or directory".

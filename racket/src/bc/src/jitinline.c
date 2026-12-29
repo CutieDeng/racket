@@ -194,12 +194,32 @@ int scheme_inlined_binary_prim(Scheme_Object *o, Scheme_Object *_app, mz_jit_sta
           || inlineable_struct_prim(o, jitter, 2, 2));
 }
 
+/* The optional last argument of a compare-and-set, a number of
+   retries, has no effect here, because the operation never fails
+   spuriously. A checked operation is inlined only when that argument
+   is a literal byte, so that generated code doesn't have to check it. */
+static int is_cas_with_unchecked_retries(Scheme_Object *rator, Scheme_App_Rec *app)
+{
+  Scheme_Object *retries;
+
+  if (!(((app->num_args == 4) && IS_NAMED_PRIM(rator, "box-cas!"))
+        || ((app->num_args == 5) && IS_NAMED_PRIM(rator, "vector-cas!"))))
+    return 0;
+
+  retries = app->args[app->num_args];
+
+  return !(SCHEME_INTP(retries)
+           && (SCHEME_INT_VAL(retries) >= 0)
+           && (SCHEME_INT_VAL(retries) <= 255));
+}
+
 int scheme_inlined_nary_prim(Scheme_Object *o, Scheme_Object *_app, mz_jit_state *jitter)
 {
   int n = ((Scheme_App_Rec *)_app)->num_args;
 
   return ((SCHEME_PRIMP(o)
            && (SCHEME_PRIM_PROC_OPT_FLAGS(o) & SCHEME_PRIM_IS_NARY_INLINED)
+           && !is_cas_with_unchecked_retries(o, (Scheme_App_Rec *)_app)
            && (n >= ((Scheme_Primitive_Proc *)o)->mina)
            && (n <= ((Scheme_Primitive_Proc *)o)->mu.maxa))
           || inlineable_struct_prim(o, jitter, n, n));
@@ -4608,6 +4628,8 @@ int scheme_generate_inlined_nary(mz_jit_state *jitter, Scheme_App_Rec *app, int 
     return 0;
   if (app->num_args > ((Scheme_Primitive_Proc *)rator)->mu.maxa)
     return 0;
+  if (is_cas_with_unchecked_retries(rator, app))
+    return 0;
 
   scheme_direct_call_count++;
 
@@ -4753,6 +4775,16 @@ int scheme_generate_inlined_nary(mz_jit_state *jitter, Scheme_App_Rec *app, int 
         (void)jit_bmci_ul(reffail, JIT_R0, 0x1);
       }
       __END_TINY_JUMPS__(1);
+      CHECK_LIMIT();
+      if (for_type != scheme_box_type) {
+        /* fail if index is out of range; the unsigned comparison
+           covers a negative index */
+        __START_SHORT_JUMPS__(1);
+        jit_ldxi_l(JIT_R2, JIT_R1, &SCHEME_VEC_SIZE(0x0));
+        jit_rshi_ul(JIT_V1, JIT_R0, 1);
+        (void)jit_bler_ul(reffail, JIT_R2, JIT_V1);
+        __END_SHORT_JUMPS__(1);
+      }
     }
     CHECK_LIMIT();
 
@@ -4763,9 +4795,9 @@ int scheme_generate_inlined_nary(mz_jit_state *jitter, Scheme_App_Rec *app, int 
       mz_rs_ldxi(JIT_R0, 1); /* old val */
       mz_rs_ldxi(JIT_V1, 2); /* new val */
       
-      /* pop off 3 arguments */
-      mz_rs_inc(3);
-      mz_runstack_popped(jitter, 3);
+      /* pop off arguments, including any number of retries */
+      mz_rs_inc(c);
+      mz_runstack_popped(jitter, c);
     } else {
       if (for_type == scheme_vector_type)
         jit_addi_l(JIT_R1, JIT_R1, (intptr_t)&SCHEME_VEC_ELS(0x0));
@@ -4778,9 +4810,9 @@ int scheme_generate_inlined_nary(mz_jit_state *jitter, Scheme_App_Rec *app, int 
       mz_rs_ldxi(JIT_R0, 2); /* old val */
       mz_rs_ldxi(JIT_V1, 3); /* new val */
       
-      /* pop off 4 arguments */
-      mz_rs_inc(4);
-      mz_runstack_popped(jitter, 4);
+      /* pop off arguments, including any number of retries */
+      mz_rs_inc(c);
+      mz_runstack_popped(jitter, c);
     }
 
     if (for_branch) {
