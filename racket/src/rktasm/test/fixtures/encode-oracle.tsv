@@ -1,0 +1,451 @@
+# 行	clang 21 (known 收 / unknown 拒)	参考编码 (llvm 23.1.5 -show-encoding)	GNU as 2.47 (ok / 缺特性 lacks / 拒 reject)	rktasm (inst: 写成 .inst 该编码; text: 原样; reject: 校验拒)
+bti	known	D503241F	ok	text
+bti r	unknown	D503241F	ok	inst
+setgop [x3]!, x2!	unknown	1DDF0043	ok	inst
+setgom [x3]!, x2!	unknown	1DDF4043	ok	inst
+setgoe [x3]!, x2!	unknown	1DDF8043	ok	inst
+setgopn [x3]!, x2!	unknown	1DDF2043	ok	inst
+setgomn [x3]!, x2!	unknown	1DDF6043	ok	inst
+setgoen [x3]!, x2!	unknown	1DDFA043	ok	inst
+setgopt [x3]!, x2!	unknown	1DDF1043	ok	inst
+setgomt [x3]!, x2!	unknown	1DDF5043	ok	inst
+setgoet [x3]!, x2!	unknown	1DDF9043	ok	inst
+setgoptn [x3]!, x2!	unknown	1DDF3043	ok	inst
+setgomtn [x3]!, x2!	unknown	1DDF7043	ok	inst
+setgoetn [x3]!, x2!	unknown	1DDFB043	ok	inst
+plbi alle2is, x0	unknown	D50CA300	lacks	inst
+plbi alle2os, x0	unknown	D50CA100	lacks	inst
+plbi alle1is, x0	unknown	D50CA380	lacks	inst
+plbi alle1os, x0	unknown	D50CA180	lacks	inst
+plbi vmalle1is, x0	unknown	D508A300	lacks	inst
+plbi vmalle1os, x0	unknown	D508A100	lacks	inst
+plbi alle2isnxs, x0	unknown	D50CAB00	lacks	inst
+plbi alle2osnxs, x0	unknown	D50CA900	lacks	inst
+plbi alle1isnxs, x0	unknown	D50CAB80	lacks	inst
+plbi alle1osnxs, x0	unknown	D50CA980	lacks	inst
+plbi vmalle1isnxs, x0	unknown	D508AB00	lacks	inst
+plbi vmalle1osnxs, x0	unknown	D508A900	lacks	inst
+PLBI ALLE3	unknown	D50EA71F	ok	inst
+PLBI ALLE3IS	unknown	D50EA31F	ok	inst
+PLBI ALLE3OS	unknown	D50EA11F	ok	inst
+PLBI ALLE2	unknown	D50CA71F	ok	inst
+PLBI ALLE2IS	unknown	D50CA31F	ok	inst
+PLBI ALLE2OS	unknown	D50CA11F	ok	inst
+PLBI ALLE1	unknown	D50CA79F	ok	inst
+PLBI ALLE1IS	unknown	D50CA39F	ok	inst
+PLBI ALLE1OS	unknown	D50CA19F	ok	inst
+PLBI VMALLE1	unknown	D508A71F	ok	inst
+PLBI VMALLE1IS	unknown	D508A31F	ok	inst
+PLBI VMALLE1OS	unknown	D508A11F	ok	inst
+PLBI ASIDE1, X3	unknown	D508A743	ok	inst
+PLBI ASIDE1IS, X3	unknown	D508A343	ok	inst
+PLBI ASIDE1OS, X3	unknown	D508A143	ok	inst
+PLBI PERME3, X3	unknown	D50EA723	ok	inst
+PLBI PERME3IS, X3	unknown	D50EA323	ok	inst
+PLBI PERME3OS, X3	unknown	D50EA123	ok	inst
+PLBI PERME2, X3	unknown	D50CA723	ok	inst
+PLBI PERME2IS, X3	unknown	D50CA323	ok	inst
+PLBI PERME2OS, X3	unknown	D50CA123	ok	inst
+PLBI PERME1, X3	unknown	D508A723	ok	inst
+PLBI PERME1IS, X3	unknown	D508A323	ok	inst
+PLBI PERME1OS, X3	unknown	D508A123	ok	inst
+PLBI ALLE3NXS	unknown	D50EAF1F	ok	inst
+PLBI ALLE3ISNXS	unknown	D50EAB1F	ok	inst
+PLBI ALLE3OSNXS	unknown	D50EA91F	ok	inst
+PLBI ALLE2NXS	unknown	D50CAF1F	ok	inst
+PLBI ALLE2ISNXS	unknown	D50CAB1F	ok	inst
+PLBI ALLE2OSNXS	unknown	D50CA91F	ok	inst
+PLBI ALLE1NXS	unknown	D50CAF9F	ok	inst
+PLBI ALLE1ISNXS	unknown	D50CAB9F	ok	inst
+PLBI ALLE1OSNXS	unknown	D50CA99F	ok	inst
+PLBI VMALLE1NXS	unknown	D508AF1F	ok	inst
+PLBI VMALLE1ISNXS	unknown	D508AB1F	ok	inst
+PLBI VMALLE1OSNXS	unknown	D508A91F	ok	inst
+PLBI ASIDE1NXS, X3	unknown	D508AF43	ok	inst
+PLBI ASIDE1ISNXS, X3	unknown	D508AB43	ok	inst
+PLBI ASIDE1OSNXS, X3	unknown	D508A943	ok	inst
+PLBI PERME3NXS, X3	unknown	D50EAF23	ok	inst
+PLBI PERME3ISNXS, X3	unknown	D50EAB23	ok	inst
+PLBI PERME3OSNXS, X3	unknown	D50EA923	ok	inst
+PLBI PERME2NXS, X3	unknown	D50CAF23	ok	inst
+PLBI PERME2ISNXS, X3	unknown	D50CAB23	ok	inst
+PLBI PERME2OSNXS, X3	unknown	D50CA923	ok	inst
+PLBI PERME1NXS, X3	unknown	D508AF23	ok	inst
+PLBI PERME1ISNXS, X3	unknown	D508AB23	ok	inst
+PLBI PERME1OSNXS, X3	unknown	D508A923	ok	inst
+PLBI PERMAE1, X3	unknown	D508A763	ok	inst
+PLBI PERMAE1IS, X3	unknown	D508A363	ok	inst
+PLBI PERMAE1OS, X3	unknown	D508A163	ok	inst
+PLBI PERMAE1NXS, X3	unknown	D508AF63	ok	inst
+PLBI PERMAE1ISNXS, X3	unknown	D508AB63	ok	inst
+PLBI PERMAE1OSNXS, X3	unknown	D508A963	ok	inst
+TENTER #32	unknown	D4E00400	ok	inst
+TENTER #32, NB	unknown	D4E20400	ok	inst
+TEXIT	unknown	D6FF03E0	ok	inst
+TEXIT NB	unknown	D6FF07E0	ok	inst
+dc cvap, x7	known	D50B7C27	ok	text
+bti c	known	D503245F	ok	text
+bti j	known	D503249F	ok	text
+bti jc	known	D50324DF	ok	text
+dc igvac, x0	known	D5087660	ok	text
+dc igsw, x1	known	D5087681	ok	text
+dc cgsw, x2	known	D5087A82	ok	text
+dc cigsw, x3	known	D5087E83	ok	text
+dc cgvac, x4	known	D50B7A64	ok	text
+dc cgvap, x5	known	D50B7C65	ok	text
+dc cgvadp, x6	known	D50B7D66	ok	text
+dc cigvac, x7	known	D50B7E67	ok	text
+dc gva, x8	known	D50B7468	ok	text
+dc igdvac, x9	known	D50876A9	ok	text
+dc igdsw, x10	known	D50876CA	ok	text
+dc cgdsw, x11	known	D5087ACB	ok	text
+dc cigdsw, x12	known	D5087ECC	ok	text
+dc cgdvac, x13	known	D50B7AAD	ok	text
+dc cgdvap, x14	known	D50B7CAE	ok	text
+dc cgdvadp, x15	known	D50B7DAF	ok	text
+dc cigdvac, x16	known	D50B7EB0	ok	text
+dc gzva, x17	known	D50B7491	ok	text
+dc cvadp, x7	known	D50B7D27	ok	text
+ld64b x0, [x13]	known	F83FD1A0	ok	text
+st64b x14, [x13]	known	F83F91AE	ok	text
+ld64b x2, [x13, #0]	unknown	F83FD1A2	ok	reject
+st64b x16, [x13, #0]	unknown	F83F91B0	ok	reject
+ld64b x0, [sp]	known	F83FD3E0	ok	text
+ld64b x2, [sp, #0]	unknown	F83FD3E2	ok	reject
+st64b x14, [sp]	known	F83F93EE	ok	text
+st64b x16, [sp, #0]	unknown	F83F93F0	ok	reject
+prfm pldslckeep, [x3]	known	F9800066	ok	text
+prfm pldslcstrm, [x3]	known	F9800067	ok	text
+prfm plislckeep, [x3]	known	F980006E	ok	text
+prfm plislcstrm, [x3]	known	F980006F	ok	text
+prfm pstslckeep, [x3]	known	F9800076	ok	text
+prfm pstslcstrm, [x3]	known	F9800077	ok	text
+dc cigdpapa, x0	known	D50E7EA0	ok	text
+dc cipapa, x0	known	D50E7E20	ok	text
+dc cigdpae, x0	known	D50C7EE0	ok	text
+dc cipae, x0	known	D50C7E00	ok	text
+dc civaoc, x12	known	D50B7F0C	ok	text
+dc cigdvaoc, x0	known	D50B7FE0	ok	text
+dc cvaoc, x13	known	D50B7B0D	ok	text
+dc cgdvaoc, x1	known	D50B7BE1	ok	text
+prfm ir, [x0]	unknown	F9800018	ok	inst
+prfm ir, [x2, #800]	unknown	F9819058	ok	inst
+dc CIGDVAPS, x3	known	D5087FA3	ok	text
+dc CIVAPS, x3	known	D5087F23	ok	text
+GIC CDAFF, x3	unknown	D508C163	ok	inst
+GIC CDDI, x3	unknown	D508C203	ok	inst
+GIC CDDIS, x3	unknown	D508C103	ok	inst
+GIC CDEN, x3	unknown	D508C123	ok	inst
+GIC CDEOI	unknown	D508C1FF	reject	reject
+GIC CDHM, x3	unknown	D508C223	ok	inst
+GIC CDPEND, x3	unknown	D508C183	ok	inst
+GIC CDPRI, x3	unknown	D508C143	ok	inst
+GIC CDRCFG, x3	unknown	D508C1A3	ok	inst
+GICR x3, CDIA	unknown	D528C303	ok	inst
+GICR x3, CDNMIA	unknown	D528C323	ok	inst
+GIC VDAFF, x3	unknown	D50CC163	ok	inst
+GIC VDDI, x3	unknown	D50CC203	ok	inst
+GIC VDDIS, x3	unknown	D50CC103	ok	inst
+GIC VDEN, x3	unknown	D50CC123	ok	inst
+GIC VDHM, x3	unknown	D50CC223	ok	inst
+GIC VDPEND, x3	unknown	D50CC183	ok	inst
+GIC VDPRI, x3	unknown	D50CC143	ok	inst
+GIC VDRCFG, x3	unknown	D50CC1A3	ok	inst
+GIC LDAFF, x3	unknown	D50EC163	ok	inst
+GIC LDDI, x3	unknown	D50EC203	ok	inst
+GIC LDDIS, x3	unknown	D50EC103	ok	inst
+GIC LDEN, x3	unknown	D50EC123	ok	inst
+GIC LDHM, x3	unknown	D50EC223	ok	inst
+GIC LDPEND, x3	unknown	D50EC183	ok	inst
+GIC LDPRI, x3	unknown	D50EC143	ok	inst
+GIC LDRCFG, x3	unknown	D50EC1A3	ok	inst
+GSB SYS	unknown	D508C01F	ok	inst
+GSB ACK	unknown	D508C03F	ok	inst
+shuh	unknown	D503265F	ok	inst
+shuh ph	unknown	D503267F	ok	inst
+stcph	unknown	D503269F	ok	inst
+ldap x0, x1, [x2]	unknown	D9415840	ok	inst
+ldap x0, x1, [x2, #0]	unknown	D9415840	ok	inst
+ldapp x0, x1, [x2]	unknown	D9417840	ok	inst
+ldapp x0, x1, [x2, #0]	unknown	D9417840	ok	inst
+stlp x0, x1, [x2, #0]	unknown	D9015840	ok	inst
+stlp x0, x1, [x2]	unknown	D9015840	ok	inst
+dc zgbva, x0	unknown	D50B74A0	ok	inst
+dc gbva, x0	unknown	D50B74E0	ok	inst
+prfm pldl1keep, [sp, #8]	known	F98007E0	ok	text
+prfm pldl1strm, [x3]	known	F9800061	ok	text
+prfm pldl2keep, [x5,#16]	known	F98008A2	ok	text
+prfm pldl2strm, [x2]	known	F9800043	ok	text
+prfm pldl3keep, [x5]	known	F98000A4	ok	text
+prfm pldl3strm, [x6]	known	F98000C5	ok	text
+prfm plil1keep, [sp, #8]	known	F98007E8	ok	text
+prfm plil1strm, [x3]	known	F9800069	ok	text
+prfm plil2keep, [x5,#16]	known	F98008AA	ok	text
+prfm plil2strm, [x2]	known	F980004B	ok	text
+prfm plil3keep, [x5]	known	F98000AC	ok	text
+prfm plil3strm, [x6]	known	F98000CD	ok	text
+prfm pstl1keep, [sp, #8]	known	F98007F0	ok	text
+prfm pstl1strm, [x3]	known	F9800071	ok	text
+prfm pstl2keep, [x5,#16]	known	F98008B2	ok	text
+prfm pstl2strm, [x2]	known	F9800053	ok	text
+prfm pstl3keep, [x5]	known	F98000B4	ok	text
+prfm pstl3strm, [x6]	known	F98000D5	ok	text
+prfm #25, [sp]	known	F98003F9	ok	text
+dc zva, x12	known	D50B742C	ok	text
+dc ivac, xzr	known	D508763F	ok	text
+dc isw, x2	known	D5087642	ok	text
+dc cvac, x9	known	D50B7A29	ok	text
+dc csw, x10	known	D5087A4A	ok	text
+dc cvau, x0	known	D50B7B20	ok	text
+dc civac, x3	known	D50B7E23	ok	text
+dc cisw, x30	known	D5087E5E	ok	text
+fdot v0.2s, v0.4h, v0.4h	unknown	0E80FC00	ok	inst
+fdot v10.2s, v10.4h, v10.4h	unknown	0E8AFD4A	ok	inst
+fdot v31.2s, v31.4h, v31.4h	unknown	0E9FFFFF	ok	inst
+fdot v0.4s, v0.8h, v0.8h	unknown	4E80FC00	ok	inst
+fdot v10.4s, v10.8h, v10.8h	unknown	4E8AFD4A	ok	inst
+fdot v31.4s, v31.8h, v31.8h	unknown	4E9FFFFF	ok	inst
+fdot v0.2s, v0.4h, v0.2h[0]	unknown	0F409000	ok	inst
+fdot v10.2s, v0.4h, v0.2h[0]	unknown	0F40900A	ok	inst
+fdot v21.2s, v0.4h, v0.2h[0]	unknown	0F409015	ok	inst
+fdot v31.2s, v0.4h, v0.2h[0]	unknown	0F40901F	ok	inst
+fdot v0.2s, v10.4h, v0.2h[0]	unknown	0F409140	ok	inst
+fdot v10.2s, v10.4h, v0.2h[0]	unknown	0F40914A	ok	inst
+fdot v21.2s, v10.4h, v0.2h[0]	unknown	0F409155	ok	inst
+fdot v31.2s, v10.4h, v0.2h[0]	unknown	0F40915F	ok	inst
+fdot v0.4s, v21.8h, v31.2h[3]	unknown	4F7F9AA0	ok	inst
+fdot v10.4s, v21.8h, v31.2h[3]	unknown	4F7F9AAA	ok	inst
+fdot v21.4s, v21.8h, v31.2h[3]	unknown	4F7F9AB5	ok	inst
+fdot v31.4s, v21.8h, v31.2h[3]	unknown	4F7F9ABF	ok	inst
+fdot v0.4s, v31.8h, v31.2h[3]	unknown	4F7F9BE0	ok	inst
+fdot v10.4s, v31.8h, v31.2h[3]	unknown	4F7F9BEA	ok	inst
+fdot v21.4s, v31.8h, v31.2h[3]	unknown	4F7F9BF5	ok	inst
+fdot v31.4s, v31.8h, v31.2h[3]	unknown	4F7F9BFF	ok	inst
+fmmla v0.4s, v0.8h, v0.8h	unknown	4E40EC00	ok	inst
+fmmla v10.4s, v10.8h, v10.8h	unknown	4E4AED4A	ok	inst
+fmmla v21.4s, v21.8h, v21.8h	unknown	4E55EEB5	ok	inst
+fmmla v31.4s, v31.8h, v31.8h	unknown	4E5FEFFF	ok	inst
+fmmla v0.8h, v0.8h, v0.8h	unknown	4EC0EC00	ok	inst
+fmmla v10.8h, v10.8h, v10.8h	unknown	4ECAED4A	ok	inst
+fmmla v21.8h, v21.8h, v21.8h	unknown	4ED5EEB5	ok	inst
+fmmla v31.8h, v31.8h, v31.8h	unknown	4EDFEFFF	ok	inst
+prfm pldl1keep, [x0, #0]	known	F9800000	ok	text
+prfm pldl1keep, [x0, #8]	known	F9800400	ok	text
+prfm pldl1keep, [x0, #256]	known	F9808000	ok	text
+addqp z0.b, z1.b, z2.b	unknown	04227820	ok	inst
+addsubp z0.b, z1.b, z2.b	unknown	04227C20	ok	inst
+addqp z0.b, z0.b, z0.b	unknown	04207800	ok	inst
+addqp z31.b, z31.b, z31.b	unknown	043F7BFF	ok	inst
+addqp z0.h, z0.h, z0.h	unknown	04607800	ok	inst
+addqp z31.h, z31.h, z31.h	unknown	047F7BFF	ok	inst
+addqp z0.s, z0.s, z0.s	unknown	04A07800	ok	inst
+addqp z31.s, z31.s, z31.s	unknown	04BF7BFF	ok	inst
+addqp z0.d, z0.d, z0.d	unknown	04E07800	ok	inst
+addqp z31.d, z31.d, z31.d	unknown	04FF7BFF	ok	inst
+addsubp z0.b, z0.b, z0.b	unknown	04207C00	ok	inst
+addsubp z31.b, z31.b, z31.b	unknown	043F7FFF	ok	inst
+addsubp z0.h, z0.h, z0.h	unknown	04607C00	ok	inst
+addsubp z31.h, z31.h, z31.h	unknown	047F7FFF	ok	inst
+addsubp z0.s, z0.s, z0.s	unknown	04A07C00	ok	inst
+addsubp z31.s, z31.s, z31.s	unknown	04BF7FFF	ok	inst
+addsubp z0.d, z0.d, z0.d	unknown	04E07C00	ok	inst
+addsubp z31.d, z31.d, z31.d	unknown	04FF7FFF	ok	inst
+sabal z0.h, z0.b, z0.b	unknown	4440D400	ok	inst
+sabal z31.h, z31.b, z31.b	unknown	445FD7FF	ok	inst
+sabal z0.s, z0.h, z0.h	unknown	4480D400	ok	inst
+sabal z31.s, z31.h, z31.h	unknown	449FD7FF	ok	inst
+sabal z0.d, z0.s, z0.s	unknown	44C0D400	ok	inst
+sabal z31.d, z31.s, z31.s	unknown	44DFD7FF	ok	inst
+sabal z0.h, z1.b, z2.b	unknown	4442D420	ok	inst
+uabal z0.h, z0.b, z0.b	unknown	4440DC00	ok	inst
+uabal z31.h, z31.b, z31.b	unknown	445FDFFF	ok	inst
+uabal z0.s, z0.h, z0.h	unknown	4480DC00	ok	inst
+uabal z31.s, z31.h, z31.h	unknown	449FDFFF	ok	inst
+uabal z0.d, z0.s, z0.s	unknown	44C0DC00	ok	inst
+uabal z31.d, z31.s, z31.s	unknown	44DFDFFF	ok	inst
+uabal z0.h, z1.b, z2.b	unknown	4442DC20	ok	inst
+subp z0.b, p0/m, z0.b, z0.b	unknown	4410A000	ok	inst
+subp z31.b, p7/m, z31.b, z31.b	unknown	4410BFFF	ok	inst
+subp z0.h, p0/m, z0.h, z0.h	unknown	4450A000	ok	inst
+subp z31.h, p7/m, z31.h, z31.h	unknown	4450BFFF	ok	inst
+subp z0.s, p0/m, z0.s, z0.s	unknown	4490A000	ok	inst
+subp z31.s, p7/m, z31.s, z31.s	unknown	4490BFFF	ok	inst
+subp z0.d, p0/m, z0.d, z0.d	unknown	44D0A000	ok	inst
+subp z31.d, p7/m, z31.d, z31.d	unknown	44D0BFFF	ok	inst
+subp z0.b, p0/m, z0.b, z1.b	unknown	4410A020	ok	inst
+bfmmla z0.h, z0.h, z0.h	unknown	64E0E000	ok	inst
+bfmmla z10.h, z10.h, z10.h	unknown	64EAE14A	ok	inst
+bfmmla z21.h, z21.h, z21.h	unknown	64F5E2B5	ok	inst
+bfmmla z31.h, z31.h, z31.h	unknown	64FFE3FF	ok	inst
+bfmmla z0.h, z1.h, z2.h	unknown	64E2E020	ok	inst
+fcvtzsn z0.b, { z2.h, z3.h }	unknown	654D3040	ok	inst
+fcvtzun z0.b, { z2.h, z3.h }	unknown	654D3440	ok	inst
+scvtf z0.h, z1.b	unknown	654C3020	ok	inst
+scvtflt z0.h, z1.b	unknown	654C3820	ok	inst
+ucvtf z0.h, z1.b	unknown	654C3420	ok	inst
+ucvtflt z0.h, z1.b	unknown	654C3C20	ok	inst
+fcvtzsn z0.b, { z0.h, z1.h }	unknown	654D3000	ok	inst
+fcvtzsn z31.b, { z0.h, z1.h }	unknown	654D301F	ok	inst
+fcvtzsn z0.b, { z30.h, z31.h }	unknown	654D33C0	ok	inst
+fcvtzsn z31.b, { z30.h, z31.h }	unknown	654D33DF	ok	inst
+fcvtzsn z0.h, { z0.s, z1.s }	unknown	658D3000	ok	inst
+fcvtzsn z31.h, { z0.s, z1.s }	unknown	658D301F	ok	inst
+fcvtzsn z0.h, { z30.s, z31.s }	unknown	658D33C0	ok	inst
+fcvtzsn z31.h, { z30.s, z31.s }	unknown	658D33DF	ok	inst
+fcvtzsn z0.s, { z0.d, z1.d }	unknown	65CD3000	ok	inst
+fcvtzsn z31.s, { z0.d, z1.d }	unknown	65CD301F	ok	inst
+fcvtzsn z0.s, { z30.d, z31.d }	unknown	65CD33C0	ok	inst
+fcvtzsn z31.s, { z30.d, z31.d }	unknown	65CD33DF	ok	inst
+fcvtzun z0.b, { z0.h, z1.h }	unknown	654D3400	ok	inst
+fcvtzun z31.b, { z0.h, z1.h }	unknown	654D341F	ok	inst
+fcvtzun z0.b, { z30.h, z31.h }	unknown	654D37C0	ok	inst
+fcvtzun z31.b, { z30.h, z31.h }	unknown	654D37DF	ok	inst
+fcvtzun z0.h, { z0.s, z1.s }	unknown	658D3400	ok	inst
+fcvtzun z31.h, { z0.s, z1.s }	unknown	658D341F	ok	inst
+fcvtzun z0.h, { z30.s, z31.s }	unknown	658D37C0	ok	inst
+fcvtzun z31.h, { z30.s, z31.s }	unknown	658D37DF	ok	inst
+fcvtzun z0.s, { z0.d, z1.d }	unknown	65CD3400	ok	inst
+fcvtzun z31.s, { z0.d, z1.d }	unknown	65CD341F	ok	inst
+fcvtzun z0.s, { z30.d, z31.d }	unknown	65CD37C0	ok	inst
+fcvtzun z31.s, { z30.d, z31.d }	unknown	65CD37DF	ok	inst
+scvtf z0.h, z0.b	unknown	654C3000	ok	inst
+scvtf z31.h, z31.b	unknown	654C33FF	ok	inst
+scvtf z0.s, z0.h	unknown	658C3000	ok	inst
+scvtf z31.s, z31.h	unknown	658C33FF	ok	inst
+scvtf z0.d, z0.s	unknown	65CC3000	ok	inst
+scvtf z31.d, z31.s	unknown	65CC33FF	ok	inst
+scvtflt z0.h, z0.b	unknown	654C3800	ok	inst
+scvtflt z31.h, z31.b	unknown	654C3BFF	ok	inst
+scvtflt z0.s, z0.h	unknown	658C3800	ok	inst
+scvtflt z31.s, z31.h	unknown	658C3BFF	ok	inst
+scvtflt z0.d, z0.s	unknown	65CC3800	ok	inst
+scvtflt z31.d, z31.s	unknown	65CC3BFF	ok	inst
+ucvtf z0.h, z0.b	unknown	654C3400	ok	inst
+ucvtf z31.h, z31.b	unknown	654C37FF	ok	inst
+ucvtf z0.s, z0.h	unknown	658C3400	ok	inst
+ucvtf z31.s, z31.h	unknown	658C37FF	ok	inst
+ucvtf z0.d, z0.s	unknown	65CC3400	ok	inst
+ucvtf z31.d, z31.s	unknown	65CC37FF	ok	inst
+ucvtflt z0.h, z0.b	unknown	654C3C00	ok	inst
+ucvtflt z31.h, z31.b	unknown	654C3FFF	ok	inst
+ucvtflt z0.s, z0.h	unknown	658C3C00	ok	inst
+ucvtflt z31.s, z31.h	unknown	658C3FFF	ok	inst
+ucvtflt z0.d, z0.s	unknown	65CC3C00	ok	inst
+ucvtflt z31.d, z31.s	unknown	65CC3FFF	ok	inst
+sdot z0.h, z0.b, z0.b	unknown	44400000	ok	inst
+sdot z10.h, z10.b, z10.b	unknown	444A014A	ok	inst
+sdot z21.h, z21.b, z21.b	unknown	445502B5	ok	inst
+sdot z31.h, z31.b, z31.b	unknown	445F03FF	ok	inst
+sdot z0.h, z1.b, z2.b	unknown	44420020	ok	inst
+sdot z0.h, z0.b, z0.b[0]	unknown	44200000	ok	inst
+sdot z31.h, z31.b, z7.b[0]	unknown	442703FF	ok	inst
+sdot z0.h, z0.b, z0.b[1]	unknown	44280000	ok	inst
+sdot z31.h, z31.b, z7.b[1]	unknown	442F03FF	ok	inst
+sdot z0.h, z0.b, z0.b[7]	unknown	44780000	ok	inst
+sdot z31.h, z31.b, z7.b[7]	unknown	447F03FF	ok	inst
+sdot z0.h, z1.b, z2.b[0]	unknown	44220020	ok	inst
+udot z0.h, z0.b, z0.b	unknown	44400400	ok	inst
+udot z10.h, z10.b, z10.b	unknown	444A054A	ok	inst
+udot z21.h, z21.b, z21.b	unknown	445506B5	ok	inst
+udot z31.h, z31.b, z31.b	unknown	445F07FF	ok	inst
+udot z0.h, z1.b, z2.b	unknown	44420420	ok	inst
+udot z0.h, z0.b, z0.b[0]	unknown	44200400	ok	inst
+udot z31.h, z31.b, z7.b[0]	unknown	442707FF	ok	inst
+udot z0.h, z0.b, z0.b[1]	unknown	44280400	ok	inst
+udot z31.h, z31.b, z7.b[1]	unknown	442F07FF	ok	inst
+udot z0.h, z0.b, z0.b[7]	unknown	44780400	ok	inst
+udot z31.h, z31.b, z7.b[7]	unknown	447F07FF	ok	inst
+udot z0.h, z1.b, z2.b[0]	unknown	44220420	ok	inst
+luti6 z0.b, { z2.b, z3.b }, z4	unknown	4524AC40	ok	inst
+luti6 z0.h, { z2.h, z3.h }, z4[0]	unknown	4564AC40	ok	inst
+luti6 z0.b, { z0.b, z1.b }, z0	unknown	4520AC00	ok	inst
+luti6 z10.b, { z0.b, z1.b }, z0	unknown	4520AC0A	ok	inst
+luti6 z21.b, { z0.b, z1.b }, z0	unknown	4520AC15	ok	inst
+luti6 z31.b, { z0.b, z1.b }, z0	unknown	4520AC1F	ok	inst
+luti6 z0.b, { z31.b, z0.b }, z31	unknown	453FAFE0	ok	inst
+luti6 z10.b, { z31.b, z0.b }, z31	unknown	453FAFEA	ok	inst
+luti6 z21.b, { z31.b, z0.b }, z31	unknown	453FAFF5	ok	inst
+luti6 z31.b, { z31.b, z0.b }, z31	unknown	453FAFFF	ok	inst
+luti6 z0.h, { z0.h, z1.h }, z0[0]	unknown	4560AC00	ok	inst
+luti6 z10.h, { z0.h, z1.h }, z0[0]	unknown	4560AC0A	ok	inst
+luti6 z21.h, { z0.h, z1.h }, z0[0]	unknown	4560AC15	ok	inst
+luti6 z31.h, { z0.h, z1.h }, z0[0]	unknown	4560AC1F	ok	inst
+luti6 z0.h, { z31.h, z0.h }, z31[1]	unknown	45FFAFE0	ok	inst
+luti6 z10.h, { z31.h, z0.h }, z31[1]	unknown	45FFAFEA	ok	inst
+luti6 z21.h, { z31.h, z0.h }, z31[1]	unknown	45FFAFF5	ok	inst
+luti6 z31.h, { z31.h, z0.h }, z31[1]	unknown	45FFAFFF	ok	inst
+sqrshrn z0.b, { z2.h, z3.h }, #1	unknown	45AF2840	ok	inst
+sqrshrun z0.b, { z0.h, z1.h }, #1	unknown	45AF0800	ok	inst
+sqshrn z0.b, { z0.h, z1.h }, #1	unknown	45AF0000	ok	inst
+sqshrun z0.b, { z0.h, z1.h }, #1	unknown	45AF2000	ok	inst
+uqrshrn z0.b, { z0.h, z1.h }, #1	unknown	45AF3800	ok	inst
+uqshrn z0.b, { z0.h, z1.h }, #1	unknown	45AF1000	ok	inst
+sqrshrn z0.b, { z0.h, z1.h }, #1	unknown	45AF2800	ok	inst
+sqrshrn z31.b, { z30.h, z31.h }, #1	unknown	45AF2BDF	ok	inst
+sqrshrn z31.b, { z30.h, z31.h }, #3	unknown	45AD2BDF	ok	inst
+sqrshrun z31.b, { z30.h, z31.h }, #1	unknown	45AF0BDF	ok	inst
+sqshrn z21.b, { z30.h, z31.h }, #1	unknown	45AF03D5	ok	inst
+sqshrn z31.b, { z30.h, z31.h }, #1	unknown	45AF03DF	ok	inst
+sqshrn z10.b, { z0.h, z1.h }, #8	unknown	45A8000A	ok	inst
+sqshrn z31.b, { z30.h, z31.h }, #8	unknown	45A803DF	ok	inst
+sqshrn z0.h, { z0.s, z1.s }, #1	unknown	45BF0000	ok	inst
+sqshrn z31.h, { z30.s, z31.s }, #1	unknown	45BF03DF	ok	inst
+sqshrn z0.h, { z0.s, z1.s }, #16	unknown	45B00000	ok	inst
+sqshrn z31.h, { z30.s, z31.s }, #16	unknown	45B003DF	ok	inst
+sqshrun z31.b, { z30.h, z31.h }, #1	unknown	45AF23DF	ok	inst
+sqshrun z0.b, { z0.h, z1.h }, #8	unknown	45A82000	ok	inst
+sqshrun z31.b, { z30.h, z31.h }, #8	unknown	45A823DF	ok	inst
+sqshrun z0.h, { z0.s, z1.s }, #1	unknown	45BF2000	ok	inst
+sqshrun z31.h, { z30.s, z31.s }, #1	unknown	45BF23DF	ok	inst
+sqshrun z0.h, { z0.s, z1.s }, #16	unknown	45B02000	ok	inst
+sqshrun z31.h, { z30.s, z31.s }, #16	unknown	45B023DF	ok	inst
+uqrshrn z31.b, { z30.h, z31.h }, #1	unknown	45AF3BDF	ok	inst
+uqshrn z31.b, { z30.h, z31.h }, #1	unknown	45AF13DF	ok	inst
+uqshrn z0.b, { z0.h, z1.h }, #8	unknown	45A81000	ok	inst
+uqshrn z31.b, { z30.h, z31.h }, #8	unknown	45A813DF	ok	inst
+uqshrn z0.h, { z0.s, z1.s }, #1	unknown	45BF1000	ok	inst
+uqshrn z31.h, { z30.s, z31.s }, #1	unknown	45BF13DF	ok	inst
+uqshrn z0.h, { z0.s, z1.s }, #16	unknown	45B01000	ok	inst
+uqshrn z31.h, { z30.s, z31.s }, #16	unknown	45B013DF	ok	inst
+fmmla z0.h, z2.h, z3.h	unknown	64A3E040	ok	inst
+fmmla z0.h, z0.h, z0.h	unknown	64A0E000	ok	inst
+fmmla z10.h, z10.h, z10.h	unknown	64AAE14A	ok	inst
+fmmla z21.h, z21.h, z21.h	unknown	64B5E2B5	ok	inst
+fmmla z31.h, z31.h, z31.h	unknown	64BFE3FF	ok	inst
+fmmla z0.h, z1.h, z2.h	unknown	64A2E020	ok	inst
+luti6 z0.b, zt0, z1	unknown	C0C84020	ok	inst
+luti6 { z0.b, z4.b, z8.b, z12.b }, zt0, { z0 - z2 }	unknown	C09A0000	ok	inst
+luti6 z0.b, zt0, z0	unknown	C0C84000	ok	inst
+luti6 z31.b, zt0, z0	unknown	C0C8401F	ok	inst
+luti6 z0.b, zt0, z31	unknown	C0C843E0	ok	inst
+luti6 z31.b, zt0, z31	unknown	C0C843FF	ok	inst
+luti6 { z8.b - z11.b }, zt0, { z0 - z2 }	unknown	C08A0008	ok	inst
+luti6 { z20.b - z23.b }, zt0, { z0 - z2 }	unknown	C08A0014	ok	inst
+luti6 { z28.b - z31.b }, zt0, { z0 - z2 }	unknown	C08A001C	ok	inst
+luti6 { z1.b, z5.b, z9.b, z13.b }, zt0, { z0 - z2 }	unknown	C09A0001	ok	inst
+luti6 { z2.b, z6.b, z10.b, z14.b }, zt0, { z0 - z2 }	unknown	C09A0002	ok	inst
+luti6 { z3.b, z7.b, z11.b, z15.b }, zt0, { z0 - z2 }	unknown	C09A0003	ok	inst
+luti6 { z16.b, z20.b, z24.b, z28.b }, zt0, { z0 - z2 }	unknown	C09A0010	ok	inst
+luti6 { z17.b, z21.b, z25.b, z29.b }, zt0, { z0 - z2 }	unknown	C09A0011	ok	inst
+luti6 { z18.b, z22.b, z26.b, z30.b }, zt0, { z0 - z2 }	unknown	C09A0012	ok	inst
+luti6 { z19.b, z23.b, z27.b, z31.b }, zt0, { z0 - z2 }	unknown	C09A0013	ok	inst
+prfm pstl1strm, [x10]	known	F9800151	ok	text
+prfm pldl1keep, [x0]	known	F9800000	ok	text
+prfm pldl1strm, [x0]	known	F9800001	ok	text
+prfm pldl2keep, [x0]	known	F9800002	ok	text
+prfm pldl2strm, [x0]	known	F9800003	ok	text
+prfm pldl3keep, [x0]	known	F9800004	ok	text
+prfm pldl3strm, [x0]	known	F9800005	ok	text
+prfm pstl1keep, [x0]	known	F9800010	ok	text
+prfm pstl1strm, [x0]	known	F9800011	ok	text
+prfm pstl2keep, [x0]	known	F9800012	ok	text
+prfm pstl2strm, [x0]	known	F9800013	ok	text
+prfm pstl1strm, [x0, #16]	known	F9800811	ok	text
+prfm pldl1keep, [sp]	known	F98003E0	ok	text
+dc zva, x0	known	D50B7420	ok	text
+dc zva, x5	known	D50B7425	ok	text
+dc cvac, x0	known	D50B7A20	ok	text
+dc cvau, x1	known	D50B7B21	ok	text
+dc civac, x2	known	D50B7E22	ok	text
+fmmla v0.8h, v1.8h, v2.8h	unknown	4EC2EC20	ok	inst
+gic cdeoi, x3	unknown	-	ok	reject

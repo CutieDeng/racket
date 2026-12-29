@@ -1,0 +1,2306 @@
+# 重定位修饰 × 指令位置: clang 21.1.8 (llvm-mc -triple=aarch64 -filetype=obj) 与 GNU as 2.42 是否收下
+# 列: 输入行 \t clang (ok|rej) \t gas (ok|rej)。评审 2 V-6/V-13/V-14/V-22 (test/relocation-oracle-test.rkt)
+adrp x0, :pg_hi21:sym	rej	ok
+adr x0, :pg_hi21:sym	rej	rej
+add x0, x1, #:pg_hi21:sym	rej	rej
+add w0, w1, #:pg_hi21:sym	rej	rej
+add x0, x1, #:pg_hi21:sym, lsl #12	rej	rej
+adds x0, x1, #:pg_hi21:sym	rej	rej
+sub x0, x1, #:pg_hi21:sym	rej	rej
+ldrb w0, [x1, #:pg_hi21:sym]	rej	rej
+ldrsb w0, [x1, #:pg_hi21:sym]	rej	rej
+ldrsb x0, [x1, #:pg_hi21:sym]	rej	rej
+ldrh w0, [x1, #:pg_hi21:sym]	rej	rej
+ldrsh x0, [x1, #:pg_hi21:sym]	rej	rej
+ldrsw x0, [x1, #:pg_hi21:sym]	rej	rej
+ldr w0, [x1, #:pg_hi21:sym]	rej	rej
+ldr x0, [x1, #:pg_hi21:sym]	rej	rej
+ldr b0, [x1, #:pg_hi21:sym]	rej	rej
+ldr h0, [x1, #:pg_hi21:sym]	rej	rej
+ldr s0, [x1, #:pg_hi21:sym]	rej	rej
+ldr d0, [x1, #:pg_hi21:sym]	rej	rej
+ldr q0, [x1, #:pg_hi21:sym]	rej	rej
+strb w0, [x1, #:pg_hi21:sym]	rej	rej
+strh w0, [x1, #:pg_hi21:sym]	rej	rej
+str w0, [x1, #:pg_hi21:sym]	rej	rej
+str x0, [x1, #:pg_hi21:sym]	rej	rej
+str s0, [x1, #:pg_hi21:sym]	rej	rej
+str d0, [x1, #:pg_hi21:sym]	rej	rej
+str q0, [x1, #:pg_hi21:sym]	rej	rej
+prfm pldl1keep, [x1, #:pg_hi21:sym]	rej	rej
+ldur x0, [x1, #:pg_hi21:sym]	rej	rej
+movz x0, #:pg_hi21:sym	rej	rej
+movz w0, #:pg_hi21:sym	rej	rej
+movn x0, #:pg_hi21:sym	rej	rej
+movn w0, #:pg_hi21:sym	rej	rej
+movk x0, #:pg_hi21:sym	rej	rej
+movk w0, #:pg_hi21:sym	rej	rej
+mov x0, #:pg_hi21:sym	rej	rej
+mov w0, #:pg_hi21:sym	rej	rej
+ldr x0, :pg_hi21:sym	rej	rej
+ldr w0, :pg_hi21:sym	rej	rej
+ldrsw x0, :pg_hi21:sym	rej	rej
+ldr s0, :pg_hi21:sym	rej	rej
+ldr d0, :pg_hi21:sym	rej	rej
+ldr q0, :pg_hi21:sym	rej	rej
+prfm pldl1keep, :pg_hi21:sym	rej	rej
+b :pg_hi21:sym	rej	rej
+bl :pg_hi21:sym	rej	rej
+cbz x0, :pg_hi21:sym	rej	rej
+adrp x0, :pg_hi21_nc:sym	ok	ok
+adr x0, :pg_hi21_nc:sym	rej	rej
+add x0, x1, #:pg_hi21_nc:sym	rej	rej
+add w0, w1, #:pg_hi21_nc:sym	rej	rej
+add x0, x1, #:pg_hi21_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:pg_hi21_nc:sym	rej	rej
+sub x0, x1, #:pg_hi21_nc:sym	rej	rej
+ldrb w0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldrsb w0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldrsb x0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldrh w0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldrsh x0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldrsw x0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldr w0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldr x0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldr b0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldr h0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldr s0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldr d0, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldr q0, [x1, #:pg_hi21_nc:sym]	rej	rej
+strb w0, [x1, #:pg_hi21_nc:sym]	rej	rej
+strh w0, [x1, #:pg_hi21_nc:sym]	rej	rej
+str w0, [x1, #:pg_hi21_nc:sym]	rej	rej
+str x0, [x1, #:pg_hi21_nc:sym]	rej	rej
+str s0, [x1, #:pg_hi21_nc:sym]	rej	rej
+str d0, [x1, #:pg_hi21_nc:sym]	rej	rej
+str q0, [x1, #:pg_hi21_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:pg_hi21_nc:sym]	rej	rej
+ldur x0, [x1, #:pg_hi21_nc:sym]	rej	rej
+movz x0, #:pg_hi21_nc:sym	rej	rej
+movz w0, #:pg_hi21_nc:sym	rej	rej
+movn x0, #:pg_hi21_nc:sym	rej	rej
+movn w0, #:pg_hi21_nc:sym	rej	rej
+movk x0, #:pg_hi21_nc:sym	rej	rej
+movk w0, #:pg_hi21_nc:sym	rej	rej
+mov x0, #:pg_hi21_nc:sym	rej	rej
+mov w0, #:pg_hi21_nc:sym	rej	rej
+ldr x0, :pg_hi21_nc:sym	ok	rej
+ldr w0, :pg_hi21_nc:sym	ok	rej
+ldrsw x0, :pg_hi21_nc:sym	ok	rej
+ldr s0, :pg_hi21_nc:sym	ok	rej
+ldr d0, :pg_hi21_nc:sym	ok	rej
+ldr q0, :pg_hi21_nc:sym	ok	rej
+prfm pldl1keep, :pg_hi21_nc:sym	ok	rej
+b :pg_hi21_nc:sym	rej	rej
+bl :pg_hi21_nc:sym	rej	rej
+cbz x0, :pg_hi21_nc:sym	ok	rej
+adrp x0, :lo12:sym	rej	rej
+adr x0, :lo12:sym	rej	rej
+add x0, x1, #:lo12:sym	ok	ok
+add w0, w1, #:lo12:sym	ok	ok
+add x0, x1, #:lo12:sym, lsl #12	ok	ok
+adds x0, x1, #:lo12:sym	rej	rej
+sub x0, x1, #:lo12:sym	rej	rej
+ldrb w0, [x1, #:lo12:sym]	ok	ok
+ldrsb w0, [x1, #:lo12:sym]	ok	ok
+ldrsb x0, [x1, #:lo12:sym]	ok	ok
+ldrh w0, [x1, #:lo12:sym]	ok	ok
+ldrsh x0, [x1, #:lo12:sym]	ok	ok
+ldrsw x0, [x1, #:lo12:sym]	ok	ok
+ldr w0, [x1, #:lo12:sym]	ok	ok
+ldr x0, [x1, #:lo12:sym]	ok	ok
+ldr b0, [x1, #:lo12:sym]	ok	ok
+ldr h0, [x1, #:lo12:sym]	ok	ok
+ldr s0, [x1, #:lo12:sym]	ok	ok
+ldr d0, [x1, #:lo12:sym]	ok	ok
+ldr q0, [x1, #:lo12:sym]	ok	ok
+strb w0, [x1, #:lo12:sym]	ok	ok
+strh w0, [x1, #:lo12:sym]	ok	ok
+str w0, [x1, #:lo12:sym]	ok	ok
+str x0, [x1, #:lo12:sym]	ok	ok
+str s0, [x1, #:lo12:sym]	ok	ok
+str d0, [x1, #:lo12:sym]	ok	ok
+str q0, [x1, #:lo12:sym]	ok	ok
+prfm pldl1keep, [x1, #:lo12:sym]	ok	ok
+ldur x0, [x1, #:lo12:sym]	rej	rej
+movz x0, #:lo12:sym	rej	rej
+movz w0, #:lo12:sym	rej	rej
+movn x0, #:lo12:sym	rej	rej
+movn w0, #:lo12:sym	rej	rej
+movk x0, #:lo12:sym	rej	rej
+movk w0, #:lo12:sym	rej	rej
+mov x0, #:lo12:sym	rej	rej
+mov w0, #:lo12:sym	rej	rej
+ldr x0, :lo12:sym	ok	rej
+ldr w0, :lo12:sym	ok	rej
+ldrsw x0, :lo12:sym	ok	rej
+ldr s0, :lo12:sym	ok	rej
+ldr d0, :lo12:sym	ok	rej
+ldr q0, :lo12:sym	ok	rej
+prfm pldl1keep, :lo12:sym	ok	rej
+b :lo12:sym	rej	rej
+bl :lo12:sym	rej	rej
+cbz x0, :lo12:sym	ok	rej
+adrp x0, :lo12_nc:sym	rej	rej
+adr x0, :lo12_nc:sym	rej	rej
+add x0, x1, #:lo12_nc:sym	rej	rej
+add w0, w1, #:lo12_nc:sym	rej	rej
+add x0, x1, #:lo12_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:lo12_nc:sym	rej	rej
+sub x0, x1, #:lo12_nc:sym	rej	rej
+ldrb w0, [x1, #:lo12_nc:sym]	rej	rej
+ldrsb w0, [x1, #:lo12_nc:sym]	rej	rej
+ldrsb x0, [x1, #:lo12_nc:sym]	rej	rej
+ldrh w0, [x1, #:lo12_nc:sym]	rej	rej
+ldrsh x0, [x1, #:lo12_nc:sym]	rej	rej
+ldrsw x0, [x1, #:lo12_nc:sym]	rej	rej
+ldr w0, [x1, #:lo12_nc:sym]	rej	rej
+ldr x0, [x1, #:lo12_nc:sym]	rej	rej
+ldr b0, [x1, #:lo12_nc:sym]	rej	rej
+ldr h0, [x1, #:lo12_nc:sym]	rej	rej
+ldr s0, [x1, #:lo12_nc:sym]	rej	rej
+ldr d0, [x1, #:lo12_nc:sym]	rej	rej
+ldr q0, [x1, #:lo12_nc:sym]	rej	rej
+strb w0, [x1, #:lo12_nc:sym]	rej	rej
+strh w0, [x1, #:lo12_nc:sym]	rej	rej
+str w0, [x1, #:lo12_nc:sym]	rej	rej
+str x0, [x1, #:lo12_nc:sym]	rej	rej
+str s0, [x1, #:lo12_nc:sym]	rej	rej
+str d0, [x1, #:lo12_nc:sym]	rej	rej
+str q0, [x1, #:lo12_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:lo12_nc:sym]	rej	rej
+ldur x0, [x1, #:lo12_nc:sym]	rej	rej
+movz x0, #:lo12_nc:sym	rej	rej
+movz w0, #:lo12_nc:sym	rej	rej
+movn x0, #:lo12_nc:sym	rej	rej
+movn w0, #:lo12_nc:sym	rej	rej
+movk x0, #:lo12_nc:sym	rej	rej
+movk w0, #:lo12_nc:sym	rej	rej
+mov x0, #:lo12_nc:sym	rej	rej
+mov w0, #:lo12_nc:sym	rej	rej
+ldr x0, :lo12_nc:sym	rej	rej
+ldr w0, :lo12_nc:sym	rej	rej
+ldrsw x0, :lo12_nc:sym	rej	rej
+ldr s0, :lo12_nc:sym	rej	rej
+ldr d0, :lo12_nc:sym	rej	rej
+ldr q0, :lo12_nc:sym	rej	rej
+prfm pldl1keep, :lo12_nc:sym	rej	rej
+b :lo12_nc:sym	rej	rej
+bl :lo12_nc:sym	rej	rej
+cbz x0, :lo12_nc:sym	rej	rej
+adrp x0, :got:sym	ok	ok
+adr x0, :got:sym	rej	rej
+add x0, x1, #:got:sym	rej	rej
+add w0, w1, #:got:sym	rej	rej
+add x0, x1, #:got:sym, lsl #12	rej	rej
+adds x0, x1, #:got:sym	rej	rej
+sub x0, x1, #:got:sym	rej	rej
+ldrb w0, [x1, #:got:sym]	rej	rej
+ldrsb w0, [x1, #:got:sym]	rej	rej
+ldrsb x0, [x1, #:got:sym]	rej	rej
+ldrh w0, [x1, #:got:sym]	rej	rej
+ldrsh x0, [x1, #:got:sym]	rej	rej
+ldrsw x0, [x1, #:got:sym]	rej	rej
+ldr w0, [x1, #:got:sym]	rej	rej
+ldr x0, [x1, #:got:sym]	rej	rej
+ldr b0, [x1, #:got:sym]	rej	rej
+ldr h0, [x1, #:got:sym]	rej	rej
+ldr s0, [x1, #:got:sym]	rej	rej
+ldr d0, [x1, #:got:sym]	rej	rej
+ldr q0, [x1, #:got:sym]	rej	rej
+strb w0, [x1, #:got:sym]	rej	rej
+strh w0, [x1, #:got:sym]	rej	rej
+str w0, [x1, #:got:sym]	rej	rej
+str x0, [x1, #:got:sym]	rej	rej
+str s0, [x1, #:got:sym]	rej	rej
+str d0, [x1, #:got:sym]	rej	rej
+str q0, [x1, #:got:sym]	rej	rej
+prfm pldl1keep, [x1, #:got:sym]	rej	rej
+ldur x0, [x1, #:got:sym]	rej	rej
+movz x0, #:got:sym	rej	rej
+movz w0, #:got:sym	rej	rej
+movn x0, #:got:sym	rej	rej
+movn w0, #:got:sym	rej	rej
+movk x0, #:got:sym	rej	rej
+movk w0, #:got:sym	rej	rej
+mov x0, #:got:sym	rej	rej
+mov w0, #:got:sym	rej	rej
+ldr x0, :got:sym	ok	ok
+ldr w0, :got:sym	ok	ok
+ldrsw x0, :got:sym	ok	ok
+ldr s0, :got:sym	ok	ok
+ldr d0, :got:sym	ok	ok
+ldr q0, :got:sym	ok	ok
+prfm pldl1keep, :got:sym	ok	ok
+b :got:sym	rej	rej
+bl :got:sym	rej	rej
+cbz x0, :got:sym	ok	ok
+adrp x0, :got_lo12:sym	rej	rej
+adr x0, :got_lo12:sym	rej	rej
+add x0, x1, #:got_lo12:sym	rej	rej
+add w0, w1, #:got_lo12:sym	rej	rej
+add x0, x1, #:got_lo12:sym, lsl #12	rej	rej
+adds x0, x1, #:got_lo12:sym	rej	rej
+sub x0, x1, #:got_lo12:sym	rej	rej
+ldrb w0, [x1, #:got_lo12:sym]	rej	ok
+ldrsb w0, [x1, #:got_lo12:sym]	rej	ok
+ldrsb x0, [x1, #:got_lo12:sym]	rej	ok
+ldrh w0, [x1, #:got_lo12:sym]	rej	ok
+ldrsh x0, [x1, #:got_lo12:sym]	rej	ok
+ldrsw x0, [x1, #:got_lo12:sym]	rej	ok
+ldr w0, [x1, #:got_lo12:sym]	rej	ok
+ldr x0, [x1, #:got_lo12:sym]	ok	ok
+ldr b0, [x1, #:got_lo12:sym]	rej	ok
+ldr h0, [x1, #:got_lo12:sym]	rej	ok
+ldr s0, [x1, #:got_lo12:sym]	rej	ok
+ldr d0, [x1, #:got_lo12:sym]	ok	ok
+ldr q0, [x1, #:got_lo12:sym]	rej	ok
+strb w0, [x1, #:got_lo12:sym]	rej	ok
+strh w0, [x1, #:got_lo12:sym]	rej	ok
+str w0, [x1, #:got_lo12:sym]	rej	ok
+str x0, [x1, #:got_lo12:sym]	ok	ok
+str s0, [x1, #:got_lo12:sym]	rej	ok
+str d0, [x1, #:got_lo12:sym]	ok	ok
+str q0, [x1, #:got_lo12:sym]	rej	ok
+prfm pldl1keep, [x1, #:got_lo12:sym]	ok	ok
+ldur x0, [x1, #:got_lo12:sym]	rej	rej
+movz x0, #:got_lo12:sym	rej	rej
+movz w0, #:got_lo12:sym	rej	rej
+movn x0, #:got_lo12:sym	rej	rej
+movn w0, #:got_lo12:sym	rej	rej
+movk x0, #:got_lo12:sym	rej	rej
+movk w0, #:got_lo12:sym	rej	rej
+mov x0, #:got_lo12:sym	rej	rej
+mov w0, #:got_lo12:sym	rej	rej
+ldr x0, :got_lo12:sym	ok	rej
+ldr w0, :got_lo12:sym	ok	rej
+ldrsw x0, :got_lo12:sym	ok	rej
+ldr s0, :got_lo12:sym	ok	rej
+ldr d0, :got_lo12:sym	ok	rej
+ldr q0, :got_lo12:sym	ok	rej
+prfm pldl1keep, :got_lo12:sym	ok	rej
+b :got_lo12:sym	rej	rej
+bl :got_lo12:sym	rej	rej
+cbz x0, :got_lo12:sym	ok	rej
+adrp x0, :got_lo12_nc:sym	rej	rej
+adr x0, :got_lo12_nc:sym	rej	rej
+add x0, x1, #:got_lo12_nc:sym	rej	rej
+add w0, w1, #:got_lo12_nc:sym	rej	rej
+add x0, x1, #:got_lo12_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:got_lo12_nc:sym	rej	rej
+sub x0, x1, #:got_lo12_nc:sym	rej	rej
+ldrb w0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldrsb w0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldrsb x0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldrh w0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldrsh x0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldrsw x0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldr w0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldr x0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldr b0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldr h0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldr s0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldr d0, [x1, #:got_lo12_nc:sym]	rej	rej
+ldr q0, [x1, #:got_lo12_nc:sym]	rej	rej
+strb w0, [x1, #:got_lo12_nc:sym]	rej	rej
+strh w0, [x1, #:got_lo12_nc:sym]	rej	rej
+str w0, [x1, #:got_lo12_nc:sym]	rej	rej
+str x0, [x1, #:got_lo12_nc:sym]	rej	rej
+str s0, [x1, #:got_lo12_nc:sym]	rej	rej
+str d0, [x1, #:got_lo12_nc:sym]	rej	rej
+str q0, [x1, #:got_lo12_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:got_lo12_nc:sym]	rej	rej
+ldur x0, [x1, #:got_lo12_nc:sym]	rej	rej
+movz x0, #:got_lo12_nc:sym	rej	rej
+movz w0, #:got_lo12_nc:sym	rej	rej
+movn x0, #:got_lo12_nc:sym	rej	rej
+movn w0, #:got_lo12_nc:sym	rej	rej
+movk x0, #:got_lo12_nc:sym	rej	rej
+movk w0, #:got_lo12_nc:sym	rej	rej
+mov x0, #:got_lo12_nc:sym	rej	rej
+mov w0, #:got_lo12_nc:sym	rej	rej
+ldr x0, :got_lo12_nc:sym	rej	rej
+ldr w0, :got_lo12_nc:sym	rej	rej
+ldrsw x0, :got_lo12_nc:sym	rej	rej
+ldr s0, :got_lo12_nc:sym	rej	rej
+ldr d0, :got_lo12_nc:sym	rej	rej
+ldr q0, :got_lo12_nc:sym	rej	rej
+prfm pldl1keep, :got_lo12_nc:sym	rej	rej
+b :got_lo12_nc:sym	rej	rej
+bl :got_lo12_nc:sym	rej	rej
+cbz x0, :got_lo12_nc:sym	rej	rej
+adrp x0, :gotpage_lo15:sym	rej	rej
+adr x0, :gotpage_lo15:sym	rej	rej
+add x0, x1, #:gotpage_lo15:sym	rej	rej
+add w0, w1, #:gotpage_lo15:sym	rej	rej
+add x0, x1, #:gotpage_lo15:sym, lsl #12	rej	rej
+adds x0, x1, #:gotpage_lo15:sym	rej	rej
+sub x0, x1, #:gotpage_lo15:sym	rej	rej
+ldrb w0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldrsb w0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldrsb x0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldrh w0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldrsh x0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldrsw x0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldr w0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldr x0, [x1, #:gotpage_lo15:sym]	ok	ok
+ldr b0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldr h0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldr s0, [x1, #:gotpage_lo15:sym]	rej	ok
+ldr d0, [x1, #:gotpage_lo15:sym]	ok	ok
+ldr q0, [x1, #:gotpage_lo15:sym]	rej	ok
+strb w0, [x1, #:gotpage_lo15:sym]	rej	ok
+strh w0, [x1, #:gotpage_lo15:sym]	rej	ok
+str w0, [x1, #:gotpage_lo15:sym]	rej	ok
+str x0, [x1, #:gotpage_lo15:sym]	ok	ok
+str s0, [x1, #:gotpage_lo15:sym]	rej	ok
+str d0, [x1, #:gotpage_lo15:sym]	ok	ok
+str q0, [x1, #:gotpage_lo15:sym]	rej	ok
+prfm pldl1keep, [x1, #:gotpage_lo15:sym]	ok	ok
+ldur x0, [x1, #:gotpage_lo15:sym]	rej	rej
+movz x0, #:gotpage_lo15:sym	rej	rej
+movz w0, #:gotpage_lo15:sym	rej	rej
+movn x0, #:gotpage_lo15:sym	rej	rej
+movn w0, #:gotpage_lo15:sym	rej	rej
+movk x0, #:gotpage_lo15:sym	rej	rej
+movk w0, #:gotpage_lo15:sym	rej	rej
+mov x0, #:gotpage_lo15:sym	rej	rej
+mov w0, #:gotpage_lo15:sym	rej	rej
+ldr x0, :gotpage_lo15:sym	ok	rej
+ldr w0, :gotpage_lo15:sym	ok	rej
+ldrsw x0, :gotpage_lo15:sym	ok	rej
+ldr s0, :gotpage_lo15:sym	ok	rej
+ldr d0, :gotpage_lo15:sym	ok	rej
+ldr q0, :gotpage_lo15:sym	ok	rej
+prfm pldl1keep, :gotpage_lo15:sym	ok	rej
+b :gotpage_lo15:sym	rej	rej
+bl :gotpage_lo15:sym	rej	rej
+cbz x0, :gotpage_lo15:sym	ok	rej
+adrp x0, :abs_g0:sym	rej	rej
+adr x0, :abs_g0:sym	rej	rej
+add x0, x1, #:abs_g0:sym	rej	rej
+add w0, w1, #:abs_g0:sym	rej	rej
+add x0, x1, #:abs_g0:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g0:sym	rej	rej
+sub x0, x1, #:abs_g0:sym	rej	rej
+ldrb w0, [x1, #:abs_g0:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g0:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g0:sym]	rej	rej
+ldrh w0, [x1, #:abs_g0:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g0:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g0:sym]	rej	rej
+ldr w0, [x1, #:abs_g0:sym]	rej	rej
+ldr x0, [x1, #:abs_g0:sym]	rej	rej
+ldr b0, [x1, #:abs_g0:sym]	rej	rej
+ldr h0, [x1, #:abs_g0:sym]	rej	rej
+ldr s0, [x1, #:abs_g0:sym]	rej	rej
+ldr d0, [x1, #:abs_g0:sym]	rej	rej
+ldr q0, [x1, #:abs_g0:sym]	rej	rej
+strb w0, [x1, #:abs_g0:sym]	rej	rej
+strh w0, [x1, #:abs_g0:sym]	rej	rej
+str w0, [x1, #:abs_g0:sym]	rej	rej
+str x0, [x1, #:abs_g0:sym]	rej	rej
+str s0, [x1, #:abs_g0:sym]	rej	rej
+str d0, [x1, #:abs_g0:sym]	rej	rej
+str q0, [x1, #:abs_g0:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g0:sym]	rej	rej
+ldur x0, [x1, #:abs_g0:sym]	rej	rej
+movz x0, #:abs_g0:sym	ok	ok
+movz w0, #:abs_g0:sym	ok	ok
+movn x0, #:abs_g0:sym	ok	ok
+movn w0, #:abs_g0:sym	ok	ok
+movk x0, #:abs_g0:sym	ok	ok
+movk w0, #:abs_g0:sym	ok	ok
+mov x0, #:abs_g0:sym	ok	rej
+mov w0, #:abs_g0:sym	ok	rej
+ldr x0, :abs_g0:sym	ok	rej
+ldr w0, :abs_g0:sym	ok	rej
+ldrsw x0, :abs_g0:sym	ok	rej
+ldr s0, :abs_g0:sym	ok	rej
+ldr d0, :abs_g0:sym	ok	rej
+ldr q0, :abs_g0:sym	ok	rej
+prfm pldl1keep, :abs_g0:sym	ok	rej
+b :abs_g0:sym	rej	rej
+bl :abs_g0:sym	rej	rej
+cbz x0, :abs_g0:sym	ok	rej
+adrp x0, :abs_g0_nc:sym	rej	rej
+adr x0, :abs_g0_nc:sym	rej	rej
+add x0, x1, #:abs_g0_nc:sym	rej	rej
+add w0, w1, #:abs_g0_nc:sym	rej	rej
+add x0, x1, #:abs_g0_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g0_nc:sym	rej	rej
+sub x0, x1, #:abs_g0_nc:sym	rej	rej
+ldrb w0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldrh w0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldr w0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldr x0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldr b0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldr h0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldr s0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldr d0, [x1, #:abs_g0_nc:sym]	rej	rej
+ldr q0, [x1, #:abs_g0_nc:sym]	rej	rej
+strb w0, [x1, #:abs_g0_nc:sym]	rej	rej
+strh w0, [x1, #:abs_g0_nc:sym]	rej	rej
+str w0, [x1, #:abs_g0_nc:sym]	rej	rej
+str x0, [x1, #:abs_g0_nc:sym]	rej	rej
+str s0, [x1, #:abs_g0_nc:sym]	rej	rej
+str d0, [x1, #:abs_g0_nc:sym]	rej	rej
+str q0, [x1, #:abs_g0_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g0_nc:sym]	rej	rej
+ldur x0, [x1, #:abs_g0_nc:sym]	rej	rej
+movz x0, #:abs_g0_nc:sym	ok	ok
+movz w0, #:abs_g0_nc:sym	ok	ok
+movn x0, #:abs_g0_nc:sym	ok	ok
+movn w0, #:abs_g0_nc:sym	ok	ok
+movk x0, #:abs_g0_nc:sym	ok	ok
+movk w0, #:abs_g0_nc:sym	ok	ok
+mov x0, #:abs_g0_nc:sym	ok	rej
+mov w0, #:abs_g0_nc:sym	ok	rej
+ldr x0, :abs_g0_nc:sym	ok	rej
+ldr w0, :abs_g0_nc:sym	ok	rej
+ldrsw x0, :abs_g0_nc:sym	ok	rej
+ldr s0, :abs_g0_nc:sym	ok	rej
+ldr d0, :abs_g0_nc:sym	ok	rej
+ldr q0, :abs_g0_nc:sym	ok	rej
+prfm pldl1keep, :abs_g0_nc:sym	ok	rej
+b :abs_g0_nc:sym	rej	rej
+bl :abs_g0_nc:sym	rej	rej
+cbz x0, :abs_g0_nc:sym	ok	rej
+adrp x0, :abs_g1:sym	rej	rej
+adr x0, :abs_g1:sym	rej	rej
+add x0, x1, #:abs_g1:sym	rej	rej
+add w0, w1, #:abs_g1:sym	rej	rej
+add x0, x1, #:abs_g1:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g1:sym	rej	rej
+sub x0, x1, #:abs_g1:sym	rej	rej
+ldrb w0, [x1, #:abs_g1:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g1:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g1:sym]	rej	rej
+ldrh w0, [x1, #:abs_g1:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g1:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g1:sym]	rej	rej
+ldr w0, [x1, #:abs_g1:sym]	rej	rej
+ldr x0, [x1, #:abs_g1:sym]	rej	rej
+ldr b0, [x1, #:abs_g1:sym]	rej	rej
+ldr h0, [x1, #:abs_g1:sym]	rej	rej
+ldr s0, [x1, #:abs_g1:sym]	rej	rej
+ldr d0, [x1, #:abs_g1:sym]	rej	rej
+ldr q0, [x1, #:abs_g1:sym]	rej	rej
+strb w0, [x1, #:abs_g1:sym]	rej	rej
+strh w0, [x1, #:abs_g1:sym]	rej	rej
+str w0, [x1, #:abs_g1:sym]	rej	rej
+str x0, [x1, #:abs_g1:sym]	rej	rej
+str s0, [x1, #:abs_g1:sym]	rej	rej
+str d0, [x1, #:abs_g1:sym]	rej	rej
+str q0, [x1, #:abs_g1:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g1:sym]	rej	rej
+ldur x0, [x1, #:abs_g1:sym]	rej	rej
+movz x0, #:abs_g1:sym	ok	ok
+movz w0, #:abs_g1:sym	ok	ok
+movn x0, #:abs_g1:sym	ok	ok
+movn w0, #:abs_g1:sym	ok	ok
+movk x0, #:abs_g1:sym	ok	ok
+movk w0, #:abs_g1:sym	ok	ok
+mov x0, #:abs_g1:sym	ok	rej
+mov w0, #:abs_g1:sym	ok	rej
+ldr x0, :abs_g1:sym	ok	rej
+ldr w0, :abs_g1:sym	ok	rej
+ldrsw x0, :abs_g1:sym	ok	rej
+ldr s0, :abs_g1:sym	ok	rej
+ldr d0, :abs_g1:sym	ok	rej
+ldr q0, :abs_g1:sym	ok	rej
+prfm pldl1keep, :abs_g1:sym	ok	rej
+b :abs_g1:sym	rej	rej
+bl :abs_g1:sym	rej	rej
+cbz x0, :abs_g1:sym	ok	rej
+adrp x0, :abs_g1_nc:sym	rej	rej
+adr x0, :abs_g1_nc:sym	rej	rej
+add x0, x1, #:abs_g1_nc:sym	rej	rej
+add w0, w1, #:abs_g1_nc:sym	rej	rej
+add x0, x1, #:abs_g1_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g1_nc:sym	rej	rej
+sub x0, x1, #:abs_g1_nc:sym	rej	rej
+ldrb w0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldrh w0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldr w0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldr x0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldr b0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldr h0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldr s0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldr d0, [x1, #:abs_g1_nc:sym]	rej	rej
+ldr q0, [x1, #:abs_g1_nc:sym]	rej	rej
+strb w0, [x1, #:abs_g1_nc:sym]	rej	rej
+strh w0, [x1, #:abs_g1_nc:sym]	rej	rej
+str w0, [x1, #:abs_g1_nc:sym]	rej	rej
+str x0, [x1, #:abs_g1_nc:sym]	rej	rej
+str s0, [x1, #:abs_g1_nc:sym]	rej	rej
+str d0, [x1, #:abs_g1_nc:sym]	rej	rej
+str q0, [x1, #:abs_g1_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g1_nc:sym]	rej	rej
+ldur x0, [x1, #:abs_g1_nc:sym]	rej	rej
+movz x0, #:abs_g1_nc:sym	ok	ok
+movz w0, #:abs_g1_nc:sym	ok	ok
+movn x0, #:abs_g1_nc:sym	ok	ok
+movn w0, #:abs_g1_nc:sym	ok	ok
+movk x0, #:abs_g1_nc:sym	ok	ok
+movk w0, #:abs_g1_nc:sym	ok	ok
+mov x0, #:abs_g1_nc:sym	ok	rej
+mov w0, #:abs_g1_nc:sym	ok	rej
+ldr x0, :abs_g1_nc:sym	ok	rej
+ldr w0, :abs_g1_nc:sym	ok	rej
+ldrsw x0, :abs_g1_nc:sym	ok	rej
+ldr s0, :abs_g1_nc:sym	ok	rej
+ldr d0, :abs_g1_nc:sym	ok	rej
+ldr q0, :abs_g1_nc:sym	ok	rej
+prfm pldl1keep, :abs_g1_nc:sym	ok	rej
+b :abs_g1_nc:sym	rej	rej
+bl :abs_g1_nc:sym	rej	rej
+cbz x0, :abs_g1_nc:sym	ok	rej
+adrp x0, :abs_g0_s:sym	rej	rej
+adr x0, :abs_g0_s:sym	rej	rej
+add x0, x1, #:abs_g0_s:sym	rej	rej
+add w0, w1, #:abs_g0_s:sym	rej	rej
+add x0, x1, #:abs_g0_s:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g0_s:sym	rej	rej
+sub x0, x1, #:abs_g0_s:sym	rej	rej
+ldrb w0, [x1, #:abs_g0_s:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g0_s:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g0_s:sym]	rej	rej
+ldrh w0, [x1, #:abs_g0_s:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g0_s:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g0_s:sym]	rej	rej
+ldr w0, [x1, #:abs_g0_s:sym]	rej	rej
+ldr x0, [x1, #:abs_g0_s:sym]	rej	rej
+ldr b0, [x1, #:abs_g0_s:sym]	rej	rej
+ldr h0, [x1, #:abs_g0_s:sym]	rej	rej
+ldr s0, [x1, #:abs_g0_s:sym]	rej	rej
+ldr d0, [x1, #:abs_g0_s:sym]	rej	rej
+ldr q0, [x1, #:abs_g0_s:sym]	rej	rej
+strb w0, [x1, #:abs_g0_s:sym]	rej	rej
+strh w0, [x1, #:abs_g0_s:sym]	rej	rej
+str w0, [x1, #:abs_g0_s:sym]	rej	rej
+str x0, [x1, #:abs_g0_s:sym]	rej	rej
+str s0, [x1, #:abs_g0_s:sym]	rej	rej
+str d0, [x1, #:abs_g0_s:sym]	rej	rej
+str q0, [x1, #:abs_g0_s:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g0_s:sym]	rej	rej
+ldur x0, [x1, #:abs_g0_s:sym]	rej	rej
+movz x0, #:abs_g0_s:sym	ok	ok
+movz w0, #:abs_g0_s:sym	ok	ok
+movn x0, #:abs_g0_s:sym	ok	ok
+movn w0, #:abs_g0_s:sym	ok	ok
+movk x0, #:abs_g0_s:sym	ok	rej
+movk w0, #:abs_g0_s:sym	ok	rej
+mov x0, #:abs_g0_s:sym	ok	rej
+mov w0, #:abs_g0_s:sym	ok	rej
+ldr x0, :abs_g0_s:sym	ok	rej
+ldr w0, :abs_g0_s:sym	ok	rej
+ldrsw x0, :abs_g0_s:sym	ok	rej
+ldr s0, :abs_g0_s:sym	ok	rej
+ldr d0, :abs_g0_s:sym	ok	rej
+ldr q0, :abs_g0_s:sym	ok	rej
+prfm pldl1keep, :abs_g0_s:sym	ok	rej
+b :abs_g0_s:sym	rej	rej
+bl :abs_g0_s:sym	rej	rej
+cbz x0, :abs_g0_s:sym	ok	rej
+adrp x0, :abs_g1_s:sym	rej	rej
+adr x0, :abs_g1_s:sym	rej	rej
+add x0, x1, #:abs_g1_s:sym	rej	rej
+add w0, w1, #:abs_g1_s:sym	rej	rej
+add x0, x1, #:abs_g1_s:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g1_s:sym	rej	rej
+sub x0, x1, #:abs_g1_s:sym	rej	rej
+ldrb w0, [x1, #:abs_g1_s:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g1_s:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g1_s:sym]	rej	rej
+ldrh w0, [x1, #:abs_g1_s:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g1_s:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g1_s:sym]	rej	rej
+ldr w0, [x1, #:abs_g1_s:sym]	rej	rej
+ldr x0, [x1, #:abs_g1_s:sym]	rej	rej
+ldr b0, [x1, #:abs_g1_s:sym]	rej	rej
+ldr h0, [x1, #:abs_g1_s:sym]	rej	rej
+ldr s0, [x1, #:abs_g1_s:sym]	rej	rej
+ldr d0, [x1, #:abs_g1_s:sym]	rej	rej
+ldr q0, [x1, #:abs_g1_s:sym]	rej	rej
+strb w0, [x1, #:abs_g1_s:sym]	rej	rej
+strh w0, [x1, #:abs_g1_s:sym]	rej	rej
+str w0, [x1, #:abs_g1_s:sym]	rej	rej
+str x0, [x1, #:abs_g1_s:sym]	rej	rej
+str s0, [x1, #:abs_g1_s:sym]	rej	rej
+str d0, [x1, #:abs_g1_s:sym]	rej	rej
+str q0, [x1, #:abs_g1_s:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g1_s:sym]	rej	rej
+ldur x0, [x1, #:abs_g1_s:sym]	rej	rej
+movz x0, #:abs_g1_s:sym	ok	ok
+movz w0, #:abs_g1_s:sym	ok	ok
+movn x0, #:abs_g1_s:sym	ok	ok
+movn w0, #:abs_g1_s:sym	ok	ok
+movk x0, #:abs_g1_s:sym	ok	rej
+movk w0, #:abs_g1_s:sym	ok	rej
+mov x0, #:abs_g1_s:sym	ok	rej
+mov w0, #:abs_g1_s:sym	ok	rej
+ldr x0, :abs_g1_s:sym	ok	rej
+ldr w0, :abs_g1_s:sym	ok	rej
+ldrsw x0, :abs_g1_s:sym	ok	rej
+ldr s0, :abs_g1_s:sym	ok	rej
+ldr d0, :abs_g1_s:sym	ok	rej
+ldr q0, :abs_g1_s:sym	ok	rej
+prfm pldl1keep, :abs_g1_s:sym	ok	rej
+b :abs_g1_s:sym	rej	rej
+bl :abs_g1_s:sym	rej	rej
+cbz x0, :abs_g1_s:sym	ok	rej
+adrp x0, :abs_g2:sym	rej	rej
+adr x0, :abs_g2:sym	rej	rej
+add x0, x1, #:abs_g2:sym	rej	rej
+add w0, w1, #:abs_g2:sym	rej	rej
+add x0, x1, #:abs_g2:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g2:sym	rej	rej
+sub x0, x1, #:abs_g2:sym	rej	rej
+ldrb w0, [x1, #:abs_g2:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g2:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g2:sym]	rej	rej
+ldrh w0, [x1, #:abs_g2:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g2:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g2:sym]	rej	rej
+ldr w0, [x1, #:abs_g2:sym]	rej	rej
+ldr x0, [x1, #:abs_g2:sym]	rej	rej
+ldr b0, [x1, #:abs_g2:sym]	rej	rej
+ldr h0, [x1, #:abs_g2:sym]	rej	rej
+ldr s0, [x1, #:abs_g2:sym]	rej	rej
+ldr d0, [x1, #:abs_g2:sym]	rej	rej
+ldr q0, [x1, #:abs_g2:sym]	rej	rej
+strb w0, [x1, #:abs_g2:sym]	rej	rej
+strh w0, [x1, #:abs_g2:sym]	rej	rej
+str w0, [x1, #:abs_g2:sym]	rej	rej
+str x0, [x1, #:abs_g2:sym]	rej	rej
+str s0, [x1, #:abs_g2:sym]	rej	rej
+str d0, [x1, #:abs_g2:sym]	rej	rej
+str q0, [x1, #:abs_g2:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g2:sym]	rej	rej
+ldur x0, [x1, #:abs_g2:sym]	rej	rej
+movz x0, #:abs_g2:sym	ok	ok
+movz w0, #:abs_g2:sym	rej	rej
+movn x0, #:abs_g2:sym	ok	ok
+movn w0, #:abs_g2:sym	rej	rej
+movk x0, #:abs_g2:sym	ok	ok
+movk w0, #:abs_g2:sym	rej	rej
+mov x0, #:abs_g2:sym	ok	rej
+mov w0, #:abs_g2:sym	ok	rej
+ldr x0, :abs_g2:sym	ok	rej
+ldr w0, :abs_g2:sym	ok	rej
+ldrsw x0, :abs_g2:sym	ok	rej
+ldr s0, :abs_g2:sym	ok	rej
+ldr d0, :abs_g2:sym	ok	rej
+ldr q0, :abs_g2:sym	ok	rej
+prfm pldl1keep, :abs_g2:sym	ok	rej
+b :abs_g2:sym	rej	rej
+bl :abs_g2:sym	rej	rej
+cbz x0, :abs_g2:sym	ok	rej
+adrp x0, :abs_g2_nc:sym	rej	rej
+adr x0, :abs_g2_nc:sym	rej	rej
+add x0, x1, #:abs_g2_nc:sym	rej	rej
+add w0, w1, #:abs_g2_nc:sym	rej	rej
+add x0, x1, #:abs_g2_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g2_nc:sym	rej	rej
+sub x0, x1, #:abs_g2_nc:sym	rej	rej
+ldrb w0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldrh w0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldr w0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldr x0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldr b0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldr h0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldr s0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldr d0, [x1, #:abs_g2_nc:sym]	rej	rej
+ldr q0, [x1, #:abs_g2_nc:sym]	rej	rej
+strb w0, [x1, #:abs_g2_nc:sym]	rej	rej
+strh w0, [x1, #:abs_g2_nc:sym]	rej	rej
+str w0, [x1, #:abs_g2_nc:sym]	rej	rej
+str x0, [x1, #:abs_g2_nc:sym]	rej	rej
+str s0, [x1, #:abs_g2_nc:sym]	rej	rej
+str d0, [x1, #:abs_g2_nc:sym]	rej	rej
+str q0, [x1, #:abs_g2_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g2_nc:sym]	rej	rej
+ldur x0, [x1, #:abs_g2_nc:sym]	rej	rej
+movz x0, #:abs_g2_nc:sym	ok	ok
+movz w0, #:abs_g2_nc:sym	rej	rej
+movn x0, #:abs_g2_nc:sym	ok	ok
+movn w0, #:abs_g2_nc:sym	rej	rej
+movk x0, #:abs_g2_nc:sym	ok	ok
+movk w0, #:abs_g2_nc:sym	rej	rej
+mov x0, #:abs_g2_nc:sym	ok	rej
+mov w0, #:abs_g2_nc:sym	ok	rej
+ldr x0, :abs_g2_nc:sym	ok	rej
+ldr w0, :abs_g2_nc:sym	ok	rej
+ldrsw x0, :abs_g2_nc:sym	ok	rej
+ldr s0, :abs_g2_nc:sym	ok	rej
+ldr d0, :abs_g2_nc:sym	ok	rej
+ldr q0, :abs_g2_nc:sym	ok	rej
+prfm pldl1keep, :abs_g2_nc:sym	ok	rej
+b :abs_g2_nc:sym	rej	rej
+bl :abs_g2_nc:sym	rej	rej
+cbz x0, :abs_g2_nc:sym	ok	rej
+adrp x0, :abs_g3:sym	rej	rej
+adr x0, :abs_g3:sym	rej	rej
+add x0, x1, #:abs_g3:sym	rej	rej
+add w0, w1, #:abs_g3:sym	rej	rej
+add x0, x1, #:abs_g3:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g3:sym	rej	rej
+sub x0, x1, #:abs_g3:sym	rej	rej
+ldrb w0, [x1, #:abs_g3:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g3:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g3:sym]	rej	rej
+ldrh w0, [x1, #:abs_g3:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g3:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g3:sym]	rej	rej
+ldr w0, [x1, #:abs_g3:sym]	rej	rej
+ldr x0, [x1, #:abs_g3:sym]	rej	rej
+ldr b0, [x1, #:abs_g3:sym]	rej	rej
+ldr h0, [x1, #:abs_g3:sym]	rej	rej
+ldr s0, [x1, #:abs_g3:sym]	rej	rej
+ldr d0, [x1, #:abs_g3:sym]	rej	rej
+ldr q0, [x1, #:abs_g3:sym]	rej	rej
+strb w0, [x1, #:abs_g3:sym]	rej	rej
+strh w0, [x1, #:abs_g3:sym]	rej	rej
+str w0, [x1, #:abs_g3:sym]	rej	rej
+str x0, [x1, #:abs_g3:sym]	rej	rej
+str s0, [x1, #:abs_g3:sym]	rej	rej
+str d0, [x1, #:abs_g3:sym]	rej	rej
+str q0, [x1, #:abs_g3:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g3:sym]	rej	rej
+ldur x0, [x1, #:abs_g3:sym]	rej	rej
+movz x0, #:abs_g3:sym	ok	ok
+movz w0, #:abs_g3:sym	rej	rej
+movn x0, #:abs_g3:sym	ok	ok
+movn w0, #:abs_g3:sym	rej	rej
+movk x0, #:abs_g3:sym	ok	ok
+movk w0, #:abs_g3:sym	rej	rej
+mov x0, #:abs_g3:sym	ok	rej
+mov w0, #:abs_g3:sym	ok	rej
+ldr x0, :abs_g3:sym	ok	rej
+ldr w0, :abs_g3:sym	ok	rej
+ldrsw x0, :abs_g3:sym	ok	rej
+ldr s0, :abs_g3:sym	ok	rej
+ldr d0, :abs_g3:sym	ok	rej
+ldr q0, :abs_g3:sym	ok	rej
+prfm pldl1keep, :abs_g3:sym	ok	rej
+b :abs_g3:sym	rej	rej
+bl :abs_g3:sym	rej	rej
+cbz x0, :abs_g3:sym	ok	rej
+adrp x0, :abs_g2_s:sym	rej	rej
+adr x0, :abs_g2_s:sym	rej	rej
+add x0, x1, #:abs_g2_s:sym	rej	rej
+add w0, w1, #:abs_g2_s:sym	rej	rej
+add x0, x1, #:abs_g2_s:sym, lsl #12	rej	rej
+adds x0, x1, #:abs_g2_s:sym	rej	rej
+sub x0, x1, #:abs_g2_s:sym	rej	rej
+ldrb w0, [x1, #:abs_g2_s:sym]	rej	rej
+ldrsb w0, [x1, #:abs_g2_s:sym]	rej	rej
+ldrsb x0, [x1, #:abs_g2_s:sym]	rej	rej
+ldrh w0, [x1, #:abs_g2_s:sym]	rej	rej
+ldrsh x0, [x1, #:abs_g2_s:sym]	rej	rej
+ldrsw x0, [x1, #:abs_g2_s:sym]	rej	rej
+ldr w0, [x1, #:abs_g2_s:sym]	rej	rej
+ldr x0, [x1, #:abs_g2_s:sym]	rej	rej
+ldr b0, [x1, #:abs_g2_s:sym]	rej	rej
+ldr h0, [x1, #:abs_g2_s:sym]	rej	rej
+ldr s0, [x1, #:abs_g2_s:sym]	rej	rej
+ldr d0, [x1, #:abs_g2_s:sym]	rej	rej
+ldr q0, [x1, #:abs_g2_s:sym]	rej	rej
+strb w0, [x1, #:abs_g2_s:sym]	rej	rej
+strh w0, [x1, #:abs_g2_s:sym]	rej	rej
+str w0, [x1, #:abs_g2_s:sym]	rej	rej
+str x0, [x1, #:abs_g2_s:sym]	rej	rej
+str s0, [x1, #:abs_g2_s:sym]	rej	rej
+str d0, [x1, #:abs_g2_s:sym]	rej	rej
+str q0, [x1, #:abs_g2_s:sym]	rej	rej
+prfm pldl1keep, [x1, #:abs_g2_s:sym]	rej	rej
+ldur x0, [x1, #:abs_g2_s:sym]	rej	rej
+movz x0, #:abs_g2_s:sym	ok	ok
+movz w0, #:abs_g2_s:sym	rej	rej
+movn x0, #:abs_g2_s:sym	ok	ok
+movn w0, #:abs_g2_s:sym	rej	rej
+movk x0, #:abs_g2_s:sym	ok	rej
+movk w0, #:abs_g2_s:sym	rej	rej
+mov x0, #:abs_g2_s:sym	ok	rej
+mov w0, #:abs_g2_s:sym	ok	rej
+ldr x0, :abs_g2_s:sym	ok	rej
+ldr w0, :abs_g2_s:sym	ok	rej
+ldrsw x0, :abs_g2_s:sym	ok	rej
+ldr s0, :abs_g2_s:sym	ok	rej
+ldr d0, :abs_g2_s:sym	ok	rej
+ldr q0, :abs_g2_s:sym	ok	rej
+prfm pldl1keep, :abs_g2_s:sym	ok	rej
+b :abs_g2_s:sym	rej	rej
+bl :abs_g2_s:sym	rej	rej
+cbz x0, :abs_g2_s:sym	ok	rej
+adrp x0, :prel_g0:sym	rej	rej
+adr x0, :prel_g0:sym	rej	rej
+add x0, x1, #:prel_g0:sym	rej	rej
+add w0, w1, #:prel_g0:sym	rej	rej
+add x0, x1, #:prel_g0:sym, lsl #12	rej	rej
+adds x0, x1, #:prel_g0:sym	rej	rej
+sub x0, x1, #:prel_g0:sym	rej	rej
+ldrb w0, [x1, #:prel_g0:sym]	rej	rej
+ldrsb w0, [x1, #:prel_g0:sym]	rej	rej
+ldrsb x0, [x1, #:prel_g0:sym]	rej	rej
+ldrh w0, [x1, #:prel_g0:sym]	rej	rej
+ldrsh x0, [x1, #:prel_g0:sym]	rej	rej
+ldrsw x0, [x1, #:prel_g0:sym]	rej	rej
+ldr w0, [x1, #:prel_g0:sym]	rej	rej
+ldr x0, [x1, #:prel_g0:sym]	rej	rej
+ldr b0, [x1, #:prel_g0:sym]	rej	rej
+ldr h0, [x1, #:prel_g0:sym]	rej	rej
+ldr s0, [x1, #:prel_g0:sym]	rej	rej
+ldr d0, [x1, #:prel_g0:sym]	rej	rej
+ldr q0, [x1, #:prel_g0:sym]	rej	rej
+strb w0, [x1, #:prel_g0:sym]	rej	rej
+strh w0, [x1, #:prel_g0:sym]	rej	rej
+str w0, [x1, #:prel_g0:sym]	rej	rej
+str x0, [x1, #:prel_g0:sym]	rej	rej
+str s0, [x1, #:prel_g0:sym]	rej	rej
+str d0, [x1, #:prel_g0:sym]	rej	rej
+str q0, [x1, #:prel_g0:sym]	rej	rej
+prfm pldl1keep, [x1, #:prel_g0:sym]	rej	rej
+ldur x0, [x1, #:prel_g0:sym]	rej	rej
+movz x0, #:prel_g0:sym	ok	ok
+movz w0, #:prel_g0:sym	ok	ok
+movn x0, #:prel_g0:sym	ok	ok
+movn w0, #:prel_g0:sym	ok	ok
+movk x0, #:prel_g0:sym	ok	rej
+movk w0, #:prel_g0:sym	ok	rej
+mov x0, #:prel_g0:sym	ok	rej
+mov w0, #:prel_g0:sym	ok	rej
+ldr x0, :prel_g0:sym	ok	rej
+ldr w0, :prel_g0:sym	ok	rej
+ldrsw x0, :prel_g0:sym	ok	rej
+ldr s0, :prel_g0:sym	ok	rej
+ldr d0, :prel_g0:sym	ok	rej
+ldr q0, :prel_g0:sym	ok	rej
+prfm pldl1keep, :prel_g0:sym	ok	rej
+b :prel_g0:sym	rej	rej
+bl :prel_g0:sym	rej	rej
+cbz x0, :prel_g0:sym	ok	rej
+adrp x0, :prel_g1:sym	rej	rej
+adr x0, :prel_g1:sym	rej	rej
+add x0, x1, #:prel_g1:sym	rej	rej
+add w0, w1, #:prel_g1:sym	rej	rej
+add x0, x1, #:prel_g1:sym, lsl #12	rej	rej
+adds x0, x1, #:prel_g1:sym	rej	rej
+sub x0, x1, #:prel_g1:sym	rej	rej
+ldrb w0, [x1, #:prel_g1:sym]	rej	rej
+ldrsb w0, [x1, #:prel_g1:sym]	rej	rej
+ldrsb x0, [x1, #:prel_g1:sym]	rej	rej
+ldrh w0, [x1, #:prel_g1:sym]	rej	rej
+ldrsh x0, [x1, #:prel_g1:sym]	rej	rej
+ldrsw x0, [x1, #:prel_g1:sym]	rej	rej
+ldr w0, [x1, #:prel_g1:sym]	rej	rej
+ldr x0, [x1, #:prel_g1:sym]	rej	rej
+ldr b0, [x1, #:prel_g1:sym]	rej	rej
+ldr h0, [x1, #:prel_g1:sym]	rej	rej
+ldr s0, [x1, #:prel_g1:sym]	rej	rej
+ldr d0, [x1, #:prel_g1:sym]	rej	rej
+ldr q0, [x1, #:prel_g1:sym]	rej	rej
+strb w0, [x1, #:prel_g1:sym]	rej	rej
+strh w0, [x1, #:prel_g1:sym]	rej	rej
+str w0, [x1, #:prel_g1:sym]	rej	rej
+str x0, [x1, #:prel_g1:sym]	rej	rej
+str s0, [x1, #:prel_g1:sym]	rej	rej
+str d0, [x1, #:prel_g1:sym]	rej	rej
+str q0, [x1, #:prel_g1:sym]	rej	rej
+prfm pldl1keep, [x1, #:prel_g1:sym]	rej	rej
+ldur x0, [x1, #:prel_g1:sym]	rej	rej
+movz x0, #:prel_g1:sym	ok	ok
+movz w0, #:prel_g1:sym	ok	ok
+movn x0, #:prel_g1:sym	ok	ok
+movn w0, #:prel_g1:sym	ok	ok
+movk x0, #:prel_g1:sym	ok	rej
+movk w0, #:prel_g1:sym	ok	rej
+mov x0, #:prel_g1:sym	ok	rej
+mov w0, #:prel_g1:sym	ok	rej
+ldr x0, :prel_g1:sym	ok	rej
+ldr w0, :prel_g1:sym	ok	rej
+ldrsw x0, :prel_g1:sym	ok	rej
+ldr s0, :prel_g1:sym	ok	rej
+ldr d0, :prel_g1:sym	ok	rej
+ldr q0, :prel_g1:sym	ok	rej
+prfm pldl1keep, :prel_g1:sym	ok	rej
+b :prel_g1:sym	rej	rej
+bl :prel_g1:sym	rej	rej
+cbz x0, :prel_g1:sym	ok	rej
+adrp x0, :prel_g0_nc:sym	rej	rej
+adr x0, :prel_g0_nc:sym	rej	rej
+add x0, x1, #:prel_g0_nc:sym	rej	rej
+add w0, w1, #:prel_g0_nc:sym	rej	rej
+add x0, x1, #:prel_g0_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:prel_g0_nc:sym	rej	rej
+sub x0, x1, #:prel_g0_nc:sym	rej	rej
+ldrb w0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldrsb w0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldrsb x0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldrh w0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldrsh x0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldrsw x0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldr w0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldr x0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldr b0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldr h0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldr s0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldr d0, [x1, #:prel_g0_nc:sym]	rej	rej
+ldr q0, [x1, #:prel_g0_nc:sym]	rej	rej
+strb w0, [x1, #:prel_g0_nc:sym]	rej	rej
+strh w0, [x1, #:prel_g0_nc:sym]	rej	rej
+str w0, [x1, #:prel_g0_nc:sym]	rej	rej
+str x0, [x1, #:prel_g0_nc:sym]	rej	rej
+str s0, [x1, #:prel_g0_nc:sym]	rej	rej
+str d0, [x1, #:prel_g0_nc:sym]	rej	rej
+str q0, [x1, #:prel_g0_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:prel_g0_nc:sym]	rej	rej
+ldur x0, [x1, #:prel_g0_nc:sym]	rej	rej
+movz x0, #:prel_g0_nc:sym	ok	ok
+movz w0, #:prel_g0_nc:sym	ok	ok
+movn x0, #:prel_g0_nc:sym	ok	ok
+movn w0, #:prel_g0_nc:sym	ok	ok
+movk x0, #:prel_g0_nc:sym	ok	ok
+movk w0, #:prel_g0_nc:sym	ok	ok
+mov x0, #:prel_g0_nc:sym	ok	rej
+mov w0, #:prel_g0_nc:sym	ok	rej
+ldr x0, :prel_g0_nc:sym	ok	rej
+ldr w0, :prel_g0_nc:sym	ok	rej
+ldrsw x0, :prel_g0_nc:sym	ok	rej
+ldr s0, :prel_g0_nc:sym	ok	rej
+ldr d0, :prel_g0_nc:sym	ok	rej
+ldr q0, :prel_g0_nc:sym	ok	rej
+prfm pldl1keep, :prel_g0_nc:sym	ok	rej
+b :prel_g0_nc:sym	rej	rej
+bl :prel_g0_nc:sym	rej	rej
+cbz x0, :prel_g0_nc:sym	ok	rej
+adrp x0, :prel_g1_nc:sym	rej	rej
+adr x0, :prel_g1_nc:sym	rej	rej
+add x0, x1, #:prel_g1_nc:sym	rej	rej
+add w0, w1, #:prel_g1_nc:sym	rej	rej
+add x0, x1, #:prel_g1_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:prel_g1_nc:sym	rej	rej
+sub x0, x1, #:prel_g1_nc:sym	rej	rej
+ldrb w0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldrsb w0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldrsb x0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldrh w0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldrsh x0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldrsw x0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldr w0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldr x0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldr b0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldr h0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldr s0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldr d0, [x1, #:prel_g1_nc:sym]	rej	rej
+ldr q0, [x1, #:prel_g1_nc:sym]	rej	rej
+strb w0, [x1, #:prel_g1_nc:sym]	rej	rej
+strh w0, [x1, #:prel_g1_nc:sym]	rej	rej
+str w0, [x1, #:prel_g1_nc:sym]	rej	rej
+str x0, [x1, #:prel_g1_nc:sym]	rej	rej
+str s0, [x1, #:prel_g1_nc:sym]	rej	rej
+str d0, [x1, #:prel_g1_nc:sym]	rej	rej
+str q0, [x1, #:prel_g1_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:prel_g1_nc:sym]	rej	rej
+ldur x0, [x1, #:prel_g1_nc:sym]	rej	rej
+movz x0, #:prel_g1_nc:sym	ok	ok
+movz w0, #:prel_g1_nc:sym	ok	ok
+movn x0, #:prel_g1_nc:sym	ok	ok
+movn w0, #:prel_g1_nc:sym	ok	ok
+movk x0, #:prel_g1_nc:sym	ok	ok
+movk w0, #:prel_g1_nc:sym	ok	ok
+mov x0, #:prel_g1_nc:sym	ok	rej
+mov w0, #:prel_g1_nc:sym	ok	rej
+ldr x0, :prel_g1_nc:sym	ok	rej
+ldr w0, :prel_g1_nc:sym	ok	rej
+ldrsw x0, :prel_g1_nc:sym	ok	rej
+ldr s0, :prel_g1_nc:sym	ok	rej
+ldr d0, :prel_g1_nc:sym	ok	rej
+ldr q0, :prel_g1_nc:sym	ok	rej
+prfm pldl1keep, :prel_g1_nc:sym	ok	rej
+b :prel_g1_nc:sym	rej	rej
+bl :prel_g1_nc:sym	rej	rej
+cbz x0, :prel_g1_nc:sym	ok	rej
+adrp x0, :prel_g2:sym	rej	rej
+adr x0, :prel_g2:sym	rej	rej
+add x0, x1, #:prel_g2:sym	rej	rej
+add w0, w1, #:prel_g2:sym	rej	rej
+add x0, x1, #:prel_g2:sym, lsl #12	rej	rej
+adds x0, x1, #:prel_g2:sym	rej	rej
+sub x0, x1, #:prel_g2:sym	rej	rej
+ldrb w0, [x1, #:prel_g2:sym]	rej	rej
+ldrsb w0, [x1, #:prel_g2:sym]	rej	rej
+ldrsb x0, [x1, #:prel_g2:sym]	rej	rej
+ldrh w0, [x1, #:prel_g2:sym]	rej	rej
+ldrsh x0, [x1, #:prel_g2:sym]	rej	rej
+ldrsw x0, [x1, #:prel_g2:sym]	rej	rej
+ldr w0, [x1, #:prel_g2:sym]	rej	rej
+ldr x0, [x1, #:prel_g2:sym]	rej	rej
+ldr b0, [x1, #:prel_g2:sym]	rej	rej
+ldr h0, [x1, #:prel_g2:sym]	rej	rej
+ldr s0, [x1, #:prel_g2:sym]	rej	rej
+ldr d0, [x1, #:prel_g2:sym]	rej	rej
+ldr q0, [x1, #:prel_g2:sym]	rej	rej
+strb w0, [x1, #:prel_g2:sym]	rej	rej
+strh w0, [x1, #:prel_g2:sym]	rej	rej
+str w0, [x1, #:prel_g2:sym]	rej	rej
+str x0, [x1, #:prel_g2:sym]	rej	rej
+str s0, [x1, #:prel_g2:sym]	rej	rej
+str d0, [x1, #:prel_g2:sym]	rej	rej
+str q0, [x1, #:prel_g2:sym]	rej	rej
+prfm pldl1keep, [x1, #:prel_g2:sym]	rej	rej
+ldur x0, [x1, #:prel_g2:sym]	rej	rej
+movz x0, #:prel_g2:sym	ok	ok
+movz w0, #:prel_g2:sym	rej	rej
+movn x0, #:prel_g2:sym	ok	ok
+movn w0, #:prel_g2:sym	rej	rej
+movk x0, #:prel_g2:sym	ok	rej
+movk w0, #:prel_g2:sym	rej	rej
+mov x0, #:prel_g2:sym	ok	rej
+mov w0, #:prel_g2:sym	ok	rej
+ldr x0, :prel_g2:sym	ok	rej
+ldr w0, :prel_g2:sym	ok	rej
+ldrsw x0, :prel_g2:sym	ok	rej
+ldr s0, :prel_g2:sym	ok	rej
+ldr d0, :prel_g2:sym	ok	rej
+ldr q0, :prel_g2:sym	ok	rej
+prfm pldl1keep, :prel_g2:sym	ok	rej
+b :prel_g2:sym	rej	rej
+bl :prel_g2:sym	rej	rej
+cbz x0, :prel_g2:sym	ok	rej
+adrp x0, :prel_g3:sym	rej	rej
+adr x0, :prel_g3:sym	rej	rej
+add x0, x1, #:prel_g3:sym	rej	rej
+add w0, w1, #:prel_g3:sym	rej	rej
+add x0, x1, #:prel_g3:sym, lsl #12	rej	rej
+adds x0, x1, #:prel_g3:sym	rej	rej
+sub x0, x1, #:prel_g3:sym	rej	rej
+ldrb w0, [x1, #:prel_g3:sym]	rej	rej
+ldrsb w0, [x1, #:prel_g3:sym]	rej	rej
+ldrsb x0, [x1, #:prel_g3:sym]	rej	rej
+ldrh w0, [x1, #:prel_g3:sym]	rej	rej
+ldrsh x0, [x1, #:prel_g3:sym]	rej	rej
+ldrsw x0, [x1, #:prel_g3:sym]	rej	rej
+ldr w0, [x1, #:prel_g3:sym]	rej	rej
+ldr x0, [x1, #:prel_g3:sym]	rej	rej
+ldr b0, [x1, #:prel_g3:sym]	rej	rej
+ldr h0, [x1, #:prel_g3:sym]	rej	rej
+ldr s0, [x1, #:prel_g3:sym]	rej	rej
+ldr d0, [x1, #:prel_g3:sym]	rej	rej
+ldr q0, [x1, #:prel_g3:sym]	rej	rej
+strb w0, [x1, #:prel_g3:sym]	rej	rej
+strh w0, [x1, #:prel_g3:sym]	rej	rej
+str w0, [x1, #:prel_g3:sym]	rej	rej
+str x0, [x1, #:prel_g3:sym]	rej	rej
+str s0, [x1, #:prel_g3:sym]	rej	rej
+str d0, [x1, #:prel_g3:sym]	rej	rej
+str q0, [x1, #:prel_g3:sym]	rej	rej
+prfm pldl1keep, [x1, #:prel_g3:sym]	rej	rej
+ldur x0, [x1, #:prel_g3:sym]	rej	rej
+movz x0, #:prel_g3:sym	ok	ok
+movz w0, #:prel_g3:sym	rej	rej
+movn x0, #:prel_g3:sym	ok	ok
+movn w0, #:prel_g3:sym	rej	rej
+movk x0, #:prel_g3:sym	ok	rej
+movk w0, #:prel_g3:sym	rej	rej
+mov x0, #:prel_g3:sym	ok	rej
+mov w0, #:prel_g3:sym	ok	rej
+ldr x0, :prel_g3:sym	ok	rej
+ldr w0, :prel_g3:sym	ok	rej
+ldrsw x0, :prel_g3:sym	ok	rej
+ldr s0, :prel_g3:sym	ok	rej
+ldr d0, :prel_g3:sym	ok	rej
+ldr q0, :prel_g3:sym	ok	rej
+prfm pldl1keep, :prel_g3:sym	ok	rej
+b :prel_g3:sym	rej	rej
+bl :prel_g3:sym	rej	rej
+cbz x0, :prel_g3:sym	ok	rej
+adrp x0, :prel_g2_nc:sym	rej	rej
+adr x0, :prel_g2_nc:sym	rej	rej
+add x0, x1, #:prel_g2_nc:sym	rej	rej
+add w0, w1, #:prel_g2_nc:sym	rej	rej
+add x0, x1, #:prel_g2_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:prel_g2_nc:sym	rej	rej
+sub x0, x1, #:prel_g2_nc:sym	rej	rej
+ldrb w0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldrsb w0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldrsb x0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldrh w0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldrsh x0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldrsw x0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldr w0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldr x0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldr b0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldr h0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldr s0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldr d0, [x1, #:prel_g2_nc:sym]	rej	rej
+ldr q0, [x1, #:prel_g2_nc:sym]	rej	rej
+strb w0, [x1, #:prel_g2_nc:sym]	rej	rej
+strh w0, [x1, #:prel_g2_nc:sym]	rej	rej
+str w0, [x1, #:prel_g2_nc:sym]	rej	rej
+str x0, [x1, #:prel_g2_nc:sym]	rej	rej
+str s0, [x1, #:prel_g2_nc:sym]	rej	rej
+str d0, [x1, #:prel_g2_nc:sym]	rej	rej
+str q0, [x1, #:prel_g2_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:prel_g2_nc:sym]	rej	rej
+ldur x0, [x1, #:prel_g2_nc:sym]	rej	rej
+movz x0, #:prel_g2_nc:sym	ok	ok
+movz w0, #:prel_g2_nc:sym	rej	rej
+movn x0, #:prel_g2_nc:sym	ok	ok
+movn w0, #:prel_g2_nc:sym	rej	rej
+movk x0, #:prel_g2_nc:sym	ok	ok
+movk w0, #:prel_g2_nc:sym	rej	rej
+mov x0, #:prel_g2_nc:sym	ok	rej
+mov w0, #:prel_g2_nc:sym	ok	rej
+ldr x0, :prel_g2_nc:sym	ok	rej
+ldr w0, :prel_g2_nc:sym	ok	rej
+ldrsw x0, :prel_g2_nc:sym	ok	rej
+ldr s0, :prel_g2_nc:sym	ok	rej
+ldr d0, :prel_g2_nc:sym	ok	rej
+ldr q0, :prel_g2_nc:sym	ok	rej
+prfm pldl1keep, :prel_g2_nc:sym	ok	rej
+b :prel_g2_nc:sym	rej	rej
+bl :prel_g2_nc:sym	rej	rej
+cbz x0, :prel_g2_nc:sym	ok	rej
+adrp x0, :tprel_g2:sym	rej	rej
+adr x0, :tprel_g2:sym	rej	rej
+add x0, x1, #:tprel_g2:sym	rej	rej
+add w0, w1, #:tprel_g2:sym	rej	rej
+add x0, x1, #:tprel_g2:sym, lsl #12	rej	rej
+adds x0, x1, #:tprel_g2:sym	rej	rej
+sub x0, x1, #:tprel_g2:sym	rej	rej
+ldrb w0, [x1, #:tprel_g2:sym]	rej	rej
+ldrsb w0, [x1, #:tprel_g2:sym]	rej	rej
+ldrsb x0, [x1, #:tprel_g2:sym]	rej	rej
+ldrh w0, [x1, #:tprel_g2:sym]	rej	rej
+ldrsh x0, [x1, #:tprel_g2:sym]	rej	rej
+ldrsw x0, [x1, #:tprel_g2:sym]	rej	rej
+ldr w0, [x1, #:tprel_g2:sym]	rej	rej
+ldr x0, [x1, #:tprel_g2:sym]	rej	rej
+ldr b0, [x1, #:tprel_g2:sym]	rej	rej
+ldr h0, [x1, #:tprel_g2:sym]	rej	rej
+ldr s0, [x1, #:tprel_g2:sym]	rej	rej
+ldr d0, [x1, #:tprel_g2:sym]	rej	rej
+ldr q0, [x1, #:tprel_g2:sym]	rej	rej
+strb w0, [x1, #:tprel_g2:sym]	rej	rej
+strh w0, [x1, #:tprel_g2:sym]	rej	rej
+str w0, [x1, #:tprel_g2:sym]	rej	rej
+str x0, [x1, #:tprel_g2:sym]	rej	rej
+str s0, [x1, #:tprel_g2:sym]	rej	rej
+str d0, [x1, #:tprel_g2:sym]	rej	rej
+str q0, [x1, #:tprel_g2:sym]	rej	rej
+prfm pldl1keep, [x1, #:tprel_g2:sym]	rej	rej
+ldur x0, [x1, #:tprel_g2:sym]	rej	rej
+movz x0, #:tprel_g2:sym	ok	ok
+movz w0, #:tprel_g2:sym	rej	rej
+movn x0, #:tprel_g2:sym	ok	ok
+movn w0, #:tprel_g2:sym	rej	rej
+movk x0, #:tprel_g2:sym	ok	rej
+movk w0, #:tprel_g2:sym	rej	rej
+mov x0, #:tprel_g2:sym	ok	rej
+mov w0, #:tprel_g2:sym	ok	rej
+ldr x0, :tprel_g2:sym	ok	rej
+ldr w0, :tprel_g2:sym	ok	rej
+ldrsw x0, :tprel_g2:sym	ok	rej
+ldr s0, :tprel_g2:sym	ok	rej
+ldr d0, :tprel_g2:sym	ok	rej
+ldr q0, :tprel_g2:sym	ok	rej
+prfm pldl1keep, :tprel_g2:sym	ok	rej
+b :tprel_g2:sym	rej	rej
+bl :tprel_g2:sym	rej	rej
+cbz x0, :tprel_g2:sym	ok	rej
+adrp x0, :tprel_g1:sym	rej	rej
+adr x0, :tprel_g1:sym	rej	rej
+add x0, x1, #:tprel_g1:sym	rej	rej
+add w0, w1, #:tprel_g1:sym	rej	rej
+add x0, x1, #:tprel_g1:sym, lsl #12	rej	rej
+adds x0, x1, #:tprel_g1:sym	rej	rej
+sub x0, x1, #:tprel_g1:sym	rej	rej
+ldrb w0, [x1, #:tprel_g1:sym]	rej	rej
+ldrsb w0, [x1, #:tprel_g1:sym]	rej	rej
+ldrsb x0, [x1, #:tprel_g1:sym]	rej	rej
+ldrh w0, [x1, #:tprel_g1:sym]	rej	rej
+ldrsh x0, [x1, #:tprel_g1:sym]	rej	rej
+ldrsw x0, [x1, #:tprel_g1:sym]	rej	rej
+ldr w0, [x1, #:tprel_g1:sym]	rej	rej
+ldr x0, [x1, #:tprel_g1:sym]	rej	rej
+ldr b0, [x1, #:tprel_g1:sym]	rej	rej
+ldr h0, [x1, #:tprel_g1:sym]	rej	rej
+ldr s0, [x1, #:tprel_g1:sym]	rej	rej
+ldr d0, [x1, #:tprel_g1:sym]	rej	rej
+ldr q0, [x1, #:tprel_g1:sym]	rej	rej
+strb w0, [x1, #:tprel_g1:sym]	rej	rej
+strh w0, [x1, #:tprel_g1:sym]	rej	rej
+str w0, [x1, #:tprel_g1:sym]	rej	rej
+str x0, [x1, #:tprel_g1:sym]	rej	rej
+str s0, [x1, #:tprel_g1:sym]	rej	rej
+str d0, [x1, #:tprel_g1:sym]	rej	rej
+str q0, [x1, #:tprel_g1:sym]	rej	rej
+prfm pldl1keep, [x1, #:tprel_g1:sym]	rej	rej
+ldur x0, [x1, #:tprel_g1:sym]	rej	rej
+movz x0, #:tprel_g1:sym	ok	ok
+movz w0, #:tprel_g1:sym	ok	ok
+movn x0, #:tprel_g1:sym	ok	ok
+movn w0, #:tprel_g1:sym	ok	ok
+movk x0, #:tprel_g1:sym	ok	rej
+movk w0, #:tprel_g1:sym	ok	rej
+mov x0, #:tprel_g1:sym	ok	rej
+mov w0, #:tprel_g1:sym	ok	rej
+ldr x0, :tprel_g1:sym	ok	rej
+ldr w0, :tprel_g1:sym	ok	rej
+ldrsw x0, :tprel_g1:sym	ok	rej
+ldr s0, :tprel_g1:sym	ok	rej
+ldr d0, :tprel_g1:sym	ok	rej
+ldr q0, :tprel_g1:sym	ok	rej
+prfm pldl1keep, :tprel_g1:sym	ok	rej
+b :tprel_g1:sym	rej	rej
+bl :tprel_g1:sym	rej	rej
+cbz x0, :tprel_g1:sym	ok	rej
+adrp x0, :tprel_g0:sym	rej	rej
+adr x0, :tprel_g0:sym	rej	rej
+add x0, x1, #:tprel_g0:sym	rej	rej
+add w0, w1, #:tprel_g0:sym	rej	rej
+add x0, x1, #:tprel_g0:sym, lsl #12	rej	rej
+adds x0, x1, #:tprel_g0:sym	rej	rej
+sub x0, x1, #:tprel_g0:sym	rej	rej
+ldrb w0, [x1, #:tprel_g0:sym]	rej	rej
+ldrsb w0, [x1, #:tprel_g0:sym]	rej	rej
+ldrsb x0, [x1, #:tprel_g0:sym]	rej	rej
+ldrh w0, [x1, #:tprel_g0:sym]	rej	rej
+ldrsh x0, [x1, #:tprel_g0:sym]	rej	rej
+ldrsw x0, [x1, #:tprel_g0:sym]	rej	rej
+ldr w0, [x1, #:tprel_g0:sym]	rej	rej
+ldr x0, [x1, #:tprel_g0:sym]	rej	rej
+ldr b0, [x1, #:tprel_g0:sym]	rej	rej
+ldr h0, [x1, #:tprel_g0:sym]	rej	rej
+ldr s0, [x1, #:tprel_g0:sym]	rej	rej
+ldr d0, [x1, #:tprel_g0:sym]	rej	rej
+ldr q0, [x1, #:tprel_g0:sym]	rej	rej
+strb w0, [x1, #:tprel_g0:sym]	rej	rej
+strh w0, [x1, #:tprel_g0:sym]	rej	rej
+str w0, [x1, #:tprel_g0:sym]	rej	rej
+str x0, [x1, #:tprel_g0:sym]	rej	rej
+str s0, [x1, #:tprel_g0:sym]	rej	rej
+str d0, [x1, #:tprel_g0:sym]	rej	rej
+str q0, [x1, #:tprel_g0:sym]	rej	rej
+prfm pldl1keep, [x1, #:tprel_g0:sym]	rej	rej
+ldur x0, [x1, #:tprel_g0:sym]	rej	rej
+movz x0, #:tprel_g0:sym	ok	ok
+movz w0, #:tprel_g0:sym	ok	ok
+movn x0, #:tprel_g0:sym	ok	ok
+movn w0, #:tprel_g0:sym	ok	ok
+movk x0, #:tprel_g0:sym	ok	rej
+movk w0, #:tprel_g0:sym	ok	rej
+mov x0, #:tprel_g0:sym	ok	rej
+mov w0, #:tprel_g0:sym	ok	rej
+ldr x0, :tprel_g0:sym	ok	rej
+ldr w0, :tprel_g0:sym	ok	rej
+ldrsw x0, :tprel_g0:sym	ok	rej
+ldr s0, :tprel_g0:sym	ok	rej
+ldr d0, :tprel_g0:sym	ok	rej
+ldr q0, :tprel_g0:sym	ok	rej
+prfm pldl1keep, :tprel_g0:sym	ok	rej
+b :tprel_g0:sym	rej	rej
+bl :tprel_g0:sym	rej	rej
+cbz x0, :tprel_g0:sym	ok	rej
+adrp x0, :tprel_g1_nc:sym	rej	rej
+adr x0, :tprel_g1_nc:sym	rej	rej
+add x0, x1, #:tprel_g1_nc:sym	rej	rej
+add w0, w1, #:tprel_g1_nc:sym	rej	rej
+add x0, x1, #:tprel_g1_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:tprel_g1_nc:sym	rej	rej
+sub x0, x1, #:tprel_g1_nc:sym	rej	rej
+ldrb w0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldrsb w0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldrsb x0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldrh w0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldrsh x0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldrsw x0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldr w0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldr x0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldr b0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldr h0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldr s0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldr d0, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldr q0, [x1, #:tprel_g1_nc:sym]	rej	rej
+strb w0, [x1, #:tprel_g1_nc:sym]	rej	rej
+strh w0, [x1, #:tprel_g1_nc:sym]	rej	rej
+str w0, [x1, #:tprel_g1_nc:sym]	rej	rej
+str x0, [x1, #:tprel_g1_nc:sym]	rej	rej
+str s0, [x1, #:tprel_g1_nc:sym]	rej	rej
+str d0, [x1, #:tprel_g1_nc:sym]	rej	rej
+str q0, [x1, #:tprel_g1_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:tprel_g1_nc:sym]	rej	rej
+ldur x0, [x1, #:tprel_g1_nc:sym]	rej	rej
+movz x0, #:tprel_g1_nc:sym	ok	ok
+movz w0, #:tprel_g1_nc:sym	ok	ok
+movn x0, #:tprel_g1_nc:sym	ok	ok
+movn w0, #:tprel_g1_nc:sym	ok	ok
+movk x0, #:tprel_g1_nc:sym	ok	ok
+movk w0, #:tprel_g1_nc:sym	ok	ok
+mov x0, #:tprel_g1_nc:sym	ok	rej
+mov w0, #:tprel_g1_nc:sym	ok	rej
+ldr x0, :tprel_g1_nc:sym	ok	rej
+ldr w0, :tprel_g1_nc:sym	ok	rej
+ldrsw x0, :tprel_g1_nc:sym	ok	rej
+ldr s0, :tprel_g1_nc:sym	ok	rej
+ldr d0, :tprel_g1_nc:sym	ok	rej
+ldr q0, :tprel_g1_nc:sym	ok	rej
+prfm pldl1keep, :tprel_g1_nc:sym	ok	rej
+b :tprel_g1_nc:sym	rej	rej
+bl :tprel_g1_nc:sym	rej	rej
+cbz x0, :tprel_g1_nc:sym	ok	rej
+adrp x0, :tprel_g0_nc:sym	rej	rej
+adr x0, :tprel_g0_nc:sym	rej	rej
+add x0, x1, #:tprel_g0_nc:sym	rej	rej
+add w0, w1, #:tprel_g0_nc:sym	rej	rej
+add x0, x1, #:tprel_g0_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:tprel_g0_nc:sym	rej	rej
+sub x0, x1, #:tprel_g0_nc:sym	rej	rej
+ldrb w0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldrsb w0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldrsb x0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldrh w0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldrsh x0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldrsw x0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldr w0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldr x0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldr b0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldr h0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldr s0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldr d0, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldr q0, [x1, #:tprel_g0_nc:sym]	rej	rej
+strb w0, [x1, #:tprel_g0_nc:sym]	rej	rej
+strh w0, [x1, #:tprel_g0_nc:sym]	rej	rej
+str w0, [x1, #:tprel_g0_nc:sym]	rej	rej
+str x0, [x1, #:tprel_g0_nc:sym]	rej	rej
+str s0, [x1, #:tprel_g0_nc:sym]	rej	rej
+str d0, [x1, #:tprel_g0_nc:sym]	rej	rej
+str q0, [x1, #:tprel_g0_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:tprel_g0_nc:sym]	rej	rej
+ldur x0, [x1, #:tprel_g0_nc:sym]	rej	rej
+movz x0, #:tprel_g0_nc:sym	ok	ok
+movz w0, #:tprel_g0_nc:sym	ok	ok
+movn x0, #:tprel_g0_nc:sym	ok	ok
+movn w0, #:tprel_g0_nc:sym	ok	ok
+movk x0, #:tprel_g0_nc:sym	ok	ok
+movk w0, #:tprel_g0_nc:sym	ok	ok
+mov x0, #:tprel_g0_nc:sym	ok	rej
+mov w0, #:tprel_g0_nc:sym	ok	rej
+ldr x0, :tprel_g0_nc:sym	ok	rej
+ldr w0, :tprel_g0_nc:sym	ok	rej
+ldrsw x0, :tprel_g0_nc:sym	ok	rej
+ldr s0, :tprel_g0_nc:sym	ok	rej
+ldr d0, :tprel_g0_nc:sym	ok	rej
+ldr q0, :tprel_g0_nc:sym	ok	rej
+prfm pldl1keep, :tprel_g0_nc:sym	ok	rej
+b :tprel_g0_nc:sym	rej	rej
+bl :tprel_g0_nc:sym	rej	rej
+cbz x0, :tprel_g0_nc:sym	ok	rej
+adrp x0, :tprel_hi12:sym	rej	rej
+adr x0, :tprel_hi12:sym	rej	rej
+add x0, x1, #:tprel_hi12:sym	ok	ok
+add w0, w1, #:tprel_hi12:sym	ok	ok
+add x0, x1, #:tprel_hi12:sym, lsl #12	ok	ok
+adds x0, x1, #:tprel_hi12:sym	rej	rej
+sub x0, x1, #:tprel_hi12:sym	rej	rej
+ldrb w0, [x1, #:tprel_hi12:sym]	rej	rej
+ldrsb w0, [x1, #:tprel_hi12:sym]	rej	rej
+ldrsb x0, [x1, #:tprel_hi12:sym]	rej	rej
+ldrh w0, [x1, #:tprel_hi12:sym]	rej	rej
+ldrsh x0, [x1, #:tprel_hi12:sym]	rej	rej
+ldrsw x0, [x1, #:tprel_hi12:sym]	rej	rej
+ldr w0, [x1, #:tprel_hi12:sym]	rej	rej
+ldr x0, [x1, #:tprel_hi12:sym]	rej	rej
+ldr b0, [x1, #:tprel_hi12:sym]	rej	rej
+ldr h0, [x1, #:tprel_hi12:sym]	rej	rej
+ldr s0, [x1, #:tprel_hi12:sym]	rej	rej
+ldr d0, [x1, #:tprel_hi12:sym]	rej	rej
+ldr q0, [x1, #:tprel_hi12:sym]	rej	rej
+strb w0, [x1, #:tprel_hi12:sym]	rej	rej
+strh w0, [x1, #:tprel_hi12:sym]	rej	rej
+str w0, [x1, #:tprel_hi12:sym]	rej	rej
+str x0, [x1, #:tprel_hi12:sym]	rej	rej
+str s0, [x1, #:tprel_hi12:sym]	rej	rej
+str d0, [x1, #:tprel_hi12:sym]	rej	rej
+str q0, [x1, #:tprel_hi12:sym]	rej	rej
+prfm pldl1keep, [x1, #:tprel_hi12:sym]	rej	rej
+ldur x0, [x1, #:tprel_hi12:sym]	rej	rej
+movz x0, #:tprel_hi12:sym	rej	rej
+movz w0, #:tprel_hi12:sym	rej	rej
+movn x0, #:tprel_hi12:sym	rej	rej
+movn w0, #:tprel_hi12:sym	rej	rej
+movk x0, #:tprel_hi12:sym	rej	rej
+movk w0, #:tprel_hi12:sym	rej	rej
+mov x0, #:tprel_hi12:sym	rej	rej
+mov w0, #:tprel_hi12:sym	rej	rej
+ldr x0, :tprel_hi12:sym	ok	rej
+ldr w0, :tprel_hi12:sym	ok	rej
+ldrsw x0, :tprel_hi12:sym	ok	rej
+ldr s0, :tprel_hi12:sym	ok	rej
+ldr d0, :tprel_hi12:sym	ok	rej
+ldr q0, :tprel_hi12:sym	ok	rej
+prfm pldl1keep, :tprel_hi12:sym	ok	rej
+b :tprel_hi12:sym	rej	rej
+bl :tprel_hi12:sym	rej	rej
+cbz x0, :tprel_hi12:sym	ok	rej
+adrp x0, :tprel_lo12:sym	rej	rej
+adr x0, :tprel_lo12:sym	rej	rej
+add x0, x1, #:tprel_lo12:sym	ok	ok
+add w0, w1, #:tprel_lo12:sym	ok	ok
+add x0, x1, #:tprel_lo12:sym, lsl #12	ok	ok
+adds x0, x1, #:tprel_lo12:sym	rej	rej
+sub x0, x1, #:tprel_lo12:sym	rej	rej
+ldrb w0, [x1, #:tprel_lo12:sym]	ok	ok
+ldrsb w0, [x1, #:tprel_lo12:sym]	ok	ok
+ldrsb x0, [x1, #:tprel_lo12:sym]	ok	ok
+ldrh w0, [x1, #:tprel_lo12:sym]	ok	ok
+ldrsh x0, [x1, #:tprel_lo12:sym]	ok	ok
+ldrsw x0, [x1, #:tprel_lo12:sym]	ok	ok
+ldr w0, [x1, #:tprel_lo12:sym]	ok	ok
+ldr x0, [x1, #:tprel_lo12:sym]	ok	ok
+ldr b0, [x1, #:tprel_lo12:sym]	ok	ok
+ldr h0, [x1, #:tprel_lo12:sym]	ok	ok
+ldr s0, [x1, #:tprel_lo12:sym]	ok	ok
+ldr d0, [x1, #:tprel_lo12:sym]	ok	ok
+ldr q0, [x1, #:tprel_lo12:sym]	ok	rej
+strb w0, [x1, #:tprel_lo12:sym]	ok	ok
+strh w0, [x1, #:tprel_lo12:sym]	ok	ok
+str w0, [x1, #:tprel_lo12:sym]	ok	ok
+str x0, [x1, #:tprel_lo12:sym]	ok	ok
+str s0, [x1, #:tprel_lo12:sym]	ok	ok
+str d0, [x1, #:tprel_lo12:sym]	ok	ok
+str q0, [x1, #:tprel_lo12:sym]	ok	rej
+prfm pldl1keep, [x1, #:tprel_lo12:sym]	ok	ok
+ldur x0, [x1, #:tprel_lo12:sym]	rej	rej
+movz x0, #:tprel_lo12:sym	rej	rej
+movz w0, #:tprel_lo12:sym	rej	rej
+movn x0, #:tprel_lo12:sym	rej	rej
+movn w0, #:tprel_lo12:sym	rej	rej
+movk x0, #:tprel_lo12:sym	rej	rej
+movk w0, #:tprel_lo12:sym	rej	rej
+mov x0, #:tprel_lo12:sym	rej	rej
+mov w0, #:tprel_lo12:sym	rej	rej
+ldr x0, :tprel_lo12:sym	ok	rej
+ldr w0, :tprel_lo12:sym	ok	rej
+ldrsw x0, :tprel_lo12:sym	ok	rej
+ldr s0, :tprel_lo12:sym	ok	rej
+ldr d0, :tprel_lo12:sym	ok	rej
+ldr q0, :tprel_lo12:sym	ok	rej
+prfm pldl1keep, :tprel_lo12:sym	ok	rej
+b :tprel_lo12:sym	rej	rej
+bl :tprel_lo12:sym	rej	rej
+cbz x0, :tprel_lo12:sym	ok	rej
+adrp x0, :tprel_lo12_nc:sym	rej	rej
+adr x0, :tprel_lo12_nc:sym	rej	rej
+add x0, x1, #:tprel_lo12_nc:sym	ok	ok
+add w0, w1, #:tprel_lo12_nc:sym	ok	ok
+add x0, x1, #:tprel_lo12_nc:sym, lsl #12	ok	ok
+adds x0, x1, #:tprel_lo12_nc:sym	rej	rej
+sub x0, x1, #:tprel_lo12_nc:sym	rej	rej
+ldrb w0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldrsb w0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldrsb x0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldrh w0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldrsh x0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldrsw x0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldr w0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldr x0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldr b0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldr h0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldr s0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldr d0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldr q0, [x1, #:tprel_lo12_nc:sym]	ok	rej
+strb w0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+strh w0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+str w0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+str x0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+str s0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+str d0, [x1, #:tprel_lo12_nc:sym]	ok	ok
+str q0, [x1, #:tprel_lo12_nc:sym]	ok	rej
+prfm pldl1keep, [x1, #:tprel_lo12_nc:sym]	ok	ok
+ldur x0, [x1, #:tprel_lo12_nc:sym]	rej	rej
+movz x0, #:tprel_lo12_nc:sym	rej	rej
+movz w0, #:tprel_lo12_nc:sym	rej	rej
+movn x0, #:tprel_lo12_nc:sym	rej	rej
+movn w0, #:tprel_lo12_nc:sym	rej	rej
+movk x0, #:tprel_lo12_nc:sym	rej	rej
+movk w0, #:tprel_lo12_nc:sym	rej	rej
+mov x0, #:tprel_lo12_nc:sym	rej	rej
+mov w0, #:tprel_lo12_nc:sym	rej	rej
+ldr x0, :tprel_lo12_nc:sym	ok	rej
+ldr w0, :tprel_lo12_nc:sym	ok	rej
+ldrsw x0, :tprel_lo12_nc:sym	ok	rej
+ldr s0, :tprel_lo12_nc:sym	ok	rej
+ldr d0, :tprel_lo12_nc:sym	ok	rej
+ldr q0, :tprel_lo12_nc:sym	ok	rej
+prfm pldl1keep, :tprel_lo12_nc:sym	ok	rej
+b :tprel_lo12_nc:sym	rej	rej
+bl :tprel_lo12_nc:sym	rej	rej
+cbz x0, :tprel_lo12_nc:sym	ok	rej
+adrp x0, :dtprel_g2:sym	rej	rej
+adr x0, :dtprel_g2:sym	rej	rej
+add x0, x1, #:dtprel_g2:sym	rej	rej
+add w0, w1, #:dtprel_g2:sym	rej	rej
+add x0, x1, #:dtprel_g2:sym, lsl #12	rej	rej
+adds x0, x1, #:dtprel_g2:sym	rej	rej
+sub x0, x1, #:dtprel_g2:sym	rej	rej
+ldrb w0, [x1, #:dtprel_g2:sym]	rej	rej
+ldrsb w0, [x1, #:dtprel_g2:sym]	rej	rej
+ldrsb x0, [x1, #:dtprel_g2:sym]	rej	rej
+ldrh w0, [x1, #:dtprel_g2:sym]	rej	rej
+ldrsh x0, [x1, #:dtprel_g2:sym]	rej	rej
+ldrsw x0, [x1, #:dtprel_g2:sym]	rej	rej
+ldr w0, [x1, #:dtprel_g2:sym]	rej	rej
+ldr x0, [x1, #:dtprel_g2:sym]	rej	rej
+ldr b0, [x1, #:dtprel_g2:sym]	rej	rej
+ldr h0, [x1, #:dtprel_g2:sym]	rej	rej
+ldr s0, [x1, #:dtprel_g2:sym]	rej	rej
+ldr d0, [x1, #:dtprel_g2:sym]	rej	rej
+ldr q0, [x1, #:dtprel_g2:sym]	rej	rej
+strb w0, [x1, #:dtprel_g2:sym]	rej	rej
+strh w0, [x1, #:dtprel_g2:sym]	rej	rej
+str w0, [x1, #:dtprel_g2:sym]	rej	rej
+str x0, [x1, #:dtprel_g2:sym]	rej	rej
+str s0, [x1, #:dtprel_g2:sym]	rej	rej
+str d0, [x1, #:dtprel_g2:sym]	rej	rej
+str q0, [x1, #:dtprel_g2:sym]	rej	rej
+prfm pldl1keep, [x1, #:dtprel_g2:sym]	rej	rej
+ldur x0, [x1, #:dtprel_g2:sym]	rej	rej
+movz x0, #:dtprel_g2:sym	ok	ok
+movz w0, #:dtprel_g2:sym	rej	rej
+movn x0, #:dtprel_g2:sym	ok	ok
+movn w0, #:dtprel_g2:sym	rej	rej
+movk x0, #:dtprel_g2:sym	ok	ok
+movk w0, #:dtprel_g2:sym	rej	rej
+mov x0, #:dtprel_g2:sym	ok	rej
+mov w0, #:dtprel_g2:sym	ok	rej
+ldr x0, :dtprel_g2:sym	ok	rej
+ldr w0, :dtprel_g2:sym	ok	rej
+ldrsw x0, :dtprel_g2:sym	ok	rej
+ldr s0, :dtprel_g2:sym	ok	rej
+ldr d0, :dtprel_g2:sym	ok	rej
+ldr q0, :dtprel_g2:sym	ok	rej
+prfm pldl1keep, :dtprel_g2:sym	ok	rej
+b :dtprel_g2:sym	rej	rej
+bl :dtprel_g2:sym	rej	rej
+cbz x0, :dtprel_g2:sym	ok	rej
+adrp x0, :dtprel_g1:sym	rej	rej
+adr x0, :dtprel_g1:sym	rej	rej
+add x0, x1, #:dtprel_g1:sym	rej	rej
+add w0, w1, #:dtprel_g1:sym	rej	rej
+add x0, x1, #:dtprel_g1:sym, lsl #12	rej	rej
+adds x0, x1, #:dtprel_g1:sym	rej	rej
+sub x0, x1, #:dtprel_g1:sym	rej	rej
+ldrb w0, [x1, #:dtprel_g1:sym]	rej	rej
+ldrsb w0, [x1, #:dtprel_g1:sym]	rej	rej
+ldrsb x0, [x1, #:dtprel_g1:sym]	rej	rej
+ldrh w0, [x1, #:dtprel_g1:sym]	rej	rej
+ldrsh x0, [x1, #:dtprel_g1:sym]	rej	rej
+ldrsw x0, [x1, #:dtprel_g1:sym]	rej	rej
+ldr w0, [x1, #:dtprel_g1:sym]	rej	rej
+ldr x0, [x1, #:dtprel_g1:sym]	rej	rej
+ldr b0, [x1, #:dtprel_g1:sym]	rej	rej
+ldr h0, [x1, #:dtprel_g1:sym]	rej	rej
+ldr s0, [x1, #:dtprel_g1:sym]	rej	rej
+ldr d0, [x1, #:dtprel_g1:sym]	rej	rej
+ldr q0, [x1, #:dtprel_g1:sym]	rej	rej
+strb w0, [x1, #:dtprel_g1:sym]	rej	rej
+strh w0, [x1, #:dtprel_g1:sym]	rej	rej
+str w0, [x1, #:dtprel_g1:sym]	rej	rej
+str x0, [x1, #:dtprel_g1:sym]	rej	rej
+str s0, [x1, #:dtprel_g1:sym]	rej	rej
+str d0, [x1, #:dtprel_g1:sym]	rej	rej
+str q0, [x1, #:dtprel_g1:sym]	rej	rej
+prfm pldl1keep, [x1, #:dtprel_g1:sym]	rej	rej
+ldur x0, [x1, #:dtprel_g1:sym]	rej	rej
+movz x0, #:dtprel_g1:sym	ok	ok
+movz w0, #:dtprel_g1:sym	ok	ok
+movn x0, #:dtprel_g1:sym	ok	ok
+movn w0, #:dtprel_g1:sym	ok	ok
+movk x0, #:dtprel_g1:sym	ok	ok
+movk w0, #:dtprel_g1:sym	ok	ok
+mov x0, #:dtprel_g1:sym	ok	rej
+mov w0, #:dtprel_g1:sym	ok	rej
+ldr x0, :dtprel_g1:sym	ok	rej
+ldr w0, :dtprel_g1:sym	ok	rej
+ldrsw x0, :dtprel_g1:sym	ok	rej
+ldr s0, :dtprel_g1:sym	ok	rej
+ldr d0, :dtprel_g1:sym	ok	rej
+ldr q0, :dtprel_g1:sym	ok	rej
+prfm pldl1keep, :dtprel_g1:sym	ok	rej
+b :dtprel_g1:sym	rej	rej
+bl :dtprel_g1:sym	rej	rej
+cbz x0, :dtprel_g1:sym	ok	rej
+adrp x0, :dtprel_g1_nc:sym	rej	rej
+adr x0, :dtprel_g1_nc:sym	rej	rej
+add x0, x1, #:dtprel_g1_nc:sym	rej	rej
+add w0, w1, #:dtprel_g1_nc:sym	rej	rej
+add x0, x1, #:dtprel_g1_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:dtprel_g1_nc:sym	rej	rej
+sub x0, x1, #:dtprel_g1_nc:sym	rej	rej
+ldrb w0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldrsb w0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldrsb x0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldrh w0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldrsh x0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldrsw x0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldr w0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldr x0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldr b0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldr h0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldr s0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldr d0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldr q0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+strb w0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+strh w0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+str w0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+str x0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+str s0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+str d0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+str q0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:dtprel_g1_nc:sym]	rej	rej
+ldur x0, [x1, #:dtprel_g1_nc:sym]	rej	rej
+movz x0, #:dtprel_g1_nc:sym	ok	ok
+movz w0, #:dtprel_g1_nc:sym	ok	ok
+movn x0, #:dtprel_g1_nc:sym	ok	ok
+movn w0, #:dtprel_g1_nc:sym	ok	ok
+movk x0, #:dtprel_g1_nc:sym	ok	ok
+movk w0, #:dtprel_g1_nc:sym	ok	ok
+mov x0, #:dtprel_g1_nc:sym	ok	rej
+mov w0, #:dtprel_g1_nc:sym	ok	rej
+ldr x0, :dtprel_g1_nc:sym	ok	rej
+ldr w0, :dtprel_g1_nc:sym	ok	rej
+ldrsw x0, :dtprel_g1_nc:sym	ok	rej
+ldr s0, :dtprel_g1_nc:sym	ok	rej
+ldr d0, :dtprel_g1_nc:sym	ok	rej
+ldr q0, :dtprel_g1_nc:sym	ok	rej
+prfm pldl1keep, :dtprel_g1_nc:sym	ok	rej
+b :dtprel_g1_nc:sym	rej	rej
+bl :dtprel_g1_nc:sym	rej	rej
+cbz x0, :dtprel_g1_nc:sym	ok	rej
+adrp x0, :dtprel_g0:sym	rej	rej
+adr x0, :dtprel_g0:sym	rej	rej
+add x0, x1, #:dtprel_g0:sym	rej	rej
+add w0, w1, #:dtprel_g0:sym	rej	rej
+add x0, x1, #:dtprel_g0:sym, lsl #12	rej	rej
+adds x0, x1, #:dtprel_g0:sym	rej	rej
+sub x0, x1, #:dtprel_g0:sym	rej	rej
+ldrb w0, [x1, #:dtprel_g0:sym]	rej	rej
+ldrsb w0, [x1, #:dtprel_g0:sym]	rej	rej
+ldrsb x0, [x1, #:dtprel_g0:sym]	rej	rej
+ldrh w0, [x1, #:dtprel_g0:sym]	rej	rej
+ldrsh x0, [x1, #:dtprel_g0:sym]	rej	rej
+ldrsw x0, [x1, #:dtprel_g0:sym]	rej	rej
+ldr w0, [x1, #:dtprel_g0:sym]	rej	rej
+ldr x0, [x1, #:dtprel_g0:sym]	rej	rej
+ldr b0, [x1, #:dtprel_g0:sym]	rej	rej
+ldr h0, [x1, #:dtprel_g0:sym]	rej	rej
+ldr s0, [x1, #:dtprel_g0:sym]	rej	rej
+ldr d0, [x1, #:dtprel_g0:sym]	rej	rej
+ldr q0, [x1, #:dtprel_g0:sym]	rej	rej
+strb w0, [x1, #:dtprel_g0:sym]	rej	rej
+strh w0, [x1, #:dtprel_g0:sym]	rej	rej
+str w0, [x1, #:dtprel_g0:sym]	rej	rej
+str x0, [x1, #:dtprel_g0:sym]	rej	rej
+str s0, [x1, #:dtprel_g0:sym]	rej	rej
+str d0, [x1, #:dtprel_g0:sym]	rej	rej
+str q0, [x1, #:dtprel_g0:sym]	rej	rej
+prfm pldl1keep, [x1, #:dtprel_g0:sym]	rej	rej
+ldur x0, [x1, #:dtprel_g0:sym]	rej	rej
+movz x0, #:dtprel_g0:sym	ok	ok
+movz w0, #:dtprel_g0:sym	ok	ok
+movn x0, #:dtprel_g0:sym	ok	ok
+movn w0, #:dtprel_g0:sym	ok	ok
+movk x0, #:dtprel_g0:sym	ok	ok
+movk w0, #:dtprel_g0:sym	ok	ok
+mov x0, #:dtprel_g0:sym	ok	rej
+mov w0, #:dtprel_g0:sym	ok	rej
+ldr x0, :dtprel_g0:sym	ok	rej
+ldr w0, :dtprel_g0:sym	ok	rej
+ldrsw x0, :dtprel_g0:sym	ok	rej
+ldr s0, :dtprel_g0:sym	ok	rej
+ldr d0, :dtprel_g0:sym	ok	rej
+ldr q0, :dtprel_g0:sym	ok	rej
+prfm pldl1keep, :dtprel_g0:sym	ok	rej
+b :dtprel_g0:sym	rej	rej
+bl :dtprel_g0:sym	rej	rej
+cbz x0, :dtprel_g0:sym	ok	rej
+adrp x0, :dtprel_g0_nc:sym	rej	rej
+adr x0, :dtprel_g0_nc:sym	rej	rej
+add x0, x1, #:dtprel_g0_nc:sym	rej	rej
+add w0, w1, #:dtprel_g0_nc:sym	rej	rej
+add x0, x1, #:dtprel_g0_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:dtprel_g0_nc:sym	rej	rej
+sub x0, x1, #:dtprel_g0_nc:sym	rej	rej
+ldrb w0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldrsb w0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldrsb x0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldrh w0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldrsh x0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldrsw x0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldr w0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldr x0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldr b0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldr h0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldr s0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldr d0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldr q0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+strb w0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+strh w0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+str w0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+str x0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+str s0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+str d0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+str q0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:dtprel_g0_nc:sym]	rej	rej
+ldur x0, [x1, #:dtprel_g0_nc:sym]	rej	rej
+movz x0, #:dtprel_g0_nc:sym	ok	ok
+movz w0, #:dtprel_g0_nc:sym	ok	ok
+movn x0, #:dtprel_g0_nc:sym	ok	ok
+movn w0, #:dtprel_g0_nc:sym	ok	ok
+movk x0, #:dtprel_g0_nc:sym	ok	ok
+movk w0, #:dtprel_g0_nc:sym	ok	ok
+mov x0, #:dtprel_g0_nc:sym	ok	rej
+mov w0, #:dtprel_g0_nc:sym	ok	rej
+ldr x0, :dtprel_g0_nc:sym	ok	rej
+ldr w0, :dtprel_g0_nc:sym	ok	rej
+ldrsw x0, :dtprel_g0_nc:sym	ok	rej
+ldr s0, :dtprel_g0_nc:sym	ok	rej
+ldr d0, :dtprel_g0_nc:sym	ok	rej
+ldr q0, :dtprel_g0_nc:sym	ok	rej
+prfm pldl1keep, :dtprel_g0_nc:sym	ok	rej
+b :dtprel_g0_nc:sym	rej	rej
+bl :dtprel_g0_nc:sym	rej	rej
+cbz x0, :dtprel_g0_nc:sym	ok	rej
+adrp x0, :dtprel_hi12:sym	rej	rej
+adr x0, :dtprel_hi12:sym	rej	rej
+add x0, x1, #:dtprel_hi12:sym	ok	ok
+add w0, w1, #:dtprel_hi12:sym	ok	ok
+add x0, x1, #:dtprel_hi12:sym, lsl #12	ok	ok
+adds x0, x1, #:dtprel_hi12:sym	rej	rej
+sub x0, x1, #:dtprel_hi12:sym	rej	rej
+ldrb w0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldrsb w0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldrsb x0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldrh w0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldrsh x0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldrsw x0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldr w0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldr x0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldr b0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldr h0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldr s0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldr d0, [x1, #:dtprel_hi12:sym]	rej	rej
+ldr q0, [x1, #:dtprel_hi12:sym]	rej	rej
+strb w0, [x1, #:dtprel_hi12:sym]	rej	rej
+strh w0, [x1, #:dtprel_hi12:sym]	rej	rej
+str w0, [x1, #:dtprel_hi12:sym]	rej	rej
+str x0, [x1, #:dtprel_hi12:sym]	rej	rej
+str s0, [x1, #:dtprel_hi12:sym]	rej	rej
+str d0, [x1, #:dtprel_hi12:sym]	rej	rej
+str q0, [x1, #:dtprel_hi12:sym]	rej	rej
+prfm pldl1keep, [x1, #:dtprel_hi12:sym]	rej	rej
+ldur x0, [x1, #:dtprel_hi12:sym]	rej	rej
+movz x0, #:dtprel_hi12:sym	rej	rej
+movz w0, #:dtprel_hi12:sym	rej	rej
+movn x0, #:dtprel_hi12:sym	rej	rej
+movn w0, #:dtprel_hi12:sym	rej	rej
+movk x0, #:dtprel_hi12:sym	rej	rej
+movk w0, #:dtprel_hi12:sym	rej	rej
+mov x0, #:dtprel_hi12:sym	rej	rej
+mov w0, #:dtprel_hi12:sym	rej	rej
+ldr x0, :dtprel_hi12:sym	ok	rej
+ldr w0, :dtprel_hi12:sym	ok	rej
+ldrsw x0, :dtprel_hi12:sym	ok	rej
+ldr s0, :dtprel_hi12:sym	ok	rej
+ldr d0, :dtprel_hi12:sym	ok	rej
+ldr q0, :dtprel_hi12:sym	ok	rej
+prfm pldl1keep, :dtprel_hi12:sym	ok	rej
+b :dtprel_hi12:sym	rej	rej
+bl :dtprel_hi12:sym	rej	rej
+cbz x0, :dtprel_hi12:sym	ok	rej
+adrp x0, :dtprel_lo12:sym	rej	rej
+adr x0, :dtprel_lo12:sym	rej	rej
+add x0, x1, #:dtprel_lo12:sym	ok	ok
+add w0, w1, #:dtprel_lo12:sym	ok	ok
+add x0, x1, #:dtprel_lo12:sym, lsl #12	ok	ok
+adds x0, x1, #:dtprel_lo12:sym	rej	rej
+sub x0, x1, #:dtprel_lo12:sym	rej	rej
+ldrb w0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldrsb w0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldrsb x0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldrh w0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldrsh x0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldrsw x0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldr w0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldr x0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldr b0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldr h0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldr s0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldr d0, [x1, #:dtprel_lo12:sym]	ok	ok
+ldr q0, [x1, #:dtprel_lo12:sym]	ok	rej
+strb w0, [x1, #:dtprel_lo12:sym]	ok	ok
+strh w0, [x1, #:dtprel_lo12:sym]	ok	ok
+str w0, [x1, #:dtprel_lo12:sym]	ok	ok
+str x0, [x1, #:dtprel_lo12:sym]	ok	ok
+str s0, [x1, #:dtprel_lo12:sym]	ok	ok
+str d0, [x1, #:dtprel_lo12:sym]	ok	ok
+str q0, [x1, #:dtprel_lo12:sym]	ok	rej
+prfm pldl1keep, [x1, #:dtprel_lo12:sym]	ok	ok
+ldur x0, [x1, #:dtprel_lo12:sym]	rej	rej
+movz x0, #:dtprel_lo12:sym	rej	rej
+movz w0, #:dtprel_lo12:sym	rej	rej
+movn x0, #:dtprel_lo12:sym	rej	rej
+movn w0, #:dtprel_lo12:sym	rej	rej
+movk x0, #:dtprel_lo12:sym	rej	rej
+movk w0, #:dtprel_lo12:sym	rej	rej
+mov x0, #:dtprel_lo12:sym	rej	rej
+mov w0, #:dtprel_lo12:sym	rej	rej
+ldr x0, :dtprel_lo12:sym	ok	rej
+ldr w0, :dtprel_lo12:sym	ok	rej
+ldrsw x0, :dtprel_lo12:sym	ok	rej
+ldr s0, :dtprel_lo12:sym	ok	rej
+ldr d0, :dtprel_lo12:sym	ok	rej
+ldr q0, :dtprel_lo12:sym	ok	rej
+prfm pldl1keep, :dtprel_lo12:sym	ok	rej
+b :dtprel_lo12:sym	rej	rej
+bl :dtprel_lo12:sym	rej	rej
+cbz x0, :dtprel_lo12:sym	ok	rej
+adrp x0, :dtprel_lo12_nc:sym	rej	rej
+adr x0, :dtprel_lo12_nc:sym	rej	rej
+add x0, x1, #:dtprel_lo12_nc:sym	ok	ok
+add w0, w1, #:dtprel_lo12_nc:sym	ok	ok
+add x0, x1, #:dtprel_lo12_nc:sym, lsl #12	ok	ok
+adds x0, x1, #:dtprel_lo12_nc:sym	rej	rej
+sub x0, x1, #:dtprel_lo12_nc:sym	rej	rej
+ldrb w0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldrsb w0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldrsb x0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldrh w0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldrsh x0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldrsw x0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldr w0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldr x0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldr b0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldr h0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldr s0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldr d0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldr q0, [x1, #:dtprel_lo12_nc:sym]	ok	rej
+strb w0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+strh w0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+str w0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+str x0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+str s0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+str d0, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+str q0, [x1, #:dtprel_lo12_nc:sym]	ok	rej
+prfm pldl1keep, [x1, #:dtprel_lo12_nc:sym]	ok	ok
+ldur x0, [x1, #:dtprel_lo12_nc:sym]	rej	rej
+movz x0, #:dtprel_lo12_nc:sym	rej	rej
+movz w0, #:dtprel_lo12_nc:sym	rej	rej
+movn x0, #:dtprel_lo12_nc:sym	rej	rej
+movn w0, #:dtprel_lo12_nc:sym	rej	rej
+movk x0, #:dtprel_lo12_nc:sym	rej	rej
+movk w0, #:dtprel_lo12_nc:sym	rej	rej
+mov x0, #:dtprel_lo12_nc:sym	rej	rej
+mov w0, #:dtprel_lo12_nc:sym	rej	rej
+ldr x0, :dtprel_lo12_nc:sym	ok	rej
+ldr w0, :dtprel_lo12_nc:sym	ok	rej
+ldrsw x0, :dtprel_lo12_nc:sym	ok	rej
+ldr s0, :dtprel_lo12_nc:sym	ok	rej
+ldr d0, :dtprel_lo12_nc:sym	ok	rej
+ldr q0, :dtprel_lo12_nc:sym	ok	rej
+prfm pldl1keep, :dtprel_lo12_nc:sym	ok	rej
+b :dtprel_lo12_nc:sym	rej	rej
+bl :dtprel_lo12_nc:sym	rej	rej
+cbz x0, :dtprel_lo12_nc:sym	ok	rej
+adrp x0, :gottprel:sym	ok	ok
+adr x0, :gottprel:sym	rej	rej
+add x0, x1, #:gottprel:sym	rej	rej
+add w0, w1, #:gottprel:sym	rej	rej
+add x0, x1, #:gottprel:sym, lsl #12	rej	rej
+adds x0, x1, #:gottprel:sym	rej	rej
+sub x0, x1, #:gottprel:sym	rej	rej
+ldrb w0, [x1, #:gottprel:sym]	rej	rej
+ldrsb w0, [x1, #:gottprel:sym]	rej	rej
+ldrsb x0, [x1, #:gottprel:sym]	rej	rej
+ldrh w0, [x1, #:gottprel:sym]	rej	rej
+ldrsh x0, [x1, #:gottprel:sym]	rej	rej
+ldrsw x0, [x1, #:gottprel:sym]	rej	rej
+ldr w0, [x1, #:gottprel:sym]	rej	rej
+ldr x0, [x1, #:gottprel:sym]	rej	rej
+ldr b0, [x1, #:gottprel:sym]	rej	rej
+ldr h0, [x1, #:gottprel:sym]	rej	rej
+ldr s0, [x1, #:gottprel:sym]	rej	rej
+ldr d0, [x1, #:gottprel:sym]	rej	rej
+ldr q0, [x1, #:gottprel:sym]	rej	rej
+strb w0, [x1, #:gottprel:sym]	rej	rej
+strh w0, [x1, #:gottprel:sym]	rej	rej
+str w0, [x1, #:gottprel:sym]	rej	rej
+str x0, [x1, #:gottprel:sym]	rej	rej
+str s0, [x1, #:gottprel:sym]	rej	rej
+str d0, [x1, #:gottprel:sym]	rej	rej
+str q0, [x1, #:gottprel:sym]	rej	rej
+prfm pldl1keep, [x1, #:gottprel:sym]	rej	rej
+ldur x0, [x1, #:gottprel:sym]	rej	rej
+movz x0, #:gottprel:sym	rej	rej
+movz w0, #:gottprel:sym	rej	rej
+movn x0, #:gottprel:sym	rej	rej
+movn w0, #:gottprel:sym	rej	rej
+movk x0, #:gottprel:sym	rej	rej
+movk w0, #:gottprel:sym	rej	rej
+mov x0, #:gottprel:sym	rej	rej
+mov w0, #:gottprel:sym	rej	rej
+ldr x0, :gottprel:sym	ok	ok
+ldr w0, :gottprel:sym	ok	ok
+ldrsw x0, :gottprel:sym	ok	ok
+ldr s0, :gottprel:sym	ok	ok
+ldr d0, :gottprel:sym	ok	ok
+ldr q0, :gottprel:sym	ok	ok
+prfm pldl1keep, :gottprel:sym	ok	ok
+b :gottprel:sym	rej	rej
+bl :gottprel:sym	rej	rej
+cbz x0, :gottprel:sym	ok	ok
+adrp x0, :gottprel_lo12:sym	rej	rej
+adr x0, :gottprel_lo12:sym	rej	rej
+add x0, x1, #:gottprel_lo12:sym	rej	rej
+add w0, w1, #:gottprel_lo12:sym	rej	rej
+add x0, x1, #:gottprel_lo12:sym, lsl #12	rej	rej
+adds x0, x1, #:gottprel_lo12:sym	rej	rej
+sub x0, x1, #:gottprel_lo12:sym	rej	rej
+ldrb w0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldrsb w0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldrsb x0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldrh w0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldrsh x0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldrsw x0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldr w0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldr x0, [x1, #:gottprel_lo12:sym]	ok	ok
+ldr b0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldr h0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldr s0, [x1, #:gottprel_lo12:sym]	rej	ok
+ldr d0, [x1, #:gottprel_lo12:sym]	ok	ok
+ldr q0, [x1, #:gottprel_lo12:sym]	rej	ok
+strb w0, [x1, #:gottprel_lo12:sym]	rej	ok
+strh w0, [x1, #:gottprel_lo12:sym]	rej	ok
+str w0, [x1, #:gottprel_lo12:sym]	rej	ok
+str x0, [x1, #:gottprel_lo12:sym]	ok	ok
+str s0, [x1, #:gottprel_lo12:sym]	rej	ok
+str d0, [x1, #:gottprel_lo12:sym]	ok	ok
+str q0, [x1, #:gottprel_lo12:sym]	rej	ok
+prfm pldl1keep, [x1, #:gottprel_lo12:sym]	ok	ok
+ldur x0, [x1, #:gottprel_lo12:sym]	rej	rej
+movz x0, #:gottprel_lo12:sym	rej	rej
+movz w0, #:gottprel_lo12:sym	rej	rej
+movn x0, #:gottprel_lo12:sym	rej	rej
+movn w0, #:gottprel_lo12:sym	rej	rej
+movk x0, #:gottprel_lo12:sym	rej	rej
+movk w0, #:gottprel_lo12:sym	rej	rej
+mov x0, #:gottprel_lo12:sym	rej	rej
+mov w0, #:gottprel_lo12:sym	rej	rej
+ldr x0, :gottprel_lo12:sym	ok	rej
+ldr w0, :gottprel_lo12:sym	ok	rej
+ldrsw x0, :gottprel_lo12:sym	ok	rej
+ldr s0, :gottprel_lo12:sym	ok	rej
+ldr d0, :gottprel_lo12:sym	ok	rej
+ldr q0, :gottprel_lo12:sym	ok	rej
+prfm pldl1keep, :gottprel_lo12:sym	ok	rej
+b :gottprel_lo12:sym	rej	rej
+bl :gottprel_lo12:sym	rej	rej
+cbz x0, :gottprel_lo12:sym	ok	rej
+adrp x0, :gottprel_g1:sym	rej	rej
+adr x0, :gottprel_g1:sym	rej	rej
+add x0, x1, #:gottprel_g1:sym	rej	rej
+add w0, w1, #:gottprel_g1:sym	rej	rej
+add x0, x1, #:gottprel_g1:sym, lsl #12	rej	rej
+adds x0, x1, #:gottprel_g1:sym	rej	rej
+sub x0, x1, #:gottprel_g1:sym	rej	rej
+ldrb w0, [x1, #:gottprel_g1:sym]	rej	rej
+ldrsb w0, [x1, #:gottprel_g1:sym]	rej	rej
+ldrsb x0, [x1, #:gottprel_g1:sym]	rej	rej
+ldrh w0, [x1, #:gottprel_g1:sym]	rej	rej
+ldrsh x0, [x1, #:gottprel_g1:sym]	rej	rej
+ldrsw x0, [x1, #:gottprel_g1:sym]	rej	rej
+ldr w0, [x1, #:gottprel_g1:sym]	rej	rej
+ldr x0, [x1, #:gottprel_g1:sym]	rej	rej
+ldr b0, [x1, #:gottprel_g1:sym]	rej	rej
+ldr h0, [x1, #:gottprel_g1:sym]	rej	rej
+ldr s0, [x1, #:gottprel_g1:sym]	rej	rej
+ldr d0, [x1, #:gottprel_g1:sym]	rej	rej
+ldr q0, [x1, #:gottprel_g1:sym]	rej	rej
+strb w0, [x1, #:gottprel_g1:sym]	rej	rej
+strh w0, [x1, #:gottprel_g1:sym]	rej	rej
+str w0, [x1, #:gottprel_g1:sym]	rej	rej
+str x0, [x1, #:gottprel_g1:sym]	rej	rej
+str s0, [x1, #:gottprel_g1:sym]	rej	rej
+str d0, [x1, #:gottprel_g1:sym]	rej	rej
+str q0, [x1, #:gottprel_g1:sym]	rej	rej
+prfm pldl1keep, [x1, #:gottprel_g1:sym]	rej	rej
+ldur x0, [x1, #:gottprel_g1:sym]	rej	rej
+movz x0, #:gottprel_g1:sym	ok	ok
+movz w0, #:gottprel_g1:sym	ok	ok
+movn x0, #:gottprel_g1:sym	ok	ok
+movn w0, #:gottprel_g1:sym	ok	ok
+movk x0, #:gottprel_g1:sym	ok	ok
+movk w0, #:gottprel_g1:sym	ok	ok
+mov x0, #:gottprel_g1:sym	ok	rej
+mov w0, #:gottprel_g1:sym	ok	rej
+ldr x0, :gottprel_g1:sym	ok	rej
+ldr w0, :gottprel_g1:sym	ok	rej
+ldrsw x0, :gottprel_g1:sym	ok	rej
+ldr s0, :gottprel_g1:sym	ok	rej
+ldr d0, :gottprel_g1:sym	ok	rej
+ldr q0, :gottprel_g1:sym	ok	rej
+prfm pldl1keep, :gottprel_g1:sym	ok	rej
+b :gottprel_g1:sym	rej	rej
+bl :gottprel_g1:sym	rej	rej
+cbz x0, :gottprel_g1:sym	ok	rej
+adrp x0, :gottprel_g0_nc:sym	rej	rej
+adr x0, :gottprel_g0_nc:sym	rej	rej
+add x0, x1, #:gottprel_g0_nc:sym	rej	rej
+add w0, w1, #:gottprel_g0_nc:sym	rej	rej
+add x0, x1, #:gottprel_g0_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:gottprel_g0_nc:sym	rej	rej
+sub x0, x1, #:gottprel_g0_nc:sym	rej	rej
+ldrb w0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldrsb w0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldrsb x0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldrh w0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldrsh x0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldrsw x0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldr w0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldr x0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldr b0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldr h0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldr s0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldr d0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldr q0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+strb w0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+strh w0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+str w0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+str x0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+str s0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+str d0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+str q0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:gottprel_g0_nc:sym]	rej	rej
+ldur x0, [x1, #:gottprel_g0_nc:sym]	rej	rej
+movz x0, #:gottprel_g0_nc:sym	ok	ok
+movz w0, #:gottprel_g0_nc:sym	ok	ok
+movn x0, #:gottprel_g0_nc:sym	ok	ok
+movn w0, #:gottprel_g0_nc:sym	ok	ok
+movk x0, #:gottprel_g0_nc:sym	ok	ok
+movk w0, #:gottprel_g0_nc:sym	ok	ok
+mov x0, #:gottprel_g0_nc:sym	ok	rej
+mov w0, #:gottprel_g0_nc:sym	ok	rej
+ldr x0, :gottprel_g0_nc:sym	ok	rej
+ldr w0, :gottprel_g0_nc:sym	ok	rej
+ldrsw x0, :gottprel_g0_nc:sym	ok	rej
+ldr s0, :gottprel_g0_nc:sym	ok	rej
+ldr d0, :gottprel_g0_nc:sym	ok	rej
+ldr q0, :gottprel_g0_nc:sym	ok	rej
+prfm pldl1keep, :gottprel_g0_nc:sym	ok	rej
+b :gottprel_g0_nc:sym	rej	rej
+bl :gottprel_g0_nc:sym	rej	rej
+cbz x0, :gottprel_g0_nc:sym	ok	rej
+adrp x0, :tlsdesc:sym	ok	ok
+adr x0, :tlsdesc:sym	rej	ok
+add x0, x1, #:tlsdesc:sym	rej	rej
+add w0, w1, #:tlsdesc:sym	rej	rej
+add x0, x1, #:tlsdesc:sym, lsl #12	rej	rej
+adds x0, x1, #:tlsdesc:sym	rej	rej
+sub x0, x1, #:tlsdesc:sym	rej	rej
+ldrb w0, [x1, #:tlsdesc:sym]	rej	rej
+ldrsb w0, [x1, #:tlsdesc:sym]	rej	rej
+ldrsb x0, [x1, #:tlsdesc:sym]	rej	rej
+ldrh w0, [x1, #:tlsdesc:sym]	rej	rej
+ldrsh x0, [x1, #:tlsdesc:sym]	rej	rej
+ldrsw x0, [x1, #:tlsdesc:sym]	rej	rej
+ldr w0, [x1, #:tlsdesc:sym]	rej	rej
+ldr x0, [x1, #:tlsdesc:sym]	rej	rej
+ldr b0, [x1, #:tlsdesc:sym]	rej	rej
+ldr h0, [x1, #:tlsdesc:sym]	rej	rej
+ldr s0, [x1, #:tlsdesc:sym]	rej	rej
+ldr d0, [x1, #:tlsdesc:sym]	rej	rej
+ldr q0, [x1, #:tlsdesc:sym]	rej	rej
+strb w0, [x1, #:tlsdesc:sym]	rej	rej
+strh w0, [x1, #:tlsdesc:sym]	rej	rej
+str w0, [x1, #:tlsdesc:sym]	rej	rej
+str x0, [x1, #:tlsdesc:sym]	rej	rej
+str s0, [x1, #:tlsdesc:sym]	rej	rej
+str d0, [x1, #:tlsdesc:sym]	rej	rej
+str q0, [x1, #:tlsdesc:sym]	rej	rej
+prfm pldl1keep, [x1, #:tlsdesc:sym]	rej	rej
+ldur x0, [x1, #:tlsdesc:sym]	rej	rej
+movz x0, #:tlsdesc:sym	rej	rej
+movz w0, #:tlsdesc:sym	rej	rej
+movn x0, #:tlsdesc:sym	rej	rej
+movn w0, #:tlsdesc:sym	rej	rej
+movk x0, #:tlsdesc:sym	rej	rej
+movk w0, #:tlsdesc:sym	rej	rej
+mov x0, #:tlsdesc:sym	rej	rej
+mov w0, #:tlsdesc:sym	rej	rej
+ldr x0, :tlsdesc:sym	ok	ok
+ldr w0, :tlsdesc:sym	ok	ok
+ldrsw x0, :tlsdesc:sym	ok	ok
+ldr s0, :tlsdesc:sym	ok	ok
+ldr d0, :tlsdesc:sym	ok	ok
+ldr q0, :tlsdesc:sym	ok	ok
+prfm pldl1keep, :tlsdesc:sym	ok	ok
+b :tlsdesc:sym	rej	rej
+bl :tlsdesc:sym	rej	rej
+cbz x0, :tlsdesc:sym	ok	ok
+adrp x0, :tlsdesc_lo12:sym	rej	rej
+adr x0, :tlsdesc_lo12:sym	rej	rej
+add x0, x1, #:tlsdesc_lo12:sym	ok	ok
+add w0, w1, #:tlsdesc_lo12:sym	ok	ok
+add x0, x1, #:tlsdesc_lo12:sym, lsl #12	ok	ok
+adds x0, x1, #:tlsdesc_lo12:sym	rej	rej
+sub x0, x1, #:tlsdesc_lo12:sym	rej	rej
+ldrb w0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldrsb w0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldrsb x0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldrh w0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldrsh x0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldrsw x0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldr w0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldr x0, [x1, #:tlsdesc_lo12:sym]	ok	ok
+ldr b0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldr h0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldr s0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+ldr d0, [x1, #:tlsdesc_lo12:sym]	ok	ok
+ldr q0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+strb w0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+strh w0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+str w0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+str x0, [x1, #:tlsdesc_lo12:sym]	ok	ok
+str s0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+str d0, [x1, #:tlsdesc_lo12:sym]	ok	ok
+str q0, [x1, #:tlsdesc_lo12:sym]	rej	ok
+prfm pldl1keep, [x1, #:tlsdesc_lo12:sym]	ok	ok
+ldur x0, [x1, #:tlsdesc_lo12:sym]	rej	rej
+movz x0, #:tlsdesc_lo12:sym	rej	rej
+movz w0, #:tlsdesc_lo12:sym	rej	rej
+movn x0, #:tlsdesc_lo12:sym	rej	rej
+movn w0, #:tlsdesc_lo12:sym	rej	rej
+movk x0, #:tlsdesc_lo12:sym	rej	rej
+movk w0, #:tlsdesc_lo12:sym	rej	rej
+mov x0, #:tlsdesc_lo12:sym	rej	rej
+mov w0, #:tlsdesc_lo12:sym	rej	rej
+ldr x0, :tlsdesc_lo12:sym	ok	rej
+ldr w0, :tlsdesc_lo12:sym	ok	rej
+ldrsw x0, :tlsdesc_lo12:sym	ok	rej
+ldr s0, :tlsdesc_lo12:sym	ok	rej
+ldr d0, :tlsdesc_lo12:sym	ok	rej
+ldr q0, :tlsdesc_lo12:sym	ok	rej
+prfm pldl1keep, :tlsdesc_lo12:sym	ok	rej
+b :tlsdesc_lo12:sym	rej	rej
+bl :tlsdesc_lo12:sym	rej	rej
+cbz x0, :tlsdesc_lo12:sym	ok	rej
+adrp x0, :tlsdesc_lo12_nc:sym	rej	rej
+adr x0, :tlsdesc_lo12_nc:sym	rej	rej
+add x0, x1, #:tlsdesc_lo12_nc:sym	rej	rej
+add w0, w1, #:tlsdesc_lo12_nc:sym	rej	rej
+add x0, x1, #:tlsdesc_lo12_nc:sym, lsl #12	rej	rej
+adds x0, x1, #:tlsdesc_lo12_nc:sym	rej	rej
+sub x0, x1, #:tlsdesc_lo12_nc:sym	rej	rej
+ldrb w0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldrsb w0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldrsb x0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldrh w0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldrsh x0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldrsw x0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldr w0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldr x0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldr b0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldr h0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldr s0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldr d0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldr q0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+strb w0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+strh w0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+str w0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+str x0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+str s0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+str d0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+str q0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+prfm pldl1keep, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+ldur x0, [x1, #:tlsdesc_lo12_nc:sym]	rej	rej
+movz x0, #:tlsdesc_lo12_nc:sym	rej	rej
+movz w0, #:tlsdesc_lo12_nc:sym	rej	rej
+movn x0, #:tlsdesc_lo12_nc:sym	rej	rej
+movn w0, #:tlsdesc_lo12_nc:sym	rej	rej
+movk x0, #:tlsdesc_lo12_nc:sym	rej	rej
+movk w0, #:tlsdesc_lo12_nc:sym	rej	rej
+mov x0, #:tlsdesc_lo12_nc:sym	rej	rej
+mov w0, #:tlsdesc_lo12_nc:sym	rej	rej
+ldr x0, :tlsdesc_lo12_nc:sym	rej	rej
+ldr w0, :tlsdesc_lo12_nc:sym	rej	rej
+ldrsw x0, :tlsdesc_lo12_nc:sym	rej	rej
+ldr s0, :tlsdesc_lo12_nc:sym	rej	rej
+ldr d0, :tlsdesc_lo12_nc:sym	rej	rej
+ldr q0, :tlsdesc_lo12_nc:sym	rej	rej
+prfm pldl1keep, :tlsdesc_lo12_nc:sym	rej	rej
+b :tlsdesc_lo12_nc:sym	rej	rej
+bl :tlsdesc_lo12_nc:sym	rej	rej
+cbz x0, :tlsdesc_lo12_nc:sym	rej	rej
+cbnz x0, :got:sym	ok	ok
+cbz w0, :got:sym	ok	ok
+b.eq :got:sym	rej	rej
+tbz x0, #1, :got:sym	ok	ok
+ld1 {v0.16b}, [x0], :got:sym	rej	rej
+cbnz x0, :gottprel:sym	ok	ok
+cbz w0, :gottprel:sym	ok	ok
+b.eq :gottprel:sym	rej	rej
+tbz x0, #1, :gottprel:sym	ok	ok
+ld1 {v0.16b}, [x0], :gottprel:sym	rej	rej
+cbnz x0, :tlsdesc:sym	ok	ok
+cbz w0, :tlsdesc:sym	ok	ok
+b.eq :tlsdesc:sym	rej	rej
+tbz x0, #1, :tlsdesc:sym	ok	ok
+ld1 {v0.16b}, [x0], :tlsdesc:sym	rej	rej
+cbnz x0, :lo12:sym	ok	rej
+cbz w0, :lo12:sym	ok	rej
+b.eq :lo12:sym	rej	rej
+tbz x0, #1, :lo12:sym	ok	rej
+ld1 {v0.16b}, [x0], :lo12:sym	rej	rej
+cbnz x0, :abs_g0:sym	ok	rej
+cbz w0, :abs_g0:sym	ok	rej
+b.eq :abs_g0:sym	rej	rej
+tbz x0, #1, :abs_g0:sym	ok	rej
+ld1 {v0.16b}, [x0], :abs_g0:sym	rej	rej
+cbnz x0, :pg_hi21:sym	rej	rej
+cbz w0, :pg_hi21:sym	rej	rej
+b.eq :pg_hi21:sym	rej	rej
+tbz x0, #1, :pg_hi21:sym	rej	rej
+ld1 {v0.16b}, [x0], :pg_hi21:sym	rej	rej
+cbnz x0, :got_lo12:sym	ok	rej
+cbz w0, :got_lo12:sym	ok	rej
+b.eq :got_lo12:sym	rej	rej
+tbz x0, #1, :got_lo12:sym	ok	rej
+ld1 {v0.16b}, [x0], :got_lo12:sym	rej	rej
+cbnz x0, :prel_g0:sym	ok	rej
+cbz w0, :prel_g0:sym	ok	rej
+b.eq :prel_g0:sym	rej	rej
+tbz x0, #1, :prel_g0:sym	ok	rej
+ld1 {v0.16b}, [x0], :prel_g0:sym	rej	rej
+adrp x0, :page:sym	rej	rej
+adrp x0, :gotpage:sym	rej	rej
+ldr x0, [x1, #:gotpageoff:sym]	rej	rej
+ldr x0, [x1, :gotpageoff:sym]	rej	rej
+add x0, x1, #:pageoff:sym	rej	rej
+tbnz x0, #1, :got:sym	ok	ok
+tbnz w0, #1, :got:sym	ok	ok
+cbnz w0, :tlsdesc:sym	ok	ok
