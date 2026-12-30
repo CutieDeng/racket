@@ -128,7 +128,9 @@ jobs:
       # under this installation's doc directory, so the build gets upstream
       # links only if these three tags land there.
       - name: Check what the cross references resolve to
-        run: "$FORK_RACKET" .github/pages/xref-probe.rkt
+        run: |
+          set -euo pipefail
+          "$FORK_RACKET" .github/pages/xref-probe.rkt
 
       - name: Compile the renderer
         run: |
