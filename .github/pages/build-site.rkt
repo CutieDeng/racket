@@ -12,6 +12,7 @@
          racket/system
          racket/path
          racket/port
+         setup/dirs
          (file "manual-set.rkt"))
 
 (define (conf data key [default 'none])
@@ -155,6 +156,22 @@
       (raise-user-error 'build-site
                         "~a carries a ~a manual, so it is a build of this branch, not an upstream one"
                         xref n)))
+
+;; A reference is rewritten to the upstream site only when it resolves to a
+  ;; path under the doc directory this installation names, so the renderer has
+  ;; to call the upstream tree its own. Everything else in the configuration is
+  ;; kept: collections and packages still come from where they were.
+  (define config-dir (build-path (out-dir) "config"))
+  (make-directory* config-dir)
+  (define base-config
+    (let ([f (and (find-config-dir) (build-path (find-config-dir) "config.rktd"))])
+      (if (and f (file-exists? f))
+          (let ([v (file->value f)]) (if (hash? v) v (hash)))
+          (hash))))
+  (write-to-file (hash-set base-config 'doc-dir (path->string (path->complete-path xref)))
+                 (build-path config-dir "config.rktd")
+                 #:exists 'truncate/replace)
+  (putenv "PLTCONFIGDIR" (path->string (path->complete-path config-dir)))
 
   ;; --------------------------------------------------------------- render
   (define docs-dir (build-path (out-dir) "docs"))
