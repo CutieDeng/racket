@@ -1,0 +1,152 @@
+name: Feature site
+
+# Renders the manuals this branch adds or changes, together with an overview
+# page generated from v9.4-dev-features.md, and publishes them to GitHub Pages.
+# Cross references into the manuals this site does not carry are redirected to
+# the upstream documentation, so the published site stays small.
+
+on:
+  push:
+    branches:
+      - v9.4-dev
+    paths:
+      - "v9.4-dev-features.md"
+      - ".github/pages/**"
+      - ".github/workflows/pages.yml"
+      - "pkgs/**/*.scrbl"
+  workflow_dispatch:
+    inputs:
+      package_tag:
+        description: "Release whose Linux package renders the manuals"
+        required: false
+        default: "release-9.4.1"
+      deploy:
+        description: "Publish the result to GitHub Pages"
+        type: boolean
+        required: false
+        default: true
+
+env:
+  PACKAGE_TAG: ${{ github.event.inputs.package_tag || 'release-9.4.1' }}
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: feature-site
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install this branch's Racket from its release
+        run: |
+          set -euo pipefail
+          version="${PACKAGE_TAG#release-}"
+          # The usual name first; if the packaging ever renames the variant,
+          # take whatever cached amd64 package that release carries.
+          deb="racket9_${version}-1.ubuntu2404.2.cached_amd64.deb"
+          url="https://github.com/CutieDeng/deb-racket/releases/download/${PACKAGE_TAG}/${deb}"
+          if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/racket.deb "$url"; then
+            echo "no ${deb} in ${PACKAGE_TAG}; looking at what that release has"
+            url="$(curl -fsSL "https://api.github.com/repos/CutieDeng/deb-racket/releases/tags/${PACKAGE_TAG}" \
+                   | grep -o '"browser_download_url": *"[^"]*ubuntu2404[^"]*cached_amd64\.deb"' \
+                   | head -1 | sed 's/.*"\(https[^"]*\)"$/\1/')"
+            test -n "$url" || { echo "release ${PACKAGE_TAG} has no ubuntu2404 cached amd64 package"; exit 1; }
+            echo "fetching ${url}"
+            curl -fL --retry 3 --retry-delay 5 -o /tmp/racket.deb "$url"
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y /tmp/racket.deb
+          bin_dir="$(dpkg -L racket9 | grep -m1 '/bin/racket$' | xargs dirname)"
+          test -x "${bin_dir}/racket" || { echo "no racket in ${bin_dir}"; exit 1; }
+          test -x "${bin_dir}/raco" || { echo "no raco in ${bin_dir}"; exit 1; }
+          echo "FORK_RACKET=${bin_dir}/racket" >> "$GITHUB_ENV"
+          echo "FORK_RACO=${bin_dir}/raco" >> "$GITHUB_ENV"
+          installed="$("${bin_dir}/racket" -e '(display (version))')"
+          x=$(sed -n 's/^#define MZSCHEME_VERSION_X \([0-9]*\)$/\1/p' racket/src/version/racket_version.h)
+          y=$(sed -n 's/^#define MZSCHEME_VERSION_Y \([0-9]*\)$/\1/p' racket/src/version/racket_version.h)
+          z=$(sed -n 's/^#define MZSCHEME_VERSION_Z \([0-9]*\)$/\1/p' racket/src/version/racket_version.h)
+          want="${x}.${y}.${z}"
+          echo "installed ${installed}, tree ${want}"
+          if [ "$installed" != "$want" ]; then
+            echo "The release this site renders with is ${installed} but the branch is ${want}."
+            echo "Release ${want} first, then run this workflow with package_tag=release-${want}."
+            exit 1
+          fi
+
+      - name: Install upstream Racket for cross-reference data
+        uses: Bogdanp/setup-racket@v1.15
+        with:
+          architecture: 'x64'
+          distribution: 'full'
+          variant: 'CS'
+          version: 'stable'
+
+      - name: Locate the upstream documentation
+        run: |
+          set -euo pipefail
+          doc_dir="$(racket -e '(require setup/dirs) (display (find-doc-dir))')"
+          count="$(find "$doc_dir" -name 'out*.sxref' | wc -l)"
+          echo "upstream docs at ${doc_dir} with ${count} cross-reference files"
+          test "$count" -ge 100 || { echo "upstream distribution carries no rendered docs"; exit 1; }
+          echo "PAGES_XREF_DOC_DIR=${doc_dir}" >> "$GITHUB_ENV"
+
+      - name: Link the documentation sources when the release leaves them out
+        run: |
+          set -euo pipefail
+          probe='(void (collection-file-path "mz.rkt" "scribblings/reference"))'
+          if "$FORK_RACKET" -e "$probe" >/dev/null 2>&1; then
+            echo "the documentation sources already resolve"
+          else
+            "$FORK_RACO" pkg install --batch --no-setup --scope user --link pkgs/racket-doc pkgs/net-doc
+            "$FORK_RACKET" -e "$probe"
+          fi
+
+      - name: Check the page generator
+        run: |
+          set -euo pipefail
+          "$FORK_RACKET" .github/pages/tests/util-test.rkt \
+            --features v9.4-dev-features.md \
+            --report util-test.rktd
+
+      - name: Build the site
+        run: |
+          set -euo pipefail
+          "$FORK_RACKET" .github/pages/build-site.rkt \
+            --out _site \
+            --xref "$PAGES_XREF_DOC_DIR" \
+            --racket "$FORK_RACKET" \
+            --raco "$FORK_RACO"
+
+      - name: Report what was built
+        run: cat _site/build-report.rktd
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site-reports
+          path: |
+            util-test.rktd
+            _site/build-report.rktd
+
+  deploy:
+    needs: build
+    if: ${{ github.event_name == 'push' || github.event.inputs.deploy != 'false' }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
