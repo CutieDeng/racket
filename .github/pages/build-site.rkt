@@ -51,7 +51,6 @@
   (define out-dir (make-parameter "_site"))
   (define xref-dir (make-parameter #f))
   (define racket-exe (make-parameter #f))
-  (define raco-exe (make-parameter #f))
   (define probe? (make-parameter #t))
   (command-line
    #:program "build-site"
@@ -60,7 +59,6 @@
    [("--out") path "directory to write the site into" (out-dir path)]
    [("--xref") path "rendered documentation to take cross references from" (xref-dir path)]
    [("--racket") path "racket to render with" (racket-exe path)]
-   [("--raco") path "raco to render with" (raco-exe path)]
    [("--no-probe") "keep manuals even when they do not load" (probe? #f)])
 
   (define (tool name given)
@@ -68,7 +66,6 @@
         (let ([p (find-executable-path name)]) (and p (path->string p)))
         (raise-user-error 'build-site "no ~a on PATH; pass --~a" name name)))
   (define racket (tool "racket" (racket-exe)))
-  (define raco (tool "raco" (raco-exe)))
   (define data (file->value (config-path)))
   (define (non-empty who v)
     (if (and (string? v) (not (string=? "" v)))
@@ -111,8 +108,12 @@
         ) ; end outer cond
       ) ; end loop
     ) ; end define-values
-  (when (null? selected)
-    (raise-user-error 'build-site "no manuals to render"))
+  (let ([least (conf data 'min-manuals)])
+    (when (< (length selected) least)
+      (raise-user-error 'build-site
+                        "only ~a manuals to render, need ~a; dropped ~a"
+                        (length selected) least
+                        (if (null? dropped) "nothing" (string-join dropped ", ")))))
   (define manual-paths (map cdr selected))
   (define output-names (map manual-output-name manual-paths))
   (let ([clash (check-duplicates output-names)])
@@ -129,6 +130,15 @@
   (printf "build-site: ~a manuals, ~a new in this branch, ~a dropped as unloadable\n"
           (length manual-paths) (length new-names) (length dropped))
 
+  ;; The cross-reference tree has to be an upstream one. A fork build resolves
+  ;; this branch's own identifiers, and --redirect-main then sends them to an
+  ;; upstream page that does not exist.
+  (for ([n (in-list new-names)])
+    (when (directory-exists? (build-path xref n))
+      (raise-user-error 'build-site
+                        "~a carries a ~a manual, so it is a build of this branch, not an upstream one"
+                        xref n)))
+
   ;; --------------------------------------------------------------- render
   (define docs-dir (build-path (out-dir) "docs"))
   (delete-directory/files (out-dir) #:must-exist? #f)
@@ -144,8 +154,12 @@
     (call-with-output-file* render-log #:exists 'truncate/replace
       (lambda (log)
         (parameterize ([current-output-port log] [current-error-port log])
-          (apply system* raco
-                 "scribble" "--htmls" "--dest" (path->string docs-dir)
+          ;; scribble/run directly, not through raco: the raco command table
+          ;; is built by a setup pass, and an installation that linked the
+          ;; documentation packages without one has no scribble command.
+          (apply system* racket
+                 "-l-" "scribble/run"
+                 "--htmls" "--dest" (path->string docs-dir)
                  "++xref-in" xref-module "load-doc-dir-xref"
                  "--redirect-main" (conf data 'upstream-url)
                  manual-paths)))))
@@ -173,10 +187,9 @@
     (raise-user-error 'build-site "writing the overview page failed"))
 
   ;; ---------------------------------------------------------------- gates
+  ;; Measure first and write the report, then judge: a failed gate still
+  ;; leaves the numbers behind for whoever has to read them.
   (define links (grep-count docs-dir #rx"href=\"https://docs[.]racket-lang[.]org/"))
-  (define min-links (conf data 'min-upstream-links))
-  (when (< links min-links)
-    (raise-user-error 'build-site "only ~a redirected cross references, need ~a" links min-links))
   ;; A manual that exists only in this branch has no page upstream, so a
   ;; redirected link to one would be dead wherever it points.
   (define dead
@@ -186,27 +199,31 @@
                     (pregexp (format "href=\"~a[^\"]*/(~a)([.]html|/)"
                                      (regexp-quote (conf data 'upstream-url))
                                      (string-join (map regexp-quote new-names) "|"))))))
-  (unless (zero? dead)
-    (raise-user-error 'build-site "~a links point at manuals that exist only in this branch" dead))
   (define undefined (undefined-tag-count render-log))
-  (define max-undefined (conf data 'max-undefined-tags))
-  (when (> undefined max-undefined)
-    (raise-user-error 'build-site "~a unresolved cross references, over the ~a allowed"
-                      undefined max-undefined))
   (define bytes (directory-bytes (out-dir)))
-  (define max-bytes (conf data 'max-site-bytes))
-  (when (> bytes max-bytes)
-    (raise-user-error 'build-site "site is ~a bytes, over the ~a byte limit" bytes max-bytes))
   (write-to-file (list (cons 'manuals manual-paths)
                        (cons 'new-manuals new-names)
                        (cons 'covered covered)
                        (cons 'dropped-as-unloadable dropped)
                        (cons 'xref-documents xref-loaded)
                        (cons 'upstream-links links)
+                       (cons 'branch-only-links dead)
                        (cons 'undefined-tags undefined)
                        (cons 'bytes bytes))
                  (build-path (out-dir) "build-report.rktd")
                  #:exists 'truncate/replace)
+  (define min-links (conf data 'min-upstream-links))
+  (when (< links min-links)
+    (raise-user-error 'build-site "only ~a redirected cross references, need ~a" links min-links))
+  (unless (zero? dead)
+    (raise-user-error 'build-site "~a links point at manuals that exist only in this branch" dead))
+  (define max-undefined (conf data 'max-undefined-tags))
+  (when (> undefined max-undefined)
+    (raise-user-error 'build-site "~a unresolved cross references, over the ~a allowed"
+                      undefined max-undefined))
+  (define max-bytes (conf data 'max-site-bytes))
+  (when (> bytes max-bytes)
+    (raise-user-error 'build-site "site is ~a bytes, over the ~a byte limit" bytes max-bytes))
   (printf "build-site: ~a bytes, ~a redirected cross references, ~a unresolved, no branch-only links\n"
           bytes links undefined)
   ) ; end main

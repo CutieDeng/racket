@@ -106,16 +106,29 @@ jobs:
           test "$count" -ge 100 || { echo "upstream distribution carries no rendered docs"; exit 1; }
           echo "PAGES_XREF_DOC_DIR=${doc_dir}" >> "$GITHUB_ENV"
 
-      - name: Link the documentation sources when the release leaves them out
+      # The released packages carry the base distribution only: no scribble,
+      # no documentation sources. Both come from the tree, which is where they
+      # have to come from anyway, since the site publishes what this branch
+      # changed rather than what was released.
+      - name: Put the tree's documentation packages on the collection path
         run: |
           set -euo pipefail
-          probe='(void (collection-file-path "mz.rkt" "scribblings/reference"))'
-          if "$FORK_RACKET" -e "$probe" >/dev/null 2>&1; then
-            echo "the documentation sources already resolve"
-          else
-            "$FORK_RACO" pkg install --batch --no-setup --scope user --link pkgs/racket-doc pkgs/net-doc
-            "$FORK_RACKET" -e "$probe"
-          fi
+          roots="$("$FORK_RACKET" .github/pages/collection-roots.rkt \
+                   --tree . racket-doc net-doc scribble-lib racket-index)"
+          test -n "$roots" || { echo "no in-tree documentation packages found"; exit 1; }
+          echo "PLTCOLLECTS=:${roots}" >> "$GITHUB_ENV"
+          export PLTCOLLECTS=":${roots}"
+          echo "${roots}" | tr ':' '\n' | sed 's|.*/pkgs/||' | tr '\n' ' '
+          echo
+          "$FORK_RACKET" -e '(void (collection-file-path "mz.rkt" "scribblings/reference"))'
+          "$FORK_RACKET" -l- scribble/run --help > /dev/null
+          echo "scribble and the documentation sources resolve"
+
+      - name: Compile the renderer
+        run: |
+          set -euo pipefail
+          "$FORK_RACKET" -l- compiler/commands/make .github/pages/build-site.rkt
+          "$FORK_RACKET" -l- compiler/commands/make .github/pages/tests/util-test.rkt
 
       - name: Check the page generator
         run: |
@@ -130,11 +143,11 @@ jobs:
           "$FORK_RACKET" .github/pages/build-site.rkt \
             --out _site \
             --xref "$PAGES_XREF_DOC_DIR" \
-            --racket "$FORK_RACKET" \
-            --raco "$FORK_RACO"
+            --racket "$FORK_RACKET"
 
       - name: Report what was built
-        run: cat _site/build-report.rktd
+        if: always()
+        run: cat _site/build-report.rktd || true
 
       # Turns the Pages site on for this repository, with Actions as its
       # source, the first time this runs.
@@ -147,11 +160,15 @@ jobs:
           path: _site
 
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: site-reports
+          if-no-files-found: ignore
           path: |
             util-test.rktd
             _site/build-report.rktd
+            _site/render.log
+            _site/xref.rktd
 
   deploy:
     needs: build

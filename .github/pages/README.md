@@ -21,7 +21,7 @@ rewritten to `docs.racket-lang.org`, where they do not exist. `build-site.rkt`
 fails the build when it finds such a link, but an upstream tree avoids the
 situation entirely.
 
-Pass `--racket` and `--raco` when the Racket that should render is not the one
+Pass `--racket` when the Racket that should render is not the one
 on `PATH`, and `--no-probe` to keep documents that do not load.
 
 ## Files
@@ -32,10 +32,20 @@ on `PATH`, and `--no-probe` to keep documents that do not load.
 | `component.rkt` | component | page assembly: style, manual list, table of contents |
 | `main.rkt` | driver | writes `index.html` |
 | `manual-set.rkt` | component | picks which documents to render |
-| `xref-from-dir.rkt` | component | cross-reference input for `raco scribble ++xref-in` |
+| `xref-from-dir.rkt` | component | cross-reference input for `scribble/run ++xref-in` |
 | `build-site.rkt` | driver | select, render, write the page, check the gates |
+| `collection-roots.rkt` | component | which in-tree packages a minimal install must see |
 | `site.rktd` | data | base revision, manual roots, upstream URL, gates |
-| `tests/util-test.rkt` | test | 24 cases over the computation layer and the real feature list |
+| `tests/util-test.rkt` | test | 39 cases over the computation layer and the real feature list |
+
+## What the renderer needs
+
+The released packages carry the base distribution only: no `scribble-lib`, no
+documentation sources. `collection-roots.rkt` works out which packages under
+`pkgs/` the documentation needs, by closing over each one's `deps` and
+`build-deps`, and the workflow puts them on `PLTCOLLECTS`. Rendering then goes
+through `racket -l- scribble/run` rather than `raco scribble`, because the
+`raco` command table is built by a setup pass that never runs here.
 
 ## Which manuals the site carries
 

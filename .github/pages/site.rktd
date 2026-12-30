@@ -8,6 +8,10 @@
         "pkgs/net-doc/net/scribblings/net.scrbl")
  ;; Gates: the build fails rather than publishing a site with no cross
  ;; references or a site that would not fit GitHub Pages.
+ ;; The probe drops a document whose packages are missing. A collapse to a
+ ;; handful of manuals means the renderer lost the documentation sources, not
+ ;; that the branch changed less.
+ (min-manuals . 15)
  (min-xref-documents . 100)
  (min-upstream-links . 5000)
  ;; Unresolved references are identifiers this branch documents that upstream
