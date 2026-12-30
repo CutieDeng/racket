@@ -82,6 +82,9 @@ jobs:
             exit 1
           fi
 
+      # Into its own directory: the branch's own racket is already at
+      # /usr/bin, and a second installation there stops to ask whether to
+      # overwrite it, with nothing on stdin to answer.
       - name: Install upstream Racket for cross-reference data
         uses: Bogdanp/setup-racket@v1.15
         with:
@@ -89,11 +92,15 @@ jobs:
           distribution: 'full'
           variant: 'CS'
           version: 'stable'
+          dest: '${{ runner.temp }}/racket-upstream'
+          sudo: 'never'
 
       - name: Locate the upstream documentation
         run: |
           set -euo pipefail
-          doc_dir="$(racket -e '(require setup/dirs) (display (find-doc-dir))')"
+          upstream="${RUNNER_TEMP}/racket-upstream/bin/racket"
+          test -x "$upstream" || upstream="$(command -v racket)"
+          doc_dir="$("$upstream" -e '(require setup/dirs) (display (find-doc-dir))')"
           count="$(find "$doc_dir" -name 'out*.sxref' | wc -l)"
           echo "upstream docs at ${doc_dir} with ${count} cross-reference files"
           test "$count" -ge 100 || { echo "upstream distribution carries no rendered docs"; exit 1; }
@@ -128,6 +135,12 @@ jobs:
 
       - name: Report what was built
         run: cat _site/build-report.rktd
+
+      # Turns the Pages site on for this repository, with Actions as its
+      # source, the first time this runs.
+      - uses: actions/configure-pages@v6
+        with:
+          enablement: true
 
       - uses: actions/upload-pages-artifact@v5
         with:
