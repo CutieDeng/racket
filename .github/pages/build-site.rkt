@@ -157,12 +157,18 @@
                         "~a carries a ~a manual, so it is a build of this branch, not an upstream one"
                         xref n)))
 
-;; A reference is rewritten to the upstream site only when it resolves to a
+  ;; --------------------------------------------------------------- render
+  (define docs-dir (build-path (out-dir) "docs"))
+  (delete-directory/files (out-dir) #:must-exist? #f)
+  (make-directory* docs-dir)
+
+  ;; A reference is rewritten to the upstream site only when it resolves to a
   ;; path under the doc directory this installation names, so the renderer has
-  ;; to call the upstream tree its own. Everything else in the configuration is
-  ;; kept: collections and packages still come from where they were.
-  (define config-dir (build-path (out-dir) "config"))
-  (make-directory* config-dir)
+  ;; to call the cross-reference tree its own. Everything else in the
+  ;; configuration is kept: collections and packages still come from where they
+  ;; were. It is written outside the site: the site is published, and this
+  ;; names paths on the machine that built it.
+  (define config-dir (make-temporary-file "pages-config-~a" 'directory))
   (define base-config
     (let ([f (and (find-config-dir) (build-path (find-config-dir) "config.rktd"))])
       (if (and f (file-exists? f))
@@ -171,16 +177,22 @@
   (write-to-file (hash-set base-config 'doc-dir (path->string (path->complete-path xref)))
                  (build-path config-dir "config.rktd")
                  #:exists 'truncate/replace)
-  (putenv "PLTCONFIGDIR" (path->string (path->complete-path config-dir)))
-
-  ;; --------------------------------------------------------------- render
-  (define docs-dir (build-path (out-dir) "docs"))
-  (delete-directory/files (out-dir) #:must-exist? #f)
-  (make-directory* docs-dir)
+  (void (putenv "PLTCONFIGDIR" (path->string (path->complete-path config-dir))))
+  ;; And say so, because a configuration that does not take effect costs a
+  ;; whole render to find out about.
+  (let* ([reported (with-output-to-string
+                     (lambda () (system* racket "-e" "(require setup/dirs) (display (find-doc-dir))")))]
+         [want (path->string (path->complete-path xref))])
+    (unless (equal? (simplify-path (string->path reported) #f)
+                    (simplify-path (string->path want) #f))
+      (raise-user-error 'build-site
+                        "the renderer would look for documentation in ~a, not in ~a, so nothing would be redirected"
+                        reported want))
+    (printf "build-site: renderer doc directory is ~a\n" reported))
   (define render-log (build-path (out-dir) "render.log"))
   (define xref-report (build-path (out-dir) "xref.rktd"))
-  (putenv "PAGES_XREF_DOC_DIR" xref)
-  (putenv "PAGES_XREF_REPORT" (path->string (path->complete-path xref-report)))
+  (void (putenv "PAGES_XREF_DOC_DIR" xref))
+  (void (putenv "PAGES_XREF_REPORT" (path->string (path->complete-path xref-report))))
   (define xref-module
     (format "(file \"~a\")"
             (path->string (path->complete-path ".github/pages/xref-from-dir.rkt"))))
