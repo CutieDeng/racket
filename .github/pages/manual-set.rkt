@@ -77,6 +77,17 @@
   (path->string (path-replace-extension (file-name-from-path (string->path file)) #"")))
 
 (define (git-changed-scrbl base)
+  ;; A name that resolves here may not resolve in a fresh checkout: a tag
+  ;; object is not fetched by a CI checkout, and a branch name moves. Only a
+  ;; commit that the history carries is dependable, so say which it is before
+  ;; the diff fails with nothing but the name.
+  (unless (parameterize ([current-output-port (open-output-nowhere)]
+                         [current-error-port (open-output-nowhere)])
+            (system* (find-executable-path "git") "rev-parse" "--verify" "--quiet"
+                     (string-append base "^{commit}")))
+    (raise-user-error 'manual-set
+                      "~a is not a commit in this checkout; name the commit itself, since a tag object is not fetched"
+                      base))
   (define out
     (with-output-to-string
       (lambda ()

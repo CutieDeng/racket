@@ -1,6 +1,6 @@
 ;; Configuration for the feature site. The workflow passes nothing of its own:
 ;; every choice the build makes is here.
-((base . "2dc3d59c161d2576df82e1ecbf2fe9bd96dc2c90") ; upstream v9.4, where this branch starts
+((base . "4b7b4b263ce678bde0c1c124d0bac2cdd7a73bc9") ; the commit upstream v9.4 tags, where this branch starts
  (features . "v9.4-dev-features.md")
  (title . "Racket 9.4.1 自研特性")
  (upstream-url . "https://docs.racket-lang.org/")
