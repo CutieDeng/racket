@@ -27,6 +27,23 @@
 (define (html-files dir)
   (find-files (lambda (p) (regexp-match? #rx"[.]html$" (path->string p))) dir))
 
+;; link-shapes : path -> (listof (cons string exact-nonnegative-integer))
+;; The most common shapes of link that leave the page: a site with no upstream
+;; links has them somewhere, and this says where they went instead.
+(define (link-shapes dir [how-many 8])
+  (define counts (make-hash))
+  (for* ([f (in-list (html-files dir))]
+         [href (in-list (regexp-match* #px"href=\"([^\"]*)\"" (file->string f) #:match-select cadr))])
+    (define shape
+      (cond
+        [(regexp-match #px"^([a-z]+://[^/]*/[^/]*)" href) => cadr]
+        [(regexp-match #px"^((?:[.][.]/)+[^/]*)" href) => cadr]
+        [else #f]))
+    (when shape (hash-update! counts shape add1 0)))
+  (for/list ([pair (in-list (sort (hash->list counts) > #:key cdr))]
+             [_ (in-range how-many)])
+    pair))
+
 (define (grep-count dir rx)
   (for/sum ([f (in-list (html-files dir))])
     (length (regexp-match* rx (file->string f)))))
@@ -209,6 +226,7 @@
                        (cons 'upstream-links links)
                        (cons 'branch-only-links dead)
                        (cons 'undefined-tags undefined)
+                       (cons 'link-shapes (link-shapes docs-dir))
                        (cons 'bytes bytes))
                  (build-path (out-dir) "build-report.rktd")
                  #:exists 'truncate/replace)
