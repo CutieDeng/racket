@@ -1669,5 +1669,99 @@
     (for-each close-output-port (list o1 o2))))
 
 ;; --------------------------------------------------
+;; `printf` and friends walk the format string twice: once to count the
+;; directives and check the arguments against them, once to write.  The
+;; writing pass hands bytes to the port before it reads the next directive,
+;; so a custom port's `write-out` runs in between --- one callback into user
+;; code, no concurrency --- and could change the format string underneath the
+;; second pass.  That made the second pass reach for an argument the first
+;; pass never counted, and read format-string characters the first pass never
+;; validated, in a layer that compiles `car` and `string-ref` unchecked.
+;; Whatever the port does, this has to end in an error or in output, never in
+;; a bad access.
+;;
+;; These cases are CS-only.  BC's printf is the C `scheme_do_format`, which
+;; has the same two-pass shape over a raw pointer into the live format string
+;; and an unchecked `argv[used++]` in its writing pass; it is not fixed here,
+;; and running these under BC takes the whole file down with SIGSEGV instead
+;; of reporting a failure.  Drop the gate once racket/src/bc/src/string.c is
+;; fixed too.
+
+(when (eq? 'chez-scheme (system-type 'vm))
+  (let ()
+    ;; Returns exactly what reached the port, or (list 'raised message).  The
+    ;; handler is inside, so a case that raises records a failure here instead
+    ;; of escaping `test` --- which is a procedure, so its argument is already
+    ;; evaluated by the time `test` could catch anything --- and aborting the
+    ;; rest of the file.
+    (define (printf-through-mutating-port fmt0 mutate! . args)
+      (define fmt (string-copy fmt0))
+      (define seen (open-output-string))
+      (define hits 0)
+      (define o (make-output-port
+                 'mutating
+                 always-evt
+                 (lambda (bs s e non-block? breakable?)
+                   (set! hits (add1 hits))
+                   (write-bytes bs seen s e)
+                   (mutate! fmt hits)
+                   (- e s))
+                 void))
+      (with-handlers ([exn:fail? (lambda (e) (list 'raised (exn-message e)))])
+        (apply fprintf o fmt args)
+        (flush-output o)
+        (get-output-string seen)))
+
+    ;; The trailing text becomes one more directive than the first pass
+    ;; counted, so the writing pass reaches for a second argument.
+    (test "1__"
+          'printf-with-a-port-that-adds-a-directive
+          (printf-through-mutating-port "~a__"
+                                        (lambda (fmt hits)
+                                          (when (= hits 1)
+                                            (string-set! fmt 2 #\~)
+                                            (string-set! fmt 3 #\a)))
+                                        1))
+
+    ;; And the other way: a directive the first pass counted is written away.
+    ;; Asserting the output, not just that nothing crashed, is what gives this
+    ;; case its teeth --- unmutated it is "12", and a writing pass that read
+    ;; the mutated string would produce "1xy".
+    (test "12"
+          'printf-with-a-port-that-removes-a-directive
+          (printf-through-mutating-port "~a~a"
+                                        (lambda (fmt hits)
+                                          (when (= hits 1)
+                                            (string-set! fmt 2 #\x)
+                                            (string-set! fmt 3 #\y)))
+                                        1 2))
+
+    ;; No arguments at all, so the argument list cannot be what overruns: the
+    ;; port makes the format string end in `~`, and the writing pass reads one
+    ;; character past it.  Only reading the same characters the first pass
+    ;; validated keeps this in range.
+    (test "~a"
+          'printf-with-a-port-that-makes-the-format-end-in-tilde
+          (printf-through-mutating-port "~~a"
+                                        (lambda (fmt hits)
+                                          (when (= hits 1)
+                                            (string-set! fmt 2 #\~)))))
+
+    ;; A port that rewrites the string on every write.
+    (test "1 2 3"
+          'printf-with-a-port-that-keeps-rewriting
+          (printf-through-mutating-port
+           "~a ~a ~a"
+           (lambda (fmt hits)
+             (string-set! fmt (modulo (* 2 hits) (string-length fmt))
+                          (if (even? hits) #\~ #\a)))
+           1 2 3))))
+
+;; An immutable format string is the common case and must be unaffected.
+(test "1 two #t" format "~a ~a ~a" 1 'two #t)
+(test "~" format "~~")
+(test "a\nb" format "a~nb")
+
+;; --------------------------------------------------
 
 (report-errs)

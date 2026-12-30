@@ -39,7 +39,11 @@
                        key0))
        (check who bytes-environment-variable-name? key)
        (cond
-         [(null? args)
+         ;; The clause above established that `args` is not empty, so this
+         ;; has to ask whether the key is the last one, not whether `args` is
+         ;; empty; asking the latter never fired and left `cadr` --- which
+         ;; this layer compiles unchecked --- to read past the end.
+         [(null? (cdr args))
           (raise-arguments-error who
                                  "key does not have a value (i.e., an odd number of arguments were provided)"
                                  "key" (car args))]
