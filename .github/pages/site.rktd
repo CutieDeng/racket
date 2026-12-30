@@ -13,7 +13,10 @@
  ;; that the branch changed less.
  (min-manuals . 15)
  (min-xref-documents . 100)
- (min-upstream-links . 5000)
+ ;; Measured: 19216 in CI against an upstream 9.4 documentation tree, 19209
+ ;; here against a 9.3.38 one. The floor is four fifths of that, which a
+ ;; drifting upstream does not cross but a broken redirect does.
+ (min-upstream-links . 15000)
  ;; Unresolved references are identifiers this branch documents that upstream
  ;; does not: they render as plain text. A jump well past the usual count means
  ;; the cross-reference tree stopped matching.
