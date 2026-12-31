@@ -2355,9 +2355,27 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
       ptr b, next; uptr old_idx, new_idx;
       ptr tlc = Scar(tlcs_to_rehash);
       ptr ht = TLCHT(tlc);
-      ptr vec = PTRFIELD(ht,eq_hashtable_vec_disp);
-      uptr veclen = Svector_length(vec);
-      ptr key = Scar(TLCKEYVAL(tlc));
+      ptr vec; uptr veclen; ptr key;
+
+      if (Sboxp(ht)) {
+       /* not an entry of an eq hashtable: the tlc belongs to a table
+          that is managed outside of the collector, and the box holds
+          the number of that table's entries whose keys are not yet
+          reclaimed; no bucket to maintain, just the count, and
+          clearing the next field keeps the tlc from being counted
+          again */
+        if (Scar(TLCKEYVAL(tlc)) == Sbwp_object) {
+          ptr n = Sunbox(ht);
+          INITTLCNEXT(tlc) = Sfalse;
+          if (Sfixnump(n)) INITBOXREF(ht) = FIX(UNFIX(n) - 1);
+        }
+        tlcs_to_rehash = Scdr(tlcs_to_rehash);
+        continue;
+      }
+
+      vec = PTRFIELD(ht,eq_hashtable_vec_disp);
+      veclen = Svector_length(vec);
+      key = Scar(TLCKEYVAL(tlc));
 
      /* scan to end of bucket to find the index */
       for (b = TLCNEXT(tlc); !Sfixnump(b); b = TLCNEXT(b));

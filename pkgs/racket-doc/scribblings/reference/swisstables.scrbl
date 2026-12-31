@@ -146,6 +146,39 @@ only while its key is reachable, so key-to-value reference cycles do
 not prevent collection and values are released promptly when their
 keys die.}
 
+@defparam[current-swisstable-collector-count on? any/c #:value #t]{
+
+A @tech{parameter} that determines how a weak or @tech{ephemeron}
+swisstable that is created on the CS runtime counts its entries. The
+value is read when a table is created, also by
+@racket[swisstable-copy] and @racket[hash->swisstable], and it stays
+with the table. A value
+other than @racket[#f] is converted to @racket[#t].
+
+@itemlist[
+
+ @item{@racket[#t] (the default): the garbage collector maintains the
+ count of the table, so @racket[swisstable-count] takes constant time
+ when no entry has died since the table was last swept. The table has
+ one more object per entry, of four words, which the collector visits:
+ an insertion allocates more and takes longer, and a collection that
+ covers the entries takes longer.}
+
+ @item{@racket[#f]: the table has no such object, and
+ @racket[swisstable-count] sweeps the table after each garbage
+ collection to count its entries, as described there. This is the
+ better choice for a table that is filled and looked up but seldom
+ counted.}
+
+]
+
+Both settings give the same results for every operation; only time and
+memory use differ. The parameter has no effect on a table that holds
+its keys strongly and no effect on other runtimes, where a weak or
+ephemeron table always counts by sweeping.
+
+@history[#:added "9.3.42"]}
+
 @defproc[(swisstable-weakness [st swisstable?])
          (or/c 'strong 'weak 'ephemeron)]{
 
@@ -162,25 +195,58 @@ Reports the key-comparison mode of @racket[st].}
 
 @defproc[(swisstable-count [st swisstable?]) exact-nonnegative-integer?]{
 
-Returns the number of entries in @racket[st]. This operation takes
+Returns the number of entries in @racket[st]: the entries that have
+not been removed and whose keys had not been collected by the end of
+the most recent garbage collection. This operation takes
 constant time for a table that holds its keys strongly. For a weak or
 @tech{ephemeron} table, it can take time proportional to the
 @emph{capacity} of the table (its slot count, which removing entries
-does not reduce): on the CS runtime, once after each garbage collection,
-except that a collection during the sweep of the table makes the next
-count sweep again, so while another OS thread (such as a place or a
-parallel thread) allocates fast enough for a collection to happen
-during every sweep, every call sweeps; on other runtimes, every call
-sweeps. The operations that report the count have the same cost:
-@racket[swisstable-stats], @racket[dict-count], and printing the
-table.}
+does not reduce), because it sweeps the table to remove the entries
+whose keys were collected. When it does so depends on the runtime and
+on @racket[current-swisstable-collector-count]:
+
+@itemlist[
+
+ @item{On the CS runtime, for a table that was created with
+ @racket[current-swisstable-collector-count] as @racket[#t] (the
+ default), the garbage collector maintains the count. The operation
+ sweeps once after a garbage collection that collected a key of the
+ table, which also releases the values of those entries, and
+ otherwise takes constant time, whether or not another OS thread
+ (such as a place or a parallel thread) allocates at the same time.
+ There is one more case: a collection that is local to a @tech{memory
+ region} does not report the keys that it collects to tables outside
+ of that region, so the first count after such a collection sweeps,
+ too.}
+
+ @item{On the CS runtime, for a table that was created with the
+ parameter as @racket[#f], the operation sweeps once after each
+ garbage collection, except that a collection during the sweep of the
+ table makes the next count sweep again, so while another OS thread
+ allocates fast enough for a collection to happen during every sweep,
+ every call sweeps.}
+
+ @item{On other runtimes, every call sweeps.}
+
+]
+
+All of these return the same count. The operations that report the
+count have the same cost: @racket[swisstable-stats],
+@racket[dict-count], and printing the table.
+
+@history[#:changed "9.3.42" @elem{On the CS runtime, the garbage
+collector maintains the count of a weak or ephemeron table, unless
+@racket[current-swisstable-collector-count] is @racket[#f].}]}
 
 @defproc[(swisstable-empty? [st swisstable?]) boolean?]{
 
 Equivalent to @racket[(zero? (swisstable-count st))]. On the CS
-runtime, it removes entries whose keys were collected as an
-iteration-starting operation does, and it takes constant time unless
-@racket[st] is a weak or @tech{ephemeron} table and a garbage
+runtime, for a weak or @tech{ephemeron} table whose count the garbage
+collector maintains, it takes as long as @racket[swisstable-count];
+for one that was created with
+@racket[current-swisstable-collector-count] as @racket[#f], it
+removes entries whose keys were collected as an iteration-starting
+operation does, and it takes constant time unless a garbage
 collection has happened since a sweep of the table last began; on
 other runtimes, it takes as long as @racket[swisstable-count].}
 
@@ -240,7 +306,11 @@ exists) and installs the result.}
 
 @defproc[(swisstable-clear! [st swisstable?]) void?]{
 
-Removes all entries from @racket[st], keeping its current capacity.}
+Removes all entries from @racket[st], keeping its current capacity.
+On the CS runtime, a break or a kill of the thread that arrives
+during this operation, during @racket[swisstable-set!], or during
+@racket[swisstable-remove!] takes effect before or after the change
+to the table, so the table's count stays the number of its entries.}
 
 @defproc[(swisstable-copy [st swisstable?]) swisstable?]{
 
@@ -417,10 +487,17 @@ A weak or ephemeron swisstable stores one collector-managed pair per
 entry in the key slot --- a weak pair or an ephemeron pair carrying
 the value --- and the collector clears a dead entry by rewriting the
 pair contents, never the control bytes, so all probing machinery is
-unaffected. Dead entries are reclaimed lazily: tables sweep when a
-counting, iteration-starting, or mutating operation first runs after
-a collection; a count sweeps again if a collection happened during the
-previous sweep. Note that for keys that are not fixnums, symbols,
+unaffected. The value slot of such an entry holds a second
+collector-managed object that refers to the table's count of live
+entries; it is the kind of object that the built-in @racket[eq?]-based
+tables use for an entry, and after a collection the collector
+decrements the count for each one whose key it has reclaimed. Dead
+entries are reclaimed lazily: tables sweep when a counting,
+iteration-starting, or mutating operation first runs after
+a collection and the count says that an entry has died. A table that
+was created with @racket[current-swisstable-collector-count] as
+@racket[#f] and a table on a runtime other than CS have no such
+object; they sweep to count. Note that for keys that are not fixnums, symbols,
 characters, or numbers, @racket[eq?]-based hashing consults a global
 registry, which can dominate lookup cost regardless of table
 representation.}

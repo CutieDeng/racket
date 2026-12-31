@@ -18,7 +18,8 @@
          ) ; end for-syntax
 ) ; end require
 
-(provide make-swisstable
+(provide current-swisstable-collector-count
+         make-swisstable
          make-swisstable-eqv
          make-swisstable-eq
          make-swisstable-weak

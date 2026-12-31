@@ -19,6 +19,7 @@
 ) ; end require
 
 (provide make-swisstable
+         current-swisstable-collector-count
          swisstable?
          swisstable-kind
          swisstable-weakness
@@ -235,14 +236,39 @@
   ) ; end unless
 ) ; end define
 
+;; Whether a weak or ephemeron table created from now on asks the
+;; collector to maintain its count, where the runtime can do that (the
+;; core backend); read when a table is created.  The pure-Racket
+;; backend has no such count and ignores it.
+(define current-swisstable-collector-count
+  (make-parameter #t
+                  (lambda (v
+                          ) ; end lambda args
+                    (and v #t
+                    ) ; end and
+                  ) ; end lambda
+                  'current-swisstable-collector-count
+  ) ; end make-parameter
+) ; end define
+
 (define make-swisstable
   (if core-available?
-      (lambda (kind weakness [hint 0
-                             ] ; end hint
-              ) ; end lambda args
-        (core-make-swisstable kind weakness hint
-        ) ; end core-make-swisstable
-      ) ; end lambda
+      (if (procedure-arity-includes? core-make-swisstable 4
+          ) ; end procedure-arity-includes?
+          (lambda (kind weakness [hint 0
+                                 ] ; end hint
+                  ) ; end lambda args
+            (core-make-swisstable kind weakness hint (current-swisstable-collector-count
+                                                     ) ; end current-swisstable-collector-count
+            ) ; end core-make-swisstable
+          ) ; end lambda
+          (lambda (kind weakness [hint 0
+                                 ] ; end hint
+                  ) ; end lambda args
+            (core-make-swisstable kind weakness hint
+            ) ; end core-make-swisstable
+          ) ; end lambda
+      ) ; end if
       (lambda (kind weakness [hint 0
                              ] ; end hint
               ) ; end lambda args

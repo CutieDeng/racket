@@ -283,7 +283,11 @@
                [region
                 ;; Region-local collection, or a minor one if declined
                 (if (#%$collect-region region)
-                    (set! collected-region region)
+                    (begin
+                      (set! collected-region region)
+                      ;; a tlc outside the region is not revisited
+                      ;; when its key is reclaimed
+                      (swisstable-note-miscounting-gc!))
                     (collect 0 1 1))
                 #f]
                [(and reachable-size-increments-callback

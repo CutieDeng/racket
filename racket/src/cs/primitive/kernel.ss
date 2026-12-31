@@ -337,7 +337,7 @@
   [core-mutable-sek->list (known-procedure/single-valued 2)]
   [core-mutable-sek-check (known-procedure 4)]
   [core-swisstable? (known-procedure/pure/folding 2)]
-  [core-make-swisstable (known-procedure/single-valued 8)]
+  [core-make-swisstable (known-procedure/single-valued 24)]
   [core-swisstable-kind (known-procedure/single-valued 2)]
   [core-swisstable-weakness (known-procedure/single-valued 2)]
   [core-swisstable-count (known-procedure/single-valued 2)]

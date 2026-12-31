@@ -4179,5 +4179,212 @@
   ) ; end unless
 ) ; end for*
 
+;; a count that is the first operation after a collection is right, also
+;; after removals, growth, and `clear!`, whether the collector maintains
+;; the count (the default on the CS runtime) or a sweep produces it
+(test #t current-swisstable-collector-count
+) ; end test
+(test #f 'collector-count-guard (parameterize ([current-swisstable-collector-count #f
+                                                ] ; end current-swisstable-collector-count
+                                               ) ; end parameterize bindings
+                                  (current-swisstable-collector-count
+                                  ) ; end current-swisstable-collector-count
+                                ) ; end parameterize
+) ; end test
+(test #t 'collector-count-guard (parameterize ([current-swisstable-collector-count 'yes
+                                                ] ; end current-swisstable-collector-count
+                                               ) ; end parameterize bindings
+                                  (current-swisstable-collector-count
+                                  ) ; end current-swisstable-collector-count
+                                ) ; end parameterize
+) ; end test
+(for* ([collector-count? (in-list '(#t #f
+                                   ) ; end quote
+                         ) ; end in-list
+       ] ; end collector-count?
+       [backend (in-list swisstable-backends
+                ) ; end in-list
+       ] ; end backend
+       [kind (in-list '(eq eqv equal
+                       ) ; end quote
+             ) ; end in-list
+       ] ; end kind
+       [weakness (in-list '(weak ephemeron
+                           ) ; end quote
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end for* clauses
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  (define public? (eq? name 'public
+                  ) ; end eq?
+  ) ; end define
+  (define remove! (if public? swisstable-remove! fb:swisstable-remove!
+                  ) ; end if
+  ) ; end define
+  (define clear! (if public? swisstable-clear! fb:swisstable-clear!
+                 ) ; end if
+  ) ; end define
+  (define empty? (if public? swisstable-empty? fb:swisstable-empty?
+                 ) ; end if
+  ) ; end define
+  (define stats (if public? swisstable-stats fb:swisstable-stats
+                ) ; end if
+  ) ; end define
+  (define st (parameterize ([current-swisstable-collector-count collector-count?
+                            ] ; end current-swisstable-collector-count
+                           ) ; end parameterize bindings
+               (make kind weakness
+               ) ; end make
+             ) ; end parameterize
+  ) ; end define
+  (define kept (for/list ([i (in-range 50)]) (vector 'kept i
+                                             ) ; end vector
+               ) ; end for/list
+  ) ; end define
+  (define (add-dropped! n
+          ) ; end add-dropped!
+    (for ([i (in-range n
+             ) ; end in-range
+          ] ; end i
+         ) ; end for clauses
+      (set st (vector 'dropped i
+              ) ; end vector
+           i
+      ) ; end set
+    ) ; end for
+  ) ; end define
+  (for ([k (in-list kept
+           ) ; end in-list
+        ] ; end k
+       ) ; end for clauses
+    (set st k 'kept
+    ) ; end set
+  ) ; end for
+  ;; enough to make the table grow several times
+  (add-dropped! 500
+  ) ; end add-dropped!
+  (collect-garbage
+  ) ; end collect-garbage
+  (test 50 count st
+  ) ; end test
+  (collect-garbage
+  ) ; end collect-garbage
+  (test 50 vector-ref (stats st) 2
+  ) ; end test
+  (collect-garbage
+  ) ; end collect-garbage
+  (test #f empty? st
+  ) ; end test
+  ;; live entries removed, and more entries that die
+  (test #t remove! st (car kept
+                      ) ; end car
+  ) ; end test
+  (test #t remove! st (cadr kept
+                      ) ; end cadr
+  ) ; end test
+  (add-dropped! 300
+  ) ; end add-dropped!
+  (collect-garbage
+  ) ; end collect-garbage
+  (test 48 count st
+  ) ; end test
+  ;; entries that die after `clear!` do not count against the new content
+  (add-dropped! 300
+  ) ; end add-dropped!
+  (clear! st
+  ) ; end clear!
+  (set st (caddr kept) 'again
+  ) ; end set
+  (add-dropped! 100
+  ) ; end add-dropped!
+  (collect-garbage
+  ) ; end collect-garbage
+  (test 1 count st
+  ) ; end test
+  (collect-garbage
+  ) ; end collect-garbage
+  (test #f empty? st
+  ) ; end test
+  (test 'again ref st (caddr kept) 'none
+  ) ; end test
+  (test #t remove! st (caddr kept
+                      ) ; end caddr
+  ) ; end test
+  (collect-garbage
+  ) ; end collect-garbage
+  (test 0 count st
+  ) ; end test
+  (collect-garbage
+  ) ; end collect-garbage
+  (test #t empty? st
+  ) ; end test
+  (test 50 length kept
+  ) ; end test
+  ;; an operation that reports the count releases the values of the
+  ;; entries whose keys were collected, like a mutating one
+  (for ([report (in-list (list count
+                               empty?
+                               stats
+                         ) ; end list
+                ) ; end in-list
+        ] ; end report
+       ) ; end for clauses
+    (define st2 (parameterize ([current-swisstable-collector-count collector-count?
+                               ] ; end current-swisstable-collector-count
+                              ) ; end parameterize bindings
+                  (make kind weakness
+                  ) ; end make
+                ) ; end parameterize
+    ) ; end define
+    (define (add-valued! n
+            ) ; end add-valued!
+      (for/list ([i (in-range n
+                    ) ; end in-range
+                 ] ; end i
+                ) ; end for/list clauses
+        (define v (vector 'value i
+                  ) ; end vector
+        ) ; end define
+        (set st2 (vector 'dropped i
+                 ) ; end vector
+             v
+        ) ; end set
+        (make-weak-box v
+        ) ; end make-weak-box
+      ) ; end for/list
+    ) ; end define
+    (define value-boxes (add-valued! 200
+                        ) ; end add-valued!
+    ) ; end define
+    (set st2 (car kept
+             ) ; end car
+         'kept
+    ) ; end set
+    (collect-garbage
+    ) ; end collect-garbage
+    (report st2
+    ) ; end report
+    (collect-garbage
+    ) ; end collect-garbage
+    (test 0 'values-released-by-count (for/sum ([b (in-list value-boxes
+                                                  ) ; end in-list
+                                                ] ; end b
+                                               ) ; end for/sum clauses
+                                        (if (weak-box-value b
+                                            ) ; end weak-box-value
+                                            1
+                                            0
+                                        ) ; end if
+                                      ) ; end for/sum
+    ) ; end test
+    (test 1 count st2
+    ) ; end test
+  ) ; end for
+) ; end for*
+
 (report-errs
 ) ; end report-errs
