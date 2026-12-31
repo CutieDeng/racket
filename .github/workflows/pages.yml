@@ -74,12 +74,86 @@ jobs:
           x=$(sed -n 's/^#define MZSCHEME_VERSION_X \([0-9]*\)$/\1/p' racket/src/version/racket_version.h)
           y=$(sed -n 's/^#define MZSCHEME_VERSION_Y \([0-9]*\)$/\1/p' racket/src/version/racket_version.h)
           z=$(sed -n 's/^#define MZSCHEME_VERSION_Z \([0-9]*\)$/\1/p' racket/src/version/racket_version.h)
-          want="${x}.${y}.${z}"
+          w=$(sed -n 's/^#define MZSCHEME_VERSION_W \([0-9]*\)$/\1/p' racket/src/version/racket_version.h)
+          # Each of the four has to read as one number.  The patterns are
+          # anchored, so a line they cannot read leaves its variable empty and
+          # a line that appears twice leaves two, and a version that was not
+          # read is not one to carry on from.
+          for part in "$x" "$y" "$z" "$w"; do
+            case "$part" in
+              '' | *[!0-9]*)
+                echo "racket/src/version/racket_version.h did not read as four numbers: x=${x} y=${y} z=${z} w=${w}"
+                exit 1
+                ;;
+            esac
+          done
+          # Spelled as racket spells it, which leaves off the parts that are
+          # zero from the right; see racket/src/version/racket_version.h.
+          if [ "$w" -ne 0 ]; then
+            want="${x}.${y}.${z}.${w}"
+          elif [ "$z" -ne 0 ]; then
+            want="${x}.${y}.${z}"
+          else
+            want="${x}.${y}"
+          fi
           echo "installed ${installed}, tree ${want}"
-          if [ "$installed" != "$want" ]; then
-            echo "The release this site renders with is ${installed} but the branch is ${want}."
-            echo "Release ${want} first, then run this workflow with package_tag=release-${want}."
+          # The gate is on the series, not on the patch level.  A package of
+          # another series cannot render this tree: its collects are a
+          # different language level.  Within one series the package and the
+          # tree differ by the releases between them, and the cost of that was
+          # measured on 2026-12-31: the release-9.4.1 package rendered the
+          # three manuals the 9.4.2 batch changes with a zero exit status, no
+          # warning the tree did not already carry, and definition anchors
+          # naming the right library; all it lost was that a reference in prose
+          # to an identifier only one of the two exports reads as plain text
+          # rather than as a link.  That is the small end of the range: a
+          # release that adds a whole collection is the loud end, where a
+          # for-label require does not resolve and the build stops.
+          #
+          # Which series a version is on is not its leading two numbers.  The
+          # convention at the head of racket/src/version/racket_version.h is
+          # that a Z of 900 or more is working towards X.{Y+1} and a Y of 90 or
+          # more towards {X+1}.0, so 9.3.900 is on the 9.4 line and 9.4.900 is
+          # not.  Both sides are read through the same function, which is what
+          # makes a tree that has taken an alpha number renderable by the alpha
+          # package that matches it.
+          series_of() {
+            sx="$1"; sy="$2"; sz="$3"
+            if [ "$sz" -ge 900 ]; then sy=$((sy + 1)); fi
+            if [ "$sy" -ge 90 ]; then sx=$((sx + 1)); sy=0; fi
+            echo "${sx}.${sy}"
+          }
+          case "$installed" in
+            [0-9]*.[0-9]*) ;;
+            *)
+              echo "the installed racket reports a version this step cannot read: ${installed}"
+              exit 1
+              ;;
+          esac
+          ix="${installed%%.*}"
+          irest="${installed#*.}"
+          iy="${irest%%.*}"
+          case "$installed" in
+            *.*.*) iz="${irest#*.}"; iz="${iz%%.*}" ;;
+            *) iz=0 ;;
+          esac
+          for part in "$ix" "$iy" "$iz"; do
+            case "$part" in
+              '' | *[!0-9]*)
+                echo "the installed racket reports a version this step cannot read: ${installed}"
+                exit 1
+                ;;
+            esac
+          done
+          tree_series="$(series_of "$x" "$y" "$z")"
+          pkg_series="$(series_of "$ix" "$iy" "$iz")"
+          if [ "$tree_series" != "$pkg_series" ]; then
+            echo "The release this site renders with is ${installed}, on the ${pkg_series} series, and the branch is ${want}, on the ${tree_series} series."
+            echo "Release a package on the ${tree_series} series first, then run this workflow with package_tag=release-<that version>."
             exit 1
+          fi
+          if [ "$installed" != "$want" ]; then
+            echo "Rendering the ${want} tree with the ${installed} package, both on the ${tree_series} series: an identifier that only one of the two has is documented either way, but a reference to it in prose is not a link."
           fi
 
       # Into its own directory: the branch's own racket is already at

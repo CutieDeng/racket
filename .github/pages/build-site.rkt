@@ -307,6 +307,10 @@
     (eprintf "~a" (file->string render-log))
     (raise-user-error 'build-site "rendering failed; see ~a" render-log))
 
+  (define renderer-version
+    (string-trim
+     (with-output-to-string (lambda () (system* racket "-e" "(display (version))")))))
+
   (define mirrored (mirror-support-files! docs-dir output-names style-sheets))
   (printf "build-site: ~a support files copied into the manuals the renderer skipped\n"
           mirrored)
@@ -362,6 +366,13 @@
                        (cons 'covered covered)
                        (cons 'dropped-as-unloadable dropped)
                        (cons 'xref-documents xref-loaded)
+                       ;; Which racket rendered this, since the workflow
+                       ;; accepts any release of the tree's own series and
+                       ;; the two versions need not be the same one.  It is
+                       ;; the racket at --racket, not the one running this
+                       ;; script, so it is asked rather than assumed.
+                       (cons 'renderer-version renderer-version)
+                       (cons 'package-tag (or (getenv "PACKAGE_TAG") ""))
                        (cons 'style-sheets (map path->string style-sheets))
                        (cons 'mirrored-support-files mirrored)
                        (cons 'unstyled-manuals unstyled)

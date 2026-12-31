@@ -74,7 +74,8 @@
     (if (and (docs-dir) (directory-exists? (docs-dir)))
         (collect-manuals (string->path (docs-dir)) (new-chapters))
         '()))
-  (define html (page-html (page-title) blocks manuals (upstream-url)))
+  (define html (page-html (page-title) blocks manuals (upstream-url)
+                          #:rendered-by (version)))
   (make-parent-directory* (string->path (out-path)))
   (call-with-output-file* (out-path) #:exists 'truncate/replace
     (lambda (o) (display html o)))

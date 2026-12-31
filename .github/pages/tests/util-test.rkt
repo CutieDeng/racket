@@ -168,8 +168,23 @@
          (lambda () (regexp-match? #rx"`" (toc-html blocks (anchor-table blocks))))
          #f)
    (list 'doc-page-renders
-         (lambda () (> (string-length (page-html "t" blocks '() "u")) 10000))
+         (lambda ()
+           (> (string-length (page-html "t" blocks '() "u" #:rendered-by "9.9.9")) 10000))
          #t)
+   ;; The title names the branch's version and the manuals are rendered by a
+   ;; release package of the series, which is not always the same version, so
+   ;; the page says which one it was.  The argument carries no default: a page
+   ;; that does not say would otherwise be one keyword away.
+   (list 'doc-footer-names-the-renderer
+         (lambda ()
+           (regexp-match? #rx"手册由 Racket <code>9[.]9[.]9</code> 的发行包渲染。"
+                          (page-html "t" blocks (list (list "ssh" "ssh" "net/ssh")) "u"
+                                     #:rendered-by "9.9.9")))
+         #t)
+   (list 'doc-footer-claims-no-manual-when-there-is-none
+         (lambda ()
+           (regexp-match? #rx"发行包渲染" (page-html "t" blocks '() "u" #:rendered-by "9.9.9")))
+         #f)
    ) ; end list
   ) ; end define
 

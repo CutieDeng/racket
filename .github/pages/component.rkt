@@ -77,8 +77,9 @@ CSS
                         (escape-html (first m)) (escape-html (second m)) (escape-html (third m)))))
        "</ul>\n")))
 
-;; page-html : string (listof block) (listof manual) string -> string
-(define (page-html title blocks manuals upstream-url)
+;; page-html : string (listof block) (listof manual) string #:rendered-by string
+;;              -> string
+(define (page-html title blocks manuals upstream-url #:rendered-by rendered-by)
   (define anchors (anchor-table blocks))
   (define (level-1? i)
     (define b (list-ref blocks i))
@@ -100,6 +101,13 @@ CSS
    "<h2>特性清单</h2>\n"
    (toc-html blocks anchors)
    (blocks->html blocks anchors (lambda (i) (not (level-1? i))))
-   "<footer>本页由 <code>.github/pages/main.rkt</code> 从仓库里的 <code>v9.4-dev-features.md</code> 生成。</footer>\n"
+   "<footer>本页由 <code>.github/pages/main.rkt</code> 从仓库里的 <code>v9.4-dev-features.md</code> 生成。"
+   ;; The title names the branch's version; the manuals are rendered by a
+   ;; release package of that series, which is not always the same version.
+   ;; A page that lists no manual has nothing to say it about.
+   (if (null? manuals)
+       ""
+       (string-append "手册由 Racket <code>" (escape-html rendered-by) "</code> 的发行包渲染。"))
+   "</footer>\n"
    "</body>\n</html>\n")
   ) ; end page-html
