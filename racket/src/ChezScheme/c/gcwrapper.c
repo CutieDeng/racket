@@ -722,19 +722,45 @@ static IBOOL in_young_ref_object(ptr *pp) {
   return 0;
 }
 
+/* The end of the objects of a thread's parked bump area in `pp1`'s
+   segment, if one ends there: a region's allocation in a (generation,
+   space) is parked while another region allocates there (see
+   `S_switch_cursor_region` in "parking.c"), so the thread's current
+   `next_loc` is in the current region's segment and says nothing about
+   the segments of the parked areas, whose unallocated tails hold no
+   object. Without this, the heap check reads such a tail as objects
+   and reports a dangling reference for whatever it finds, which it did
+   for every workload that allocated in a region. */
+static ptr *find_parked_nl(thread_gc *tgc, ptr *pp1, ptr *pp2, ISPC s, IGEN g) {
+  U32 i = 0;
+  ptr base, next;
+
+  while (S_parked_area(tgc, g, s, &i, &base, &next)) {
+    ptr *pnext = TO_VOIDP(next);
+    if (pp1 <= pnext && pnext < pp2)
+      return pnext;
+  }
+
+  return NULL;
+}
+
 #ifdef PTHREADS
 
-static ptr *find_nl(ptr *pp1, ISPC s, IGEN g) {
+static ptr *find_nl(ptr *pp1, ptr *pp2, ISPC s, IGEN g) {
   seginfo *si;
   thread_gc *tgc;
+  ptr *nl;
 
   si = SegInfo(addr_get_segment(TO_PTR(pp1)));
   tgc = si->creator;
-  return TO_VOIDP(tgc->next_loc[g][s]);
+  nl = TO_VOIDP(tgc->next_loc[g][s]);
+  if (pp1 <= nl && nl < pp2)
+    return nl;
+  return find_parked_nl(tgc, pp1, pp2, s, g);
 }
 
 
-# define FIND_NL(pp1, pp2, s, g) find_nl(pp1, s, g)
+# define FIND_NL(pp1, pp2, s, g) find_nl(pp1, pp2, s, g)
 
 #else
 
@@ -746,6 +772,13 @@ static ptr *find_nl(ptr *pp1, ptr *pp2, ISPC s, IGEN g) {
     ptr t_tc = (ptr)THREADTC(Scar(ls));
     nl = TO_VOIDP(THREAD_GC(t_tc)->next_loc[g][s]);
     if (pp1 <= nl && nl < pp2)
+      return nl;
+  }
+
+  for (ls = S_threads; ls != Snil; ls = Scdr(ls)) {
+    ptr t_tc = (ptr)THREADTC(Scar(ls));
+    nl = find_parked_nl(THREAD_GC(t_tc), pp1, pp2, s, g);
+    if (nl != NULL)
       return nl;
   }
 

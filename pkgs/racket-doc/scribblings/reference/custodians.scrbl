@@ -71,7 +71,13 @@ follows, and every armed limit that the region still reaches after it
 fires. The point where a limit fires thus
 depends on the custodian's allocation and not on when other garbage
 collections happen; it can be past the limit by the memory that the
-custodian's threads allocate before the collection starts. If
+custodian's threads allocate before the collection starts. A collection
+of a region alone leaves the region's older objects where they are, so
+that the tables and sets that hash on an object's address keep working;
+it therefore reclaims only the memory of a region's parts that hold
+nothing live, and a region whose dead objects are mixed in among live
+ones of the same age is brought back under its limit by the major
+collection that follows instead. If
 @racket[cust] is in a region (its own or one that it shares with its
 custodian), the new region is a subregion of it: its memory also counts
 toward that region and its limits.

@@ -295,20 +295,15 @@ U32 S_collect_region_request(void) {
    off, `S_set_collect_region` declines, so a request to collect a
    region becomes an ordinary collection of generation 0, and a region
    that stays over its limit is left to a major collection. Scheme sets
-   it through the foreign entry "(cs)set_region_collect" and reads it
-   through "(cs)region_collect_enabled" (see "prim.c"), because the
-   choice is one of cost and so belongs to the caller: a region-local
-   collection marks the region's older objects where they are, as it
-   must to keep the structures that hash on their addresses (see
-   `collect_region_segments` in "gc.c"), so it frees only the segments
-   of the region that hold nothing live, while a major collection
-   compacts them. */
+   it through the foreign entry "(cs)set_region_collect" (see
+   "prim.c"), because the choice is one of cost and so belongs to the
+   caller: a region-local collection marks the region's older objects
+   where they are, as it must to keep the structures that hash on their
+   addresses (see `collect_region_segments` in "gc.c"), so it frees only
+   the segments of the region that hold nothing live, while a major
+   collection compacts them. */
 void S_set_region_collect(IBOOL on) {
   S_G.region_collect_off = !on;
-}
-
-IBOOL S_region_collect_enabled(void) {
-  return !S_G.region_collect_off;
 }
 
 /* Turns region transfer in major collections on or off (on by default) */

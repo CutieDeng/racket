@@ -145,7 +145,6 @@ extern IBOOL S_region_created_before(U32 a, U32 b);
 extern IBOOL S_set_collect_region(uptr r);
 extern U32 S_collect_region_request(void);
 extern void S_set_region_collect(IBOOL on);
-extern IBOOL S_region_collect_enabled(void);
 extern void S_set_region_transfer(IBOOL on);
 extern IBOOL S_region_transfer_enabled(void);
 extern U32 S_regions_begin_free(void);

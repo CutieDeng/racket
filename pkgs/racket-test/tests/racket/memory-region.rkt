@@ -476,6 +476,81 @@
   (custodian-shutdown-all c)))
 
 ;; ----------------------------------------
+;; The same, on the path that an application takes without asking for
+;; anything: a region whose own allocation goes over its limit, with
+;; the keys of the tables already in a generation that a region-local
+;; collection does not collect by generation. Nothing here calls the
+;; collector; the collect-request handler asks for a region-local
+;; collection when a region is over its limit (see
+;; `collect-request-handler` in "racket/src/cs/rumble/memory.ss"), and
+;; the handler's own log line says how many of those happened, so the
+;; test cannot pass by never reaching the path. The limit is far
+;; enough above the live data that each collection brings the region
+;; back under it, which the check on the custodian states.
+
+(when regions?
+(let ()
+  (struct opaque (i))
+  (define n 20000)
+  (define rounds 120)
+  (define c (make-memory-region-custodian))
+  (define keys (call-with-memory-region c (lambda () (for/vector ([i n]) (opaque i)))))
+  (define codes (for/vector ([k (in-vector keys)]) (eq-hash-code k)))
+  (define tables
+    (list (cons 'hasheq (make-hasheq))
+          (cons 'weak-hasheq (make-weak-hasheq))
+          (cons 'ephemeron-hasheq (make-ephemeron-hasheq))))
+  (for ([t (in-list tables)])
+    (for ([k (in-vector keys)] [i (in-naturals)]) (hash-set! (cdr t) k i)))
+  (define swiss (make-swisstable-eq))
+  (for ([k (in-vector keys)] [i (in-naturals)]) (swisstable-set! swiss k i))
+  (define immutable (for/hasheq ([k (in-vector keys)] [i (in-naturals)]) (values k i)))
+  (define a-set (for/seteq ([k (in-vector keys)]) k))
+  ;; count the region-local collections that the handler reports
+  (define region-collections 0)
+  (define gc-log (make-log-receiver (current-logger) 'debug 'GC))
+  (define (count-collections!)
+    (let loop ()
+      (define m (sync/timeout 0 gc-log))
+      (when m
+        (when (regexp-match? #rx"; region " (vector-ref m 1))
+          (set! region-collections (add1 region-collections)))
+        (loop))))
+  (define (intact? what)
+    (for ([t (in-list tables)])
+      (define h (cdr t))
+      (check (format "~a found over the limit, ~a" (car t) what)
+             (for/and ([k (in-vector keys)] [i (in-naturals)]) (eqv? (hash-ref h k #f) i)))
+      (check (format "~a count over the limit, ~a" (car t) what) (= (hash-count h) n)))
+    (check (format "swisstable found over the limit, ~a" what)
+           (for/and ([k (in-vector keys)] [i (in-naturals)]) (eqv? (swisstable-ref swiss k #f) i)))
+    (check (format "immutable hasheq found over the limit, ~a" what)
+           (for/and ([k (in-vector keys)] [i (in-naturals)]) (eqv? (hash-ref immutable k #f) i)))
+    (check (format "seteq found over the limit, ~a" what)
+           (for/and ([k (in-vector keys)]) (set-member? a-set k)))
+    (check (format "eq-hash-code unchanged over the limit, ~a" what)
+           (for/and ([k (in-vector keys)] [c (in-vector codes)]) (eqv? (eq-hash-code k) c))))
+  ;; the keys are promoted while the region has no limit, and the limit
+  ;; is set afterward, since a collection keeps the remembered sets
+  ;; that a region-local collection needs only while a region has one
+  (gc!)
+  (intact? "before the limit")
+  (custodian-limit-memory c (+ (current-memory-use c) (* 4 MB)))
+  (define garbage #f)
+  (for ([i rounds])
+    (set! garbage (call-with-memory-region c (lambda () (make-bytes MB 7))))
+    (when (zero? (modulo i 25))
+      (count-collections!)
+      (intact? (format "round ~a" i))))
+  (set! garbage #f)
+  (count-collections!)
+  (intact? "after the churn")
+  (check "the limit asked for region-local collections" (positive? region-collections))
+  (check "the region-local collections kept the region under its limit"
+         (not (custodian-shut-down? c)))
+  (custodian-shutdown-all c)))
+
+;; ----------------------------------------
 ;; Futures and parallel threads allocate in the region of their
 ;; custodian, whether a future runs in a worker or when touched
 

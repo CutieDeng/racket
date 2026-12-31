@@ -236,7 +236,6 @@ void S_prim_init(void) {
     Sforeign_symbol("(cs)set_collect_region", (void *)S_set_collect_region);
     Sforeign_symbol("(cs)first_region_over", (void *)S_first_region_over);
     Sforeign_symbol("(cs)set_region_collect", (void *)S_set_region_collect);
-    Sforeign_symbol("(cs)region_collect_enabled", (void *)S_region_collect_enabled);
     Sforeign_symbol("(cs)region_remset_cards", (void *)S_region_remset_cards);
     Sforeign_symbol("(cs)region_remset_objects", (void *)S_region_remset_objects);
     Sforeign_symbol("(cs)remsets_valid", (void *)S_remsets_valid);

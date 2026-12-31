@@ -20,6 +20,22 @@
 ;;   region object as well; g2-rtd-old is g2-rtd with instances old
 ;;   enough to be marked in place; g2-pm-held has such a mask forwarded
 ;;   before the record's dirty sweep reads it
+;; - these four cases asked for a type that moved before a region-local
+;;   collection marked the region's older objects where they are (see
+;;   `REGION_GC_KEEPS_WEAK` in "gc.c"). A region-local collection now
+;;   moves only an object of generation 0, and a record's type is never
+;;   younger than the record, so a record whose type moved is itself of
+;;   generation 0, collected whole rather than through a dirty card:
+;;   the case of a dirty sweep that updates a type pointer is no longer
+;;   reachable from a region-local collection, and these cases check
+;;   what is reachable instead. g2-young covers what is left of the
+;;   path they covered -- a dirty sweep that updates a reference to a
+;;   region object that this collection did move -- with a mutable
+;;   field, which an old record can be given a new object through
+;; - g2-young: an old record in `space_impure_record` whose mutable
+;;   field refers to an object that the region allocated afterward, so
+;;   a region-local collection copies that object and the record's
+;;   dirty card must carry the update
 ;; - the g2-rtd cases collect the region three times, since a
 ;;   collection must remember the type's slot again for the next one
 ;; - g2-all-pointers: that update must stay within the record when every
@@ -136,6 +152,49 @@
           (+ stale
              (for/sum ([h (in-list hs)] [i (in-naturals)])
                (define v (hr-x h))
+               (if (and (vector? v) (eqv? (vector-ref v 0) i)) 0 1)))))
+
+(module+ g2-young
+  (define-region-prims)
+  (define rtd
+    (vm-eval '(make-record-type "hr" '((immutable scheme-object x)
+                                       (mutable scheme-object y)
+                                       (immutable double-float d)))))
+  (define make-hr (vm-eval `(record-constructor ',rtd)))
+  (define hr-y (vm-eval `(record-accessor ',rtd 1)))
+  (define set-hr-y! (vm-eval `(record-mutator ',rtd 1)))
+  (define address (vm-eval '($primitive $fxaddress)))
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 1024 1024))
+  (define r (call-with-memory-region c allocation-region))
+  (define n 20000)
+  (define hs (for/list ([i n]) (make-hr i #f 1.5)))
+  (collect-garbage)
+  (collect-garbage)
+  (unless (eqv? (space-of (car hs)) space-impure-record)
+    (error 'g2-young "host not in impure-record: ~a" (space-of (car hs))))
+  ;; the records are old, and each is now given an object that the
+  ;; region allocates afterward, so that object is in generation 0,
+  ;; which a region-local collection copies -- the only way one moves a
+  ;; region object, since it marks the older ones where they are
+  (define ys (call-with-memory-region c (lambda () (for/list ([i n]) (vector i)))))
+  (for ([h (in-list hs)] [y (in-list ys)]) (set-hr-y! h y))
+  (unless (eqv? (gen-of (car ys)) 0)
+    (error 'g2-young "referent not in generation 0: ~a" (gen-of (car ys))))
+  (define before (address (car ys)))
+  (collect-region r)
+  ;; a referent that stays would make the case pass without testing
+  (when (eqv? before (address (car ys)))
+    (error 'g2-young "referent did not move"))
+  (define stale
+    (for/sum ([h (in-list hs)] [y (in-list ys)])
+      (if (eq? (hr-y h) y) 0 1)))
+  (junk!)
+  (collect-garbage)
+  (report 'g2-young
+          (+ stale
+             (for/sum ([h (in-list hs)] [i (in-naturals)])
+               (define v (hr-y h))
                (if (and (vector? v) (eqv? (vector-ref v 0) i)) 0 1)))))
 
 (module+ g2-rtd
@@ -547,7 +606,7 @@
       (printf "ok r1\n")
       (printf "FAIL r1: ~a without and ~a with a minor collection\n" plain forced)))
 
-(define cases '(g1 g2-chez-record g2-rtd g2-rtd-old g2-rtd-wide g2-pm-held g2-struct g2-all-pointers g5 g5-region g5-cross r1))
+(define cases '(g1 g2-chez-record g2-young g2-rtd g2-rtd-old g2-rtd-wide g2-pm-held g2-struct g2-all-pointers g5 g5-region g5-cross r1))
 
 (define (run-case name)
   (define-values (p out in err)
