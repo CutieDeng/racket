@@ -578,6 +578,7 @@
           core-swisstable-kind
           core-swisstable-weakness
           core-swisstable-count
+          core-swisstable-empty?
           core-swisstable-ref
           core-swisstable-has-key?
           core-swisstable-set!

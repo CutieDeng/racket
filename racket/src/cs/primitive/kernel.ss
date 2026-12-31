@@ -341,6 +341,7 @@
   [core-swisstable-kind (known-procedure/single-valued 2)]
   [core-swisstable-weakness (known-procedure/single-valued 2)]
   [core-swisstable-count (known-procedure/single-valued 2)]
+  [core-swisstable-empty? (known-procedure/single-valued 2)]
   [core-swisstable-ref (known-procedure 8)]
   [core-swisstable-has-key? (known-procedure 4)]
   [core-swisstable-set! (known-procedure/single-valued 8)]

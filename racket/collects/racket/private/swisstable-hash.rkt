@@ -26,6 +26,8 @@
 ;; table does not depend on what else is being hashed.
 
 (require '#%flfxnum
+         (only-in "swisstable-traverse.rkt" gone
+         ) ; end only-in
 ) ; end require
 
 (provide make-swisstable-hash-procs
@@ -95,7 +97,9 @@
 ;; count-of: table -> exact nonnegative integer
 ;; first-of: table -> position or #f
 ;; next-of: table position -> position or #f
-;; key+value-of: table position -> (values key value)
+;; key+value-of: table position v -> (values key value), or (values v v)
+;; for a position without an entry, which the hash code leaves out (a
+;; collection can remove an entry of a weak table at any time)
 ;; Returns the primary and the secondary hash procedure, each taking
 ;; the table and the `recur` argument.
 (define (make-swisstable-hash-procs kind-of count-of first-of next-of key+value-of
@@ -144,33 +148,40 @@
                ] ; end acc
               ) ; end loop args
       (if i
-          (let-values ([(k v) (key+value-of a i
+          (let-values ([(k v) (key+value-of a i gone
                               ) ; end key+value-of
                        ] ; end k v
                       ) ; end let-values args
-            (let ([hk (if key-code
-                          (key-code k
-                          ) ; end key-code
-                          (recur k #t
+            (if (eq? k gone
+                ) ; end eq?
+                (loop (next-of a i
+                      ) ; end next-of
+                      acc
+                ) ; end loop
+                (let ([hk (if key-code
+                              (key-code k
+                              ) ; end key-code
+                              (recur k #t
+                              ) ; end recur
+                          ) ; end if
+                      ] ; end hk
+                      [hv (recur v #t
                           ) ; end recur
-                      ) ; end if
-                  ] ; end hk
-                  [hv (recur v #t
-                      ) ; end recur
-                  ] ; end hv
-                 ) ; end let args
-              (loop (next-of a i
-                    ) ; end next-of
-                    (fx+/wraparound acc
-                                    (if primary?
-                                        (entry-code hk hv
-                                        ) ; end entry-code
-                                        (entry-code hv hk
-                                        ) ; end entry-code
-                                    ) ; end if
-                    ) ; end fx+/wraparound
-              ) ; end loop
-            ) ; end let
+                      ] ; end hv
+                     ) ; end let args
+                  (loop (next-of a i
+                        ) ; end next-of
+                        (fx+/wraparound acc
+                                        (if primary?
+                                            (entry-code hk hv
+                                            ) ; end entry-code
+                                            (entry-code hv hk
+                                            ) ; end entry-code
+                                        ) ; end if
+                        ) ; end fx+/wraparound
+                  ) ; end loop
+                ) ; end let
+            ) ; end if
           ) ; end let-values
           acc
       ) ; end if

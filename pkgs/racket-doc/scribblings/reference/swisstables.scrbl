@@ -24,9 +24,17 @@ refers to its keys weakly while holding values strongly, so a value
 that refers back to its key retains the entry; an ephemeron
 swisstable additionally drops the value as soon as the key becomes
 unreachable, so key-to-value reference cycles do not prevent
-collection. An entry whose key has been collected disappears from
-counting and iteration no later than the next counting,
-iteration-starting, or mutating operation on the table. Keys are
+collection. An entry whose key has been collected is not included in
+a count that starts later, and a traversal skips an entry whose key is
+collected before the traversal reaches it. The value of such an entry
+in a weak swisstable stays reachable until the entry is removed from
+the table, which the next counting operation does. On the CS runtime,
+the first mutating or iteration-starting operation after the
+collection also does so, unless the collection happens during a sweep
+of the table, which only another OS thread (such as a place or
+a parallel thread) can trigger; on other runtimes, the next
+iteration-starting operation also does so, and a mutating operation
+does so only when it rebuilds the table. Keys are
 compared with @racket[equal?], @racket[eqv?], or @racket[eq?],
 depending on the constructor used.
 A swisstable can be used directly as a two-valued @tech{sequence}
@@ -53,13 +61,19 @@ table in an inconsistent (though still memory-safe) state. Guard
 shared tables with a @tech{semaphore} when needed. Iteration order is
 unspecified and can change after any insertion or removal.
 
-A swisstable is a @tech{dictionary}: it supports the complete
-@racketmodname[racket/dict] interface (@racket[dict-ref],
-@racket[dict-set!], @racket[in-dict], @racket[dict-map], and so on),
-so it can be dropped into dict-generic code as a faster alternative
-to a mutable hash table. Generic @racketidfont{dict-} operations
+A swisstable is a @tech{dictionary}: it supports the operations of
+@racketmodname[racket/dict] that a mutable hash table supports
+(@racket[dict-ref], @racket[dict-set!], @racket[in-dict],
+@racket[dict-map], @racket[dict-copy], and so on), so it can be
+dropped into dict-generic code as a faster alternative to a mutable
+hash table. Generic @racketidfont{dict-} operations
 dispatch dynamically; performance-sensitive code should prefer the
-direct @racketidfont{swisstable-} operations.
+direct @racketidfont{swisstable-} operations. As for a hash table with
+weakly held keys, iteration with @racket[in-dict] and
+@racket[dict-iterate-key] raises @racket[exn:fail:contract] if an
+entry is collected after the iteration has settled on its position;
+@racket[in-swisstable], @racket[dict-map], and @racket[dict-for-each]
+do not have that limitation.
 
 On the CS runtime, swisstables are implemented by runtime-core
 primitives; on other runtimes, a functionally identical pure-Racket
@@ -149,11 +163,26 @@ Reports the key-comparison mode of @racket[st].}
 @defproc[(swisstable-count [st swisstable?]) exact-nonnegative-integer?]{
 
 Returns the number of entries in @racket[st]. This operation takes
-constant time.}
+constant time for a table that holds its keys strongly. For a weak or
+@tech{ephemeron} table, it can take time proportional to the
+@emph{capacity} of the table (its slot count, which removing entries
+does not reduce): on the CS runtime, once after each garbage collection,
+except that a collection during the sweep of the table makes the next
+count sweep again, so while another OS thread (such as a place or a
+parallel thread) allocates fast enough for a collection to happen
+during every sweep, every call sweeps; on other runtimes, every call
+sweeps. The operations that report the count have the same cost:
+@racket[swisstable-stats], @racket[dict-count], and printing the
+table.}
 
 @defproc[(swisstable-empty? [st swisstable?]) boolean?]{
 
-Equivalent to @racket[(zero? (swisstable-count st))].}
+Equivalent to @racket[(zero? (swisstable-count st))]. On the CS
+runtime, it removes entries whose keys were collected as an
+iteration-starting operation does, and it takes constant time unless
+@racket[st] is a weak or @tech{ephemeron} table and a garbage
+collection has happened since a sweep of the table last began; on
+other runtimes, it takes as long as @racket[swisstable-count].}
 
 @defproc[(swisstable-ref [st swisstable?]
                          [key any/c]
@@ -238,7 +267,9 @@ keys, or the values, respectively, in an unspecified order.}
 
 Apply @racket[proc] to each key and value of @racket[st], in an
 unspecified order. @racket[swisstable-map] returns the list of
-results.}
+results. If @racket[proc] removes an entry that has not been reached,
+the entry is skipped; if @racket[proc] adds an entry, arbitrary
+entries can be skipped or visited twice.}
 
 @deftogether[(
 @defproc[(in-swisstable [st swisstable?]) sequence?]
@@ -250,7 +281,9 @@ Return a sequence over the entries of @racket[st]:
 @racket[in-swisstable] produces a key and a value per iteration, the
 other two produce keys or values only. The table must not be mutated
 while the sequence is being traversed; otherwise elements may be
-skipped or visited twice.}
+skipped or visited twice. The garbage collection of a key in a weak or
+@tech{ephemeron} table is not such a mutation: an entry that is
+collected before the sequence reaches it is skipped.}
 
 @deftogether[(
 @defform[(for/swisstable (for-clause ...) body-or-break ... body)]
@@ -283,20 +316,45 @@ error.}
 @defproc[(swisstable-iterate-key [st swisstable?]
                                  [pos exact-nonnegative-integer?])
          any/c]
+@defproc[#:link-target? #f
+         (swisstable-iterate-key [st swisstable?]
+                                 [pos exact-nonnegative-integer?]
+                                 [bad-index-v any/c])
+         any/c]
 @defproc[(swisstable-iterate-value [st swisstable?]
                                    [pos exact-nonnegative-integer?])
          any/c]
+@defproc[#:link-target? #f
+         (swisstable-iterate-value [st swisstable?]
+                                   [pos exact-nonnegative-integer?]
+                                   [bad-index-v any/c])
+         any/c]
 @defproc[(swisstable-iterate-key+value [st swisstable?]
                                        [pos exact-nonnegative-integer?])
+         (values any/c any/c)]
+@defproc[#:link-target? #f
+         (swisstable-iterate-key+value [st swisstable?]
+                                       [pos exact-nonnegative-integer?]
+                                       [bad-index-v any/c])
          (values any/c any/c)]
 )]{
 
 Low-level iteration over @racket[st], analogous to
 @racket[hash-iterate-first] and company. A position is an index into
 the table's slot array; any insertion or removal can invalidate
-positions. The @racketidfont{-key}, @racketidfont{-value}, and
-@racketidfont{-key+value} accessors raise @racket[exn:fail:contract]
-when @racket[pos] does not refer to an occupied slot.}
+positions. When @racket[pos] does not refer to an occupied slot, the
+@racketidfont{-key}, @racketidfont{-value}, and
+@racketidfont{-key+value} accessors return @racket[bad-index-v] (for
+both results, in the case of @racket[swisstable-iterate-key+value]) if
+it is provided, otherwise they raise @racket[exn:fail:contract].
+
+In a weak or ephemeron table, the garbage collector can empty the slot
+at @racket[pos] at any time, even just after
+@racket[swisstable-iterate-first] or @racket[swisstable-iterate-next]
+has returned @racket[pos], so provide @racket[bad-index-v] when
+iterating over such a table.
+
+@history[#:changed "9.3.42" @elem{Added the optional @racket[bad-index-v] argument.}]}
 
 @defproc[(swisstable-stats [st swisstable?])
          (vector/c (or/c 'equal 'eqv 'eq)
@@ -361,7 +419,8 @@ the value --- and the collector clears a dead entry by rewriting the
 pair contents, never the control bytes, so all probing machinery is
 unaffected. Dead entries are reclaimed lazily: tables sweep when a
 counting, iteration-starting, or mutating operation first runs after
-a collection. Note that for keys that are not fixnums, symbols,
+a collection; a count sweeps again if a collection happened during the
+previous sweep. Note that for keys that are not fixnums, symbols,
 characters, or numbers, @racket[eq?]-based hashing consults a global
 registry, which can dominate lookup cost regardless of table
 representation.}

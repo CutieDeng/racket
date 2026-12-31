@@ -1862,4 +1862,27 @@
   (err/rt-test (equal-hash-code (three 1)) exn:fail:contract:arity?)
   (err/rt-test (equal-secondary-hash-code (three 1)) exn:fail:contract:arity?))
 
+;; ----------------------------------------
+;; Setting a key keeps the equal key that an ephemeron or weak table
+;; already has, so the value must last as long as that key
+
+(for ([make-table (in-list (list make-ephemeron-hash
+                                 make-ephemeron-hashalw
+                                 make-ephemeron-hasheqv
+                                 make-weak-hash
+                                 make-weak-hashalw
+                                 make-weak-hasheqv))])
+  (define (make-key) (string->number "1267650600228229401496703205376"))
+  (define ht (make-table))
+  (define k (make-key))
+  (hash-set! ht k (list 'old))
+  (hash-set! ht (make-key) (list 'new))
+  (collect-garbage)
+  (test '(new) hash-ref ht k 'none)
+  (hash-update! ht (make-key) (lambda (v) (cons 'newer v)))
+  (collect-garbage)
+  (test '(newer new) hash-ref ht k 'none)
+  (test 1 hash-count ht)
+  (test #t number? k))
+
 (report-errs)

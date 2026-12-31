@@ -12,6 +12,8 @@
 
 (require (prefix-in fallback: "swisstable.rkt"
          ) ; end prefix-in
+         (only-in "swisstable-traverse.rkt" raise-no-element
+         ) ; end only-in
          (only-in '#%linklet primitive-table
          ) ; end only-in
 ) ; end require
@@ -21,6 +23,7 @@
          swisstable-kind
          swisstable-weakness
          swisstable-count
+         swisstable-empty?
          swisstable-ref
          swisstable-has-key?
          swisstable-set!
@@ -70,6 +73,9 @@
 ) ; end define
 (define core-swisstable-count (maybe-kernel 'core-swisstable-count
                               ) ; end maybe-kernel
+) ; end define
+(define core-swisstable-empty? (maybe-kernel 'core-swisstable-empty?
+                               ) ; end maybe-kernel
 ) ; end define
 (define core-swisstable-ref (maybe-kernel 'core-swisstable-ref
                             ) ; end maybe-kernel
@@ -127,6 +133,7 @@
         core-swisstable-kind
         core-swisstable-weakness
         core-swisstable-count
+        core-swisstable-empty?
         core-swisstable-ref
         core-swisstable-has-key?
         core-swisstable-set!
@@ -280,6 +287,19 @@
         ) ; end check-swisstable
         (fallback:swisstable-count st
         ) ; end fallback:swisstable-count
+      ) ; end lambda
+  ) ; end if
+) ; end define
+
+(define swisstable-empty?
+  (if core-available?
+      core-swisstable-empty?
+      (lambda (st
+              ) ; end lambda args
+        (check-swisstable 'swisstable-empty? st
+        ) ; end check-swisstable
+        (fallback:swisstable-empty? st
+        ) ; end fallback:swisstable-empty?
       ) ; end lambda
   ) ; end if
 ) ; end define
@@ -451,8 +471,8 @@
             (core-swisstable-iterate-next st i
             ) ; end core-swisstable-iterate-next
             (begin
-              (core-swisstable-count st
-              ) ; end core-swisstable-count
+              (check-swisstable 'swisstable-iterate-next st
+              ) ; end check-swisstable
               #f
             ) ; end begin
         ) ; end if
@@ -473,18 +493,30 @@
   ) ; end if
 ) ; end define
 
-(define (bad-index who st i
-        ) ; end bad-index
-  (raise-arguments-error who "no element at index"
-                         "index" i
-                         "table" st
-  ) ; end raise-arguments-error
+;; Like the `hash-iterate-` accessors, the accessors below take an
+;; optional `bad-index-v`, which is the result (both results of
+;; `swisstable-iterate-key+value`) for a position without an entry; the
+;; default is an exception.
+
+;; The core primitives check the table, but they are not reached with an
+;; index that is not a fixnum, so the table is checked here, too.
+(define (no-element who st i bad-index-v
+        ) ; end no-element
+  (check-swisstable who st
+  ) ; end check-swisstable
+  (if (eq? bad-index-v missing-default
+      ) ; end eq?
+      (raise-no-element who st i
+      ) ; end raise-no-element
+      bad-index-v
+  ) ; end if
 ) ; end define
 
 (define swisstable-iterate-key
   (if core-available?
-      (lambda (st i
-              ) ; end lambda args
+      (lambda (st i [bad-index-v missing-default
+                    ] ; end bad-index-v
+              ) ; end st
         (check-index 'swisstable-iterate-key i
         ) ; end check-index
         (let ([v (if (fixnum? i
@@ -497,14 +529,15 @@
              ) ; end let args
           (if (eq? v missing-default
               ) ; end eq?
-              (bad-index 'swisstable-iterate-key st i
-              ) ; end bad-index
+              (no-element 'swisstable-iterate-key st i bad-index-v
+              ) ; end no-element
               v
           ) ; end if
         ) ; end let
       ) ; end lambda
-      (lambda (st i
-              ) ; end lambda args
+      (lambda (st i [bad-index-v missing-default
+                    ] ; end bad-index-v
+              ) ; end st
         (check-swisstable 'swisstable-iterate-key st
         ) ; end check-swisstable
         (check-index 'swisstable-iterate-key i
@@ -519,8 +552,8 @@
              ) ; end let args
           (if (eq? v missing-default
               ) ; end eq?
-              (bad-index 'swisstable-iterate-key st i
-              ) ; end bad-index
+              (no-element 'swisstable-iterate-key st i bad-index-v
+              ) ; end no-element
               v
           ) ; end if
         ) ; end let
@@ -530,8 +563,9 @@
 
 (define swisstable-iterate-value
   (if core-available?
-      (lambda (st i
-              ) ; end lambda args
+      (lambda (st i [bad-index-v missing-default
+                    ] ; end bad-index-v
+              ) ; end st
         (check-index 'swisstable-iterate-value i
         ) ; end check-index
         (let ([v (if (fixnum? i
@@ -544,14 +578,15 @@
              ) ; end let args
           (if (eq? v missing-default
               ) ; end eq?
-              (bad-index 'swisstable-iterate-value st i
-              ) ; end bad-index
+              (no-element 'swisstable-iterate-value st i bad-index-v
+              ) ; end no-element
               v
           ) ; end if
         ) ; end let
       ) ; end lambda
-      (lambda (st i
-              ) ; end lambda args
+      (lambda (st i [bad-index-v missing-default
+                    ] ; end bad-index-v
+              ) ; end st
         (check-swisstable 'swisstable-iterate-value st
         ) ; end check-swisstable
         (check-index 'swisstable-iterate-value i
@@ -566,8 +601,8 @@
              ) ; end let args
           (if (eq? v missing-default
               ) ; end eq?
-              (bad-index 'swisstable-iterate-value st i
-              ) ; end bad-index
+              (no-element 'swisstable-iterate-value st i bad-index-v
+              ) ; end no-element
               v
           ) ; end if
         ) ; end let
@@ -577,47 +612,59 @@
 
 (define swisstable-iterate-key+value
   (if core-available?
-      (lambda (st i
-              ) ; end lambda args
+      (lambda (st i [bad-index-v missing-default
+                    ] ; end bad-index-v
+              ) ; end st
         (check-index 'swisstable-iterate-key+value i
         ) ; end check-index
-        (unless (fixnum? i
-                ) ; end fixnum?
-          (bad-index 'swisstable-iterate-key+value st i
-          ) ; end bad-index
-        ) ; end unless
-        (let-values ([(k v) (core-swisstable-iterate-key+value st i missing-default
-                            ) ; end core-swisstable-iterate-key+value
+        (let-values ([(k v) (if (fixnum? i
+                                ) ; end fixnum?
+                              (core-swisstable-iterate-key+value st i missing-default
+                              ) ; end core-swisstable-iterate-key+value
+                              (values missing-default missing-default
+                              ) ; end values
+                            ) ; end if
                      ] ; end k v
                     ) ; end let-values args
           (if (eq? k missing-default
               ) ; end eq?
-              (bad-index 'swisstable-iterate-key+value st i
-              ) ; end bad-index
+              (let ([v (no-element 'swisstable-iterate-key+value st i bad-index-v
+                       ) ; end no-element
+                    ] ; end v
+                   ) ; end let args
+                (values v v
+                ) ; end values
+              ) ; end let
               (values k v
               ) ; end values
           ) ; end if
         ) ; end let-values
       ) ; end lambda
-      (lambda (st i
-              ) ; end lambda args
+      (lambda (st i [bad-index-v missing-default
+                    ] ; end bad-index-v
+              ) ; end st
         (check-swisstable 'swisstable-iterate-key+value st
         ) ; end check-swisstable
         (check-index 'swisstable-iterate-key+value i
         ) ; end check-index
-        (unless (fixnum? i
-                ) ; end fixnum?
-          (bad-index 'swisstable-iterate-key+value st i
-          ) ; end bad-index
-        ) ; end unless
-        (let-values ([(k v) (fallback:swisstable-iterate-key+value st i missing-default
-                            ) ; end fallback:swisstable-iterate-key+value
+        (let-values ([(k v) (if (fixnum? i
+                                ) ; end fixnum?
+                              (fallback:swisstable-iterate-key+value st i missing-default
+                              ) ; end fallback:swisstable-iterate-key+value
+                              (values missing-default missing-default
+                              ) ; end values
+                            ) ; end if
                      ] ; end k v
                     ) ; end let-values args
           (if (eq? k missing-default
               ) ; end eq?
-              (bad-index 'swisstable-iterate-key+value st i
-              ) ; end bad-index
+              (let ([v (no-element 'swisstable-iterate-key+value st i bad-index-v
+                       ) ; end no-element
+                    ] ; end v
+                   ) ; end let args
+                (values v v
+                ) ; end values
+              ) ; end let
               (values k v
               ) ; end values
           ) ; end if

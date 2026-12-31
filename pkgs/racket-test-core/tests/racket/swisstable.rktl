@@ -13,6 +13,8 @@
          ) ; end prefix-in
          (prefix-in fb: racket/private/swisstable
          ) ; end prefix-in
+         (only-in racket/private/swisstable-traverse make-swisstable-equal
+         ) ; end only-in
 ) ; end require
 
 ;; ----------------------------------------
@@ -1056,6 +1058,17 @@
 (test #t boolean? (swisstable-runtime-adapter-core-available?
                   ) ; end swisstable-runtime-adapter-core-avail...
 ) ; end test
+;; On the CS runtime every core primitive the adapter looks for must be
+;; there; one that is missing would switch the library to the fallback
+;; unnoticed, with different costs for the operations that sweep.
+(when (eq? 'chez-scheme (system-type 'vm
+                        ) ; end system-type
+      ) ; end eq?
+  (test 'cs-core swisstable-runtime-adapter-backend
+  ) ; end test
+  (test #t swisstable-runtime-adapter-core-available?
+  ) ; end test
+) ; end when
 
 ;; exercise the fallback implementation directly, regardless of the
 ;; backend the adapter picked
@@ -2275,6 +2288,1896 @@
     ) ; end err/rt-test
   ) ; end for
 ) ; end let
+
+;; ----------------------------------------
+;; weak and ephemeron tables: collections during a traversal, in both
+;; backends
+
+(define swisstable-backends
+  (list (list 'public
+              (lambda (kind weakness
+                      ) ; end kind
+                      (raw:make-swisstable kind weakness
+                      ) ; end raw:make-swisstable
+              ) ; end lambda
+              swisstable-set! swisstable-ref swisstable-count
+              swisstable-iterate-first swisstable-iterate-next
+              swisstable-iterate-key swisstable-iterate-value
+              swisstable-iterate-key+value
+        ) ; end list
+        (list 'fallback
+              (lambda (kind weakness) (fb:make-swisstable kind weakness 0
+                                      ) ; end fb:make-swisstable
+              ) ; end lambda
+              fb:swisstable-set! fb:swisstable-ref fb:swisstable-count
+              fb:swisstable-iterate-first fb:swisstable-iterate-next
+              fb:swisstable-iterate-key fb:swisstable-iterate-value
+              fb:swisstable-iterate-key+value
+        ) ; end list
+  ) ; end list
+) ; end define
+;; a table with `kept` as keys, and 100 entries with unreachable keys
+(define (mostly-unreachable make set kept
+        ) ; end mostly-unreachable
+  (define st (make
+             ) ; end make
+  ) ; end define
+  (for ([i (in-range 100
+           ) ; end in-range
+        ] ; end i
+       ) ; end for args
+    (set st (vector 'dropped i
+            ) ; end vector
+            i
+    ) ; end set
+  ) ; end for
+  (for ([k (in-list kept
+           ) ; end in-list
+        ] ; end k
+       ) ; end for args
+    (set st k 'kept
+    ) ; end set
+  ) ; end for
+  st
+) ; end define
+;; `traverse` takes a table and a procedure to call with each key; a
+;; collection happens in the 5th call
+(define (check-traversal make set traverse
+        ) ; end check-traversal
+  (define kept (for/list ([i (in-range 20
+                             ) ; end in-range
+                          ] ; end i
+                         ) ; end for/list args
+                 (vector 'kept i
+                 ) ; end vector
+               ) ; end for/list
+  ) ; end define
+  (define st (mostly-unreachable make set kept
+             ) ; end mostly-unreachable
+  ) ; end define
+  (define seen '(
+                ) ; end define args
+  ) ; end define
+  (traverse st
+            (lambda (k)
+              (set! seen (cons k seen
+                         ) ; end cons
+              ) ; end set!
+              (when (= 5 (length seen
+                         ) ; end length
+                    ) ; end =
+                (set! seen (map (lambda (k) (if (memq k kept
+                                                ) ; end memq
+                                                k 'dropped
+                                            ) ; end if
+                                ) ; end lambda
+                                seen
+                           ) ; end map
+                ) ; end set!
+                (collect-garbage
+                ) ; end collect-garbage
+              ) ; end when
+            ) ; end lambda
+  ) ; end traverse
+  (test #t 'all-kept (for/and ([k (in-list kept
+                                  ) ; end in-list
+                               ] ; end k
+                              ) ; end for/and args
+                       (and (memq k seen
+                            ) ; end memq
+                            #t
+                       ) ; end and
+                     ) ; end for/and
+  ) ; end test
+  ;; nothing but the kept keys after the collection
+  (test #t 'only-kept (for/and ([k (in-list seen
+                                   ) ; end in-list
+                                ] ; end k
+                               ) ; end for/and args
+                        (or (eq? k 'dropped
+                            ) ; end eq?
+                            (and (memq k kept
+                                 ) ; end memq
+                                 #t
+                            ) ; end and
+                        ) ; end or
+                      ) ; end for/and
+  ) ; end test
+  (test #t 'at-most-once (<= (length seen
+                             ) ; end length
+                             25
+                         ) ; end <=
+  ) ; end test
+) ; end define
+(for* ([backend (in-list swisstable-backends
+                ) ; end in-list
+       ] ; end backend
+       [kind (in-list '(eq eqv equal)
+             ) ; end in-list
+       ] ; end kind
+       [weakness (in-list '(weak ephemeron)
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end for* args
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  (define (check traverse
+          ) ; end check
+    (check-traversal (lambda () (make kind weakness
+                                ) ; end make
+                     ) ; end lambda
+                     set
+                     traverse
+    ) ; end check-traversal
+  ) ; end define
+  (when (eq? name 'public
+        ) ; end eq?
+    (check (lambda (st f) (swisstable-for-each st (lambda (k v) (f k
+                                                                ) ; end f
+                                                  ) ; end lambda
+                          ) ; end swisstable-for-each
+           ) ; end lambda
+    ) ; end check
+    (check (lambda (st f) (swisstable-map st (lambda (k v) (f k
+                                                           ) ; end f
+                                             ) ; end lambda
+                          ) ; end swisstable-map
+           ) ; end lambda
+    ) ; end check
+    (check (lambda (st f) (for ([(k v) (in-swisstable st
+                                       ) ; end in-swisstable
+                                ] ; end clause
+                               ) ; end for args
+                               (f k
+                               ) ; end f
+                          ) ; end for
+           ) ; end lambda
+    ) ; end check
+    (check (lambda (st f) (for ([k (in-swisstable-keys st
+                                   ) ; end in-swisstable-keys
+                                ] ; end k
+                               ) ; end for args
+                               (f k
+                               ) ; end f
+                          ) ; end for
+           ) ; end lambda
+    ) ; end check
+  ) ; end when
+  (check (lambda (st f) (dict-for-each st (lambda (k v) (f k
+                                                        ) ; end f
+                                          ) ; end lambda
+                        ) ; end dict-for-each
+         ) ; end lambda
+  ) ; end check
+  (check (lambda (st f) (dict-map st (lambda (k v) (f k
+                                                   ) ; end f
+                                     ) ; end lambda
+                        ) ; end dict-map
+         ) ; end lambda
+  ) ; end check
+  (check (lambda (st f) (for ([(k v) st
+                              ] ; end clause
+                             ) ; end for args
+                             (f k
+                             ) ; end f
+                        ) ; end for
+         ) ; end lambda
+  ) ; end check
+
+  ;; a position whose entry has been collected
+  (let* ([st (mostly-unreachable (lambda () (make kind weakness
+                                            ) ; end make
+                                 ) ; end lambda
+                                 set '(
+                                      ) ; end mostly-unreachable args
+             ) ; end mostly-unreachable
+         ] ; end st
+         [i (first st
+            ) ; end first
+         ] ; end i
+        ) ; end let* args
+    (test #t exact-nonnegative-integer? i
+    ) ; end test
+    (collect-garbage
+    ) ; end collect-garbage
+    (test 'bad key st i 'bad
+    ) ; end test
+    (test 'bad value st i 'bad
+    ) ; end test
+    (test '(bad bad
+           ) ; end bad
+          call-with-values (lambda () (key+value st i 'bad
+                                      ) ; end key+value
+                           ) ; end lambda
+                           list
+    ) ; end test
+    (when (eq? name 'public
+          ) ; end eq?
+      (err/rt-test (key st i
+                   ) ; end key
+                   exn:fail:contract?
+      ) ; end err/rt-test
+      (err/rt-test (value st i
+                   ) ; end value
+                   exn:fail:contract?
+      ) ; end err/rt-test
+      (err/rt-test (key+value st i
+                   ) ; end key+value
+                   exn:fail:contract?
+      ) ; end err/rt-test
+    ) ; end when
+    (test #f next st i
+    ) ; end test
+    (test 0 count st
+    ) ; end test
+  ) ; end let*
+
+  ;; a sequence that has settled on an entry delivers it, even when
+  ;; the entry is collected in between
+  (for ([in (in-list (if (eq? name 'public
+                         ) ; end eq?
+                         (list values in-swisstable
+                         ) ; end list
+                         (list values
+                         ) ; end list
+                     ) ; end if
+            ) ; end in-list
+        ] ; end in
+       ) ; end for args
+    (define st (mostly-unreachable (lambda () (make kind weakness
+                                              ) ; end make
+                                   ) ; end lambda
+                                   set '(
+                                        ) ; end mostly-unreachable args
+               ) ; end mostly-unreachable
+    ) ; end define
+    (define-values (more? get
+                   ) ; end more?
+                   (sequence-generate (in st
+                                      ) ; end in
+                   ) ; end sequence-generate
+    ) ; end define-values
+    (test #t more?
+    ) ; end test
+    (collect-garbage
+    ) ; end collect-garbage
+    (test #t 'entry (let-values ([(k v) (get
+                                        ) ; end get
+                                 ] ; end k v
+                                ) ; end let-values args
+                      (and (vector? k
+                           ) ; end vector?
+                           (eq? 'dropped (vector-ref k 0
+                                         ) ; end vector-ref
+                           ) ; end eq?
+                           (eqv? v (vector-ref k 1
+                                   ) ; end vector-ref
+                           ) ; end eqv?
+                      ) ; end and
+                    ) ; end let-values
+    ) ; end test
+    (test #f more?
+    ) ; end test
+  ) ; end for
+  (when (eq? name 'public
+        ) ; end eq?
+    (for ([in (in-list (list in-swisstable-keys in-swisstable-values
+                       ) ; end list
+              ) ; end in-list
+          ] ; end in
+          [ok? (in-list (list vector? fixnum?
+                        ) ; end list
+               ) ; end in-list
+          ] ; end ok?
+         ) ; end for args
+      (define st (mostly-unreachable (lambda () (make kind weakness
+                                                ) ; end make
+                                     ) ; end lambda
+                                     set '(
+                                          ) ; end mostly-unreachable args
+                 ) ; end mostly-unreachable
+      ) ; end define
+      (define-values (more? get
+                     ) ; end more?
+                     (sequence-generate (in st
+                                        ) ; end in
+                     ) ; end sequence-generate
+      ) ; end define-values
+      (test #t more?
+      ) ; end test
+      (collect-garbage
+      ) ; end collect-garbage
+      (test #t 'element (ok? (get
+                             ) ; end get
+                        ) ; end ok?
+      ) ; end test
+      (test #f more?
+      ) ; end test
+    ) ; end for
+  ) ; end when
+
+  ;; a sequence does not retain the entry that is being processed
+  (let ([st (mostly-unreachable (lambda () (make kind weakness
+                                           ) ; end make
+                                ) ; end lambda
+                                set '(
+                                     ) ; end mostly-unreachable args
+            ) ; end mostly-unreachable
+        ] ; end st
+       ) ; end let args
+    (test 0 'not-retained
+          (for/last ([(k v) st
+                     ] ; end clause
+                    ) ; end for/last args
+            (collect-garbage
+            ) ; end collect-garbage
+            (count st
+            ) ; end count
+          ) ; end for/last
+    ) ; end test
+  ) ; end let
+
+  ;; Entries of the first table that disappear while two tables with
+  ;; the same number of entries are compared do not hide an entry that
+  ;; only the second one has.  Which of its two entries is compared
+  ;; first is unspecified, so there are several tables.
+  (test #f 'equal
+        (for/or ([i (in-range 20
+                    ) ; end in-range
+                 ] ; end i
+                ) ; end for/or args
+          (define a (make kind weakness
+                    ) ; end make
+          ) ; end define
+          (define b (make kind weakness
+                    ) ; end make
+          ) ; end define
+          (define k (vector 'shared i
+                    ) ; end vector
+          ) ; end define
+          (define others (box (vector 'only-in-a i
+                              ) ; end vector
+                         ) ; end box
+          ) ; end define
+          (define only-in-b (vector 'only-in-b i
+                            ) ; end vector
+          ) ; end define
+          (struct v (
+                    ) ; end struct args
+            #:property prop:equal+hash
+            (list (lambda (x y recur)
+                    (when (unbox others
+                          ) ; end unbox
+                      (set-box! others #f
+                      ) ; end set-box!
+                      (collect-garbage
+                      ) ; end collect-garbage
+                    ) ; end when
+                    #t
+                  ) ; end lambda
+                  (lambda (x recur) 1
+                  ) ; end lambda
+                  (lambda (x recur) 1
+                  ) ; end lambda
+            ) ; end list
+          ) ; end struct
+          (set a k (v
+                   ) ; end v
+          ) ; end set
+          (set a (unbox others
+                 ) ; end unbox
+                 (v
+                 ) ; end v
+          ) ; end set
+          (set b k (v
+                   ) ; end v
+          ) ; end set
+          (set b only-in-b (v
+                           ) ; end v
+          ) ; end set
+          (begin0
+            (equal? a b
+            ) ; end equal?
+            (void (vector-ref k 0
+                  ) ; end vector-ref
+                  (vector-ref only-in-b 0
+                  ) ; end vector-ref
+            ) ; end void
+          ) ; end begin0
+        ) ; end for/or
+  ) ; end test
+
+  ;; the hash code covers the live entries
+  (let ([st (mostly-unreachable (lambda () (make kind weakness
+                                           ) ; end make
+                                ) ; end lambda
+                                set '(
+                                     ) ; end mostly-unreachable args
+            ) ; end mostly-unreachable
+        ] ; end st
+       ) ; end let args
+    (collect-garbage
+    ) ; end collect-garbage
+    (test (equal-hash-code (make kind weakness
+                           ) ; end make
+          ) ; end equal-hash-code
+          equal-hash-code st
+    ) ; end test
+  ) ; end let
+) ; end for*
+
+;; The callback of a traversal can remove other entries, which are
+;; then not visited.
+(let ([st (make-swisstable
+          ) ; end make-swisstable
+      ] ; end st
+      [calls 0
+      ] ; end calls
+     ) ; end let args
+  (for ([i (in-range 20
+           ) ; end in-range
+        ] ; end i
+       ) ; end for args
+    (swisstable-set! st i i
+    ) ; end swisstable-set!
+  ) ; end for
+  (swisstable-for-each st
+                       (lambda (k v)
+                         (set! calls (add1 calls
+                                     ) ; end add1
+                         ) ; end set!
+                         (for ([i (in-range 20
+                                  ) ; end in-range
+                               ] ; end i
+                               #:unless (= i k
+                                        ) ; end =
+                              ) ; end for args
+                           (swisstable-remove! st i
+                           ) ; end swisstable-remove!
+                         ) ; end for
+                       ) ; end lambda
+  ) ; end swisstable-for-each
+  (test 1 'calls calls
+  ) ; end test
+  (test 1 swisstable-count st
+  ) ; end test
+) ; end let
+;; the results of the callback are ignored
+(let ([st (make-swisstable
+          ) ; end make-swisstable
+      ] ; end st
+     ) ; end let args
+  (swisstable-set! st 1 1
+  ) ; end swisstable-set!
+  (test (void
+        ) ; end void
+        swisstable-for-each st (lambda (k v) (values k v
+                                             ) ; end values
+                               ) ; end lambda
+  ) ; end test
+) ; end let
+
+;; the optional result for a position without an entry
+(let ([st (make-swisstable
+          ) ; end make-swisstable
+      ] ; end st
+     ) ; end let args
+  (swisstable-set! st 'a 1
+  ) ; end swisstable-set!
+  (define i (swisstable-iterate-first st
+            ) ; end swisstable-iterate-first
+  ) ; end define
+  (test 'a swisstable-iterate-key st i 'bad
+  ) ; end test
+  (test 1 swisstable-iterate-value st i 'bad
+  ) ; end test
+  (test '(a 1
+         ) ; end a
+        call-with-values (lambda () (swisstable-iterate-key+value st i 'bad
+                                    ) ; end swisstable-iterate-key+value
+                         ) ; end lambda
+                         list
+  ) ; end test
+  (swisstable-remove! st 'a
+  ) ; end swisstable-remove!
+  (for ([i (in-list (list i 1000 (most-positive-fixnum
+                                 ) ; end most-positive-fixnum
+                                 (expt 2 100
+                                 ) ; end expt
+                    ) ; end list
+           ) ; end in-list
+        ] ; end i
+       ) ; end for args
+    (test 'bad swisstable-iterate-key st i 'bad
+    ) ; end test
+    (test 'bad swisstable-iterate-value st i 'bad
+    ) ; end test
+    (test '(bad bad
+           ) ; end bad
+          call-with-values (lambda () (swisstable-iterate-key+value st i 'bad
+                                      ) ; end swisstable-iterate-key+value
+                           ) ; end lambda
+                           list
+    ) ; end test
+    (err/rt-test (swisstable-iterate-key st i
+                 ) ; end swisstable-iterate-key
+                 exn:fail:contract?
+    ) ; end err/rt-test
+    (err/rt-test (swisstable-iterate-value st i
+                 ) ; end swisstable-iterate-value
+                 exn:fail:contract?
+    ) ; end err/rt-test
+    (err/rt-test (swisstable-iterate-key+value st i
+                 ) ; end swisstable-iterate-key+value
+                 exn:fail:contract?
+    ) ; end err/rt-test
+  ) ; end for
+  (err/rt-test (swisstable-iterate-key st 'x 'bad
+               ) ; end swisstable-iterate-key
+               exn:fail:contract?
+  ) ; end err/rt-test
+) ; end let
+
+;; Overwriting an entry with an equal key keeps the key of the entry,
+;; so the value has to last as long as that key.
+(for* ([backend (in-list swisstable-backends
+                ) ; end in-list
+       ] ; end backend
+       [kind (in-list '(eqv equal)
+             ) ; end in-list
+       ] ; end kind
+       [weakness (in-list '(weak ephemeron)
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end for* args
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  (define (make-key
+          ) ; end make-key
+    (string->number "1267650600228229401496703205376"
+    ) ; end string->number
+  ) ; end define
+  (define st (make kind weakness
+             ) ; end make
+  ) ; end define
+  (define k (make-key
+            ) ; end make-key
+  ) ; end define
+  (set st k (list 'old
+            ) ; end list
+  ) ; end set
+  (set st (make-key
+          ) ; end make-key
+          (list 'new
+          ) ; end list
+  ) ; end set
+  (collect-garbage
+  ) ; end collect-garbage
+  (test '(new
+         ) ; end new
+        ref st k 'none
+  ) ; end test
+  (test 1 count st
+  ) ; end test
+  (test '(new
+         ) ; end new
+        value st (first st
+                 ) ; end first
+                 'none
+  ) ; end test
+  (set st (make-key
+          ) ; end make-key
+          (list 'newer
+          ) ; end list
+  ) ; end set
+  (collect-garbage
+  ) ; end collect-garbage
+  (test '(newer
+         ) ; end newer
+        ref st k 'none
+  ) ; end test
+  ;; and no longer than that
+  (let ([entry (make-weak-box (list 'dropped
+                              ) ; end list
+               ) ; end make-weak-box
+        ] ; end entry
+       ) ; end let args
+    (set st (vector 'dropped
+            ) ; end vector
+            (weak-box-value entry
+            ) ; end weak-box-value
+    ) ; end set
+    (collect-garbage
+    ) ; end collect-garbage
+    (when (eq? weakness 'ephemeron
+          ) ; end eq?
+      (test #f weak-box-value entry
+      ) ; end test
+    ) ; end when
+    (test 1 count st
+    ) ; end test
+  ) ; end let
+  (test #t number? k
+  ) ; end test
+) ; end for*
+
+;; Collections at arbitrary points, caused by another thread: a key
+;; or value that is delivered is one that was added, and traversals
+;; do not fail.
+(for* ([backend (in-list swisstable-backends
+                ) ; end in-list
+       ] ; end backend
+       [weakness (in-list '(weak ephemeron)
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end for* args
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  ;; the default for a missing entry is an exception
+  (define (fetch get st i
+          ) ; end fetch
+    (cond
+      [(eq? name 'fallback
+       ) ; end eq?
+       (get st i 'none
+       ) ; end get
+      ] ; end clause
+      [else
+       (with-handlers ([exn:fail:contract? (lambda (e)
+                                             (if (eq? get key+value
+                                                 ) ; end eq?
+                                                 (values 'none 'none
+                                                 ) ; end values
+                                                 'none
+                                             ) ; end if
+                                           ) ; end lambda
+                       ] ; end exn:fail:contract?
+                      ) ; end with-handlers args
+         (get st i
+         ) ; end get
+       ) ; end with-handlers
+      ] ; end else
+    ) ; end cond
+  ) ; end define
+  (define stop (+ (current-inexact-monotonic-milliseconds
+                  ) ; end current-inexact-monotonic-milliseconds
+                  1000
+               ) ; end +
+  ) ; end define
+  (define allocator
+    (thread (lambda ()
+              (let loop (
+                        ) ; end loop args
+                (when (< (current-inexact-monotonic-milliseconds
+                         ) ; end current-inexact-monotonic-milliseconds
+                         stop
+                      ) ; end <
+                  (for/list ([i (in-range 500
+                                ) ; end in-range
+                             ] ; end i
+                            ) ; end for/list args
+                    (make-vector 60 i
+                    ) ; end make-vector
+                  ) ; end for/list
+                  (loop
+                  ) ; end loop
+                ) ; end when
+              ) ; end let
+            ) ; end lambda
+    ) ; end thread
+  ) ; end define
+  (define bad
+    (let loop ([bad 0
+               ] ; end bad
+              ) ; end loop args
+      (cond
+        [(< (current-inexact-monotonic-milliseconds
+            ) ; end current-inexact-monotonic-milliseconds
+            stop
+         ) ; end <
+         (define st (make 'eq weakness
+                    ) ; end make
+         ) ; end define
+         (for ([i (in-range 8
+                  ) ; end in-range
+               ] ; end i
+              ) ; end for args
+           (set st (vector i
+                   ) ; end vector
+                   i
+           ) ; end set
+         ) ; end for
+         (define positions
+           (let loop ([i (first st
+                         ) ; end first
+                      ] ; end i
+                     ) ; end loop args
+             (if i
+                 (cons i (loop (next st i
+                               ) ; end next
+                         ) ; end loop
+                 ) ; end cons
+                 '(
+                  ) ; end if args
+             ) ; end if
+           ) ; end let
+         ) ; end define
+         (loop
+          (let again ([n 200
+                      ] ; end n
+                      [bad bad
+                      ] ; end bad
+                     ) ; end again args
+            (define-values (live new-bad
+                           ) ; end live
+              (for/fold ([live 0
+                         ] ; end live
+                         [bad bad
+                         ] ; end bad
+                        ) ; end for/fold args
+                        ([i (in-list positions
+                            ) ; end in-list
+                         ] ; end i
+                        ) ; end for/fold args
+                (define k (fetch key st i
+                          ) ; end fetch
+                ) ; end define
+                (define v (fetch value st i
+                          ) ; end fetch
+                ) ; end define
+                (define-values (k2 v2
+                               ) ; end k2
+                               (fetch key+value st i
+                               ) ; end fetch
+                ) ; end define-values
+                (values (if (eq? k2 'none
+                            ) ; end eq?
+                            live (add1 live
+                                 ) ; end add1
+                        ) ; end if
+                        (if (and (or (vector? k
+                                     ) ; end vector?
+                                     (eq? k 'none
+                                     ) ; end eq?
+                                 ) ; end or
+                                 (or (fixnum? v
+                                     ) ; end fixnum?
+                                     (eq? v 'none
+                                     ) ; end eq?
+                                 ) ; end or
+                                 (or (and (vector? k2
+                                          ) ; end vector?
+                                          (eqv? v2 (vector-ref k2 0
+                                                   ) ; end vector-ref
+                                          ) ; end eqv?
+                                     ) ; end and
+                                     (and (eq? k2 'none
+                                          ) ; end eq?
+                                          (eq? v2 'none
+                                          ) ; end eq?
+                                     ) ; end and
+                                 ) ; end or
+                            ) ; end and
+                            bad
+                            (add1 bad
+                            ) ; end add1
+                        ) ; end if
+                ) ; end values
+              ) ; end for/fold
+            ) ; end define-values
+            (if (or (zero? n
+                    ) ; end zero?
+                    (zero? live
+                    ) ; end zero?
+                ) ; end or
+                new-bad
+                (again (sub1 n
+                       ) ; end sub1
+                       new-bad
+                ) ; end again
+            ) ; end if
+          ) ; end let
+         ) ; end loop
+        ] ; end clause
+        [else bad
+        ] ; end else
+      ) ; end cond
+    ) ; end let
+  ) ; end define
+  (thread-wait allocator
+  ) ; end thread-wait
+  (test 0 'bad bad
+  ) ; end test
+) ; end for*
+
+;; A collection while a table is being counted, or while an insertion
+;; rebuilds it: the next count is correct.
+(let ([size (* 7 32768
+            ) ; end *
+      ] ; end size
+     ) ; end let args
+     ; the most entries for the capacity
+  (for* ([rebuild? (in-list '(#f #t)
+                   ) ; end in-list
+         ] ; end rebuild?
+         [kind (in-list '(eq equal)
+               ) ; end in-list
+         ] ; end kind
+         [weakness (in-list '(weak ephemeron)
+                   ) ; end in-list
+         ] ; end weakness
+        ) ; end for* args
+    (define st (raw:make-swisstable kind weakness size
+               ) ; end raw:make-swisstable
+    ) ; end define
+    (define keys (box (for/list ([i (in-range size
+                                    ) ; end in-range
+                                 ] ; end i
+                                ) ; end for/list args
+                        (define k (number->string i
+                                  ) ; end number->string
+                        ) ; end define
+                        (swisstable-set! st k i
+                        ) ; end swisstable-set!
+                        k
+                      ) ; end for/list
+                 ) ; end box
+    ) ; end define
+    (define extra (string #\x
+                  ) ; end string
+    ) ; end define
+    (collect-garbage 'minor
+    ) ; end collect-garbage
+    (when rebuild?
+      ;; otherwise, the insertion would sweep first
+      (swisstable-count st
+      ) ; end swisstable-count
+    ) ; end when
+    (sleep 0
+    ) ; end sleep
+    (define other
+      (thread (lambda ()
+                (set-box! keys #f
+                ) ; end set-box!
+                (collect-garbage
+                ) ; end collect-garbage
+              ) ; end lambda
+      ) ; end thread
+    ) ; end define
+    ;; `other` runs when this thread's time slice ends, which is
+    ;; normally during the sweep or the rebuild
+    (if rebuild?
+        (swisstable-set! st extra 'extra
+        ) ; end swisstable-set!
+        (swisstable-count st
+        ) ; end swisstable-count
+    ) ; end if
+    (thread-wait other
+    ) ; end thread-wait
+    (test (for/sum ([k (in-swisstable-keys st
+                       ) ; end in-swisstable-keys
+                    ] ; end k
+                   ) ; end for/sum args
+                   1
+          ) ; end for/sum
+          swisstable-count st
+    ) ; end test
+    (test (if rebuild? 'extra 'none
+          ) ; end if
+          swisstable-ref st extra 'none
+    ) ; end test
+  ) ; end for*
+) ; end let
+
+;; Two tables that have the same entries at every moment are equal,
+;; whenever entries are collected: here, a collection happens before
+;; and after each step of the comparison, or between the two counts.
+(for* ([backend (in-list swisstable-backends
+                ) ; end in-list
+       ] ; end backend
+       [kind (in-list '(eq eqv equal
+                       ) ; end eq
+             ) ; end in-list
+       ] ; end kind
+       [weakness (in-list '(weak ephemeron
+                           ) ; end weak
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end form
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  (define ((collecting proc) . args
+          ) ; end form
+    (collect-garbage 'minor
+    ) ; end collect-garbage
+    (begin0
+      (apply proc args
+      ) ; end apply
+      (collect-garbage 'minor
+      ) ; end collect-garbage
+    ) ; end begin0
+  ) ; end define
+  (define same?
+    (make-swisstable-equal (lambda (v) #t
+                           ) ; end lambda
+                           (lambda (st) kind
+                           ) ; end lambda
+                           (lambda (st) weakness
+                           ) ; end lambda
+                           (collecting count
+                           ) ; end collecting
+                           (collecting first
+                           ) ; end collecting
+                           (collecting next
+                           ) ; end collecting
+                           (collecting key+value
+                           ) ; end collecting
+                           (collecting ref
+                           ) ; end collecting
+    ) ; end make-swisstable-equal
+  ) ; end define
+  ;; the unreachable keys of both tables are the same objects
+  (define (tables kept
+          ) ; end tables
+    (define a (make kind weakness
+              ) ; end make
+    ) ; end define
+    (define b (make kind weakness
+              ) ; end make
+    ) ; end define
+    (for ([k (in-list (append (for/list ([i (in-range 20
+                                            ) ; end in-range
+                                         ] ; end i
+                                        ) ; end form
+                                (vector 'dropped i
+                                ) ; end vector
+                              ) ; end for/list
+                              kept
+                      ) ; end append
+             ) ; end in-list
+          ] ; end k
+          [i (in-naturals
+             ) ; end in-naturals
+          ] ; end i
+         ) ; end form
+      (set a k i
+      ) ; end set
+      (set b k i
+      ) ; end set
+    ) ; end for
+    (values a b
+    ) ; end values
+  ) ; end define
+  (define kept (list (vector 'kept 0) (vector 'kept 1
+                                      ) ; end vector
+               ) ; end list
+  ) ; end define
+  (let-values ([(a b) (tables kept
+                      ) ; end tables
+               ] ; end clause
+              ) ; end form
+    (test #t same? a b eqv?
+    ) ; end test
+  ) ; end let-values
+  ;; keys of both tables that are collected between the two counts
+  (let* ([held (box (for/list ([i (in-range 20
+                                  ) ; end in-range
+                               ] ; end i
+                              ) ; end for/list args
+                      (vector 'held i
+                      ) ; end vector
+                    ) ; end for/list
+               ) ; end box
+         ] ; end held
+         [a (make kind weakness
+            ) ; end make
+         ] ; end a
+         [b (make kind weakness
+            ) ; end make
+         ] ; end b
+        ) ; end let* args
+    (for ([k (in-list (append (unbox held
+                              ) ; end unbox
+                              kept
+                      ) ; end append
+             ) ; end in-list
+          ] ; end k
+          [i (in-naturals
+             ) ; end in-naturals
+          ] ; end i
+         ) ; end for args
+      (set a k i
+      ) ; end set
+      (set b k i
+      ) ; end set
+    ) ; end for
+    (define same/release?
+      (make-swisstable-equal (lambda (v) #t
+                             ) ; end lambda
+                             (lambda (st) kind
+                             ) ; end lambda
+                             (lambda (st) weakness
+                             ) ; end lambda
+                             (lambda (st
+                                     ) ; end lambda args
+                               (begin0
+                                 (count st
+                                 ) ; end count
+                                 (when (unbox held
+                                       ) ; end unbox
+                                   (set-box! held #f
+                                   ) ; end set-box!
+                                   (collect-garbage
+                                   ) ; end collect-garbage
+                                 ) ; end when
+                               ) ; end begin0
+                             ) ; end lambda
+                             first next key+value ref
+      ) ; end make-swisstable-equal
+    ) ; end define
+    (test #t same/release? a b eqv?
+    ) ; end test
+    (test 2 count b
+    ) ; end test
+  ) ; end let*
+  (let-values ([(a b) (tables kept
+                      ) ; end tables
+               ] ; end clause
+              ) ; end form
+    (test #t equal? a b
+    ) ; end test
+    ;; an entry that only one of the tables has, or another value
+    (define extra (vector 'extra
+                  ) ; end vector
+    ) ; end define
+    (set a extra 1
+    ) ; end set
+    (test #f same? a b eqv?
+    ) ; end test
+    (test #f same? b a eqv?
+    ) ; end test
+    (set b extra 2
+    ) ; end set
+    (test #f same? a b eqv?
+    ) ; end test
+    (set b extra 1
+    ) ; end set
+    (test #t same? a b eqv?
+    ) ; end test
+    (test #t vector? extra
+    ) ; end test
+  ) ; end let-values
+  (test 2 length kept
+  ) ; end test
+) ; end for*
+
+;; The work of a sweep is bounded: with frequent collections, a
+;; mutation, an iteration start, or `empty?` on a large table does not
+;; sweep it every time, and a count does so once per collection.  The limits are
+;; far above the normal times, and far below the times for a sweep in
+;; every operation.
+(let (
+     ) ; end form
+  (define size 300000
+  ) ; end define
+  (define keys (for/vector #:length size ([i (in-range size
+                                             ) ; end in-range
+                                          ] ; end i
+                                         ) ; end form
+                 (box i
+                 ) ; end box
+               ) ; end for/vector
+  ) ; end define
+  (define limit 20000
+  ) ; end define
+  (define (now) (current-inexact-monotonic-milliseconds
+                ) ; end current-inexact-monotonic-milliseconds
+  ) ; end define
+  (for ([start-thread (in-list (list thread
+                                     (lambda (thunk) (thread #:pool 'own thunk
+                                                     ) ; end thread
+                                     ) ; end lambda
+                               ) ; end list
+                      ) ; end in-list
+        ] ; end start-thread
+        [count? (in-list '(#t #f
+                          ) ; end #t
+                ) ; end in-list
+        ] ; end count?
+       ) ; end form
+    (define st (raw:make-swisstable 'eq 'weak size
+               ) ; end raw:make-swisstable
+    ) ; end define
+    (for ([k (in-vector keys
+             ) ; end in-vector
+          ] ; end k
+         ) ; end form
+      (swisstable-set! st k 0
+      ) ; end swisstable-set!
+    ) ; end for
+    (define done? #f
+    ) ; end define
+    (define allocator
+      (start-thread (lambda (
+                            ) ; end form
+                      (let loop (
+                                ) ; end form
+                        (unless done?
+                          (for/list ([i (in-range 300
+                                        ) ; end in-range
+                                     ] ; end i
+                                    ) ; end form
+                            (make-vector 60 i
+                            ) ; end make-vector
+                          ) ; end for/list
+                          (loop
+                          ) ; end loop
+                        ) ; end unless
+                      ) ; end let
+                    ) ; end lambda
+      ) ; end start-thread
+    ) ; end define
+    (define (within-limit? n op
+            ) ; end within-limit?
+      (define stop (+ (now) limit
+                   ) ; end +
+      ) ; end define
+      (for/and ([i (in-range n
+                   ) ; end in-range
+                ] ; end i
+               ) ; end form
+        (op (vector-ref keys (modulo (* i 7919) size
+                             ) ; end modulo
+            ) ; end vector-ref
+        ) ; end op
+        (< (now) stop
+        ) ; end <
+      ) ; end for/and
+    ) ; end define
+    (test #t 'set! (within-limit? 200000 (lambda (k) (swisstable-set! st k 1
+                                                     ) ; end swisstable-set!
+                                         ) ; end lambda
+                   ) ; end within-limit?
+    ) ; end test
+    (test #t 'remove! (within-limit? 200000 (lambda (k
+                                                    ) ; end k
+                                              (swisstable-remove! st k
+                                              ) ; end swisstable-remove!
+                                              (swisstable-set! st k 2
+                                              ) ; end swisstable-set!
+                                            ) ; end lambda
+                      ) ; end within-limit?
+    ) ; end test
+    ;; the other backend sweeps in every count and iteration start
+    (when (raw:swisstable-runtime-adapter-core-available?
+          ) ; end raw:swisstable-runtime-adapter-core-available?
+      (when count?
+        (test #t 'count (within-limit? 200000 (lambda (k) (swisstable-count st
+                                                          ) ; end swisstable-count
+                                              ) ; end lambda
+                        ) ; end within-limit?
+        ) ; end test
+      ) ; end when
+      (test #t 'iterate-first (within-limit? 200000
+                                             (lambda (k) (swisstable-iterate-first st
+                                                         ) ; end swisstable-iterate-first
+                                             ) ; end lambda
+                              ) ; end within-limit?
+      ) ; end test
+      ;; does not need the exact count
+      (test #t 'empty? (within-limit? 5000000
+                                      (lambda (k) (swisstable-empty? st
+                                                  ) ; end swisstable-empty?
+                                      ) ; end lambda
+                       ) ; end within-limit?
+      ) ; end test
+    ) ; end when
+    (set! done? #t
+    ) ; end set!
+    (thread-wait allocator
+    ) ; end thread-wait
+    (test size swisstable-count st
+    ) ; end test
+  ) ; end for
+) ; end let
+
+;; Entries with collected keys do not make a table grow, and their
+;; values are released while the table is only mutated.  At most 6000
+;; keys are not collected yet when the table is rebuilt, and those are
+;; less than half of 16384 slots.
+(for* ([backend (in-list swisstable-backends
+                ) ; end in-list
+       ] ; end backend
+       [kind (in-list '(eq equal
+                       ) ; end eq
+             ) ; end in-list
+       ] ; end kind
+       [weakness (in-list '(weak ephemeron
+                           ) ; end weak
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end form
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  (define st (make kind weakness
+             ) ; end make
+  ) ; end define
+  (define released
+    (for/list ([i (in-range 60000
+                  ) ; end in-range
+               ] ; end i
+              ) ; end form
+      (when (zero? (modulo i 6000
+                   ) ; end modulo
+            ) ; end zero?
+        (collect-garbage
+        ) ; end collect-garbage
+      ) ; end when
+      (define v (vector 'value i
+                ) ; end vector
+      ) ; end define
+      (set st (vector 'key i) v
+      ) ; end set
+      (and (= i 0) (make-weak-box v
+                   ) ; end make-weak-box
+      ) ; end and
+    ) ; end for/list
+  ) ; end define
+  (collect-garbage
+  ) ; end collect-garbage
+  (test #f 'released (weak-box-value (car released
+                                     ) ; end car
+                     ) ; end weak-box-value
+  ) ; end test
+  (test #t 'capacity (<= (vector-ref ((if (eq? name 'public
+                                          ) ; end eq?
+                                          swisstable-stats
+                                          fb:swisstable-stats
+                                      ) ; end if
+                                      st
+                                     ) ; end form
+                                     1
+                         ) ; end vector-ref
+                         16384
+                     ) ; end <=
+  ) ; end test
+) ; end for*
+(when (raw:swisstable-runtime-adapter-core-available?
+      ) ; end raw:swisstable-runtime-adapter-core-available?
+  (define st (make-swisstable-weak-eq
+             ) ; end make-swisstable-weak-eq
+  ) ; end define
+  (define kept (box 'kept
+               ) ; end box
+  ) ; end define
+  ;; the keys stay reachable until a sweep has just happened
+  (define keys (box (for/list ([i (in-range 100
+                                  ) ; end in-range
+                               ] ; end i
+                              ) ; end form
+                      (box i
+                      ) ; end box
+                    ) ; end for/list
+               ) ; end box
+  ) ; end define
+  (define dropped
+    (for/list ([k (in-list (unbox keys
+                           ) ; end unbox
+                  ) ; end in-list
+               ] ; end k
+              ) ; end form
+      (define v (vector (unbox k
+                        ) ; end unbox
+                ) ; end vector
+      ) ; end define
+      (swisstable-set! st k v
+      ) ; end swisstable-set!
+      (make-weak-box v
+      ) ; end make-weak-box
+    ) ; end for/list
+  ) ; end define
+  (collect-garbage
+  ) ; end collect-garbage
+  (test 100 swisstable-count st
+  ) ; end test
+  (set-box! keys #f
+  ) ; end set-box!
+  ;; the first mutation after the collection removes the entries; no
+  ;; other OS thread allocates here, so no collection runs during
+  ;; that sweep
+  (collect-garbage
+  ) ; end collect-garbage
+  (swisstable-set! st kept 1
+  ) ; end swisstable-set!
+  (collect-garbage
+  ) ; end collect-garbage
+  (test '() 'released (filter weak-box-value dropped
+                      ) ; end filter
+  ) ; end test
+  (test 1 swisstable-ref st kept
+  ) ; end test
+  (test #f swisstable-empty? st
+  ) ; end test
+) ; end when
+
+;; `swisstable-empty?` of a weak table does not count it, and entries
+;; with collected keys do not make it #f
+(for ([make (in-list (list make-swisstable-weak-eq
+                           make-swisstable-weak
+                           make-swisstable-ephemeron-eqv
+                           make-swisstable-ephemeron
+                     ) ; end list
+            ) ; end in-list
+       ] ; end make
+      ) ; end form
+  (define st (make
+             ) ; end make
+  ) ; end define
+  (define kept (box 'kept
+               ) ; end box
+  ) ; end define
+  (test #t swisstable-empty? st
+  ) ; end test
+  (for ([i (in-range 50
+           ) ; end in-range
+        ] ; end i
+       ) ; end form
+    (swisstable-set! st (box i) i
+    ) ; end swisstable-set!
+  ) ; end for
+  (swisstable-set! st kept 'v
+  ) ; end swisstable-set!
+  (collect-garbage
+  ) ; end collect-garbage
+  (test #f swisstable-empty? st
+  ) ; end test
+  (swisstable-remove! st kept
+  ) ; end swisstable-remove!
+  (test #t swisstable-empty? st
+  ) ; end test
+  (for ([i (in-range 50
+           ) ; end in-range
+        ] ; end i
+       ) ; end form
+    (swisstable-set! st (box i) i
+    ) ; end swisstable-set!
+  ) ; end for
+  (collect-garbage
+  ) ; end collect-garbage
+  (test #t swisstable-empty? st
+  ) ; end test
+  (test 0 swisstable-count st
+  ) ; end test
+  (swisstable-set! st kept 'v
+  ) ; end swisstable-set!
+  (test #f swisstable-empty? st
+  ) ; end test
+) ; end for
+
+;; `swisstable-empty?` and `dict-empty?` of a large table that removals
+;; left with one entry, in its last slot, do not scan the table when it
+;; holds its keys strongly or when no collection has happened since the
+;; last sweep; the other backend counts a weak table, which sweeps it.
+;; The limit is far above the normal time and far below the time for a
+;; scan in every call.
+(for* ([backend (in-list '(public fallback
+                          ) ; end public
+                ) ; end in-list
+       ] ; end backend
+       [weakness (in-list '(strong weak ephemeron
+                           ) ; end strong
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end form
+  (define public? (eq? backend 'public
+                  ) ; end eq?
+  ) ; end define
+  (define size 200000
+  ) ; end define
+  (define st (if public?
+                 (raw:make-swisstable 'eq weakness
+                 ) ; end raw:make-swisstable
+                 (fb:make-swisstable 'eq weakness 0
+                 ) ; end fb:make-swisstable
+             ) ; end if
+  ) ; end define
+  (define-values (set remove! first next key empty?
+                 ) ; end set
+    (if public?
+        (values swisstable-set! swisstable-remove! swisstable-iterate-first
+                swisstable-iterate-next swisstable-iterate-key swisstable-empty?
+        ) ; end values
+        (values fb:swisstable-set! fb:swisstable-remove! fb:swisstable-iterate-first
+                fb:swisstable-iterate-next
+                (lambda (st i
+                        ) ; end lambda args
+                  (fb:swisstable-iterate-key st i #f
+                  ) ; end fb:swisstable-iterate-key
+                ) ; end lambda
+                fb:swisstable-empty?
+        ) ; end values
+    ) ; end if
+  ) ; end define-values
+  (define keys (for/list ([i (in-range size
+                                       ) ; end in-range
+                          ] ; end i
+                         ) ; end form
+                 (box i
+                 ) ; end box
+               ) ; end for/list
+  ) ; end define
+  (for ([k (in-list keys
+           ) ; end in-list
+        ] ; end k
+       ) ; end form
+    (set st k 0
+    ) ; end set
+  ) ; end for
+  (define kept (key st (let loop ([i (first st
+                                     ) ; end first
+                                  ] ; end i
+                                  [last #f
+                                  ] ; end last
+                                 ) ; end loop args
+                         (if i
+                             (loop (next st i
+                                   ) ; end next
+                                   i
+                             ) ; end loop
+                             last
+                         ) ; end if
+                       ) ; end let
+               ) ; end key
+  ) ; end define
+  (for ([k (in-list keys
+           ) ; end in-list
+        ] ; end k
+       ) ; end form
+    (unless (eq? k kept
+            ) ; end eq?
+      (remove! st k
+      ) ; end remove!
+    ) ; end unless
+  ) ; end for
+  (set! keys #f
+  ) ; end set!
+  (collect-garbage
+  ) ; end collect-garbage
+  (test 1 (if public? swisstable-count fb:swisstable-count
+          ) ; end if
+        st
+  ) ; end test
+  (when (or (eq? weakness 'strong
+            ) ; end eq?
+            (and public?
+                 (raw:swisstable-runtime-adapter-core-available?
+                 ) ; end raw:swisstable-runtime-adapter-core-available?
+            ) ; end and
+        ) ; end or
+    (for ([op (in-list (list empty? dict-empty?
+                       ) ; end list
+              ) ; end in-list
+          ] ; end op
+         ) ; end form
+      (define stop (+ (current-inexact-monotonic-milliseconds
+                      ) ; end current-inexact-monotonic-milliseconds
+                      5000
+                   ) ; end +
+      ) ; end define
+      (test #t (list 'constant-time backend weakness op
+               ) ; end list
+            (for/and ([i (in-range 100000
+                         ) ; end in-range
+                      ] ; end i
+                     ) ; end form
+              (and (not (op st
+                        ) ; end op
+                   ) ; end not
+                   (< (current-inexact-monotonic-milliseconds
+                      ) ; end current-inexact-monotonic-milliseconds
+                      stop
+                   ) ; end <
+              ) ; end and
+            ) ; end for/and
+      ) ; end test
+    ) ; end for
+  ) ; end when
+  (test #f empty? st
+  ) ; end test
+  (test #f dict-empty? st
+  ) ; end test
+  (remove! st kept
+  ) ; end remove!
+  (test #t empty? st
+  ) ; end test
+  (test #t dict-empty? st
+  ) ; end test
+) ; end for
+
+;; The same while a parallel thread allocates, so that a collection can
+;; happen during each sweep of the table and its count is not known to
+;; be exact afterwards: `swisstable-empty?` does not scan the table in
+;; every call.  The table is large enough for a sweep to take longer
+;; than the time between two collections.
+(when (raw:swisstable-runtime-adapter-core-available?
+      ) ; end raw:swisstable-runtime-adapter-core-available?
+  (for ([weakness (in-list '(weak ephemeron
+                            ) ; end weak
+                  ) ; end in-list
+        ] ; end weakness
+       ) ; end form
+    (define st (raw:make-swisstable 'eq weakness
+               ) ; end raw:make-swisstable
+    ) ; end define
+    (define keys (for/list ([i (in-range 1000000
+                                          ) ; end in-range
+                            ] ; end i
+                           ) ; end form
+                   (box i
+                   ) ; end box
+                 ) ; end for/list
+    ) ; end define
+    (for ([k (in-list keys
+             ) ; end in-list
+          ] ; end k
+         ) ; end form
+      (swisstable-set! st k 0
+      ) ; end swisstable-set!
+    ) ; end for
+    (define kept (swisstable-iterate-key
+                  st
+                  (let loop ([i (swisstable-iterate-first st
+                                ) ; end swisstable-iterate-first
+                             ] ; end i
+                             [last #f
+                             ] ; end last
+                            ) ; end loop args
+                    (if i
+                        (loop (swisstable-iterate-next st i
+                              ) ; end swisstable-iterate-next
+                              i
+                        ) ; end loop
+                        last
+                    ) ; end if
+                  ) ; end let
+                 ) ; end swisstable-iterate-key
+    ) ; end define
+    (for ([k (in-list keys
+             ) ; end in-list
+          ] ; end k
+         ) ; end form
+      (unless (eq? k kept
+              ) ; end eq?
+        (swisstable-remove! st k
+        ) ; end swisstable-remove!
+      ) ; end unless
+    ) ; end for
+    (set! keys #f
+    ) ; end set!
+    (define done? #f
+    ) ; end define
+    (define allocator
+      (thread #:pool 'own
+              (lambda (
+                      ) ; end form
+                (let loop (
+                          ) ; end form
+                  (unless done?
+                    (for/list ([i (in-range 300
+                                  ) ; end in-range
+                               ] ; end i
+                              ) ; end form
+                      (make-vector 60 i
+                      ) ; end make-vector
+                    ) ; end for/list
+                    (loop
+                    ) ; end loop
+                  ) ; end unless
+                ) ; end let
+              ) ; end lambda
+      ) ; end thread
+    ) ; end define
+    (define stop (+ (current-inexact-monotonic-milliseconds
+                    ) ; end current-inexact-monotonic-milliseconds
+                    20000
+                 ) ; end +
+    ) ; end define
+    (test #t (list 'empty?-while-allocating weakness
+             ) ; end list
+          (for/and ([i (in-range 1000000
+                       ) ; end in-range
+                    ] ; end i
+                   ) ; end form
+            (and (not (swisstable-empty? st
+                      ) ; end swisstable-empty?
+                 ) ; end not
+                 (< (current-inexact-monotonic-milliseconds
+                    ) ; end current-inexact-monotonic-milliseconds
+                    stop
+                 ) ; end <
+            ) ; end and
+          ) ; end for/and
+    ) ; end test
+    (set! done? #t
+    ) ; end set!
+    (thread-wait allocator
+    ) ; end thread-wait
+    (swisstable-remove! st kept
+    ) ; end swisstable-remove!
+    (test #t swisstable-empty? st
+    ) ; end test
+  ) ; end for
+) ; end when
+
+;; A lookup can be the last use of a key, and it finds the entry of
+;; that key even when a collection happens in the meantime.
+(for ([backend (in-list swisstable-backends
+               ) ; end in-list
+      ] ; end backend
+     ) ; end form
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  (define stop (+ (current-inexact-monotonic-milliseconds) 1000
+               ) ; end +
+  ) ; end define
+  (define (running?) (< (current-inexact-monotonic-milliseconds) stop
+                     ) ; end <
+  ) ; end define
+  (define collector
+    (thread #:pool 'own
+            (lambda (
+                    ) ; end form
+              (let loop (
+                        ) ; end form
+                (when (running?
+                      ) ; end running?
+                  (for ([i (in-range 50
+                           ) ; end in-range
+                        ] ; end i
+                       ) ; end form
+                    (make-vector 200 i
+                    ) ; end make-vector
+                  ) ; end for
+                  (collect-garbage 'minor
+                  ) ; end collect-garbage
+                  (sleep 0
+                  ) ; end sleep
+                  (loop
+                  ) ; end loop
+                ) ; end when
+              ) ; end let
+            ) ; end lambda
+    ) ; end thread
+  ) ; end define
+  (define lost
+    (let loop ([lost 0
+               ] ; end lost
+              ) ; end form
+      (cond
+        [(running?
+         ) ; end running?
+         (define st (make 'eq 'ephemeron
+                    ) ; end make
+         ) ; end define
+         (define keys (for/vector ([i (in-range 100
+                                      ) ; end in-range
+                                   ] ; end i
+                                  ) ; end form
+                        (define k (box i
+                                  ) ; end box
+                        ) ; end define
+                        (set st k i
+                        ) ; end set
+                        k
+                      ) ; end for/vector
+         ) ; end define
+         (loop
+          (for/fold ([lost lost]) ([i (in-range 100
+                                      ) ; end in-range
+                                   ] ; end i
+                                  ) ; end form
+            (define v (ref st
+                           (begin0
+                             (vector-ref keys i
+                             ) ; end vector-ref
+                             (vector-set! keys i #f
+                             ) ; end vector-set!
+                           ) ; end begin0
+                           'none
+                      ) ; end ref
+            ) ; end define
+            (if (eqv? v i) lost (add1 lost
+                                ) ; end add1
+            ) ; end if
+          ) ; end for/fold
+         ) ; end loop
+        ] ; end clause
+        [else lost
+        ] ; end else
+      ) ; end cond
+    ) ; end let
+  ) ; end define
+  (thread-wait collector
+  ) ; end thread-wait
+  (test 0 'lost lost
+  ) ; end test
+) ; end for
+
+;; the table is checked with every index, also when there is a result
+;; for a bad index
+(for ([i (in-list (list 0 1000 (most-positive-fixnum) (expt 2 100
+                                                      ) ; end expt
+                  ) ; end list
+         ) ; end in-list
+      ] ; end i
+     ) ; end form
+  (for ([get (in-list (list swisstable-iterate-key swisstable-iterate-value
+                            swisstable-iterate-key+value
+                      ) ; end list
+             ) ; end in-list
+        ] ; end get
+       ) ; end form
+    (err/rt-test (get 5 i) exn:fail:contract? #rx"swisstable[?]"
+    ) ; end err/rt-test
+    (err/rt-test (get 5 i 'bad) exn:fail:contract? #rx"swisstable[?]"
+    ) ; end err/rt-test
+  ) ; end for
+  (err/rt-test (swisstable-iterate-next 5 i) exn:fail:contract?
+               #rx"swisstable[?]"
+  ) ; end err/rt-test
+) ; end for
+
+;; the dictionary operations that make a new table
+(for* ([backend (in-list swisstable-backends
+                ) ; end in-list
+       ] ; end backend
+       [kind (in-list '(eq eqv equal
+                       ) ; end eq
+             ) ; end in-list
+       ] ; end kind
+       [weakness (in-list '(strong weak ephemeron
+                           ) ; end strong
+                 ) ; end in-list
+       ] ; end weakness
+      ) ; end form
+  (define-values (name make set ref count first next key value key+value
+                 ) ; end name
+    (apply values backend
+    ) ; end apply
+  ) ; end define-values
+  (define (check-new new st entries
+          ) ; end check-new
+    (test #f eq? new st
+    ) ; end test
+    (test kind (if (eq? name 'public) swisstable-kind fb:swisstable-kind) new
+    ) ; end test
+    (test weakness
+          (if (eq? name 'public) swisstable-weakness fb:swisstable-weakness
+          ) ; end if
+          new
+    ) ; end test
+    (test (length entries) count new
+    ) ; end test
+    (for ([e (in-list entries
+             ) ; end in-list
+          ] ; end e
+         ) ; end form
+      (test (cdr e) ref new (car e) 'none
+      ) ; end test
+    ) ; end for
+  ) ; end define
+  (define st (make kind weakness
+             ) ; end make
+  ) ; end define
+  (define keys (for/list ([i (in-range 20)]) (vector i
+                                             ) ; end vector
+               ) ; end for/list
+  ) ; end define
+  (for ([k (in-list keys)] [i (in-naturals
+                              ) ; end in-naturals
+                           ] ; end i
+       ) ; end form
+    (set st k i
+    ) ; end set
+  ) ; end for
+  (define entries (for/list ([k (in-list keys)] [i (in-naturals)]) (cons k i
+                                                                   ) ; end cons
+                  ) ; end for/list
+  ) ; end define
+  (check-new (dict-clear st) st '(
+                                 ) ; end form
+  ) ; end check-new
+  (check-new (dict-copy st) st entries
+  ) ; end check-new
+  (check-new (dict-map/copy st (lambda (k v) (values k (- v
+                                                       ) ; end -
+                                             ) ; end values
+                               ) ; end lambda
+             ) ; end dict-map/copy
+             st
+             (for/list ([e (in-list entries)]) (cons (car e) (- (cdr e
+                                                                ) ; end cdr
+                                                             ) ; end -
+                                               ) ; end cons
+             ) ; end for/list
+  ) ; end check-new
+  ;; the original is unchanged, and independent of the copy
+  (define copy (dict-copy st
+               ) ; end dict-copy
+  ) ; end define
+  (dict-set! copy (car keys) 'changed
+  ) ; end dict-set!
+  (check-new st copy entries
+  ) ; end check-new
+  (test 20 length keys
+  ) ; end test
+  ;; collections during the traversal
+  (unless (eq? weakness 'strong
+          ) ; end eq?
+    (define kept (list (vector 'kept
+                       ) ; end vector
+                 ) ; end list
+    ) ; end define
+    (test #t
+          'map/copy
+          (let ([new (dict-map/copy (mostly-unreachable
+                                     (lambda () (make kind weakness)) set kept
+                                    ) ; end mostly-unreachable
+                                    (lambda (k v
+                                            ) ; end k
+                                      (collect-garbage 'minor
+                                      ) ; end collect-garbage
+                                      (values k v
+                                      ) ; end values
+                                    ) ; end lambda
+                     ) ; end dict-map/copy
+                ] ; end new
+               ) ; end form
+            (eq? 'kept (ref new (car kept) 'none
+                       ) ; end ref
+            ) ; end eq?
+          ) ; end let
+    ) ; end test
+  ) ; end unless
+) ; end for*
 
 (report-errs
 ) ; end report-errs

@@ -1037,6 +1037,20 @@ scheme_bucket_from_table (Scheme_Bucket_Table *table, const char *key)
   return scheme_bucket_or_null_from_table_w_key_wraps(table, key, 1, NULL);
 }
 
+static void *make_bucket_ephemeron(Scheme_Bucket *b, const char *key, void *val)
+/* The value of a bucket must last as long as the bucket's own key,
+   which can be a different object than the equal `key` that was used
+   to find the bucket. */
+{
+  void *b_key;
+
+  b_key = (void *)HT_EXTRACT_WEAK(b->key);
+  if (!b_key)
+    b_key = (void *)key;
+
+  return scheme_make_ephemeron((Scheme_Object *)b_key, val);
+}
+
 void 
 scheme_add_to_table_w_key_wraps (Scheme_Bucket_Table *table, const char *key, void *val, 
                                  int constant, Scheme_Object *key_wraps)
@@ -1047,7 +1061,7 @@ scheme_add_to_table_w_key_wraps (Scheme_Bucket_Table *table, const char *key, vo
 
   if (val) {
     if (table->weak == SCHEME_BT_KIND_EPHEMERON)
-      val = scheme_make_ephemeron((Scheme_Object *)key, val);
+      val = make_bucket_ephemeron(b, key, val);
     b->val = val;
   }
   if (constant && table->with_home)
@@ -1118,7 +1132,7 @@ scheme_change_in_table (Scheme_Bucket_Table *table, const char *key, void *naya)
 
   if (bucket) {
     if (table->weak == SCHEME_BT_KIND_EPHEMERON)
-      naya = scheme_make_ephemeron((Scheme_Object *)key, naya);
+      naya = make_bucket_ephemeron(bucket, key, naya);
     bucket->val = naya;
   }
 }

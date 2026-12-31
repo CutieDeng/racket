@@ -89,7 +89,10 @@
 
 ;; Bumped by the collect handler in "rumble/memory.ss"; weak and
 ;; ephemeron tables compare their swept-epoch against this to decide
-;; whether a sweep is due.
+;; whether a sweep is due.  Counting and a rehash sweep when a
+;; collection has happened since the last sweep began; mutations and
+;; starting an iteration, when one has happened since it ended (see
+;; `swisstable-sweep-after-gc!`).
 (define swisstable-gc-epoch 0
 ) ; end define
 
@@ -152,8 +155,16 @@
           ;; slot index it found still belongs to the current layout
           (mutable stamp
           ) ; end mutable
+          ;; the epoch at the end of the last sweep; `swept-epoch` is
+          ;; the one at its start; see `swisstable-sweep-after-gc!`
+          (mutable cleared-epoch
+          ) ; end mutable
+          ;; a slot index where `empty?` last found a live entry; only
+          ;; a place to look first
+          (mutable live-hint
+          ) ; end mutable
   ] ; end fields
-  [nongenerative #{core-swisstable cutie-swisstable-runtime-2}
+  [nongenerative #{core-swisstable cutie-swisstable-runtime-4}
   ] ; end nongenerative
   [sealed #t
   ] ; end sealed
@@ -194,6 +205,14 @@
 (define swisstable-stamp core-swisstable-stamp
 ) ; end define
 (define swisstable-stamp-set! set-core-swisstable-stamp!
+) ; end define
+(define swisstable-cleared-epoch core-swisstable-cleared-epoch
+) ; end define
+(define swisstable-cleared-epoch-set! set-core-swisstable-cleared-epoch!
+) ; end define
+(define swisstable-live-hint core-swisstable-live-hint
+) ; end define
+(define swisstable-live-hint-set! set-core-swisstable-live-hint!
 ) ; end define
 
 ;; Kernel C probe loops (ChezScheme/c/prim5.c).  They do group
@@ -734,6 +753,23 @@
   ) ; end or
 ) ; end define
 
+;; The key of the weak/ephemeron entry whose slot content is `cell`, or
+;; #!bwp when there is no live entry.  The collector can clear a cell
+;; wherever interrupts are enabled, so a key that passed a check must
+;; not be read from the cell again: use the result of one call.
+(define-syntax swisstable-cell-key
+  (syntax-rules ()
+    [(_ cell)
+     (if (pair? cell
+         ) ; end pair?
+         (car cell
+         ) ; end car
+         #!bwp
+     ) ; end if
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
 ;; `hint` is an exact nonnegative integer, possibly a bignum
 (define (swisstable-capacity-for-hint hint
         ) ; end swisstable-capacity-for-hint
@@ -838,6 +874,8 @@
                             weakness-code
                             swisstable-gc-epoch
                             #f
+                            0
+                            swisstable-gc-epoch
                             0
       ) ; end make-core-swisstable
     ) ; end let
@@ -1434,9 +1472,10 @@
 ) ; end define
 
 ;; Rebuild: grow when at least half full, otherwise purge tombstones
-;; at the same capacity.  For weak tables this also drops dead
-;; entries (a rehash is a full sweep) and preserves surviving cells,
-;; so entry identity and GC registration carry over.  The old arrays
+;; at the same capacity.  A weak table is swept first, so that its dead
+;; entries do not make it grow.  Entries that die later are dropped by
+;; the copy (a rehash is a full sweep), and surviving cells are
+;; preserved, so entry identity and GC registration carry over.  The old arrays
 ;; stay intact until the rebuild completes, so an escape from a user
 ;; hash procedure cannot corrupt the table.
 ;;
@@ -1462,6 +1501,8 @@
 ;; key.
 (define (swisstable-rehash! st
         ) ; end swisstable-rehash!
+  (swisstable-maybe-sweep! st
+  ) ; end swisstable-maybe-sweep!
   (let ([kind (swisstable-kind-code st
               ) ; end swisstable-kind-code
         ] ; end kind
@@ -1631,16 +1672,18 @@
                                          ) ; end swisstable-hash-for
               ) ; end fxvector-set!
              ] ; end clause
-             [(swisstable-cell-dead? content
-              ) ; end swisstable-cell-dead?
-              (void
-              ) ; end void
-             ] ; end clause
              [else
-              (#3%fxvector-set! hashes i (swisstable-hash-for st (car content
-                                                                 ) ; end car
-                                         ) ; end swisstable-hash-for
-              ) ; end fxvector-set!
+              (let ([key (swisstable-cell-key content
+                         ) ; end swisstable-cell-key
+                    ] ; end key
+                   ) ; end let args
+                (unless (bwp-object? key
+                        ) ; end bwp-object?
+                  (#3%fxvector-set! hashes i (swisstable-hash-for st key
+                                             ) ; end swisstable-hash-for
+                  ) ; end fxvector-set!
+                ) ; end unless
+              ) ; end let
              ] ; end else
            ) ; end cond
            (and (fx= s0 (swisstable-stamp st
@@ -1669,7 +1712,10 @@
 ;; still hold.
 (define (swisstable-rehash-copy! st hashes plain-only?
         ) ; end swisstable-rehash-copy!
-  (let* ([old-ctrl (swisstable-ctrl st
+  (let* ([epoch swisstable-gc-epoch ; read first: a collection during
+                                   ; the copy makes a sweep due
+         ] ; end epoch
+         [old-ctrl (swisstable-ctrl st
                    ) ; end swisstable-ctrl
          ] ; end old-ctrl
          [old-slots (swisstable-slots st
@@ -1774,24 +1820,24 @@
                   ) ; end let*
                  ] ; end clause
                  [else
-                  (let ([cell (#3%vector-ref old-slots (fxsll i 1
-                                                       ) ; end fxsll
-                              ) ; end vector-ref
-                        ] ; end cell
-                       ) ; end let args
-                    (if (swisstable-cell-dead? cell
-                        ) ; end swisstable-cell-dead?
+                  (let* ([cell (#3%vector-ref old-slots (fxsll i 1
+                                                        ) ; end fxsll
+                               ) ; end vector-ref
+                         ] ; end cell
+                         [key (swisstable-cell-key cell
+                              ) ; end swisstable-cell-key
+                         ] ; end key
+                        ) ; end let* args
+                    (if (bwp-object? key
+                        ) ; end bwp-object?
                         (loop (fx+ i 1
                               ) ; end fx+
                               live
                         ) ; end loop
-                        (let* ([key (car cell
-                                    ) ; end car
-                               ] ; end key
-                               [h (swisstable-rehash-key-hash st hashes plain-only? i key
-                                  ) ; end swisstable-rehash-key-hash
-                               ] ; end h
-                              ) ; end let* args
+                        (let ([h (swisstable-rehash-key-hash st hashes plain-only? i key
+                                 ) ; end swisstable-rehash-key-hash
+                              ] ; end h
+                             ) ; end let args
                           (and h
                                (begin
                                  (swisstable-insert-fresh! new-ctrl
@@ -1808,9 +1854,9 @@
                                  ) ; end loop
                                ) ; end begin
                           ) ; end and
-                        ) ; end let*
+                        ) ; end let
                     ) ; end if
-                  ) ; end let
+                  ) ; end let*
                  ] ; end else
                ) ; end cond
              ) ; end let
@@ -1830,8 +1876,10 @@
                ) ; end swisstable-capacity-set!
                (swisstable-deleted-set! st 0
                ) ; end swisstable-deleted-set!
-               (swisstable-swept-epoch-set! st swisstable-gc-epoch
+               (swisstable-swept-epoch-set! st epoch
                ) ; end swisstable-swept-epoch-set!
+               (swisstable-cleared-epoch-set! st swisstable-gc-epoch
+               ) ; end swisstable-cleared-epoch-set!
                #t
              ) ; end begin
         ) ; end and
@@ -1894,62 +1942,113 @@
 ) ; end define
 
 ;; Full sweep of a weak/ephemeron table: drop entries whose keys the
-;; GC has cleared, and recompute `count`.
+;; GC has cleared, and recompute `count`.  A collection during the
+;; sweep can clear entries that were already counted, so `swept-epoch`
+;; is the epoch read before the first entry is examined, and the next
+;; operation that needs the count sweeps again; `cleared-epoch` is the
+;; one read at the end.  Thread swaps are
+;; deferred during the sweep: the loop neither allocates nor calls user
+;; code, so then only another OS thread (a place, a parallel thread, a
+;; future) can start a collection in the middle.  Without the deferral,
+;; another Racket thread that allocates could run in the middle of
+;; every sweep of a large table, and every count would sweep again.
 (define (swisstable-sweep! st
         ) ; end swisstable-sweep!
+  (let ([epoch swisstable-gc-epoch
+        ] ; end epoch
+       ) ; end let args
+    (unless (if (current-in-engine-uninterrupted
+                ) ; end current-in-engine-uninterrupted
+                (swisstable-sweep-slots! st epoch
+                ) ; end swisstable-sweep-slots!
+                (begin
+                  (start-engine-uninterrupted 'swisstable-sweep
+                  ) ; end start-engine-uninterrupted
+                  (let ([ok? (swisstable-sweep-slots! st epoch
+                             ) ; end swisstable-sweep-slots!
+                        ] ; end ok?
+                       ) ; end let args
+                    (end-engine-uninterrupted 'swisstable-sweep
+                    ) ; end end-engine-uninterrupted
+                    ok?
+                  ) ; end let
+                ) ; end begin
+            ) ; end if
+      (swisstable-concurrent-modification
+      ) ; end swisstable-concurrent-modification
+    ) ; end unless
+  ) ; end let
+) ; end define
+
+;; The loop of `swisstable-sweep!`; returns #f instead of raising when
+;; the arrays do not match, since thread swaps can be deferred.
+(define (swisstable-sweep-slots! st epoch
+        ) ; end swisstable-sweep-slots!
   ;; a sweep changes the layout only by clearing slots, which bumps the
   ;; stamp; one that clears nothing must not, or a comparison that reads
   ;; a weak table (whose reads sweep it) would make its lookup repeat
   (let* ([ctrl (swisstable-ctrl st
-              ) ; end swisstable-ctrl
-        ] ; end ctrl
-        [slots (swisstable-slots st
-               ) ; end swisstable-slots
-        ] ; end slots
-        [cap (swisstable-checked-capacity ctrl slots
-             ) ; end swisstable-checked-capacity
-        ] ; end cap
-       ) ; end let args
-    (let loop ([i 0] [live 0
-                     ] ; end live
-              ) ; end loop args
-      (cond
-        [(fx= i cap
+               ) ; end swisstable-ctrl
+         ] ; end ctrl
+         [slots (swisstable-slots st
+                ) ; end swisstable-slots
+         ] ; end slots
+         [cap (#3%bytevector-length ctrl
+              ) ; end bytevector-length
+         ] ; end cap
+        ) ; end let* args
+    ;; the check of `swisstable-checked-capacity`
+    (and (fx= (#3%vector-length slots
+              ) ; end vector-length
+              (fxsll cap 1
+              ) ; end fxsll
          ) ; end fx=
-         (swisstable-count-set! st live
-         ) ; end swisstable-count-set!
-        ] ; end clause
-        [(fx>= (#3%bytevector-u8-ref ctrl i
-               ) ; end bytevector-u8-ref
-               #x80
-         ) ; end fx>=
-         (loop (fx+ i 1
-               ) ; end fx+
-               live
-         ) ; end loop
-        ] ; end clause
-        [(swisstable-cell-dead? (#3%vector-ref slots (fxsll i 1
-                                                     ) ; end fxsll
-                                ) ; end vector-ref
-         ) ; end swisstable-cell-dead?
-         (swisstable-clear-slot! st ctrl slots i
-         ) ; end swisstable-clear-slot!
-         (loop (fx+ i 1
-               ) ; end fx+
-               live
-         ) ; end loop
-        ] ; end clause
-        [else (loop (fx+ i 1
+         (let loop ([i 0
+                    ] ; end i
+                    [live 0
+                    ] ; end live
+                   ) ; end loop args
+           (cond
+             [(fx= i cap
+              ) ; end fx=
+              (swisstable-count-set! st live
+              ) ; end swisstable-count-set!
+              (swisstable-swept-epoch-set! st epoch
+              ) ; end swisstable-swept-epoch-set!
+              (swisstable-cleared-epoch-set! st swisstable-gc-epoch
+              ) ; end swisstable-cleared-epoch-set!
+              #t
+             ] ; end clause
+             [(fx>= (#3%bytevector-u8-ref ctrl i
+                    ) ; end bytevector-u8-ref
+                    #x80
+              ) ; end fx>=
+              (loop (fx+ i 1
                     ) ; end fx+
-                    (fx+ live 1
-                    ) ; end fx+
+                    live
               ) ; end loop
-        ] ; end else
-      ) ; end cond
-    ) ; end let
-  ) ; end let
-  (swisstable-swept-epoch-set! st swisstable-gc-epoch
-  ) ; end swisstable-swept-epoch-set!
+             ] ; end clause
+             [(swisstable-cell-dead? (#3%vector-ref slots (fxsll i 1
+                                                          ) ; end fxsll
+                                     ) ; end vector-ref
+              ) ; end swisstable-cell-dead?
+              (swisstable-clear-slot! st ctrl slots i
+              ) ; end swisstable-clear-slot!
+              (loop (fx+ i 1
+                    ) ; end fx+
+                    live
+              ) ; end loop
+             ] ; end clause
+             [else (loop (fx+ i 1
+                         ) ; end fx+
+                         (fx+ live 1
+                         ) ; end fx+
+                   ) ; end loop
+             ] ; end else
+           ) ; end cond
+         ) ; end let
+    ) ; end and
+  ) ; end let*
 ) ; end define
 
 (define (swisstable-maybe-sweep! st
@@ -1967,6 +2066,40 @@
                ) ; end or
                (not (fx= (swisstable-swept-epoch st
                          ) ; end swisstable-swept-epoch
+                         swisstable-gc-epoch
+                    ) ; end fx=
+               ) ; end not
+          ) ; end and
+      (swisstable-sweep! st
+      ) ; end swisstable-sweep!
+    ) ; end when
+  ) ; end let
+) ; end define
+
+;; The operations that report the count (`count`, `stats`) and a
+;; rehash, whose growth depends on the count, sweep when a collection
+;; has happened since the last sweep began.  Other operations work
+;; without a sweep: dead entries are skipped by comparison and by
+;; iteration.  A sweep releases the values that dead entries of a weak
+;; table retain, though, so `set!`, `remove!`, and `iterate-first`
+;; sweep when a collection has happened since the last sweep ended.
+;; A collection during a sweep (started by another OS thread) thus
+;; makes the next count sweep again, but not the next of these
+;; operations; otherwise, with frequent collections, each of them
+;; would sweep a large table.
+(define (swisstable-sweep-after-gc! st
+        ) ; end swisstable-sweep-after-gc!
+  (let ([w (swisstable-weakness-code st
+           ) ; end swisstable-weakness-code
+        ] ; end w
+       ) ; end let args
+    (when (and (or (fx= w 1
+                   ) ; end fx=
+                   (fx= w 2
+                   ) ; end fx=
+               ) ; end or
+               (not (fx= (swisstable-cleared-epoch st
+                         ) ; end swisstable-cleared-epoch
                          swisstable-gc-epoch
                     ) ; end fx=
                ) ; end not
@@ -2462,8 +2595,8 @@
         ) ; end core-swisstable-set!
   (core-check-swisstable 'swisstable-set! st
   ) ; end core-check-swisstable
-  (swisstable-maybe-sweep! st
-  ) ; end swisstable-maybe-sweep!
+  (swisstable-sweep-after-gc! st
+  ) ; end swisstable-sweep-after-gc!
   (swisstable-do-set! st key val
   ) ; end swisstable-do-set!
   (void
@@ -2595,8 +2728,8 @@
         ) ; end core-swisstable-remove!
   (core-check-swisstable 'swisstable-remove! st
   ) ; end core-check-swisstable
-  (swisstable-maybe-sweep! st
-  ) ; end swisstable-maybe-sweep!
+  (swisstable-sweep-after-gc! st
+  ) ; end swisstable-sweep-after-gc!
   (let ([i (swisstable-locate st key
            ) ; end swisstable-locate
         ] ; end i
@@ -2725,6 +2858,8 @@
   ) ; end swisstable-deleted-set!
   (swisstable-swept-epoch-set! st swisstable-gc-epoch
   ) ; end swisstable-swept-epoch-set!
+  (swisstable-cleared-epoch-set! st swisstable-gc-epoch
+  ) ; end swisstable-cleared-epoch-set!
   (swisstable-snapshot-set! st #f
   ) ; end swisstable-snapshot-set!
   (void
@@ -2857,10 +2992,104 @@
         ) ; end core-swisstable-iterate-first
   (core-check-swisstable 'swisstable-iterate-first st
   ) ; end core-check-swisstable
-  (swisstable-maybe-sweep! st
-  ) ; end swisstable-maybe-sweep!
-  (swisstable-next-full st 0
-  ) ; end swisstable-next-full
+  (swisstable-sweep-after-gc! st
+  ) ; end swisstable-sweep-after-gc!
+  ;; `count` is never below the number of live entries, and a table
+  ;; emptied by removals keeps its capacity
+  (and (fx> (swisstable-count st
+            ) ; end swisstable-count
+            0
+       ) ; end fx>
+       (swisstable-next-full st 0
+       ) ; end swisstable-next-full
+  ) ; end and
+) ; end define
+
+;; `count` is never below the number of live entries, and it is exact
+;; when the table holds its keys strongly or when no collection has
+;; happened since the last sweep began; only otherwise does the answer
+;; need a live entry, which is looked for first where the last one was
+;; found: a table emptied by removals keeps its capacity, and while
+;; another OS thread allocates, a collection can happen during every
+;; sweep.  The sweep is the one of `iterate-first`, so values are
+;; released as there.  (A sweep sets `cleared-epoch` after
+;; `swept-epoch`, so when the latter is current, no sweep is due.)
+(define (core-swisstable-empty? st
+        ) ; end core-swisstable-empty?
+  (core-check-swisstable 'swisstable-empty? st
+  ) ; end core-check-swisstable
+  (cond
+    [(fx= (swisstable-count st
+          ) ; end swisstable-count
+          0
+     ) ; end fx=
+     #t
+    ] ; end clause
+    [(let ([w (swisstable-weakness-code st
+              ) ; end swisstable-weakness-code
+           ] ; end w
+          ) ; end let args
+       (not (or (fx= w 1
+                ) ; end fx=
+                (fx= w 2
+                ) ; end fx=
+            ) ; end or
+       ) ; end not
+     ) ; end let
+     #f
+    ] ; end clause
+    [(fx= (swisstable-swept-epoch st
+          ) ; end swisstable-swept-epoch
+          swisstable-gc-epoch
+     ) ; end fx=
+     #f
+    ] ; end clause
+    [else
+     (swisstable-sweep-after-gc! st
+     ) ; end swisstable-sweep-after-gc!
+     (cond
+       [(fx= (swisstable-count st
+             ) ; end swisstable-count
+             0
+        ) ; end fx=
+        #t
+       ] ; end clause
+       [(fx= (swisstable-swept-epoch st
+             ) ; end swisstable-swept-epoch
+             swisstable-gc-epoch
+        ) ; end fx=
+        #f
+       ] ; end clause
+       [(let ([h (swisstable-live-hint st
+                 ) ; end swisstable-live-hint
+              ] ; end h
+             ) ; end let args
+          (and (swisstable-full-index? st h
+               ) ; end swisstable-full-index?
+               (swisstable-live-index? st h
+               ) ; end swisstable-live-index?
+          ) ; end and
+        ) ; end let
+        #f
+       ] ; end clause
+       [else
+        (let ([i (swisstable-next-full st 0
+                 ) ; end swisstable-next-full
+              ] ; end i
+             ) ; end let args
+          (cond
+            [i (swisstable-live-hint-set! st i
+               ) ; end swisstable-live-hint-set!
+               #f
+            ] ; end clause
+            [else #t
+            ] ; end else
+          ) ; end cond
+        ) ; end let
+       ] ; end else
+     ) ; end cond
+    ] ; end else
+  ) ; end cond
 ) ; end define
 
 (define (core-swisstable-iterate-next st i
@@ -2887,8 +3116,10 @@
   ) ; end if
 ) ; end define
 
-(define (swisstable-valid-index? st i
-        ) ; end swisstable-valid-index?
+;; Whether the control byte of position `i` says that the slot is full;
+;; the entry of a weak or ephemeron table can still be dead.
+(define (swisstable-full-index? st i
+        ) ; end swisstable-full-index?
   (and (fixnum? i
        ) ; end fixnum?
        (fx>= i 0
@@ -2906,90 +3137,117 @@
               ) ; end fx<
          ) ; end and
        ) ; end let
-       (swisstable-live-index? st i
-       ) ; end swisstable-live-index?
   ) ; end and
 ) ; end define
 
-;; `slots` is one read of the field, checked to hold slot `i`.
-(define (swisstable-slot-key/slots st slots i
-        ) ; end swisstable-slot-key/slots
-  (if (fx= (swisstable-weakness-code st
-           ) ; end swisstable-weakness-code
-           0
-      ) ; end fx=
-      (#3%vector-ref slots
-                     (fxsll i 1
-                     ) ; end fxsll
-      ) ; end vector-ref
-      (let ([cell (#3%vector-ref slots
-                                 (fxsll i 1
-                                 ) ; end fxsll
-                  ) ; end vector-ref
-            ] ; end cell
-           ) ; end let args
-        ;; the caller checked the slot; only a change made by another
-        ;; thread since then can leave a non-entry here
-        (unless (pair? cell
-                ) ; end pair?
-          (swisstable-concurrent-modification
-          ) ; end swisstable-concurrent-modification
-        ) ; end unless
-        (car cell
-        ) ; end car
-      ) ; end let
-  ) ; end if
-) ; end define
-
-(define (swisstable-slot-key st i
-        ) ; end swisstable-slot-key
-  (swisstable-slot-key/slots st
-                             (swisstable-slots-for st i
-                             ) ; end swisstable-slots-for
-                             i
-  ) ; end swisstable-slot-key/slots
-) ; end define
-
+;; Checking that an entry is live and fetching its key or value is one
+;; step here: a check that reads the cell separately says nothing about
+;; a later read, because a collection can come between the two.
 (define (core-swisstable-iterate-key st i fail
         ) ; end core-swisstable-iterate-key
   (core-check-swisstable 'swisstable-iterate-key st
   ) ; end core-check-swisstable
-  (if (swisstable-valid-index? st i
-      ) ; end swisstable-valid-index?
-      (swisstable-slot-key st i
-      ) ; end swisstable-slot-key
+  (if (swisstable-full-index? st i
+      ) ; end swisstable-full-index?
+      (let ([content (#3%vector-ref (swisstable-slots-for st i
+                                    ) ; end swisstable-slots-for
+                                    (fxsll i 1
+                                    ) ; end fxsll
+                     ) ; end vector-ref
+            ] ; end content
+           ) ; end let args
+        (if (fx= (swisstable-weakness-code st
+                 ) ; end swisstable-weakness-code
+                 0
+            ) ; end fx=
+            content
+            (let ([k (swisstable-cell-key content
+                     ) ; end swisstable-cell-key
+                  ] ; end k
+                 ) ; end let args
+              (if (bwp-object? k
+                  ) ; end bwp-object?
+                  fail
+                  k
+              ) ; end if
+            ) ; end let
+        ) ; end if
+      ) ; end let
       fail
   ) ; end if
 ) ; end define
 
 (define (core-swisstable-iterate-value st i fail
         ) ; end core-swisstable-iterate-value
-  (core-check-swisstable 'swisstable-iterate-value st
-  ) ; end core-check-swisstable
-  (if (swisstable-valid-index? st i
-      ) ; end swisstable-valid-index?
-      (swisstable-slot-value st i fail
-      ) ; end swisstable-slot-value
-      fail
-  ) ; end if
+  (let-values ([(k v) (swisstable-index-key+value 'swisstable-iterate-value st i fail
+                      ) ; end swisstable-index-key+value
+               ] ; end k v
+              ) ; end let-values args
+    v
+  ) ; end let-values
 ) ; end define
 
 (define (core-swisstable-iterate-key+value st i fail
         ) ; end core-swisstable-iterate-key+value
-  (core-check-swisstable 'swisstable-iterate-key+value st
+  (swisstable-index-key+value 'swisstable-iterate-key+value st i fail
+  ) ; end swisstable-index-key+value
+) ; end define
+
+;; Both results are `fail` when position `i` has no live entry.
+(define (swisstable-index-key+value who st i fail
+        ) ; end swisstable-index-key+value
+  (core-check-swisstable who st
   ) ; end core-check-swisstable
-  (if (swisstable-valid-index? st i
-      ) ; end swisstable-valid-index?
-      (let ([slots (swisstable-slots-for st i
-                                         ) ; end swisstable-slots-for
-            ] ; end slots
-           ) ; end let args
-        (values (swisstable-slot-key/slots st slots i
-                ) ; end swisstable-slot-key/slots
-                (swisstable-slot-value/slots st slots i fail
-                ) ; end swisstable-slot-value/slots
-        ) ; end values
-      ) ; end let
+  (if (swisstable-full-index? st i
+      ) ; end swisstable-full-index?
+      (let* ([slots (swisstable-slots-for st i
+                    ) ; end swisstable-slots-for
+             ] ; end slots
+             [content (#3%vector-ref slots
+                                     (fxsll i 1
+                                     ) ; end fxsll
+                      ) ; end vector-ref
+             ] ; end content
+            ) ; end let* args
+        (if (fx= (swisstable-weakness-code st
+                 ) ; end swisstable-weakness-code
+                 0
+            ) ; end fx=
+            (values content
+                    (#3%vector-ref slots
+                                   (fx+ (fxsll i 1
+                                        ) ; end fxsll
+                                        1
+                                   ) ; end fx+
+                    ) ; end vector-ref
+            ) ; end values
+            (let ([k (swisstable-cell-key content
+                     ) ; end swisstable-cell-key
+                  ] ; end k
+                 ) ; end let args
+              (if (bwp-object? k
+                  ) ; end bwp-object?
+                  (values fail fail
+                  ) ; end values
+                  ;; when only the value is wanted, nothing here keeps
+                  ;; the key, and an ephemeron pair loses its value
+                  ;; with its key
+                  (let ([v (cdr content
+                           ) ; end cdr
+                        ] ; end v
+                       ) ; end let args
+                    (if (bwp-object? v
+                        ) ; end bwp-object?
+                        (values fail fail
+                        ) ; end values
+                        (values k v
+                        ) ; end values
+                    ) ; end if
+                  ) ; end let
+              ) ; end if
+            ) ; end let
+        ) ; end if
+      ) ; end let*
       (values fail fail
       ) ; end values
   ) ; end if
@@ -3017,6 +3275,8 @@
                         weakness-code
                         swisstable-gc-epoch
                         #f
+                        0
+                        swisstable-gc-epoch
                         0
   ) ; end make-core-swisstable
 ) ; end define
@@ -3273,24 +3533,27 @@
                                            ) ; end swisstable-hash-for
                 ) ; end swisstable-insert-absent!
               ) ; end let
-              (let ([cell (#3%vector-ref slots (fxsll i 1
-                                               ) ; end fxsll
-                          ) ; end vector-ref
-                    ] ; end cell
-                   ) ; end let args
-                (unless (swisstable-cell-dead? cell
-                        ) ; end swisstable-cell-dead?
+              (let* ([cell (#3%vector-ref slots (fxsll i 1
+                                                ) ; end fxsll
+                           ) ; end vector-ref
+                     ] ; end cell
+                     [key (swisstable-cell-key cell
+                          ) ; end swisstable-cell-key
+                     ] ; end key
+                    ) ; end let* args
+                (unless (bwp-object? key
+                        ) ; end bwp-object?
+                  ;; `key` is still used below, so an ephemeron pair
+                  ;; keeps its value until then
                   (swisstable-insert-absent! new-st
-                                             (car cell
-                                             ) ; end car
+                                             key
                                              (cdr cell
                                              ) ; end cdr
-                                             (swisstable-hash-for new-st (car cell
-                                                                         ) ; end car
+                                             (swisstable-hash-for new-st key
                                              ) ; end swisstable-hash-for
                   ) ; end swisstable-insert-absent!
                 ) ; end unless
-              ) ; end let
+              ) ; end let*
           ) ; end if
         ) ; end when
         (loop (fx+ i 1

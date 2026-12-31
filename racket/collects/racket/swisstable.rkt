@@ -10,6 +10,7 @@
                     ] ; end rename
          ) ; end rename-in
          "private/swisstable-hash.rkt"
+         "private/swisstable-traverse.rkt"
          racket/private/generic-methods
          (only-in racket/private/dict gen:dict
          ) ; end only-in
@@ -85,61 +86,20 @@
                               swisstable-count
                               swisstable-iterate-first
                               swisstable-iterate-next
-                              (lambda (a i
-                                      ) ; end lambda args
-                                (swisstable-iterate-key+value a i
-                                ) ; end swisstable-iterate-key+value
-                              ) ; end lambda
+                              swisstable-iterate-key+value
   ) ; end make-swisstable-hash-procs
 ) ; end define-values
 
 (define swisstable-equal+hash
-  (list (lambda (a b recur
-                ) ; end lambda args
-          (and (swisstable? b
-               ) ; end swisstable?
-               (eq? (swisstable-kind a
-                    ) ; end swisstable-kind
-                    (swisstable-kind b
-                    ) ; end swisstable-kind
-               ) ; end eq?
-               (eq? (swisstable-weakness a
-                    ) ; end swisstable-weakness
-                    (swisstable-weakness b
-                    ) ; end swisstable-weakness
-               ) ; end eq?
-               (= (swisstable-count a
-                  ) ; end swisstable-count
-                  (swisstable-count b
-                  ) ; end swisstable-count
-               ) ; end =
-               (let loop ([i (swisstable-iterate-first a
-                             ) ; end swisstable-iterate-first
-                          ] ; end i
-                         ) ; end loop args
-                 (or (not i
-                     ) ; end not
-                     (let-values ([(k v) (swisstable-iterate-key+value a i
-                                         ) ; end swisstable-iterate-key+value
-                                  ] ; end k v
-                                 ) ; end let-values args
-                       (define bv (swisstable-ref b k missing
-                                  ) ; end swisstable-ref
-                       ) ; end define
-                       (and (not (eq? bv missing
-                                 ) ; end eq?
-                            ) ; end not
-                            (recur v bv
-                            ) ; end recur
-                            (loop (swisstable-iterate-next a i
-                                  ) ; end swisstable-iterate-next
-                            ) ; end loop
-                       ) ; end and
-                     ) ; end let-values
-                 ) ; end or
-               ) ; end let
-          ) ; end and
-        ) ; end lambda
+  (list (make-swisstable-equal swisstable?
+                               swisstable-kind
+                               swisstable-weakness
+                               swisstable-count
+                               swisstable-iterate-first
+                               swisstable-iterate-next
+                               swisstable-iterate-key+value
+                               swisstable-ref
+        ) ; end make-swisstable-equal
         swisstable-entry-hash
         swisstable-entry-hash2
   ) ; end list
@@ -190,6 +150,11 @@
      (swisstable-count d
      ) ; end swisstable-count
    ) ; end define
+   (define (dict-empty? d
+           ) ; end dict-empty?
+     (swisstable-empty? d
+     ) ; end swisstable-empty?
+   ) ; end define
    (define (dict-iterate-first d
            ) ; end dict-iterate-first
      (swisstable-iterate-first d
@@ -209,6 +174,63 @@
            ) ; end dict-iterate-value
      (swisstable-iterate-value d i
      ) ; end swisstable-iterate-value
+   ) ; end define
+   ;; The default methods fetch a key through its position, which
+   ;; fails when a collection has removed the entry since the position
+   ;; was obtained.  Lists have the order of the positions, as with the
+   ;; default methods.
+   (define (dict-map d proc
+           ) ; end dict-map
+     (reverse (swisstable-map d proc
+              ) ; end swisstable-map
+     ) ; end reverse
+   ) ; end define
+   (define (dict-for-each d proc
+           ) ; end dict-for-each
+     (swisstable-for-each d proc
+     ) ; end swisstable-for-each
+   ) ; end define
+   (define (dict-keys d
+           ) ; end dict-keys
+     (reverse (swisstable-keys d
+              ) ; end swisstable-keys
+     ) ; end reverse
+   ) ; end define
+   (define (dict-values d
+           ) ; end dict-values
+     (reverse (swisstable-values d
+              ) ; end swisstable-values
+     ) ; end reverse
+   ) ; end define
+   (define (dict->list d
+           ) ; end dict->list
+     (reverse (swisstable->list d
+              ) ; end swisstable->list
+     ) ; end reverse
+   ) ; end define
+   (define (dict-clear! d
+           ) ; end dict-clear!
+     (swisstable-clear! d
+     ) ; end swisstable-clear!
+   ) ; end define
+   ;; As for a mutable hash table, the results are new mutable tables.
+   (define (dict-clear d
+           ) ; end dict-clear
+     (make-swisstable/kind (swisstable-kind d
+                           ) ; end swisstable-kind
+                           (swisstable-weakness d
+                           ) ; end swisstable-weakness
+     ) ; end make-swisstable/kind
+   ) ; end define
+   (define (dict-copy d
+           ) ; end dict-copy
+     (swisstable-copy d
+     ) ; end swisstable-copy
+   ) ; end define
+   (define (dict-map/copy d proc
+           ) ; end dict-map/copy
+     (swisstable-map/copy d proc
+     ) ; end swisstable-map/copy
    ) ; end define
  ) ; end generic-method-table
 ) ; end swisstable-install-struct-property!
@@ -308,9 +330,13 @@
                                                  ) ; end hash-count
              ) ; end make-swisstable/kind
   ) ; end define
-  (for ([(k v) (in-hash h
+  ;; the collector can remove an entry of a weak table before it is
+  ;; fetched
+  (for ([(k v) (in-hash h gone
                ) ; end in-hash
-        ] ; end k v
+        ] ; end clause
+        #:unless (eq? k gone
+                 ) ; end eq?
        ) ; end for args
     (swisstable-set! st k v
     ) ; end swisstable-set!
@@ -449,13 +475,6 @@
   ) ; end make-swisstable/kind
 ) ; end define
 
-(define (swisstable-empty? st
-        ) ; end swisstable-empty?
-  (zero? (swisstable-count st
-         ) ; end swisstable-count
-  ) ; end zero?
-) ; end define
-
 (define missing (gensym 'missing
                 ) ; end gensym
 ) ; end define
@@ -527,32 +546,22 @@
   ) ; end swisstable-set!
 ) ; end define
 
-(define (swisstable-fold st f init
-        ) ; end swisstable-fold
-  (let loop ([i (swisstable-iterate-first st
-                ) ; end swisstable-iterate-first
-             ] ; end i
-             [acc init
-             ] ; end acc
-            ) ; end loop args
-    (if i
-        (let-values ([(k v) (swisstable-iterate-key+value st i
-                            ) ; end swisstable-iterate-key+value
-                     ] ; end k v
-                    ) ; end let-values args
-          (loop (swisstable-iterate-next st i
-                ) ; end swisstable-iterate-next
-                (f k v acc
-                ) ; end f
-          ) ; end loop
-        ) ; end let-values
-        acc
-    ) ; end if
-  ) ; end let
+(define swisstable-fold
+  (make-swisstable-fold swisstable-iterate-first
+                        swisstable-iterate-next
+                        swisstable-iterate-key+value
+  ) ; end make-swisstable-fold
 ) ; end define
 
 (define (swisstable-copy st
         ) ; end swisstable-copy
+  (swisstable-map/copy st values
+  ) ; end swisstable-map/copy
+) ; end define
+
+;; A new table like `st` with the keys and values that `proc` returns.
+(define (swisstable-map/copy st proc
+        ) ; end swisstable-map/copy
   (define new-st (make-swisstable/kind (swisstable-kind st
                                        ) ; end swisstable-kind
                                        (swisstable-weakness st
@@ -562,9 +571,13 @@
                  ) ; end make-swisstable/kind
   ) ; end define
   (swisstable-fold st
-                   (lambda (k v acc
-                           ) ; end lambda args
-                     (swisstable-set! new-st k v
+                   (lambda (k v acc)
+                     (define-values (new-k new-v
+                                    ) ; end new-k
+                       (proc k v
+                       ) ; end proc
+                     ) ; end define-values
+                     (swisstable-set! new-st new-k new-v
                      ) ; end swisstable-set!
                      acc
                    ) ; end lambda
@@ -620,14 +633,14 @@
     ) ; end raise-argument-error
   ) ; end unless
   (swisstable-fold st
-                   (lambda (k v acc) (proc k v
-                                     ) ; end proc
+                   (lambda (k v acc)
+                     (proc k v
+                     ) ; end proc
+                     acc
                    ) ; end lambda
                    (void
                    ) ; end void
   ) ; end swisstable-fold
-  (void
-  ) ; end void
 ) ; end define
 
 (define (swisstable-map st proc
@@ -651,71 +664,40 @@
   ) ; end swisstable-fold
 ) ; end define
 
+(define make-sequence
+  (make-swisstable-sequence swisstable-weakness
+                            swisstable-iterate-first
+                            swisstable-iterate-next
+                            swisstable-iterate-key+value
+  ) ; end make-swisstable-sequence
+) ; end define
+
 (define (in-swisstable st
         ) ; end in-swisstable
-  (make-do-sequence
-   (lambda (
-           ) ; end lambda args
-     (values (lambda (i) (swisstable-iterate-key+value st i
-                         ) ; end swisstable-iterate-key+value
-             ) ; end lambda
-             (lambda (i) (swisstable-iterate-next st i
-                         ) ; end swisstable-iterate-next
-             ) ; end lambda
-             (swisstable-iterate-first st
-             ) ; end swisstable-iterate-first
-             (lambda (i) (and i #t
-                         ) ; end and
-             ) ; end lambda
-             #f
-             #f
-     ) ; end values
-   ) ; end lambda
-  ) ; end make-do-sequence
+  (make-sequence st
+                 (lambda (i) (swisstable-iterate-key+value st i
+                             ) ; end swisstable-iterate-key+value
+                 ) ; end lambda
+                 position-key+value
+  ) ; end make-sequence
 ) ; end define
 
 (define (in-swisstable-keys st
         ) ; end in-swisstable-keys
-  (make-do-sequence
-   (lambda (
-           ) ; end lambda args
-     (values (lambda (i) (swisstable-iterate-key st i
-                         ) ; end swisstable-iterate-key
-             ) ; end lambda
-             (lambda (i) (swisstable-iterate-next st i
-                         ) ; end swisstable-iterate-next
-             ) ; end lambda
-             (swisstable-iterate-first st
-             ) ; end swisstable-iterate-first
-             (lambda (i) (and i #t
-                         ) ; end and
-             ) ; end lambda
-             #f
-             #f
-     ) ; end values
-   ) ; end lambda
-  ) ; end make-do-sequence
+  (make-sequence st
+                 (lambda (i) (swisstable-iterate-key st i
+                             ) ; end swisstable-iterate-key
+                 ) ; end lambda
+                 position-key
+  ) ; end make-sequence
 ) ; end define
 
 (define (in-swisstable-values st
         ) ; end in-swisstable-values
-  (make-do-sequence
-   (lambda (
-           ) ; end lambda args
-     (values (lambda (i) (swisstable-iterate-value st i
-                         ) ; end swisstable-iterate-value
-             ) ; end lambda
-             (lambda (i) (swisstable-iterate-next st i
-                         ) ; end swisstable-iterate-next
-             ) ; end lambda
-             (swisstable-iterate-first st
-             ) ; end swisstable-iterate-first
-             (lambda (i) (and i #t
-                         ) ; end and
-             ) ; end lambda
-             #f
-             #f
-     ) ; end values
-   ) ; end lambda
-  ) ; end make-do-sequence
+  (make-sequence st
+                 (lambda (i) (swisstable-iterate-value st i
+                             ) ; end swisstable-iterate-value
+                 ) ; end lambda
+                 position-value
+  ) ; end make-sequence
 ) ; end define
