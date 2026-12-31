@@ -344,6 +344,8 @@
                 (1/tcp-connect/enable-break tcp-connect/enable-break)
                 (1/tcp-listen tcp-listen)
                 (1/tcp-listener? tcp-listener?)
+                (1/tcp-port-skip-waiting-read! tcp-port-skip-waiting-read!)
+                (1/tcp-port-skips-waiting-read? tcp-port-skips-waiting-read?)
                 (1/tcp-port? tcp-port?)
                 (1/terminal-file-position terminal-file-position)
                 (1/terminal-port? terminal-port?)
@@ -3092,6 +3094,9 @@
 (define rktio_socket_shutdown (hash-ref rktio-table 'rktio_socket_shutdown))
 (define rktio_tcp_nodelay (hash-ref rktio-table 'rktio_tcp_nodelay))
 (define rktio_tcp_keepalive (hash-ref rktio-table 'rktio_tcp_keepalive))
+(define rktio_socket_set_read_skip
+  (hash-ref rktio-table 'rktio_socket_set_read_skip))
+(define rktio_socket_read_skip (hash-ref rktio-table 'rktio_socket_read_skip))
 (define rktio_udp_open (hash-ref rktio-table 'rktio_udp_open))
 (define rktio_udp_connect (hash-ref rktio-table 'rktio_udp_connect))
 (define rktio_udp_bind (hash-ref rktio-table 'rktio_udp_bind))
@@ -40303,6 +40308,77 @@
               (if or-part_0 or-part_0 (->core-output-port.1 #f p_0 #f)))))
        (let ((or-part_0 (tcp-input-port? cp_0)))
          (if or-part_0 or-part_0 (tcp-output-port? cp_0)))))))
+(define ->core-tcp-port
+  (lambda (who_0 p_0)
+    (let ((cp_0
+           (let ((or-part_0 (->core-input-port.1 #f p_0 #f)))
+             (if or-part_0 or-part_0 (->core-output-port.1 #f p_0 #f)))))
+      (begin
+        (if (let ((or-part_0 (tcp-input-port? cp_0)))
+              (if or-part_0 or-part_0 (tcp-output-port? cp_0)))
+          (void)
+          (raise-argument-error who_0 "tcp-port?" p_0))
+        cp_0))))
+(define 1/tcp-port-skip-waiting-read!
+  (|#%name|
+   tcp-port-skip-waiting-read!
+   (lambda (p_0 on?_0)
+     (let ((cp_0 (->core-tcp-port 'tcp-port-skip-waiting-read! p_0)))
+       (begin
+         (begin
+           (begin
+             (unsafe-start-uninterruptible)
+             (assert-push-lock-level! 'port)
+             (if (unsafe-struct*-cas! cp_0 2 #f #t)
+               (void)
+               (port-lock-slow cp_0))
+             (memory-order-acquire))
+           (begin0
+             (begin
+               (check-not-closed.1 #f 'tcp-port-skip-waiting-read! cp_0)
+               (start-rktio)
+               (begin0
+                 (let ((app_0 (unsafe-place-local-ref cell.1)))
+                   (|#%app|
+                    rktio_socket_set_read_skip
+                    app_0
+                    (fd-port-fd cp_0)
+                    (if on?_0 #t #f)))
+                 (end-rktio)))
+             (begin
+               (memory-order-release)
+               (if (unsafe-struct*-cas! cp_0 2 #t #f)
+                 (void)
+                 (port-unlock-slow cp_0))
+               (assert-pop-lock-level! 'port)
+               (unsafe-end-atomic))))
+         (void))))))
+(define 1/tcp-port-skips-waiting-read?
+  (|#%name|
+   tcp-port-skips-waiting-read?
+   (lambda (p_0)
+     (let ((cp_0 (->core-tcp-port 'tcp-port-skips-waiting-read? p_0)))
+       (begin
+         (begin
+           (unsafe-start-uninterruptible)
+           (assert-push-lock-level! 'port)
+           (if (unsafe-struct*-cas! cp_0 2 #f #t) (void) (port-lock-slow cp_0))
+           (memory-order-acquire))
+         (begin0
+           (begin
+             (check-not-closed.1 #f 'tcp-port-skips-waiting-read? cp_0)
+             (start-rktio)
+             (begin0
+               (let ((app_0 (unsafe-place-local-ref cell.1)))
+                 (|#%app| rktio_socket_read_skip app_0 (fd-port-fd cp_0)))
+               (end-rktio)))
+           (begin
+             (memory-order-release)
+             (if (unsafe-struct*-cas! cp_0 2 #t #f)
+               (void)
+               (port-unlock-slow cp_0))
+             (assert-pop-lock-level! 'port)
+             (unsafe-end-atomic))))))))
 (define 1/tcp-abandon-port
   (|#%name|
    tcp-abandon-port

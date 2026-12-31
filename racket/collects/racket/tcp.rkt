@@ -15,6 +15,8 @@
              tcp-addresses 
              tcp-abandon-port 
              tcp-port?
+             tcp-port-skip-waiting-read!
+             tcp-port-skips-waiting-read?
              port-number?
              listen-port-number?)
       

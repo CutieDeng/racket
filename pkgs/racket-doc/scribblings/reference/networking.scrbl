@@ -294,6 +294,57 @@ Equivalent to @racket[(integer-in 0 65535)].
 @history[#:added "6.3"]{}
 }
 
+@subsection[#:tag "tcp-read-skip"]{Skipping a Read on a TCP Port}
+
+@defproc[(tcp-port-skip-waiting-read! [p tcp-port?] [on? any/c]) void?]{
+
+Asks that a read on the socket of @racket[p] that will block may report
+that there is nothing to read without a system call, when @racket[on?]
+is true, or that it must make the system call, when @racket[on?] is
+@racket[#f].
+
+On a Unix variant where the OS reports input through an event queue
+(@tt{kqueue} or @tt{epoll}), a read can tell from a preceding short read
+that the socket held nothing more, and the OS promises an event once
+input arrives. A read whose caller will block can therefore report that
+there is nothing to read without a system call, and leave the caller to
+be woken by that event.
+
+Not making the system call, however, also means not learning that input
+has arrived in the meantime. The wait then lasts until the scheduler
+next asks the OS for events, which is after the current quantum of every
+other runnable @tech{thread}, while the system call would have returned
+the input at once. So the setting saves one system call for each read
+that really does wait, and costs a scheduler round for each read whose
+input had already arrived. Ask for it on a port whose reads mostly do
+wait, such as the port of a server connection between requests.
+
+Both halves of a TCP connection share one socket, so the setting can be
+made through either half and holds for the connection's reads. It is off
+for a port as created; nothing makes it on for a port that was not
+asked, and a port of another @tech{place}, which has a socket of its
+own, is not asked by this one. The @exnraise[exn:fail] for a port that
+is closed.
+
+The setting has an effect only where the OS reports input through an
+event queue, so it has none on Windows, none on a Unix variant without
+@tt{kqueue} or @tt{epoll}, and none on the BC implementation, whose
+reads never report to the OS layer that they will wait. It is recorded
+and reads back all the same.
+
+@history[#:added "9.3.43"]{}
+}
+
+@defproc[(tcp-port-skips-waiting-read? [p tcp-port?]) boolean?]{
+
+Reports what @racket[tcp-port-skip-waiting-read!] was last asked for on
+the socket of @racket[p], and @racket[#f] for a port that was never
+asked. Reports the request, not whether it can have an effect. The
+@exnraise[exn:fail] for a port that is closed.
+
+@history[#:added "9.3.43"]{}
+}
+
 @;------------------------------------------------------------------------
 @section[#:tag "udp"]{UDP}
 

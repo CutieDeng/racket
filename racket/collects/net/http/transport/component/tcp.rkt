@@ -21,9 +21,14 @@
       (when (exact-integer? n) (loop (+ total n))))))
 
 ;; host: address to bind, #f for all; port: 0 picks a free port; linger, linger-bytes: see `linger`; 0
-;; for either closes at once
+;; for either closes at once; skip-waiting-read?: whether the blocking read between two requests of a
+;; kept-alive connection may report no input without a system call (README, "H15"), which saves that
+;; call per wait and costs a scheduler round where the next request had already arrived. On by
+;; default: the reads of a server connection mostly do wait. #f gives the accepted ports what every
+;; other TCP port of the process has.
 (define (make-tcp-http-listener #:host [host #f] #:port [port 0] #:backlog [backlog 511] #:reuse? [reuse? #t]
-                                #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144])
+                                #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144]
+                                #:skip-waiting-read? [skip-waiting-read? #t])
   (define l (tcp-listen port backlog reuse? host))
   (define-values (local-host local-port remote-host remote-port) (tcp-addresses l #t))
   (http-listener
@@ -36,6 +41,7 @@
                   (define in (car ports))
                   (define out (cadr ports))
                   (file-stream-buffer-mode out 'none)
+                  (when skip-waiting-read? (tcp-port-skip-waiting-read! in #t))
                   (define-values (peer-host peer-port)
                     (with-handlers ([exn:fail:network? (lambda (e) (values #f #f))])
                       (define-values (lh lp ph pp) (tcp-addresses in #t))

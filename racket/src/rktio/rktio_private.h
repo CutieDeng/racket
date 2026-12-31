@@ -254,7 +254,9 @@ int rktio_ltps_has_waiting(rktio_ltps_t *lt);
    is available to read if that is so and the count is still the same,
    except for data whose event the OS has yet to report. A read by a
    caller that will wait for the event can then skip the system call
-   (README of net/http, "H15"); any other read must look. An event that
+   (README of net/http, "H15"), but only where the client asked for that
+   on this descriptor with `rktio_socket_set_read_skip`, which is off for
+   a descriptor as made; any other read must look. An event that
    reports EOF, an error, or urgent data is counted as final: a short
    read can leave data or an EOF behind those. An event also gives the
    bytes it found where the OS reports them (kqueue), and a short read

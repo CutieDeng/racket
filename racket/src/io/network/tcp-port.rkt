@@ -9,11 +9,14 @@
          "../port/lock.rkt"
          "../port/fd-port.rkt"
          "../port/file-stream.rkt"
+         "../port/check.rkt"
          "error.rkt")
 
 (provide open-input-output-tcp
          tcp-port?
-         tcp-abandon-port)
+         tcp-abandon-port
+         tcp-port-skip-waiting-read!
+         tcp-port-skips-waiting-read?)
 
 (class tcp-input-port #:extends fd-input-port
   #:field
@@ -114,6 +117,33 @@
                  (->core-output-port p #:default #f)))
   (or (tcp-input-port? cp)
       (tcp-output-port? cp)))
+
+;; The two halves of a TCP connection share one descriptor, and the skip
+;; is the descriptor's, so either half sets it and either half reads it
+;; back. What reads back is what was asked for: the skip itself happens
+;; only where the OS reports input with an event queue and only for a
+;; socket whose read registration is kept.
+(define (->core-tcp-port who p)
+  (define cp (or (->core-input-port p #:default #f)
+                 (->core-output-port p #:default #f)))
+  (unless (or (tcp-input-port? cp) (tcp-output-port? cp))
+    (raise-argument-error who "tcp-port?" p))
+  cp)
+
+(define/who (tcp-port-skip-waiting-read! p on?)
+  (define cp (->core-tcp-port who p))
+  (with-lock cp
+    (check-not-closed who cp)
+    (rktioly
+     (rktio_socket_set_read_skip rktio (fd-port-fd cp) (and on? #t))))
+  (void))
+
+(define/who (tcp-port-skips-waiting-read? p)
+  (define cp (->core-tcp-port who p))
+  (with-lock cp
+    (check-not-closed who cp)
+    (rktioly
+     (rktio_socket_read_skip rktio (fd-port-fd cp)))))
 
 (define/who (tcp-abandon-port p)
   (define cp (or (->core-input-port p #:default #f)

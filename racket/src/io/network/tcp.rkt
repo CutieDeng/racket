@@ -7,6 +7,8 @@
 
 (provide tcp-port?
          tcp-abandon-port
+         tcp-port-skip-waiting-read!
+         tcp-port-skips-waiting-read?
 
          tcp-connect
          tcp-connect/enable-break

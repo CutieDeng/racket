@@ -24,6 +24,11 @@
 struct rktio_fd_t {
   int modes;
 
+  /* What `rktio_socket_set_read_skip` was asked for, 0 for a descriptor
+     as made. Outside the `#if` of the read-skip state below, so that the
+     request reads back where the skip cannot happen at all. */
+  int socket_read_skip;
+
 #ifdef RKTIO_SYSTEM_UNIX
   intptr_t fd;
 # ifdef SOME_FDS_ARE_NOT_SELECTABLE
@@ -466,10 +471,15 @@ void rktio_fd_socket_read_short(rktio_t *rktio, rktio_fd_t *rfd, intptr_t got)
   }
 }
 
-/* Nothing to read, and the OS will report new input with an event */
+/* The client asked for the skip on this descriptor, there is nothing to
+   read, and the OS will report new input with an event. The client's
+   request is checked first: a descriptor that was never asked (every
+   descriptor, until something asks) then costs one plain load, not the
+   atomic one in `rktio_fd_is_read_empty`. */
 int rktio_fd_can_skip_socket_read(rktio_fd_t *rfd)
 {
-  return (rfd->read_kept
+  return (rfd->socket_read_skip
+          && rfd->read_kept
           && !(rfd->modes & RKTIO_OPEN_UDP)
           && rktio_fd_is_read_empty(rfd));
 }
@@ -480,6 +490,20 @@ int rktio_fd_is_read_empty(rktio_fd_t *rfd)
           && (rfd->read_events_seen == __atomic_load_n(&rfd->read_events, __ATOMIC_SEQ_CST)));
 }
 #endif
+
+/* Outside the `#if` above: the request is recorded, and reads back,
+   wherever `rktio_fd_t` is, so that a client need not ask what the OS
+   this library was built for reports input with. */
+
+void rktio_socket_set_read_skip(rktio_t *rktio, rktio_fd_t *rfd, rktio_bool_t enable)
+{
+  rfd->socket_read_skip = (enable ? 1 : 0);
+}
+
+rktio_bool_t rktio_socket_read_skip(rktio_t *rktio, rktio_fd_t *rfd)
+{
+  return rfd->socket_read_skip;
+}
 
 int rktio_fd_is_terminal(rktio_t *rktio, rktio_fd_t *rfd)
 {

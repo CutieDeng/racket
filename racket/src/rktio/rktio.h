@@ -990,6 +990,37 @@ RKTIO_EXTERN rktio_ok_t rktio_tcp_nodelay(rktio_t *rktio, rktio_fd_t *rfd, rktio
 RKTIO_EXTERN rktio_ok_t rktio_tcp_keepalive(rktio_t *rktio, rktio_fd_t *rfd, rktio_bool_t enable);
 
 /**
+ * Asks that a read from `rfd` that will wait for input may report that
+ * there is none without a system call, when a preceding read has shown
+ * that the socket held nothing more and the OS has promised an event
+ * for new input; see `rktio_ltps_add` with
+ * `RKTIO_LTPS_CREATE_READ_KEPT`. Off for a descriptor as made,
+ * including one from `rktio_dup`, and off is what a caller gets when it
+ * never calls this function.
+ *
+ * Skipping the system call saves one read that would report no input
+ * for each wait, but it also means not learning that input has arrived
+ * in the meantime: the wait then lasts until this library's client next
+ * polls for events, which in a client that has other work to do is a
+ * whole scheduling round. Ask for it only where the reads of `rfd`
+ * mostly do wait.
+ *
+ * Recorded for any descriptor, so that the request reads back, but it
+ * has an effect only where the OS reports input through an event queue
+ * (kqueue or epoll) and only for a stream socket with a kept read
+ * registration. Never fails. Call it where no read of `rfd` can run at
+ * the same time.
+ */
+RKTIO_EXTERN void rktio_socket_set_read_skip(rktio_t *rktio, rktio_fd_t *rfd, rktio_bool_t enable);
+
+/**
+ * Reports what `rktio_socket_set_read_skip` was last asked for on
+ * `rfd`, which is 0 for a descriptor that was never asked. Reports the
+ * request, not whether it can have an effect.
+ */
+RKTIO_EXTERN rktio_bool_t rktio_socket_read_skip(rktio_t *rktio, rktio_fd_t *rfd);
+
+/**
  * Creates a UDP socket. The `addr` argument can be NULL to create a
  * socket without specifying an interface, and `family` is used only
  * if `addr` is not specified.

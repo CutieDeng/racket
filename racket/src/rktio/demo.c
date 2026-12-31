@@ -594,6 +594,10 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
   lt = rktio_ltps_open(rktio);
   fd = connect_loop(rktio, addr, NULL);
   fd2 = accept_loop(rktio, lnr);
+  /* the skip is the client's to ask for, per descriptor: these checks are
+     about what a descriptor that asked does (`check_ltps_read_skip_per_fd`
+     has one that asked and one that did not, side by side) */
+  rktio_socket_set_read_skip(rktio, fd, 1);
 
   /* Without a kept registration, a short read leaves the next one to look: */
   PUT("hello");
@@ -717,6 +721,7 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
      finds the EOF */
   fd = connect_loop(rktio, addr, NULL);
   fd2 = accept_loop(rktio, lnr);
+  rktio_socket_set_read_skip(rktio, fd, 1);
   h = CREATE(READ_KEPT);
   check_ltps_signals(rktio, lt, NULL);
   check_valid(rktio_write(rktio, fd2, "hello", 5) == 5);
@@ -735,6 +740,7 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
      doesn't wait, and ends the wait of one that does */
   fd = connect_loop(rktio, addr, NULL);
   fd2 = accept_loop(rktio, lnr);
+  rktio_socket_set_read_skip(rktio, fd, 1);
   h = CREATE(READ_KEPT);
   PUT("hello");
   check_ltps_signals(rktio, lt, h);
@@ -757,6 +763,99 @@ static void check_ltps_short_read(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_
 #undef PUT
 #undef LOOK
 #undef READ
+}
+
+/* The skip is asked for per descriptor, and a descriptor that was never
+   asked does not skip. Two connections of one `rktio_t`, armed the same
+   way --- a kept registration, an event taken for it, and then a read
+   that gets less than it asks for --- with input waiting whose event has
+   not been taken: the one that asked reports nothing, the one that did
+   not reads the input. Makes and closes two connections. */
+static void check_ltps_read_skip_per_fd(rktio_t *rktio, rktio_addrinfo_t *addr, rktio_listener_t *lnr)
+{
+  rktio_ltps_t *lt;
+  rktio_ltps_handle_t *h;
+  rktio_fd_t *fda, *fda2; /* a: asked for the skip */
+  rktio_fd_t *fdn, *fdn2; /* n: never asked */
+  char buffer[16];
+
+  lt = rktio_ltps_open(rktio);
+  check_valid(lt);
+
+  fda = connect_loop(rktio, addr, NULL);
+  fda2 = accept_loop(rktio, lnr);
+  fdn = connect_loop(rktio, addr, NULL);
+  fdn2 = accept_loop(rktio, lnr);
+
+  /* what the setter records reads back, and only for the descriptor it
+     was called on */
+  check_valid(!rktio_socket_read_skip(rktio, fda));
+  check_valid(!rktio_socket_read_skip(rktio, fdn));
+  rktio_socket_set_read_skip(rktio, fda, 1);
+  check_valid(rktio_socket_read_skip(rktio, fda));
+  check_valid(!rktio_socket_read_skip(rktio, fdn));
+
+  /* arm each in turn: an event taken for a kept registration, then a
+     read that gets less than it asks for */
+  h = rktio_ltps_add(rktio, lt, fda, RKTIO_LTPS_CREATE_READ_KEPT);
+  check_valid(h);
+  check_ltps_signals(rktio, lt, NULL);
+  check_valid(rktio_write(rktio, fda2, "hello", 5) == 5);
+  pause_briefly(rktio);
+  check_ltps_signals(rktio, lt, h);
+  check_valid(read_or_wait(rktio, fda, buffer, sizeof(buffer)) == 5);
+
+  h = rktio_ltps_add(rktio, lt, fdn, RKTIO_LTPS_CREATE_READ_KEPT);
+  check_valid(h);
+  check_ltps_signals(rktio, lt, NULL);
+  check_valid(rktio_write(rktio, fdn2, "hello", 5) == 5);
+  pause_briefly(rktio);
+  check_ltps_signals(rktio, lt, h);
+  check_valid(read_or_wait(rktio, fdn, buffer, sizeof(buffer)) == 5);
+
+  /* input for both, with no event taken for it */
+  check_valid(rktio_write(rktio, fda2, "hello", 5) == 5);
+  check_valid(rktio_write(rktio, fdn2, "hello", 5) == 5);
+  pause_briefly(rktio);
+
+  /* the descriptor that asked skips the system call, so it reports
+     nothing until the event is taken */
+  check_valid(read_or_wait(rktio, fda, buffer, sizeof(buffer)) == 0);
+  /* the one that never asked makes the system call and finds the input;
+     this is the check that fails if the skip stops being per descriptor */
+  check_valid(read_or_wait(rktio, fdn, buffer, sizeof(buffer)) == 5);
+
+  /* and the event is still there for the one that asked */
+  h = rktio_ltps_add(rktio, lt, fda, RKTIO_LTPS_CREATE_READ_KEPT);
+  check_valid(h);
+  check_ltps_signals(rktio, lt, h);
+  check_valid(read_or_wait(rktio, fda, buffer, sizeof(buffer)) == 5);
+
+  /* asking for it again, and then asking for it no more, is the same as
+     never having asked */
+  rktio_socket_set_read_skip(rktio, fdn, 1);
+  rktio_socket_set_read_skip(rktio, fdn, 0);
+  check_valid(!rktio_socket_read_skip(rktio, fdn));
+  h = rktio_ltps_add(rktio, lt, fdn, RKTIO_LTPS_CREATE_READ_KEPT);
+  check_valid(h);
+  check_ltps_signals(rktio, lt, NULL);
+  check_valid(rktio_write(rktio, fdn2, "hello", 5) == 5);
+  pause_briefly(rktio);
+  check_ltps_signals(rktio, lt, h);
+  check_valid(read_or_wait(rktio, fdn, buffer, sizeof(buffer)) == 5);
+  check_valid(rktio_write(rktio, fdn2, "hello", 5) == 5);
+  pause_briefly(rktio);
+  check_valid(read_or_wait(rktio, fdn, buffer, sizeof(buffer)) == 5);
+
+  check_expected_racket_error(!rktio_ltps_add(rktio, lt, fda, RKTIO_LTPS_REMOVE),
+                              RKTIO_ERROR_LTPS_REMOVED);
+  check_expected_racket_error(!rktio_ltps_add(rktio, lt, fdn, RKTIO_LTPS_REMOVE),
+                              RKTIO_ERROR_LTPS_REMOVED);
+  rktio_ltps_close(rktio, lt);
+  check_valid(rktio_close(rktio, fda));
+  check_valid(rktio_close(rktio, fda2));
+  check_valid(rktio_close(rktio, fdn));
+  check_valid(rktio_close(rktio, fdn2));
 }
 
 /* writes `s`, passing along a descriptor */
@@ -1626,6 +1725,7 @@ int main(int argc, char **argv)
     if (verbose)
       printf(" short reads\n");
     check_ltps_short_read(rktio, addr, lnr);
+    check_ltps_read_skip_per_fd(rktio, addr, lnr);
     check_ltps_message_read(rktio, SOCK_STREAM, 1);
     check_ltps_message_read(rktio, SOCK_DGRAM, 0);
     check_ltps_message_read(rktio, SOCK_SEQPACKET, 0);

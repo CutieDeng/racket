@@ -690,6 +690,16 @@
  rktio_ok_t
  rktio_tcp_keepalive
  (((ref rktio_t) rktio) ((ref rktio_fd_t) rfd) (rktio_bool_t enable)))
+(define-function
+ ()
+ void
+ rktio_socket_set_read_skip
+ (((ref rktio_t) rktio) ((ref rktio_fd_t) rfd) (rktio_bool_t enable)))
+(define-function
+ ()
+ rktio_bool_t
+ rktio_socket_read_skip
+ (((ref rktio_t) rktio) ((ref rktio_fd_t) rfd)))
 (define-function/errno
  NULL
  ()

@@ -111,6 +111,10 @@
   (http-response 404 '((#"Content-Type" . #"text/plain; charset=utf-8")) "not found\n"))
 
 ;; port: 0 picks a free one (see http-server-port); tls: #f, or an rkttls server context.
+;; skip-waiting-read?: whether the blocking read between two requests of a kept-alive connection may
+;; report no input without a system call (README "H15"), which saves that call per wait and costs a
+;; scheduler round where the next request had already arrived. On by default; #f gives the accepted
+;; sockets what every other TCP port of the process has.
 ;; routes: a list of route. websocket: a list of (cons path (request websocket -> any)), path a
 ;; string or bytes.
 ;; config: a whole http-server-config (make-http-server-config), in place of limits, timeouts, body-limit, server-header, log.
@@ -139,6 +143,7 @@
                     #:port [port 0]
                     #:tls [tls #f]
                     #:backlog [backlog 511]
+                    #:skip-waiting-read? [skip-waiting-read? #t]
                     #:limits [limits default-http-limits]
                     #:timeouts [timeouts default-http-timeouts]
                     #:body-limit [body-limit #f]
@@ -167,12 +172,14 @@
   (define listener
     (if tls
         (make-rkttls-engine-http-listener tls #:host host #:port port #:backlog backlog
+                                          #:skip-waiting-read? skip-waiting-read?
                                           #:linger (http-server-config-linger config)
                                           #:linger-bytes (http-server-config-linger-bytes config)
                                           #:write-timeout (http-timeouts-write
                                                             (http-conn-config-timeouts
                                                              (http-server-config-conn config))))
         (make-tcp-http-listener #:host host #:port port #:backlog backlog
+                                #:skip-waiting-read? skip-waiting-read?
                                 #:linger (http-server-config-linger config)
                                 #:linger-bytes (http-server-config-linger-bytes config))))
   (define srv

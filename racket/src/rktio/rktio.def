@@ -70,6 +70,8 @@ rktio_connect_trying
 rktio_socket_shutdown
 rktio_tcp_nodelay
 rktio_tcp_keepalive
+rktio_socket_set_read_skip
+rktio_socket_read_skip
 rktio_udp_open
 rktio_udp_connect
 rktio_udp_bind

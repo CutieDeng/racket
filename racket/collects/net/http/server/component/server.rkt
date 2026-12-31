@@ -1216,6 +1216,12 @@
            (flush!)
            (define leftover (subbytes buf bstart bend))
            (when ln (give-back! ln))
+           ;; the socket is the application's from here, and its protocol is not
+           ;; this one: a read of its own that waits should look for input that
+           ;; has arrived, so hand back what the listener asked for (README, "H15")
+           (let ([sock (input-evt)])
+             (when (and (tcp-port? sock) (not (port-closed? sock)))
+               (tcp-port-skip-waiting-read! sock #f)))
            (attempt
              (lambda (x) (log-raised! c "upgraded connection failed" x))
              (define proc (http-upgrade-proc u))

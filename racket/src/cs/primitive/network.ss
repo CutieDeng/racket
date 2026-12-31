@@ -12,6 +12,8 @@
   [tcp-listen (known-procedure 30)]
   [tcp-listener? (known-procedure 2)]
   [tcp-port? (known-procedure 2)]
+  [tcp-port-skip-waiting-read! (known-procedure 4)]
+  [tcp-port-skips-waiting-read? (known-procedure 2)]
   [udp-bind! (known-procedure 24)]
   [udp-bound? (known-procedure 2)]
   [udp-close (known-procedure 2)]

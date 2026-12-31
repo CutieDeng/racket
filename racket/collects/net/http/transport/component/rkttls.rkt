@@ -41,7 +41,8 @@
 (define (make-rkttls-http-listener context #:host [host #f] #:port [port 0] #:backlog [backlog 511]
                                    #:reuse? [reuse? #t] #:handshake-timeout [handshake-timeout 10]
                                    #:write-timeout [write-timeout 30]
-                                   #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144])
+                                   #:linger [linger-seconds 1] #:linger-bytes [linger-bytes 262144]
+                                   #:skip-waiting-read? [skip-waiting-read? #t])
   (unless (rkttls-context? context) (raise-argument-error 'make-rkttls-http-listener "rkttls-context?" context))
   (define l (tcp-listen port backlog reuse? host))
   (define-values (local-host local-port remote-host remote-port) (tcp-addresses l #t))
@@ -54,6 +55,9 @@
                 (lambda (ports)
                   (define in (car ports))
                   (define out (cadr ports))
+                  ;; the blocking read between two requests of a kept-alive connection reads the
+                  ;; socket, not the TLS port, so the setting belongs on the socket (README, "H15")
+                  (when skip-waiting-read? (tcp-port-skip-waiting-read! in #t))
                   (define-values (peer-host peer-port)
                     (with-handlers ([exn:fail:network? (lambda (e) (values #f #f))])
                       (define-values (lh lp ph pp) (tcp-addresses in #t))

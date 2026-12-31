@@ -53,6 +53,8 @@ static Scheme_Object *tcp_listener_p(int argc, Scheme_Object *argv[]);
 static Scheme_Object *tcp_addresses(int argc, Scheme_Object *argv[]);
 static Scheme_Object *tcp_abandon_port(int argc, Scheme_Object *argv[]);
 static Scheme_Object *tcp_port_p(int argc, Scheme_Object *argv[]);
+static Scheme_Object *tcp_port_skip_waiting_read(int argc, Scheme_Object *argv[]);
+static Scheme_Object *tcp_port_skips_waiting_read(int argc, Scheme_Object *argv[]);
 
 static Scheme_Object *make_udp(int argc, Scheme_Object *argv[]);
 static Scheme_Object *udp_close(int argc, Scheme_Object *argv[]);
@@ -116,6 +118,8 @@ void scheme_init_network(Scheme_Startup_Env *env)
   ADD_PRIM_W_ARITY2 ( "tcp-addresses"             , tcp_addresses            , 1 , 2 , 2 , 4 , env) ;
   ADD_PRIM_W_ARITY  ( "tcp-abandon-port"          , tcp_abandon_port         , 1 , 1 , env) ;
   ADD_FOLDING_PRIM  ( "tcp-port?"                 , tcp_port_p               , 1 , 1 , 1 , env) ;
+  ADD_PRIM_W_ARITY  ( "tcp-port-skip-waiting-read!", tcp_port_skip_waiting_read , 2 , 2 , env) ;
+  ADD_PRIM_W_ARITY  ( "tcp-port-skips-waiting-read?", tcp_port_skips_waiting_read , 1 , 1 , env) ;
 
   ADD_PRIM_W_ARITY  ( "udp-open-socket"           , make_udp                 , 0 , 2 , env) ;
   ADD_PRIM_W_ARITY  ( "udp-close"                 , udp_close                , 1 , 1 , env) ;
@@ -1488,6 +1492,68 @@ static Scheme_Object *tcp_port_p(int argc, Scheme_Object *argv[])
   return scheme_false;
 }
 
+
+/* The descriptor of either half of a TCP connection, or NULL for any
+   other value; `closed` is set for a port that is closed, whose
+   descriptor is gone. */
+static Scheme_Tcp *tcp_port_data(Scheme_Object *p, int *closed)
+{
+  *closed = 0;
+  if (SCHEME_OUTPUT_PORTP(p)) {
+    Scheme_Output_Port *op;
+    op = scheme_output_port_record(p);
+    if (op->sub_type == scheme_tcp_output_port_type) {
+      *closed = op->closed;
+      return (Scheme_Tcp *)op->port_data;
+    }
+  } else if (SCHEME_INPUT_PORTP(p)) {
+    Scheme_Input_Port *ip;
+    ip = scheme_input_port_record(p);
+    if (ip->sub_type == scheme_tcp_input_port_type) {
+      *closed = ip->closed;
+      return (Scheme_Tcp *)ip->port_data;
+    }
+  }
+  return NULL;
+}
+
+/* Asks rktio for the skip, which has no effect on this VM: its reads
+   never tell rktio that they will wait, and it never keeps a read
+   registration, so `rktio_socket_read_skip` only reads the request
+   back. Both VMs say the same thing to rktio all the same. */
+static Scheme_Object *tcp_port_skip_waiting_read(int argc, Scheme_Object *argv[])
+{
+  Scheme_Tcp *data;
+  int closed;
+
+  data = tcp_port_data(argv[0], &closed);
+
+  if (!data)
+    scheme_wrong_contract("tcp-port-skip-waiting-read!", "tcp-port?", 0, argc, argv);
+  if (closed)
+    scheme_raise_exn(MZEXN_FAIL_NETWORK,
+                     "tcp-port-skip-waiting-read!: port is closed");
+
+  rktio_socket_set_read_skip(scheme_rktio, data->tcp, SCHEME_TRUEP(argv[1]));
+
+  return scheme_void;
+}
+
+static Scheme_Object *tcp_port_skips_waiting_read(int argc, Scheme_Object *argv[])
+{
+  Scheme_Tcp *data;
+  int closed;
+
+  data = tcp_port_data(argv[0], &closed);
+
+  if (!data)
+    scheme_wrong_contract("tcp-port-skips-waiting-read?", "tcp-port?", 0, argc, argv);
+  if (closed)
+    scheme_raise_exn(MZEXN_FAIL_NETWORK,
+                     "tcp-port-skips-waiting-read?: port is closed");
+
+  return (rktio_socket_read_skip(scheme_rktio, data->tcp) ? scheme_true : scheme_false);
+}
 
 static Scheme_Object *tcp_accept_evt(int argc, Scheme_Object *argv[])
 {

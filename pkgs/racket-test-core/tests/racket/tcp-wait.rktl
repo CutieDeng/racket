@@ -1093,5 +1093,126 @@
   (for-each close-input-port (list ci si))
   (for-each close-output-port (list co so))
   (delete-directory dir))
+;; ----------------------------------------
+;; Whether a read that will wait looks for input that is already in the
+;; socket, or leaves it to the scheduler's next check of the OS, is the
+;; port's own setting: `tcp-port-skip-waiting-read!`. Both halves of a
+;; connection share one socket, so either half sets it and either half
+;; reads it back, and what reads back is what was asked for.
+
+(let-values ([(ci co si so) (tcp-pair)])
+  (test #f tcp-port-skips-waiting-read? si)
+  (test #f tcp-port-skips-waiting-read? so)
+  (test (void) tcp-port-skip-waiting-read! si #t)
+  (test #t tcp-port-skips-waiting-read? si)
+  (test #t tcp-port-skips-waiting-read? so)
+  ;; the other end of the connection is a socket of its own
+  (test #f tcp-port-skips-waiting-read? ci)
+  (test #f tcp-port-skips-waiting-read? co)
+  ;; any true value asks for it, and either half sets it
+  (test (void) tcp-port-skip-waiting-read! so 'yes)
+  (test #t tcp-port-skips-waiting-read? si)
+  (test (void) tcp-port-skip-waiting-read! so #f)
+  (test #f tcp-port-skips-waiting-read? si)
+  (err/rt-test (tcp-port-skips-waiting-read? (open-input-bytes #"")) exn:fail:contract?)
+  (err/rt-test (tcp-port-skip-waiting-read! (open-output-nowhere) #t) exn:fail:contract?)
+  (err/rt-test (tcp-port-skip-waiting-read! si) exn:fail:contract:arity?)
+  (for-each close-input-port (list ci si))
+  (for-each close-output-port (list co so))
+  ;; a closed port has no socket
+  (err/rt-test (tcp-port-skips-waiting-read? si) exn:fail?)
+  (err/rt-test (tcp-port-skip-waiting-read! so #t) exn:fail?))
+
+;; What the setting costs and saves. The cost of leaving the input to the
+;; scheduler is one scheduler round, which is the quantum of every other
+;; runnable thread, so the test compares the read against a plain
+;; `(sleep 0)` with the same threads running, which is exactly one
+;; scheduler round. Since the comparison is against that measurement and
+;; not against a time, the machine's load cancels out. Both polarities are
+;; measured on one port of one process: without the setting the read must
+;; cost much less than a round, and with it the read must cost a round ---
+;; except on BC, which never tells rktio that a read will wait and never
+;; keeps a read registration, so the setting does nothing there.
+
+(when (memq (system-type) '(unix macosx))
+  (let ()
+    (define busy-count 4)
+    (define sample-count 51)
+    (define stop? #f)
+    (define busy
+      (for/list ([i (in-range busy-count)])
+        (thread (lambda ()
+                  (let loop ([x 0.0])
+                    (unless stop? (loop (+ x (sqrt (+ 1.0 x))))))))))
+    (define-values (ci co si so) (tcp-pair))
+    (define (median l)
+      (list-ref (sort l <) (quotient (length l) 2)))
+    ;; median of `sample-count` runs of `thunk`, after `before` each time
+    (define (timed before thunk)
+      (median (for/list ([i (in-range sample-count)])
+                (before)
+                (define t0 (current-inexact-monotonic-milliseconds))
+                (thunk)
+                (- (current-inexact-monotonic-milliseconds) t0))))
+    ;; lets the byte reach the socket without asking the port anything,
+    ;; since `byte-ready?` and the like would make the next read look, and
+    ;; without sleeping, which would let the scheduler check the OS
+    (define (spin-briefly)
+      (define t0 (current-inexact-monotonic-milliseconds))
+      (let loop ()
+        (when ((- (current-inexact-monotonic-milliseconds) t0) . < . 0.5)
+          (loop))))
+    (define (arm-and-send)
+      (send co #"b")
+      (spin-briefly))
+    ;; the port's own state: a wait registers the socket, and the read that
+    ;; ends the wait is short, which is what lets a next read skip
+    (define arming (in-thread (lambda () (read-byte si))))
+    (sleep 0.05)
+    (send co #"a")
+    (define armed (arming))
+    (test 97 'armed armed)
+    ;; only then are the measurements about the skip: with the arming gone
+    ;; wrong, the byte that `timed` sends is not the one the read below takes,
+    ;; and `read-byte` has no timeout, so measuring would hang the file until
+    ;; its outer alarm instead of reporting this failure
+    (when (eqv? 97 armed)
+      (define round-cost (timed void (lambda () (sleep 0))))
+      (define read-cost (timed arm-and-send (lambda () (read-byte si))))
+      (test #t
+            (lambda (read-cost round-cost)
+              (or (read-cost . < . (/ round-cost 4))
+                  (list 'read read-cost 'round round-cost)))
+            read-cost round-cost)
+      ;; the same port, now asked for the skip: the same read waits for the
+      ;; scheduler's next check of the OS, which is a round
+      (tcp-port-skip-waiting-read! si #t)
+      (define skip-cost (timed arm-and-send (lambda () (read-byte si))))
+      (test #t
+            (lambda (skip-cost round-cost)
+              (or (skip-cost . > . (/ round-cost 2))
+                  (and (eq? 'racket (system-type 'vm))
+                       (skip-cost . < . (/ round-cost 4)))
+                  (list 'skip skip-cost 'round round-cost 'vm (system-type 'vm))))
+            skip-cost round-cost)
+      ;; and asked no more, it looks again
+      (tcp-port-skip-waiting-read! si #f)
+      (define back-cost (timed arm-and-send (lambda () (read-byte si))))
+      (test #t
+            (lambda (back-cost round-cost)
+              (or (back-cost . < . (/ round-cost 4))
+                  (list 'back back-cost 'round round-cost)))
+            back-cost round-cost)
+      ;; in the log, so a run that passes still says how far apart the two
+      ;; polarities were on that machine
+      (printf "tcp-port-skip-waiting-read!: round ~a read ~a skip ~a back ~a (ms, p50, ~a busy)\n"
+              round-cost read-cost skip-cost back-cost busy-count))
+    (set! stop? #t)
+    (for ([t (in-list busy)])
+      (test t sync/timeout wait-limit t))
+    (close-input-port ci)
+    (close-input-port si)
+    (close-output-port co)
+    (close-output-port so)))
 
 (report-errs)

@@ -1148,7 +1148,20 @@ intptr_t rktio_socket_read(rktio_t *rktio, rktio_fd_t *rfd, char *buffer, intptr
      since: the read would find nothing (an EAGAIN per request saved),
      except for input whose event `rktio_ltps_poll` has yet to take from
      the OS. That event ends the wait of a caller that waits, but any
-     other caller would miss the input. */
+     other caller would miss the input.
+
+     Not asking is also not learning: the OS queues that event as soon as
+     the input arrives, but `rktio_ltps_poll` takes it when this library's
+     client gets to it. In Racket that is the thread scheduler, which asks
+     the OS only once a quantum of fuel is gone, so every other runnable
+     thread runs first. A read that skips therefore waits a whole
+     scheduler round, about 1 ms per other runnable thread on the two
+     machines measured, for input that this one system call would have
+     returned at once. What the skip saves is one EAGAIN read per wait,
+     measured at 0.07 us of kernel CPU. Which of the two a descriptor
+     wants is the client's to say, per descriptor, with
+     `rktio_socket_set_read_skip`; a descriptor that was never asked does
+     not skip, and `rktio_fd_can_skip_socket_read` checks that first. */
   if (will_wait && rktio_fd_can_skip_socket_read(rfd))
     return 0;
   rktio_fd_start_socket_read(rfd);
