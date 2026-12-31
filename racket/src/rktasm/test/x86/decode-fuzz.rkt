@@ -34,7 +34,7 @@
                b))
 (define table-path (build-path here 'up 'up "x86" "data" "xed-decode.rktd"))
 (unless (file-exists? table-path)
-  (printf "SKIP: ~a missing\n" (simplify-path table-path)) (exit 0))
+  (printf "SKIP: ~a missing (committed; write it with: sh x86/data/prepare-xed.sh regen)\n" (simplify-path table-path)) (exit 0))
 (unless (llvm-disasm-available?) (printf "SKIP: libLLVM not found (set LLVM_LIB)\n") (exit 0))
 (define dec (make-decoder (call-with-input-file table-path read)))
 

@@ -16,7 +16,7 @@
 
 ## 2. 数据来源
 
-- Intel XED，`github.com/intelxed/xed` 标签 v2026.08.23（提交 0bcb6237345c5066726dcc08b3d87928df3b5b26，Apache-2.0）。不入库；`driver/x86-xed-decode-gen.rkt <xed-checkout>` 生成 `x86/data/xed-decode.rktd`（3.4 MB，`.gitignore` 已覆盖 `x86/data/*.rktd`），表里记录检出路径与提交。
+- Intel XED，`github.com/intelxed/xed` 标签 v2026.08.23（提交 0bcb6237345c5066726dcc08b3d87928df3b5b26，Apache-2.0）。`driver/x86-xed-decode-gen.rkt <xed-checkout>` 生成 `x86/data/xed-decode.rktd`（3 560 865 字节），该表**入库**（2026-12-25 起；固定版本、datafiles 的 sha256、许可归属与入库理由见 `x86/data/README.md`，一条再生成命令是 `sh x86/data/prepare-xed.sh regen`）。表里记录 XED 的 VERSION 与提交，**不**记录检出路径（入库的文件里不能有本机路径）。
 - 读哪些文件按 XED 默认构建（`xed_mbuild.py`）：`datafiles/files.cfg`、`files-xregs.cfg`，`xed_mbuild.py` 里每个 `_add_normal_ext(env,'…')`，再加 `pysrc/xed_chips_to_layers.py` 的 `CHIPS_TO_LAYER` 里全部芯片的层（XED 默认全开）。两份清单都从检出里读，换新版 XED 不改生成器。得 116 个 cfg、37 个 dec-patterns 文件、126 个 dec-instructions 文件；spine 取优先级最高的 `avx512f/uisa-spine.txt`。
 - 指令块的取舍照 XED `pysrc/generator.py` 的 `read_input` + `remove_overridden_versions`：同一指令组内 `UDELETE`/`DELETE` 删掉对应块（不论文件先后），同 ICLASS 只留最高 `VERSION`（例：`hswbmi/tzcnt-isa.xed.txt` 的 BSF VERSION 1 取代基表 BSF）。本版本删 9 块、被新版本取代 2 块。
 
@@ -32,7 +32,7 @@
 | `x86/component/decode.rkt` | component | 首次使用时装表并编译，实现 `x86-decode` |
 | `driver/x86-xed-decode-gen.rkt` | driver | XED 检出 → `xed-decode.rktd` |
 | `driver/x86-disasm.rkt` | driver | 命令行反汇编（原始字节文件或 `--hex`） |
-| `driver/wiring-x86.rkt` | driver | 装配：`x86-spec` 与 `x86-decode` |
+| `driver/wiring-x86.rkt` | driver | 装配：`x86-spec`、`x86-decode` 与 `x86-schedule` |
 
 解码一条指令，与 XED 的对应：
 
@@ -102,7 +102,9 @@ D 类是 2026-12-07 之前打印器与 LLVM 不同、已改成与 LLVM 一致的
 
 ```bash
 cd racket/src/rktasm
-racket driver/x86-xed-decode-gen.rkt <xed-v2026.08.23 检出>      # 生成 x86/data/xed-decode.rktd
+sh x86/data/prepare-xed.sh regen                                 # 取固定版本的 XED 并重写两张表
+sh x86/data/prepare-xed.sh check                                 # 要求与已入库的两张表逐字节相同
+racket driver/x86-xed-decode-gen.rkt <xed-v2026.08.23 检出>      # 只生成 x86/data/xed-decode.rktd
 racket test/x86/decode-tests.rkt                                 # 单元测试（无表时 SKIP）
 racket test/x86/xed-data-tests.rkt                               # 解析器测试（不需 XED）
 racket test/x86/decode-diff.rkt /bin/ls <更多 x86_64 二进制或 .o>  # 对照 llvm-objdump

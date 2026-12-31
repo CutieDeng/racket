@@ -17,8 +17,12 @@
 ;;                                nothing and allocates nothing has none: a leaf), and the
 ;;                                body may not move rsp
 ;;     (assembler-target STRING)) target triple with which an assembler produces this format
-;;                                from the output (the driver's --roundtrip assembles each
-;;                                variant with clang --target=STRING and reads it back)
+;;                                from the output. The driver's --roundtrip assembles each
+;;                                variant for this target and reads it back; which program it
+;;                                runs, and how the target reaches it, is in
+;;                                config/x86-toolchains.rktd - clang takes it as --target=STRING,
+;;                                while gcc has no such option and is accepted for this variant
+;;                                only when its own -dumpmachine names the same CPU and system
 ;;
 ;; LINE is the text after the indentation; {name} stands for the name of the function. Every
 ;; field is required; an unknown field is an error.

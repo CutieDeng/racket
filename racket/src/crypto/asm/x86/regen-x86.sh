@@ -32,8 +32,22 @@
 # RKTASM_FLAGS: extra options for the generator (driver/x86-as.rkt), e.g. what to do with the
 # allocator's suspicious records: RKTASM_FLAGS="--suspicious-default error" makes check and regen
 # fail on any of them, RKTASM_FLAGS="--suspicious callee-saved-entry-read=ignore" silences one category.
-# The generator runs on any host (clang cross round trip of every variant is optional: RT=1); the gate needs the
-# target ISA (SHA-NI/AES-NI/...) on the running CPU, i.e. lan-11-class hardware.
+# The generator runs on any host. RT=1 adds the generator's round trip (--roundtrip): every variant
+# is assembled for the target of its object format and the disassembly is compared with what the
+# emitter wrote. The two programs come from rktasm's config/x86-toolchains.rktd - clang and
+# llvm-objdump where they are installed, gcc and GNU objdump otherwise - and RKTASM_FLAGS may force
+# one with --assembler NAME / --disassembler NAME.
+#   RT_UNCHECKED=fail (default) a variant the round trip could not check (no program for its target)
+#                     fails the run, so a partial check is never taken for a full one.
+#   RT_UNCHECKED=warn the reason is printed and the run goes on. This is what a machine with gcc and
+#                     no cross toolchain needs: it checks the ELF variant and cannot check the COFF
+#                     one, because gcc assembles for its own target only. It does NOT cover a run in
+#                     which no variant at all was checked (the generator's exit 5): that is a run
+#                     with no round trip in it, and it fails whatever RT_UNCHECKED says.
+#   Any other value of RT_UNCHECKED ends the run with exit 2: it is a mistake in the caller, and
+#   reading it as `fail` would leave a maintainer who misspelled `warn` thinking it took effect.
+# A variant whose disassembly differs, and a variant the assembler refuses, fail either way.
+# The gate needs the target ISA (SHA-NI/AES-NI/...) on the running CPU, i.e. lan-11-class hardware.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)        # racket/src/crypto
 RKTASM="$ROOT/../rktasm/driver/x86-as.rkt"
@@ -81,9 +95,25 @@ NL='
 # the sysv variant keeps the action of RKTASM_FLAGS and the data file, and has no such record.
 W64_POLICY="--suspicious-in win64:physical-argument-moved=report"
 VARIANTS=${VARIANTS:---abi sysv --format elf --also win64:coff $W64_POLICY}
+# A value that is neither is a mistake in the caller, not a setting: it is reported here, because
+# silently reading it as `fail` would leave a maintainer who misspelled it believing the run is
+# more forgiving than it is (and a future third setting would be read as `fail` as well).
+case "${RT_UNCHECKED:-fail}" in
+  fail|warn) ;;
+  *) echo "regen-x86.sh: RT_UNCHECKED=$RT_UNCHECKED is not a setting (it is fail or warn)" >&2; exit 2 ;;
+esac
 gen() { # $1=kernel $2=out  (a row's fourth column names the .asm when it is not asm/x86/<kernel>.asm)
   src=$(rows "$1" | head -1 | cut -d'|' -f4); [ -n "$src" ] || src="asm/x86/$1.asm"
-  ( cd "$ROOT" && "$RACKET" "$RKTASM" ${RT:+--roundtrip} ${RKTASM_FLAGS:-} $VARIANTS -o "$2" "$src" )
+  # `genrc`, not `rc`: sh has no local variables, and every caller below accumulates its own
+  # failures in `rc`. A name used here too would reset that accumulator once per kernel, so only
+  # the last kernel of a run would decide the exit status.
+  genrc=0
+  ( cd "$ROOT" && "$RACKET" "$RKTASM" ${RT:+--roundtrip} ${RKTASM_FLAGS:-} $VARIANTS -o "$2" "$src" ) || genrc=$?
+  # exit 4: the round trip checked some variants and not others, and said which; whether that ends
+  # the run is this script's choice, not the generator's (RT_UNCHECKED above). 2, 3 and 5 always
+  # end it - 5 is "no variant was checked at all", which no setting here may turn into a pass.
+  if [ "$genrc" -eq 4 ] && [ "${RT_UNCHECKED:-fail}" = warn ]; then genrc=0; fi
+  return $genrc
 }
 lib_objs() { # $1=directory for the objects
   for c in "$ROOT"/rktcrypto_*.c; do b=${c##*/}; ( cd "$ROOT" && $CC -O2 -I. -c -o "$1/${b%.c}.o" "$b" ) || return 1; done
@@ -116,8 +146,24 @@ case "$cmd" in
     IFS=$NL; for row in $(rows "$k"); do IFS=" 	$NL"
       kk=$(echo "$row" | cut -d'|' -f1); out=$(echo "$row" | cut -d'|' -f2)
       tmp=$(mktemp "${TMPDIR:-/tmp}/rktasm-x86-check.XXXXXX")
-      if gen "$kk" "$tmp" && cmp -s "$tmp" "$ROOT/$out"; then echo "check($kk): byte-identical $out"
-      else echo "check($kk): DIFFERS from committed $out"; rc=1; fi
+      # Three outcomes, kept apart because they send a maintainer to different places:
+      #   the generator wrote nothing usable (it refused a variant, or a variant's disassembly
+      #     differs from what the emitter wrote): nothing was compared, so do not say DIFFERS;
+      #   it wrote the file but the round trip is incomplete (exit 4) or did not run at all
+      #     (exit 5, which RT_UNCHECKED=warn does not forgive): the bytes are still compared, and
+      #     the run fails for the round trip and says so, never silently;
+      #   it wrote the file and checked everything: only then does the comparison stand alone.
+      grc=0; gen "$kk" "$tmp" || grc=$?
+      case $grc in
+        0|4|5)
+          if cmp -s "$tmp" "$ROOT/$out"; then echo "check($kk): byte-identical $out"
+          else echo "check($kk): DIFFERS from committed $out"; rc=1; fi
+          # `if`, not `[ ... ] && { ... }`: under set -e a failing test as the whole command of a
+          # line ends the script, and "this kernel's round trip was complete" is not an error
+          if [ "$grc" -eq 4 ]; then echo "check($kk): the round trip did not check every variant (see above); set RT_UNCHECKED=warn to accept that on this machine"; rc=1; fi
+          if [ "$grc" -eq 5 ]; then echo "check($kk): the round trip did not run at all on this machine (see above): the bytes were compared, nothing was assembled and read back"; rc=1; fi ;;
+        *) echo "check($kk): NOT COMPARED, the generator failed (see above)"; rc=1 ;;
+      esac
       rm -f "$tmp"
     done; exit $rc ;;
   gate)

@@ -9,8 +9,8 @@
 
 ;; A driver: it reads the table and prints the audit. Like the other generators here it resolves
 ;; its default path against the current directory, so run it from racket/src/rktasm. The table is
-;; generated from a checkout of Intel XED (see x86/README.md) and is deliberately not committed,
-;; so say what is missing instead of failing on an open error.
+;; generated from a checkout of Intel XED and is committed (x86/data/README.md), so a complete
+;; checkout has it; say what is missing instead of failing on an open error.
 (define table-path
   (let ([argv (current-command-line-arguments)])
     (if (positive? (vector-length argv))
@@ -18,7 +18,7 @@
         (build-path "x86" "data" "xed-x86.rktd"))))
 (unless (file-exists? table-path)
   (printf "x86-audit-table: SKIP (\u672a\u8fd0\u884c): \u627e\u4e0d\u5230 ~a\n" table-path)
-  (printf "  \u8fd9\u5f20\u8868\u7531 Intel XED \u7684\u68c0\u51fa\u751f\u6210\uff0c\u6309\u8bbe\u8ba1\u4e0d\u8fdb\u4ed3\u5e93\uff1b\u751f\u6210\u6b65\u9aa4\u89c1 x86/README.md\u3002\n")
+  (printf "  \u8fd9\u5f20\u8868\u662f\u751f\u6210\u7269\uff0c\u5e76\u4e14\u5165\u5e93\uff1b\u7528 sh x86/data/prepare-xed.sh regen \u518d\u751f\u6210\uff08\u9489\u5728 x86/data/xed-pin.rktd\uff09\u3002\n")
   (printf "  \u8981\u4ece\u522b\u5904\u8dd1\uff0c\u628a\u8868\u7684\u8def\u5f84\u4f5c\u4e3a\u7b2c\u4e00\u4e2a\u53c2\u6570\u4f20\u8fdb\u6765\u3002\n")
   (exit 0))
 (define T (with-input-from-file table-path read))

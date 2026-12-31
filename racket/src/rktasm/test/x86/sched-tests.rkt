@@ -14,11 +14,11 @@
                   sched-model-name model-latency model-port model-port-capacity))
 
 ;; The instruction table x86/data/xed-x86.rktd is generated from a checkout of Intel XED by
-;; driver/x86-xed-convert.rkt and is not in the tree (.gitignore). Without it nothing here can
+;; driver/x86-xed-convert.rkt and is committed, so a complete checkout has it. Without it nothing here can
 ;; run: say so and stop, as a skip (the same as test/x86/alloc-tests.rkt).
 (define-runtime-path spec-file "../../x86/data/xed-x86.rktd")
 (unless (file-exists? spec-file)
-  (printf "SKIP (未运行): sched-tests: ~a 不存在 (由 Intel XED 检出生成, 不入库)\n"
+  (printf "SKIP (未运行): sched-tests: ~a 不存在 (生成表, 应已入库; 用 sh x86/data/prepare-xed.sh regen 再生成)\n"
           (simplify-path spec-file))
   (when (getenv "ASMP_REQUIRE_NATIVE")
     (eprintf "ASMP_REQUIRE_NATIVE 已设, 但 sched-tests 跑不了\n")

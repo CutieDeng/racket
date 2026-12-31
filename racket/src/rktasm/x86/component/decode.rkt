@@ -5,6 +5,7 @@
 ;; compiles it once per instance (x86/util/decode.rkt make-decoder), and implements the
 ;; x86-decode interface.
 (require "../util/decode.rkt"
+         "../util/data-file.rkt"
          "../../system/util/config.rkt")
 (provide make-x86-decode-implementation)
 
@@ -14,9 +15,10 @@
   (define the-decoder #f)
   (define (decoder)
     (unless the-decoder
+      ;; a missing table is an incomplete checkout, not a defect (x86/util/data-file.rkt)
       (unless (file-exists? path)
-        (error 'x86-decode "~a missing: generate it with racket driver/x86-xed-decode-gen.rkt <xed-checkout>"
-               path))
+        (raise-x86-data-missing "decoder table" path
+                                #:found (if (directory-exists? path) 'directory 'nothing)))
       (set! the-decoder
             (make-decoder (call-with-input-file path read)
                           #:controls (or (x86-decode-config-controls cfg) default-controls))))
@@ -24,4 +26,8 @@
   (define (x86-decode-one bs start [end (bytes-length bs)])
     (decode-insn (decoder) bs start end))
   (define (x86-decode-ready?) (file-exists? path))
-  (x86-decode-impl x86-decode-one x86-decode-ready?))
+  ;; load the table now, so a caller that wants to report a missing one before doing anything
+  ;; else gets the exception (and with it the path) instead of having to force the load by
+  ;; decoding something
+  (define (x86-decode-load!) (void (decoder)))
+  (x86-decode-impl x86-decode-one x86-decode-ready? x86-decode-load!))

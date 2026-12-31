@@ -11,9 +11,16 @@
 ;; LAHF), avx2 is x86-64-v3 (AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE), avx512 is
 ;; x86-64-v4 (AVX512F, BW, CD, DQ; VL is the 128- and 256-bit sets of each).
 ;;
-;; The extensions are the CPUID features racket/src/crypto/rktcrypto_cpu.c tests before a
-;; kernel is called (RKTCRYPTO_CPU_X86_AESNI, _PCLMUL, _SHA, _VAES, _VPCLMULQDQ, _BMI2ADX,
-;; _IFMA): add a set here together with the run-time test for it.
+;; The extensions are instruction sets whose presence the caller of a kernel tests at run time
+;; before it calls it. For the rktcrypto kernels that test is in racket/src/crypto/rktcrypto_cpu.c
+;; (RKTCRYPTO_CPU_X86_AESNI, _PCLMUL, _SHA, _VAES, _VPCLMULQDQ, _BMI2ADX, _IFMA, _BF16); a caller
+;; outside rktcrypto does its own. Adding a set here says "a caller tests for this", nothing
+;; more: it does not add the test, and the back end never emits a CPUID check of its own. So add
+;; a set here only together with the run-time test in whatever calls the kernel.
+;;   AVX512_BF16_128/256/512 (VDPBF16PS, VCVTNE2PS2BF16, VCVTNEPS2BF16 - the whole AVX512-BF16
+;;   set, CPUID.(EAX=07H,ECX=1):EAX[5]) is tested by RKTCRYPTO_CPU_X86_BF16, added on 2026-12-25
+;;   for callers outside rktcrypto; rktcrypto itself has no bf16 kernel yet.
+;;   AVX10.2's bf16 sets (AVX10_2_BF16_*: VADDBF16, VMULBF16, ...) are NOT this set and stay out.
 ;;
 ;; .simd chooses the vector register pool of a function; it does not declare the instruction
 ;; sets of its body (kernels at the default level use AVX-512 instructions on zmm0-zmm15, and
@@ -40,4 +47,5 @@
 (extension
    AES PCLMULQDQ SHA ADOX_ADCX AVXAES VAES
    VPCLMULQDQ AVX512_IFMA_128 AVX512_IFMA_256 AVX512_IFMA_512 AVX512_VAES_128 AVX512_VAES_256
-   AVX512_VAES_512 AVX512_VPCLMULQDQ_128 AVX512_VPCLMULQDQ_256 AVX512_VPCLMULQDQ_512)
+   AVX512_VAES_512 AVX512_VPCLMULQDQ_128 AVX512_VPCLMULQDQ_256 AVX512_VPCLMULQDQ_512
+   AVX512_BF16_128 AVX512_BF16_256 AVX512_BF16_512)

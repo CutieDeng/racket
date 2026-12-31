@@ -130,7 +130,7 @@
   #:transparent)
 
 ;; x86/component/decode.rkt (只由 driver/wiring-x86.rkt 组装): 解码表 xed-decode.rktd 所在目录
-;; (driver/x86-xed-decode-gen.rkt 生成, 不入库) 与解码控制字段 (#f = x86/util/decode.rkt 的
+;; (driver/x86-xed-decode-gen.rkt 从固定的 XED 版本生成, 并且入库, 见 x86/data/README.md) 与解码控制字段 (#f = x86/util/decode.rkt 的
 ;; default-controls; 否则 hasheq 字段 -> 值, 见那里的说明)
 (struct x86-decode-config
   (data-dir

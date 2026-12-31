@@ -34,6 +34,10 @@ static unsigned rktcrypto_cpu_detect(void)
     if ((b & (1u << 8)) && (b & (1u << 19))) f |= RKTCRYPTO_CPU_X86_BMI2ADX;   /* BMI2 + ADX */
     if (b & (1u << 21)) f |= RKTCRYPTO_CPU_X86_IFMA;                          /* AVX512_IFMA */
   }
+  /* AVX512_BF16 is reported by leaf 7 subleaf 1, not subleaf 0. */
+  if (__get_cpuid_count(7, 1, &a, &b, &c, &d)) {
+    if (a & (1u << 5))  f |= RKTCRYPTO_CPU_X86_BF16;   /* AVX512_BF16 */
+  }
   /* The OS must have enabled the wider register state (XCR0 via xgetbv): bits 1,2 for
      YMM, 5,6,7 for opmask/ZMM. Without it the AVX families are reported absent. */
   {
@@ -46,7 +50,7 @@ static unsigned rktcrypto_cpu_detect(void)
     if ((xcr0 & 0x6) != 0x6)
       f &= ~(RKTCRYPTO_CPU_X86_AVX2 | RKTCRYPTO_CPU_X86_AVX512 | RKTCRYPTO_CPU_X86_VAES | RKTCRYPTO_CPU_X86_VPCLMULQDQ);
     if ((xcr0 & 0xe6) != 0xe6)
-      f &= ~(RKTCRYPTO_CPU_X86_AVX512 | RKTCRYPTO_CPU_X86_IFMA);
+      f &= ~(RKTCRYPTO_CPU_X86_AVX512 | RKTCRYPTO_CPU_X86_IFMA | RKTCRYPTO_CPU_X86_BF16);
   }
   return f;
 }

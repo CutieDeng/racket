@@ -19,7 +19,7 @@ x86-64 没有同等的厂商 JSON 规范；按"数据驱动、固定版本、离
 
 | ARM 侧（AARCHMRS 提供） | x86-64 来源 | 性质与状态 |
 |---|---|---|
-| 指令编码（PATTERN） | **Intel XED datafiles**（`github.com/intelxed/xed`，Apache-2.0；实读 External Release v2026.08.23：`datafiles/` 155 个条目、6.3MB，基表 `xed-isa.txt`（1228 个 ICLASS 块）+ 各扩展目录的 `*-isa.xed.txt`；每条指令是一个 `{ ... }` 块：`ICLASS/CPL/CATEGORY/EXTENSION/ISA_SET/EXCEPTIONS/REAL_OPCODE/ATTRIBUTES/FLAGS/PATTERN/OPERANDS/IFORM`，PATTERN/OPERANDS 成对可重复；格式说明在 `misc/engineering-notes.txt`；`golang.org/x/arch/x86/xeddata` 是可参考的第三方解析器） | 数据；格式**已验证**（本机 shallow clone 实读，scratchpad `xed-parse.rkt` 可解析全部块），版本固定方式与 sha256 待做 |
+| 指令编码（PATTERN） | **Intel XED datafiles**（`github.com/intelxed/xed`，Apache-2.0；实读 External Release v2026.08.23：`datafiles/` 155 个条目、6.3MB，基表 `xed-isa.txt`（1228 个 ICLASS 块）+ 各扩展目录的 `*-isa.xed.txt`；每条指令是一个 `{ ... }` 块：`ICLASS/CPL/CATEGORY/EXTENSION/ISA_SET/EXCEPTIONS/REAL_OPCODE/ATTRIBUTES/FLAGS/PATTERN/OPERANDS/IFORM`，PATTERN/OPERANDS 成对可重复；格式说明在 `misc/engineering-notes.txt`；`golang.org/x/arch/x86/xeddata` 是可参考的第三方解析器） | 数据；格式**已验证**；版本固定方式与 sha256 **已落地**（2026-12-25，`x86/data/xed-pin.rktd` + `x86/data/prepare-xed.sh`，转换后的两张 `.rktd` 入库，见 `x86/data/README.md`） |
 | CPUID 位 → ISA 集（dispatch 表的真源） | 同仓 `datafiles/cpuid.xed.txt` 与各扩展目录的 `cpuid.xed.txt`：`XED_ISA_SET_AES: aes.1.0.ecx.25`、`XED_ISA_SET_PCLMULQDQ: pclmulqdq.1.0.ecx.1` 这样的 leaf.subleaf.reg.bit 映射 | 数据，**已验证**；可直接生成 `rktcrypto_cpu.c` 的 x86 检测表（XGETBV 的 OS 状态位须另加） |
 | 操作数定义（寄存器类、宽度、立即数） | 同上 `OPERANDS` 行，实例：`SHA1MSG1`：`REG0=XMM_R():rw:dq:i32 REG1=XMM_B():r:dq:i32`；`ADD`（内存目的形）：`MEM0:rw:v REG0=GPRv_R():r`——每个操作数带 **r/w/rw**、宽度码（`v`=操作数尺寸随模式、`d`/`q`/`dq`）、元素类型 | 数据，**已验证**；比 ARM 侧"按字段名猜 def/use"更准 |
 | use/def 语义 | 同上 r/w 属性 + 隐式操作数 + `FLAGS:` 行，实例：`ADCX`：`FLAGS: MUST [ CF-TST CF-MOD ]`（只读写 CF）；`ADD`：`MUST [ of-mod sf-mod zf-mod af-mod pf-mod cf-mod ]` | 数据，**已验证**；x86 的两地址与部分标志更新正需要这层 |
@@ -31,6 +31,7 @@ x86-64 没有同等的厂商 JSON 规范；按"数据驱动、固定版本、离
 | 性能持平基线 | **OpenSSL 3.2.6**（lan-11 已装，`openssl speed -evp`） | 实测基线 |
 
 来源的边界：XED datafiles、58455 的表、uops.info XML 是**数据**，与 AARCHMRS 压缩包同类——固定版本、记 sha256、提交到 `data/`（若许可允许再分发；uops.info 若不允许，则只提交我们转换后的 `.rktd` 并记录来源版本），不违反"不 vendor 外部代码"。llvm-mc/llvm-mca 只在开发期使用。
+XED 这一条 2026-12-25 按本段落地：入库的是我们转换后的两张 `.rktd`（不是 XED 的 datafiles 本身），固定版本与 datafiles 的 sha256 记在 `x86/data/xed-pin.rktd`，Apache-2.0 要求的许可副本与版权声明随表入库（`x86/data/LICENSE.xed-apache-2.0` 与表头注释）。
 
 ## 2. 组织方式：独立的 x86-64 处理模块（2026-10-20 用户定）
 
@@ -87,8 +88,12 @@ x86-64 模块需要的部件（对应 ARM 侧的层，但独立实现）：
 - X1c 门禁接入 `regen.sh`：`gate-x86`（lan-11 原生，等价 Phase E 的 `ELF_NATIVE`）。
 
 **X1-1 已落地（2026-10-21，已验证）**——物理寄存器模式的端到端闭环：
-- 模块文件 `rktasm/x86/{spec,parse,emit,as}.rkt`（见 `x86/README.md`）；`data/xed-x86.rktd` 为生成物不入库
-  （`.gitignore`），从 pin 住的 XED checkout 用 `xed-convert.rkt` 再生。`.for var, lo, hi` / `${expr}`
+- 模块文件 `rktasm/x86/{spec,parse,emit,as}.rkt`（见 `x86/README.md`）；`data/xed-x86.rktd` 为生成物，
+  从 pin 住的 XED checkout 用 `xed-convert.rkt` 再生。**2026-12-25 起入库**（§1 定的交付形式：固定版本 +
+  sha256 + 转换后的 `.rktd` 入树）：固定 v2026.08.23（提交 0bcb6237345c5066726dcc08b3d87928df3b5b26）、
+  datafiles 清单 sha256 记在 `x86/data/xed-pin.rktd`、一条再生成命令 `sh x86/data/prepare-xed.sh regen`、
+  Apache-2.0 归属在 `x86/data/LICENSE.xed-apache-2.0` 与每张表的表头注释；理由与实测体积见
+  `x86/data/README.md`（两张表在 git 里实测 329.66 KiB，本仓 pack 442.12 MiB，占 0.073%）。`.for var, lo, hi` / `${expr}`
   直接复用 `parser/util/unroll.rkt`（唯一与 AArch64 管线共享的代码）。
 - 首个内核 `crypto/asm/x86/sha256.asm`（SHA-NI，从已验证的 intrinsics 逐条转写，状态驻寄存器跨块）→
   `rktcrypto_sha256_x86.S`，`rktcrypto_sha256.c` 在 x86-64 ELF 上分派；守卫 `__x86_64__ && __ELF__`，

@@ -9,7 +9,8 @@
 (require racket/cmdline racket/string racket/port
          "wiring-x86.rkt"
          "../x86/util/decode.rkt"
-         "../x86/util/disasm.rkt")
+         "../x86/util/disasm.rkt"
+         "../x86/util/data-file.rkt")
 
 (define (num s) (if (regexp-match? #rx"^0[xX]" s) (string->number (substring s 2) 16) (string->number s)))
 (define base 0)
@@ -25,9 +26,11 @@
    [("--hex") h "decode these hex bytes instead of a file" (set! hex h)]
    #:args ([f #f]) f))
 
-(unless (x86-decode-ready?)
-  (eprintf "x86-disasm: the decoder table x86/data/xed-decode.rktd is missing; generate it with\n  racket driver/x86-xed-decode-gen.rkt <xed-checkout>\n")
-  (exit 2))
+;; Load the table before anything is read, so a missing one is reported first. It is an
+;; incomplete checkout, not a defect and not a bad input: the same message the assembler driver
+;; prints, with the path the wiring actually used (x86/util/data-file.rkt).
+(with-handlers ([exn:fail:x86-data? (lambda (e) (eprintf "rktasm/x86: ~a\n" (exn-message e)) (exit 2))])
+  (x86-decode-load!))
 (define bs
   (cond
     [hex (apply bytes (for/list ([h (string-split (regexp-replace* #rx"0x|," hex " "))]) (string->number h 16)))]

@@ -19,6 +19,7 @@ enum {
   RKTCRYPTO_CPU_X86_VPCLMULQDQ = 1u << 6,
   RKTCRYPTO_CPU_X86_BMI2ADX = 1u << 7,   /* MULX + ADCX/ADOX */
   RKTCRYPTO_CPU_X86_IFMA   = 1u << 8,   /* AVX512_IFMA (with the AVX-512 state) */
+  RKTCRYPTO_CPU_X86_BF16   = 1u << 9,   /* AVX512_BF16 (with the AVX-512 state) */
   RKTCRYPTO_CPU_X86_SSSE3  = 1u << 14,  /* pshufb and friends (the SSE tier of the kernels) */
   RKTCRYPTO_CPU_X86_SSE2   = 1u << 15,  /* always set on x86-64; a bit so the harnesses can switch the SSE2 kernels off */
   RKTCRYPTO_CPU_X86_SSE41  = 1u << 16,  /* pblendw in the SHA-NI kernel */

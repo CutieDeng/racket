@@ -5,10 +5,11 @@
 `../docs/x86-64-backend-plan.md`。下文路径相对 `racket/src/rktasm`；入口与生成器在 `driver/`，
 本目录按 util / component 分层（`../docs/design-structure.md` §0）。
 
-- `driver/x86-xed-convert.rkt <xed-checkout> <out.rktd>`：从 Intel XED datafiles 生成规范表
+- `driver/x86-xed-convert.rkt [--version V] [--commit C] <xed-checkout> <out.rktd>`：从 Intel XED datafiles 生成规范表
   （ICLASS/ISA_SET/EXTENSION/FLAGS/ATTRIBUTES/OPERANDS，PATTERN 原样保留供后置的编码器）。
+  固定版本、sha256、许可归属与一条再生成命令见 `x86/data/README.md`；两张生成表**入库**。
 - `x86/component/spec.rkt`（纯定义在 `x86/util/spec.rkt`）：加载 `x86/data/xed-x86.rktd`（生成物，
-  不入库；由 `driver/x86-xed-convert.rkt` 从 pin 住的 XED checkout 生成），按助记符 + 操作数形状匹配 XED 形式（legacy/VEX 优先于 EVEX/APX，除非操作数
+  入库；由 `driver/x86-xed-convert.rkt` 从 pin 住的 XED checkout 生成，见 `x86/data/README.md`），按助记符 + 操作数形状匹配 XED 形式（legacy/VEX 优先于 EVEX/APX，除非操作数
   本身需要 zmm/k/xmm16+），给出 use/def（显式操作数 + `SUPP` 隐式寄存器，如 `sha256rnds2` 的
   xmm0、`mulx` 的 rdx）与 EFLAGS 读写集。
 - `x86/component/parse.rkt`（纯定义在 `x86/util/parse.rkt`）：内核 DSL（Intel 操作数序、GAS Intel 语法）。`.function NAME [export] ( in:/out:/inout: )`
@@ -19,17 +20,65 @@
   用到 ymm/zmm 时 `ret` 前自动 `vzeroupper`、局部标号改名 `.L<fn>_<label>`）。守卫、符号与段指示、调用后缀、
   文件尾、展开信息的写法来自目标格式数据（`elf`、`coff`，见「目标格式」一节）；一个输出文件可含多个
   （调用约定，目标格式）变体，各在自己的 `#if`/`#elif` 分支里。macOS 的 x86-64 保持 C/intrinsics 路径。
-- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--dump-usedef] [--dump-alloc] [--abi NAME] [--format NAME] [--also ABI:FORMAT]… [--suspicious CATEGORY=ACTION]… [--suspicious-in ABI:CATEGORY=ACTION]… [--suspicious-default ACTION] [--sched] [--sched-only NAME,…] [--sched-model NAME] in.asm`
+- `driver/x86-as.rkt`：驱动。`racket driver/x86-as.rkt [-o out.S] [--roundtrip] [--assembler NAME] [--disassembler NAME] [--tool-timeout SECONDS] [--dump-usedef] [--dump-alloc] [--abi NAME] [--format NAME] [--also ABI:FORMAT]… [--suspicious CATEGORY=ACTION]… [--suspicious-in ABI:CATEGORY=ACTION]… [--suspicious-default ACTION] [--sched] [--sched-only NAME,…] [--sched-model NAME] in.asm`
   （`--abi` 以后的选项见「调用约定」「目标格式」「诊断分级」）。
-  `--roundtrip` 对每个变体各做一次：用 `clang --target=<该目标格式的 assembler-target> -c` 交叉汇编，以
-  `llvm-objdump --x86-asm-syntax=intel`（没有则 `objdump`）读回，比对助记符序列（parse→emit→assemble→disassemble
-  闭环）。比对的一方是发射器逐条上报的指令（`current-instruction-listener`），含该变体约定的序言与尾部
-  （push/pop、`sub`/`add rsp`、向量保存恢复、`vzeroupper`），不再按助记符过滤；两侧只去掉填充（nop 形式与
-  `xchg`）。本机没有 clang、没有反汇编器或 clang 不支持该目标时，该变体打印 `roundtrip: … NOT CHECKED: 原因`。
+  `--roundtrip` 对每个变体各做一次：按该目标格式的 `assembler-target` 汇编成目标文件，再读回，比对助记符序列
+  （parse→emit→assemble→disassemble 闭环）。比对的一方是发射器逐条上报的指令（`current-instruction-listener`），
+  含该变体约定的序言与尾部（push/pop、`sub`/`add rsp`、向量保存恢复、`vzeroupper`），不再按助记符过滤；两侧只
+  去掉填充（nop 形式、`data16`/`cs` 前缀与 `xchg`）。条件码按 XED 的唯一拼法归一（`je`=`jz`，
+  `x86/util/spec.rkt` 的 `canonical-mnemonic`）后**保留条件**：`je` 读回成 `jne` 算不一致。
+
+  汇编器与反汇编器是数据（`config/x86-toolchains.rktd`，`x86/component/toolchain.rkt` 读，
+  `x86/util/toolchain.rkt` 校验与纯计算），两者**独立**选取——目标文件是中立交换格式，clang 汇编的可以用
+  GNU objdump 读回。默认取各自表里第一个「本机装了、且对得上该目标」的条目（`llvm`=clang + llvm-objdump，
+  `gnu`=gcc + GNU objdump）；`--assembler NAME` / `--disassembler NAME` 指定一个，指定表里没有的名字报错退出 1。
+  条目字段：候选程序名（可写成命令，如 `xcrun llvm-objdump`，`{target}` 为目标三元组）、`--version` 必须匹配的
+  正则（Apple 的 `/usr/bin/gcc` 实为 clang、Mac 的 `/usr/bin/objdump` 实为 llvm-objdump，靠它排除）、命令行、
+  目标的给法（`argument`：clang 的 `--target=`；`program`：gcc 没有该选项，程序自身的 `-dumpmachine` 必须与
+  该变体目标同 CPU 同系统）、汇编器「不支持该目标」的 stderr 正则、反汇编输出行的正则（第 1 组为助记符）、
+  助记符改写（见下）、以及每个程序的时限 `timeout`（默认 60 秒，`--tool-timeout` 覆盖）。该时限是**整次调用**的
+  上限，不只是等待被启动的那个进程：管道是继承的，gcc 这类驱动会另起 `as`、`cc1`，被杀之后孙进程仍持有写端，
+  按 EOF 等就变成等孙进程而不是等 `timeout`（`x86/component/toolchain.rkt` 的 `run-bounded`，
+  `test/x86/roundtrip-tests.rkt` 用一个留下子进程的包装脚本实测 2 秒限额确实 2 秒结束）。读输出被截断时该变体一律
+  判「未检查」，截断不会把不一致变成一致。三元组只比 CPU 与系统，
+  vendor/environment 词不参与；系统词表是封闭的，表里没有的词不猜（`triple-system` 返回 `#f`，该变体判为未检查）。
+
+  助记符改写（`mnemonic-rewrite`）只记反汇编器把 imm8 折进名字的拼法，且必须是同一条指令：
+  `vpcmpuq k1,zmm8,zmm2,0x1` 两种 objdump 都读回成 `vpcmpltuq`；GNU objdump 还把 `(V)PCLMULQDQ` 的 imm8 折成
+  `vpclmullqlqdq` 一类（binutils `opcodes/i386-dis.c` 的 `PCLMUL_Fixup`），llvm-objdump 不折。这些折叠名在
+  XED 指令表里**不存在**（`spec-forms` 为 0 条），所以改写不可能把一条真指令变成另一条真指令；
+  `vpcmpeqb`/`vpcmpgtb` 是独立指令，不参与改写。`test/x86/roundtrip-tests.rkt` 对表里每条改写做这项检查
+  （改写后的名字在 XED 表里必须 0 条形式）。代价：发射器若写**有符号**的 `vpcmp{b,w,d,q}` 且 imm8 取 0（eq）或
+  6（gt），反汇编器折出来的 `vpcmpeqd` 一类是真指令、不被改写，这条会被报成不一致——这是误报，但方向是「报错」
+  而不是「放过」，且改写它反而会掩盖真把 `vpcmpd` 写成 `vpcmpeqd` 的缺陷，所以不改写。当前 25 个内核只用到
+  `vpcmpuq`（14 处）与 `vpcmpeqd`（64 处），不触发（`grep -hoE '^        vpcmp[a-z]*' rktcrypto_*.S | sort | uniq -c`）。
+
+  本机没有能产出该目标的汇编器、没有反汇编器、程序超时、或反汇编器在目标文件上失败时，该变体打印
+  `roundtrip: … NOT CHECKED: 原因`，并逐条列出看过的候选程序与它各是什么；**不会**被当成一致。
+  汇编器**告警但仍退出 0**（GNU as 与 clang 都是告警后继续）时，退出码里看不到它，所以把两个程序在成功路径上
+  打印的文本按「可能的混淆代码」一级原样报出（`roundtrip: … possibly confusing code: a program printed this
+  while accepting the output`），不计入退出码、也不丢弃。当前 25 个内核在两条链上都没有这种输出
+  （lan-11：对 24 个 ELF 变体逐个 `gcc -c`，`find … -name '*.err' -size +0 | wc -l` 为 0），所以这是机制而非现存实例。
   检查范围：比对的是助记符序列，期望序列由发射器在写出每条指令时记录。它能查出「汇编器读回的指令与发射器写出的不同」，
-  查不出发射器逻辑本身的错误（序言/尾部的偏移量、pop 顺序、保存的寄存器条数）；这部分由执行门禁检查
-  （`regen-x86.sh gate`、`gate-win64` 的 callee-saved 与结果比对）。
-  退出码：3 有变体不一致，2 汇编器拒绝，4 有变体未检查，0 全部检查且一致。
+  查不出发射器逻辑本身的错误（序言/尾部的偏移量、pop 顺序、保存的寄存器条数），也查不出操作数与立即数的差异
+  （只比名字）；这部分由执行门禁检查（`regen-x86.sh gate`、`gate-win64` 的 callee-saved 与结果比对）。
+  退出码：3 有变体不一致，2 汇编器拒绝，5 一个变体都没检查成（本机根本跑不了 round trip），
+  4 检查了一部分、另一部分未检查，0 全部检查且一致。4 与 5 分开是因为「只检查了一部分」可以由上层
+  按本机情况接受（`regen-x86.sh` 的 `RT_UNCHECKED=warn`），而「一个都没检查」不可以：上层的这个开关
+  不得把「没跑 round trip」的运行变成通过。`RT_UNCHECKED` 只认 `fail`（默认）与 `warn`，别的取值
+  （`Warn`、`true`、带尾空格）按调用方的错误报，`regen-x86.sh` 退出 2，不当成 `fail` 读。
+  失败分三类，按异常类型区分（`driver/x86-as.rkt` 的 `report-failure`）：对输入的诊断（一行，指出输入
+  文件与行号）；生成表缺失（`x86/util/data-file.rkt` 的 `exn:fail:x86-data`，见下）；其余一律按 rktasm
+  的内部错误报，措辞不变。
+  环境变量（在装配层 `driver/wiring-x86.rkt` 读，默认值即树里的位置）：`ASMP_X86_DATA` 生成表目录
+  （默认 `x86/data`）、`ASMP_X86_CONFIG` 配置数据目录（默认 `config`）。后者对驱动自己读的
+  `x86-abi.rktd`/`x86-object-formats.rktd`/`x86-diagnostics.rktd`/`x86-toolchains.rktd` 与组件读的
+  `x86-assembler-names.rktd`/`x86-isa-levels.rktd` 一视同仁（驱动从装配层取同一个目录），缺文件时
+  按环境问题报（同 `exn:fail:x86-data`，措辞里说明它是手写入库的配置数据），不报成「输入读不了」。
+
+生成表缺失不是 rktasm 的缺陷，也不是对输入的诊断，而是检出不完整：驱动单独报一条，指出缺的文件与写出
+它的命令（`sh x86/data/prepare-xed.sh regen`；表目录被 `ASMP_X86_DATA` 搬走时命令带上 `XED_OUT=<该目录>`）。表在而读不出来（截断、损坏）仍按内部错误报。两张表的
+固定版本、sha256、许可归属与入库理由见 `x86/data/README.md`。
 
 内核源在 `racket/src/crypto/asm/x86/<kernel>.asm`，维护脚本 `racket/src/crypto/asm/x86/regen-x86.sh`
 （`regen <kernel>` / `check [kernel]`（字节级再生稳定）/ `gate [kernel]`（仅 x86-64 Linux：
@@ -44,7 +93,7 @@ gcc 编 harness + 已提交 `.S`，对 C/intrinsics oracle 差分 + KAT + `BENCH
   整数结果 rax rdx、向量结果 xmm0 xmm1；
   一个 vreg 全函数一个物理寄存器（不切分活跃区间）；节点顺序=首次出现顺序，再生字节稳定。
   池：GPR 15 个（无 rsp）、向量 xmm0–15、掩码 k1–k7。`driver/x86-as.rkt --dump-alloc` 打印映射。
-  主机端检查 `test/x86/alloc-tests.rkt`（不需 x86 硬件；需要 `x86/data/xed-x86.rktd`）。
+  主机端检查 `test/x86/alloc-tests.rkt`（不需 x86 硬件；需要 `x86/data/xed-x86.rktd`，已入库）。
   16/8 位视图的纯写（`mov w.a, w.b`、`setc b.a`、`mov ax, 1`、`xor w.a, w.a`，含隐式的 `cwd` 等）保留寄存器其余位
   （32 位写清零高 32 位，仍是纯定义）：分配器按寄存器做一次「此后被读到多高」的后向分析（0/8/16/64 位），之后
   有更宽的读时该写同时计为 use（旧值跨该写活跃、与该写同一 web）；之后只读不超过所写宽度时仍是纯定义。只有经
@@ -209,8 +258,8 @@ rip 只有控制转移会写，而控制转移都是屏障）。
 `ASMP_SCHED_DEBUG=1` 每个区段向 stderr 打一行 `[sched] <函数>: region n=<条数> moved=<位置变了的条数>`，
 每条屏障再打一行 `[sched] <函数>: barrier <指令>: <理由>`（见上「屏障」一节）。
 
-**代价**。结构上的那部分与机器无关：接线在默认路径（不调度）上多装 7 个 rktasm 模块
-（`driver/wiring-x86.rkt` 从 8 个涨到 15 个：调度器的 pass、组件、模型格式、regkey 与解析）。这是「每个接口
+**代价**。结构上的那部分与机器无关：接线在默认路径（不调度）上多装 8 个 rktasm 模块
+（`driver/wiring-x86.rkt` 从 8 个涨到 16 个：调度器的 pass、组件、模型格式、regkey 与解析，以及数据文件定位）。这是「每个接口
 都由 wiring 装配」这条规则的固定代价，没有改：按需装配要么绕过组件层，要么把接口声明搬出 util，两样都破坏
 `test/structure-test.rkt` 查的分层。建图是区段内两两比较（O(n²)），所以单一大区段的函数最贵；
 `ASMP_SCHED_MAXDIST` 限制的只是挑选时离原序的距离，**不改变已经建好的依赖图**，压不下内存。
@@ -263,7 +312,8 @@ MAXDIST=64 为 46.2 s / 407 MB。要当基准用就得在空闲机器上重测�
 
 `x86/util/decode.rkt` 是由 Intel XED 数据文件驱动的 x86-64 解码器：XED 的长度解码（`xed-ild.c`）
 照 64 位路径移植，指令形式、非终结符、宏、字段直接解释 XED 的 datafiles。表
-`x86/data/xed-decode.rktd` 由 `driver/x86-xed-decode-gen.rkt <xed-checkout>` 生成（不入库）；
+`x86/data/xed-decode.rktd` 由 `driver/x86-xed-decode-gen.rkt <xed-checkout>` 生成（入库，见
+`x86/data/README.md`）；
 `x86/util/disasm.rkt` 给 LLVM 写法的 Intel 文本；`x86/component/decode.rkt` 实现接口 `x86-decode`；
 命令行 `driver/x86-disasm.rkt`。设计、与 llvm-objdump / libLLVM 的对照数据和分歧分类见
 `../docs/x86-decoder.md`。
@@ -319,7 +369,7 @@ xmm8–31、k0–7）入口值未定义，报错并指出读它的指令。`push
 ## 调用约定
 
 调用约定是一份数据：`config/x86-abi.rktd`（与 AArch64 的 `config/abi.rktd` 同目录；模块目录 `x86/` 下按
-结构规则只能有 util/、component/、data/，而 `x86/data/` 是被忽略的生成数据；每个约定一个 `(NAME (FIELD VALUE ...) ...)`，字段说明在文件头），
+结构规则只能有 util/、component/、data/，而 `x86/data/` 是生成的数据表，且入库，见 `x86/data/README.md`；每个约定一个 `(NAME (FIELD VALUE ...) ...)`，字段说明在文件头），
 由组件 `x86/component/abi.rkt` 的 `load-x86-abi PATH NAME` 读入，结构与校验（`datum->abi`）在
 `x86/util/abi.rkt`；分配器与发射器不读文件，由驱动选出后传入。校验在读入时做，不通过即报错：未知字段、
 缺字段、重复字段、不是 64 位通用寄存器/`xmmN`/`kN` 的名字、同一寄存器既 callee-saved 又 caller-saved、
@@ -427,7 +477,8 @@ avx2/ssse3，共 9 个函数）把 rdx 写在第 3 个实参位置（sysv 的位
 驱动：`--format NAME`（默认 `elf`）与 `--abi` 一起给出第一个变体，`--also ABI:FORMAT`（可重复）追加变体；
 输出为 `#if 守卫1 … #elif 守卫2 … #endif`，两个变体的守卫相同则报错。只有一个变体时输出与此前逐字节相同。
 多于一个变体时诊断消息前加 `[约定名] `。`--roundtrip` 对每个变体各检查一次（见上）。格式数据另有字段
-`assembler-target`（`elf`：`x86_64-unknown-linux-gnu`；`coff`：`x86_64-pc-windows-gnu`），供 round trip 选汇编目标。
+`assembler-target`（`elf`：`x86_64-unknown-linux-gnu`；`coff`：`x86_64-pc-windows-gnu`），供 round trip 选汇编目标
+与选汇编器（`config/x86-toolchains.rktd`，见上）。
 
 发射阶段对输入的拒绝（COFF 下函数体移动 rsp：`unwind-frame`；帧达到 `unprobed-frame-limit`：`frame-limit`；
 两个变体守卫相同：`variant-guard`）与分配阶段的诊断是同一种异常（`exn:fail:x86-alloc`，带记录，消息前缀
@@ -454,7 +505,16 @@ win64 的已知限制：不生成栈探测（帧受 `unprobed-frame-limit` 限�
   的 `c`）；解析结束时对全文件的发射名（函数名、块名、标号发射名）做唯一性检查，撞名报错并指明两处来源，
   不改变改名方案。
 - `config/x86-assembler-names.rktd` 的 `gas` 组（30 个名字）凭记忆列出，未对照 GNU as 源码；`llvm` 组由
-  `driver/x86-asm-names-gen.rkt` 从 LLVM 源码生成。
+  `driver/x86-asm-names-gen.rkt` 从 LLVM 源码生成。GNU as 另有保留名而本表未列时，round trip 的 `gnu` 汇编器
+  会以「汇编器拒绝」（退出码 2）报出来，不会静默；只在本机装了 gcc 时才查得到。
+- round trip 的 COFF 变体在只有 gcc 的机器上判为未检查：gcc 只为自身目标汇编，Windows 目标要
+  `x86_64-w64-mingw32-gcc`（表里已列为候选，未在本仓任何机器上验证过）。`regen-x86.sh` 的
+  `RT_UNCHECKED=warn` 用来在这种机器上只跑 ELF 变体的 round trip；它不赦免「一个变体都没检查」
+  （生成器退出码 5），那种情况下无论怎么配都失败。
+- round trip 两侧都丢掉以 `nop`/`data16`/`cs`/`xchg` 开头的助记符当填充，所以发射器真写 `xchg` 时这条不被比对
+  （`test/x86/alloc-tests.rkt` 的 round trip 用例就含一条 `xchg`，期望条数 7/11 正是去掉它之后的数）。
+  当前 25 个内核的 `.asm` 源与产出的 `.S` 里都没有 `xchg`
+  （`grep -hoE '\bxchg\b' asm/x86/*.asm rktcrypto_*.S | wc -l` 为 0），将来用到就是这条检查的盲点。
 - `immediate-semantic-range` 只记录不拦截；其规则依据手册文本，未在硬件上逐条执行验证。
 - 掩码寄存器溢出用 `kmovw` 存取 16 位：依据是手册语义（写掩码的指令全属 AVX512F/DQ/CD 时结果至多 16 位、高位为 0），未在支持 AVX-512
   的硬件上执行验证。
@@ -510,14 +570,24 @@ win64 的已知限制：不生成栈探测（帧受 `unprobed-frame-limit` 限�
 - `(level sse …)`、`(level avx2 …)`、`(level avx512 …)`：按 x86-64 psABI 的微架构级别 v2/v3/v4 列出各级新增的集合
   （sse：基线整数指令、x87、MMX、SSE–SSE4.2、POPCNT、CMPXCHG16B、LAHF；avx2：AVX、AVX2、BMI1、BMI2、F16C、FMA、
   LZCNT、MOVBE、XSAVE；avx512：AVX512F/BW/CD/DQ 的各向量长度）。
-- `(extension …)`：级别之外、调用方在运行时检测的集合，即 `racket/src/crypto/rktcrypto_cpu.c` 的
-  AESNI、PCLMUL、SHA、VAES、VPCLMULQDQ、BMI2ADX、IFMA 对应的 isa-set。新增一项时同时加运行时检测。
+- `(extension …)`：级别之外、调用方在运行时检测的集合。rktcrypto 的内核由
+  `racket/src/crypto/rktcrypto_cpu.c` 检测（AESNI、PCLMUL、SHA、VAES、VPCLMULQDQ、BMI2ADX、IFMA、BF16
+  对应的 isa-set）；rktcrypto 之外的调用方自己检测。列在这里只表示「有调用方会检测它」，后端自己从不发射
+  CPUID 检查，所以新增一项必须同时在调用它的那一侧加运行时检测。
+  - `AVX512_BF16_128/256/512`（2026-12-25 加）：AVX512-BF16 全集，正好三个指令类 `VDPBF16PS`、
+    `VCVTNE2PS2BF16`、`VCVTNEPS2BF16`（**已验证**：固定版本的表里这三个 isa-set 只对应这三个类），
+    CPUID.(EAX=07H,ECX=1):EAX[5]，由 `rktcrypto_cpu.c` 的 `RKTCRYPTO_CPU_X86_BF16`
+    检测（2026-12-25 加，leaf 7 subleaf 1，OS 未开 ZMM 状态时与 AVX512/IFMA 一并清除）。
+    rktcrypto 自己还没有 bf16 内核。AVX10.2 的 bf16 集合（`AVX10_2_BF16_*`：
+    `VADDBF16`、`VMULBF16` 等）是**另一个指令集**，不在白名单内。
 
 `.simd` 选的是向量寄存器池，不是函数体的指令集声明：现有内核在默认级别（sse）的函数里对 zmm0–zmm15 用
 AVX-512 指令，由调用方检测 CPU。所以判定是「isa-set 在任一级别或扩展列表里」，与函数自己的 `.simd` 无关；
 级别分开列是为以后函数能声明所需指令集时使用。每条指令的 isa-set 可用 `--dump-usedef` 查看。表里其余的集合
 （AVX10.2、APX、AMX、AVX512_VBMI/VNNI/FP16/BITALG/…、GFNI、SHA512、SM3/SM4、XOP、系统指令等）一律记
-`isa-beyond-simd-level`。
+`isa-beyond-simd-level`。白名单只决定记不记这一条，不影响选形式与逐字段校验：`vdpbf16ps` 的 `{1to16}`
+元素数、`{k}{z}` 的位置、内存操作数的宽度在白名单改动前后完全一样（**已验证**，`test/x86/alloc-tests.rkt`
+指令集一节）。
 
 `value-independent-idiom` 的写法清单（按手册逐条核对：两个源是同一寄存器，或立即数决定结果）：
 `sbb r, r`（结果是 −CF）；`pcmpeq{b,w,d,q} x, x`、`vpcmpeq* d, s, s`（含写掩码寄存器的 EVEX 形式）、
@@ -566,8 +636,8 @@ rsp 相对访问、函数末尾落空等——这些会产生错码。
 操作数时是 SSE2 指令（表里的类 MOVSD_XMM/CMPSD_XMM），不带操作数时是串指令，按操作数区分。`prefetchw`
 在 XED 的 `xed-amd-prefetch.txt` 里，而转换器原先只读文件名含 `isa` 的数据文件；`driver/x86-xed-convert.rkt`
 现在另从该文件只取 PREFETCHW 这一个类（同文件的 NOP 0F 0D 形式与保留编码不取，其余非 isa 文件仍不读），
-生成的表比原来多 1 个类，原有 1932 个类逐项不变。`x86/data/xed-x86.rktd` 不入库，需要重新生成才有
-`prefetchw`；旧表下它仍按未知指令报错。
+生成的表比原来多 1 个类，原有 1932 个类逐项不变（固定版本 v2026.08.23 下共 1933 个类、10 886 个
+form）。`x86/data/xed-x86.rktd` 入库，所以 `prefetchw` 直接可用；用更早的表再生成则它仍按未知指令报错。
 
 ## 操作数文法与逐字段校验
 

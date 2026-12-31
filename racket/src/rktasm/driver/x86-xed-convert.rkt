@@ -1,13 +1,21 @@
 #lang racket/base
 ;; XED ISA datafiles -> normalized x86 instruction table (.rktd); the x86 module's counterpart of
-;; driver/gen-encoding-fields.rkt. Reads an Intel XED checkout (not vendored yet; see docs/x86-64-backend-plan.md §1).
+;; driver/gen-encoding-fields.rkt. Reads an Intel XED checkout (the pinned release of
+;; x86/data/xed-pin.rktd, prepared by x86/data/prepare-xed.sh; see docs/x86-64-backend-plan.md §1).
 ;;   (iclass . #hash((category . C) (forms . (form ...))))
 ;;   form = (isa-set extension flags attributes operands pattern)
 ;;   operand = (role lookup action width xtype implicit?)   role: REG0/REG1/MEM0/IMM0/... ; lookup: GPRv_R / XMM_B3 / XED_REG_RDX ...
-;; usage: racket driver/x86-xed-convert.rkt <xed-dir> <out.rktd>
-(require racket/list racket/string racket/file racket/pretty)
-(define xed (vector-ref (current-command-line-arguments) 0))
-(define out (vector-ref (current-command-line-arguments) 1))
+;; usage: racket driver/x86-xed-convert.rkt [--version V] [--commit C] <xed-dir> <out.rktd>
+;; The checkout is the one x86/data/prepare-xed.sh prepares (pinned version, sha256 checked);
+;; the output carries the attribution header of driver/x86-xed-checkout.rkt, whose identity is
+;; the checkout's own unless --version/--commit say otherwise (see that file).
+(require racket/list racket/string racket/file racket/pretty "x86-xed-checkout.rkt")
+(define-values (positional id-version id-commit)
+  (xed-gen-command-line (current-command-line-arguments)
+                        "racket driver/x86-xed-convert.rkt [--version V] [--commit C] <xed-dir> <out.rktd>"
+                        2 2))
+(define xed (car positional))
+(define out (cadr positional))
 ;; The instruction files are the ones named *isa*.txt. XED keeps some instructions in files
 ;; with other names; of those only the classes listed here are read, (file class ...). The
 ;; rest (AMD system and 3DNow! instructions, alternative NOP encodings, ...) stays out until
@@ -72,7 +80,9 @@
   (define e (hash-ref! table ic (lambda () (make-hash (list (cons 'category cat) (cons 'forms '()))))))
   (hash-set! e 'forms (append (hash-ref e 'forms) (block->forms b))))
 (with-output-to-file out #:exists 'truncate
-  (lambda () (pretty-write (for/list ([k (sort (hash-keys table) symbol<?)]) (cons k (hash-ref table k))))))
+  (lambda ()
+    (write-xed-attribution xed "driver/x86-xed-convert.rkt" #:version id-version #:commit id-commit)
+    (pretty-write (for/list ([k (sort (hash-keys table) symbol<?)]) (cons k (hash-ref table k))))))
 (define nforms (for/sum ([(k v) table]) (length (hash-ref v 'forms))))
 (printf "iclasses ~a, forms ~a, written ~a (~a KB)\n" (hash-count table) nforms out (quotient (file-size out) 1024))
 ;; coverage of non-APX forms for the first kernels, grouped by ISA set

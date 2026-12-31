@@ -1,6 +1,7 @@
 #lang racket/base
-;; Intel XED checkout -> decoder table x86/data/xed-decode.rktd (generated, not committed).
-;;   racket driver/x86-xed-decode-gen.rkt <xed-dir> [out.rktd]
+;; Intel XED checkout -> decoder table x86/data/xed-decode.rktd (generated and committed; the
+;; checkout is the pinned release of x86/data/xed-pin.rktd, prepared by x86/data/prepare-xed.sh).
+;;   racket driver/x86-xed-decode-gen.rkt [--version V] [--commit C] <xed-dir> [out.rktd]
 ;;
 ;; Which datafiles are read follows XED's default build (xed_mbuild.py): datafiles/files.cfg,
 ;; datafiles/files-xregs.cfg, the extensions added by _add_normal_ext(env,'...') in
@@ -8,8 +9,15 @@
 ;; on by default). Both lists are read from the checkout, so a newer XED is followed without
 ;; editing this file. Within a cfg, paths are relative to the cfg's directory.
 ;;
-;; Output: one hasheq (read back with `read`):
-;;   source        (xed-dir commit)
+;; Output: an attribution header (driver/x86-xed-checkout.rkt) and one hasheq (read back with
+;; `read`, to which the header is whitespace):
+;;   source        (xed-version commit)   the release the datafiles belong to: --version/--commit
+;;                                       where the caller gave them (prepare-xed.sh does, once
+;;                                       the sha256 matched the pin), else the checkout's own
+;;                                       VERSION and .git/HEAD, "unknown" where it does not say.
+;;                                       The path of the checkout is deliberately NOT recorded:
+;;                                       this file is committed, and a local path in it would
+;;                                       make the table differ from machine to machine.
 ;;   spine         ISA() rule tokens of the highest-priority dec-spine
 ;;   nts           hash name -> list of (lhs rhs)    from all dec-patterns files, in file order
 ;;   nt-dups       names defined in more than one dec-patterns file (merged by appending rules)
@@ -21,16 +29,16 @@
 ;;   registers     list of (name class bits max-enclosing ordinal high?)
 ;;   maps          list of (name space esc mapopc mapno modrm disp imm opcpos)
 (require racket/list racket/string racket/file racket/path racket/pretty
-         "../x86/util/xed-data.rkt")
+         "../x86/util/xed-data.rkt" "x86-xed-checkout.rkt")
 
-(define args (current-command-line-arguments))
-(unless (<= 1 (vector-length args) 2)
-  (eprintf "usage: racket driver/x86-xed-decode-gen.rkt <xed-dir> [out.rktd]\n")
-  (exit 2))
-(define xed (simplify-path (path->complete-path (vector-ref args 0))))
+(define-values (positional id-version id-commit)
+  (xed-gen-command-line (current-command-line-arguments)
+                        "racket driver/x86-xed-decode-gen.rkt [--version V] [--commit C] <xed-dir> [out.rktd]"
+                        1 2))
+(define xed (simplify-path (path->complete-path (car positional))))
 (define out
-  (if (= (vector-length args) 2)
-      (vector-ref args 1)
+  (if (= (length positional) 2)
+      (cadr positional)
       (let-values ([(base name dir?) (split-path (resolved-module-path-name
                                                   (variable-reference->resolved-module-path
                                                    (#%variable-reference))))])
@@ -189,14 +197,16 @@
 (define maps
   (remove-duplicates (for*/list ([f (files 'maps)] [l (parse-map-lines (file->lines f))]) l)))
 
-(define commit
-  (let ([h (build-path xed ".git" "HEAD")])
-    (if (file-exists? h) (string-trim (file->string h)) "unknown")))
+;; the identity written into the header and into `source`: the checkout's own unless the
+;; caller gave it (driver/x86-xed-checkout.rkt)
+(define commit (or id-commit (xed-checkout-commit xed)))
+(define xed-version (or id-version (xed-checkout-version xed)))
 
 (make-parent-directory* out)
 (with-output-to-file out #:exists 'truncate
   (lambda ()
-    (write (hasheq 'source (list (path->string xed) commit)
+    (write-xed-attribution xed "driver/x86-xed-decode-gen.rkt" #:version xed-version #:commit commit)
+    (write (hasheq 'source (list xed-version commit)
                    'spine spine
                    'nts (for/hash ([(k v) nts]) (values k v))
                    'nt-dups (reverse nt-dups)
@@ -207,7 +217,7 @@
                    'registers registers
                    'maps maps))))
 
-(printf "xed ~a (~a)\n" xed commit)
+(printf "xed ~a ~a (~a)\n" xed xed-version commit)
 (printf "cfg files ~a; nt files ~a; isa files ~a; spine ~a\n"
         (length cfgs) (length (files 'nt)) (length (files 'isa)) (find-relative-path datafiles spine-file))
 (printf "nonterminals ~a (defined in more than one file: ~a); instructions ~a (UDELETE ~a); forms ~a\n"

@@ -5,18 +5,19 @@
 ;; Parser + spec matching + register allocation on small kernels, asserting the
 ;; properties the SHA-256 bring-up relies on.
 (require racket/list racket/match racket/string racket/system racket/port rackunit "../../x86/util/parse.rkt" "../../x86/component/spec.rkt" "../../x86/util/regalloc.rkt" "../../x86/util/emit.rkt" "../../x86/util/object-format.rkt" "../../x86/component/object-format.rkt" "../../x86/component/abi.rkt" "../../x86/util/abi.rkt" "../../x86/component/diag.rkt" "../../x86/util/diag-policy.rkt" racket/runtime-path)
-(require (only-in "../../x86/util/spec.rkt" widen-address-reads datum->isa-classes datum->assembler-names) racket/file)
+(require (only-in "../../x86/util/spec.rkt" widen-address-reads datum->isa-classes datum->assembler-names) racket/file
+         "../../x86/util/data-file.rkt")
 
-;; The instruction table x86/data/xed-x86.rktd is generated from a checkout of
-;; Intel XED by driver/x86-xed-convert.rkt and is not in the tree (.gitignore).
-;; Without it nothing here can run: say so and stop, as a skip.
+;; The instruction table x86/data/xed-x86.rktd is generated from the pinned Intel XED release by
+;; driver/x86-xed-convert.rkt and IS in the tree (x86/data/README.md), so it is there in a
+;; complete checkout. Without it nothing here can run: say so and stop, as a skip.
 (let ([spec (build-path (let-values ([(base name dir?) (split-path (resolved-module-path-name
                                                                      (variable-reference->resolved-module-path
                                                                       (#%variable-reference))))])
                           base)
                         'up 'up "x86" "data" "xed-x86.rktd")])
   (unless (file-exists? spec)
-    (printf "SKIP (未运行): alloc-tests: ~a 不存在 (由 Intel XED 检出生成, 不入库)\n"
+    (printf "SKIP (未运行): alloc-tests: ~a 不存在 (生成表, 应已入库; 用 sh x86/data/prepare-xed.sh regen 再生成)\n"
             (simplify-path spec))
     (when (getenv "ASMP_REQUIRE_NATIVE")
       (eprintf "ASMP_REQUIRE_NATIVE 已设, 但 alloc-tests 跑不了\n")
@@ -2332,6 +2333,9 @@ over:
 (displayln "alloc-tests: decorator and size keyword checks passed")
 
 ;; ---- an instruction set that no .simd level declares is a suspicious record (default: error)
+;;   vaddbf16 is AVX10.2's bf16 set (AVX10_2_BF16_512), which is a different instruction set from
+;;   AVX512-BF16 (AVX512_BF16_*, the vdpbf16ps group below): no Zen 5 and no listed extension has
+;;   it, so it stays the example of a set outside the whitelist even now that AVX512-BF16 is in it.
 (let ([r (alloc (one "vaddbf16 zmm.v, zmm.v, zmm.v"))])
   (check-equal? (cats r) '(isa-beyond-simd-level))
   (check-regexp-match #rx"belongs to the instruction set AVX10_2_BF16_512, which no .simd level has and which is not a listed extension" (diagnostic-message (car (alloc-result-diagnostics r))))
@@ -2356,8 +2360,20 @@ over:
 ;;   the levels and the extensions the kernels' callers test for: nothing is noted
 (for ([i '("vaesenc zmm.v, zmm.v, zmm.v" "vpclmulqdq zmm.v, zmm.v, zmm.v, 0x11" "vpmadd52luq zmm.v, zmm.v, zmm.v"
            "shlx q.a, q.a, q.p" "adcx q.a, q.p" "andn q.a, q.a, q.p" "popcnt q.a, q.p" "lzcnt q.a, q.p" "movbe q.a, qword ptr [q.p]"
-           "vpternlogq zmm.v, zmm.v, zmm.v, 0x96" "kaddq k.m, k.m, k.n" "vpconflictd zmm.v, zmm.v")])
+           "vpternlogq zmm.v, zmm.v, zmm.v, 0x96" "kaddq k.m, k.m, k.n" "vpconflictd zmm.v, zmm.v"
+           ;; AVX512-BF16 (AVX512_BF16_128/256/512): the whole set is these three instruction
+           ;; classes, at all three vector lengths, with the write mask and the broadcast the
+           ;; table's forms carry. Listed as an extension for callers outside rktcrypto.
+           "vdpbf16ps zmm.v, zmm.v, zmm.v" "vdpbf16ps zmm.v{k.m}{z}, zmm.v, zmm.v"
+           "vdpbf16ps zmm.v, zmm.v, [q.p]{1to16}" "vdpbf16ps zmm.v{k.m}{z}, zmm.v, [q.p]{1to16}"
+           "vdpbf16ps ymm.v, ymm.v, [q.p]{1to8}" "vdpbf16ps xmm.v, xmm.v, [q.p]{1to4}"
+           "vcvtneps2bf16 ymm.w, zmm.v" "vcvtne2ps2bf16 zmm.w, zmm.v, zmm.v")])
   (check-equal? (cats (alloc (one i))) '() i))
+;;   the broadcast of vdpbf16ps follows the element count of the form it matched, as it did
+;;   before the set was whitelisted (the whitelist decides nothing about operand shapes)
+(check-refused
+ '(("vdpbf16ps zmm.v, zmm.v, [q.p]{1to8}" #rx"vdpbf16ps does not take this [{]1toN[}] broadcast [(]with these operands: [{]1to16[}][)]")
+   ("vdpbf16ps zmm.v, zmm.v, qword ptr [q.p]{1to16}" #rx"qword ptr: the memory operand of this instruction is 4 bytes per broadcast element")))
 ;;   the data file is checked when it is read
 (check-exn #rx"level avx2 is missing" (lambda () (datum->isa-classes '((level sse I86) (level avx512 AVX512F_512)))))
 (check-exn #rx"I86 is listed twice" (lambda () (datum->isa-classes '((level sse I86) (level avx2 I86) (level avx512 AVX512F_512)))))
@@ -2511,6 +2527,101 @@ over:
   (check-false (regexp-match? #rx"internal error" (cdr r)))
   (check-false (car r2))
   (check-regexp-match #rx": error: cannot write the output file [^\n]*: it is a directory\n$" (cdr r2)))
+;;   a generated table that is not there: neither an internal error nor a diagnosis of the input,
+;;   but a word about the checkout that names the command which writes it. The data directory is
+;;   moved with ASMP_X86_DATA (driver/wiring-x86.rkt), so no file of the tree is touched.
+(let* ([src (make-temporary-file "rktasm-x86-test-~a.asm")]
+       [_ (call-with-output-file src #:exists 'truncate (lambda (o) (display ".function f export (\n  in: q.a\n)\n  mov rax, q.a\n  ret\n.end\n" o)))]
+       [empty (make-temporary-directory)]
+       [r (parameterize ([current-environment-variables
+                          (environment-variables-copy (current-environment-variables))])
+            (putenv "ASMP_X86_DATA" (path->string empty))
+            (run-driver "-o" "/dev/null" (path->string src)))]
+       ;; the same input with the data directory where it belongs
+       [r-ok (run-driver "-o" "/dev/null" (path->string src))])
+  (delete-file src)
+  (delete-directory empty)
+  (check-false (car r))
+  (check-regexp-match #rx"^rktasm/x86: the generated instruction table [^\n]*xed-x86[.]rktd is missing\n  write it with:  XED_OUT=[^\n]* sh x86/data/prepare-xed[.]sh regen\n" (cdr r))
+  ;; the command has to write the file the message says is not there: the data directory was
+  ;; moved, so the command carries XED_OUT of that directory and not the tree's x86/data
+  (check-regexp-match (regexp (string-append "XED_OUT=" (regexp-quote (path->string empty)) " sh")) (cdr r))
+  (check-false (regexp-match? #rx"internal error|a defect of rktasm" (cdr r)))
+  (check-false (regexp-match? (regexp (regexp-quote (path->string src))) (cdr r)))   ; not about the input
+  (check-true (car r-ok) (cdr r-ok)))
+;;   a directory where the table belongs (a failed copy, an interrupted unpack): said as it is,
+;;   not as "missing" - the driver tells the two apart for its input file as well
+(let* ([src (make-temporary-file "rktasm-x86-test-~a.asm")]
+       [_ (call-with-output-file src #:exists 'truncate (lambda (o) (display ".function f export (\n  in: q.a\n)\n  mov rax, q.a\n  ret\n.end\n" o)))]
+       [dir (make-temporary-directory)]
+       [_2 (make-directory (build-path dir "xed-x86.rktd"))]
+       [r (parameterize ([current-environment-variables
+                          (environment-variables-copy (current-environment-variables))])
+            (putenv "ASMP_X86_DATA" (path->string dir))
+            (run-driver "-o" "/dev/null" (path->string src)))])
+  (delete-file src)
+  (delete-directory (build-path dir "xed-x86.rktd"))
+  (delete-directory dir)
+  (check-false (car r))
+  (check-regexp-match #rx"^rktasm/x86: the generated instruction table [^\n]*xed-x86[.]rktd is a directory, not a file\n" (cdr r))
+  (check-false (regexp-match? #rx"is missing|internal error" (cdr r))))
+;;   configuration data that is not there (the caller pointed ASMP_X86_CONFIG somewhere else):
+;;   also about the environment, so it is not reported as an input file that cannot be read.
+;;   Both the data the driver reads itself (x86-abi.rktd) and the data a component reads on first
+;;   use (config/x86-assembler-names.rktd, read inside the parser) go through the same wording.
+(let* ([src (make-temporary-file "rktasm-x86-test-~a.asm")]
+       [_ (call-with-output-file src #:exists 'truncate (lambda (o) (display ".function f export (\n  in: q.a\n)\n  mov rax, q.a\n  ret\n.end\n" o)))]
+       [empty (make-temporary-directory)]
+       [cfg (make-temporary-directory)]       ; everything but the assembler-name table
+       [_2 (for ([f '("x86-abi.rktd" "x86-object-formats.rktd" "x86-diagnostics.rktd" "x86-isa-levels.rktd")])
+             (copy-file (build-path x86-config-dir f) (build-path cfg f)))]
+       [with-config (lambda (dir)
+                      (parameterize ([current-environment-variables
+                                      (environment-variables-copy (current-environment-variables))])
+                        (putenv "ASMP_X86_CONFIG" (path->string dir))
+                        (run-driver "-o" "/dev/null" (path->string src))))]
+       [r-none (with-config empty)]
+       [r-names (with-config cfg)])
+  (delete-file src)
+  (delete-directory empty)
+  (for ([f (directory-list cfg)]) (delete-file (build-path cfg f)))
+  (delete-directory cfg)
+  (check-false (car r-none))
+  (check-regexp-match #rx"^rktasm/x86: the calling-convention table [^\n]*x86-abi[.]rktd is missing\n  [(]it is configuration data of rktasm" (cdr r-none))
+  (check-false (regexp-match? #rx"cannot read the input file|internal error" (cdr r-none)))
+  (check-false (car r-names))
+  (check-regexp-match #rx"^rktasm/x86: the assembler-name table [^\n]*x86-assembler-names[.]rktd is missing\n  [(]it is configuration data of rktasm" (cdr r-names))
+  (check-false (regexp-match? #rx"cannot read the input file|internal error" (cdr r-names))))
+;;   the messages themselves (x86/util/data-file.rkt): the path as the tree spells it, the
+;;   command that writes *that* file, and what was found there
+(check-regexp-match #rx"^the generated decoder table x86/data/xed-decode[.]rktd is missing\n  write it with:  sh x86/data/prepare-xed[.]sh regen\n"
+                    (x86-data-missing-message "decoder table" "x86/driver/../data/xed-decode.rktd"))
+(check-regexp-match #rx"^the generated decoder table /tmp/d/xed-decode[.]rktd is a directory, not a file\n  write it with:  XED_OUT=/tmp/d sh x86/data/prepare-xed[.]sh regen\n"
+                    (x86-data-missing-message "decoder table" "/tmp/d/xed-decode.rktd" #:found 'directory))
+(check-regexp-match #rx"^the assembler-name table config/x86-assembler-names[.]rktd is missing\n  [(]it is configuration data"
+                    (x86-config-missing-message "assembler-name table" "config/x86-assembler-names.rktd"))
+;;   the disassembler says the same thing about the decoder table and exits 2; it loads the table
+;;   up front (x86-decode-load!) instead of decoding a byte to find out
+(define x86-disasm-driver (build-path rktasm-root "driver" "x86-disasm.rkt"))
+(define (run-disasm . args)
+  (define err (open-output-string))
+  (define out (open-output-string))
+  (define ok (parameterize ([current-error-port err] [current-output-port out])
+               (apply system* (let ([p (find-system-path 'exec-file)]) (if (absolute-path? p) p (find-executable-path p))) (path->string x86-disasm-driver) args)))
+  (list ok (get-output-string out) (get-output-string err)))
+(let* ([empty (make-temporary-directory)]
+       [r (parameterize ([current-environment-variables
+                          (environment-variables-copy (current-environment-variables))])
+            (putenv "ASMP_X86_DATA" (path->string empty))
+            (run-disasm "--hex" "90"))]
+       [r-ok (run-disasm "--hex" "48 01 d8")])
+  (delete-directory empty)
+  (check-false (car r))
+  (check-regexp-match #rx"^rktasm/x86: the generated decoder table [^\n]*xed-decode[.]rktd is missing\n" (caddr r))
+  (check-false (regexp-match? #rx"could not be loaded|internal error|arity mismatch" (caddr r)))
+  (check-equal? (cadr r) "")                       ; nothing decoded before the table was asked for
+  (check-true (car r-ok) (caddr r-ok))
+  (check-regexp-match #rx"add\trax, rbx" (cadr r-ok)))
 (displayln "alloc-tests: driver checks passed")
 
 ;; ---- a second calling convention (win64) and a second object format (coff): what differs is
@@ -2817,23 +2928,37 @@ over:
                         (cdr (run-driver "--suspicious-in" "win64:physical-argument-moved=report" (path->string src2))))
     (check-regexp-match #rx"--suspicious-in: expected ABI:CATEGORY=ACTION" (cdr (run-driver "--suspicious-in" "physical-argument-moved=report" (path->string src2))))
     ;; --roundtrip: every variant, with the prologue and the epilogue of its convention (the
-    ;; saves of xmm6 and rbx here); a variant this machine cannot assemble is "NOT CHECKED"
-    ;; with exit status 4, never OK
+    ;; saves of xmm6 and rbx here); a variant this machine cannot assemble is "NOT CHECKED" with a
+    ;; non-zero exit status (4 when another variant was checked, 5 when none was), never OK
     (call-with-output-file src2 #:exists 'truncate
       (lambda (o) (display ".function f export (\n  in: q.p\n)\n  pxor xmm6, xmm6\n  movdqu xmmword ptr [q.p], xmm6\n  mov rbx, q.p\n  xchg rbx, q.p\n  mov qword ptr [q.p], rbx\n  ret\n.end\n" o)))
-    (let ([r (run-driver "--also" "win64:coff" "--roundtrip" "-o" (path->string out) (path->string src2))])
-      (define lines (filter (lambda (l) (regexp-match? #rx"^roundtrip: " l)) (string-split (cdr r) "\n")))
-      (check-equal? (length lines) 2 (cdr r))
+    ;; Count the verdict lines, not every line of the output: a variant that was not checked is
+    ;; followed by one indented line per candidate program that was looked at, a run in which no
+    ;; variant at all was checked adds a summary line, and a program that warns while succeeding
+    ;; adds a note. On a machine with neither toolchain installed all three appear, and this case
+    ;; has to pass there - that machine is what the gcc path exists for.
+    (let* ([r (run-driver "--also" "win64:coff" "--roundtrip" "-o" (path->string out) (path->string src2))]
+           [verdicts (lambda (which) (filter (lambda (l) (regexp-match? (regexp (format "^roundtrip: \\[~a\\] (OK|MISMATCH|NOT CHECKED)" which)) l))
+                                             (string-split (cdr r) "\n")))]
+           [lines (append (verdicts "sysv/elf") (verdicts "win64/coff"))])
+      (check-equal? (list (length (verdicts "sysv/elf")) (length (verdicts "win64/coff"))) '(1 1) (cdr r))
       (check-false (regexp-match? #rx"MISMATCH|rejected" (cdr r)) (cdr r))
       (for ([l lines] [which '("sysv/elf" "win64/coff")])
-        (check-regexp-match (regexp (format "^roundtrip: \\[~a\\] (OK \\([0-9]+ instructions assembled and read back\\)|NOT CHECKED: .*)$" which)) l))
+        ;; the OK line names the two programs that were used (config/x86-toolchains.rktd), so that
+        ;; a log says which assembler's reading of the emitted syntax was checked
+        (check-regexp-match (regexp (format "^roundtrip: \\[~a\\] (OK \\([0-9]+ instructions assembled by [^\n]+ and read back by [^\n]+\\)|NOT CHECKED: .*)$" which)) l))
       (check-equal? (car r) (not (regexp-match? #rx"NOT CHECKED" (cdr r))) (cdr r))
       ;; where both were checked: the win64 variant has the three instructions that save and
       ;; the three that restore, and they were compared, not left out
       (when (car r)
         (check-equal? (map (lambda (l) (string->number (cadr (regexp-match #rx"OK \\(([0-9]+) " l)))) lines) '(7 11))))   ; xchg counts as padding on both sides
-    (let ([r (run-driver "--abi" "win64" "--format" "elf" "--roundtrip" "-o" (path->string out) (path->string src2))])
-      (check-regexp-match #rx"^roundtrip: (OK \\(11 instructions assembled and read back\\)|NOT CHECKED: [^\n]*)\n$" (cdr r)))
+    (let* ([r (run-driver "--abi" "win64" "--format" "elf" "--roundtrip" "-o" (path->string out) (path->string src2))]
+           ;; one variant, so no [abi/format] prefix; the same three kinds of extra line can follow
+           [verdicts (filter (lambda (l) (regexp-match? #rx"^roundtrip: (OK|MISMATCH|NOT CHECKED)" l)) (string-split (cdr r) "\n"))])
+      (check-equal? (length verdicts) 1 (cdr r))
+      (check-regexp-match #rx"^roundtrip: (OK \\(11 instructions assembled by [^\n]+ and read back by [^\n]+\\)|NOT CHECKED: .*)$" (car verdicts))
+      ;; a variant that could not be checked never leaves the exit status 0
+      (check-equal? (car r) (not (regexp-match? #rx"NOT CHECKED" (cdr r))) (cdr r)))
     (delete-file src2))
   (delete-file src) (delete-file out))
 (displayln "alloc-tests: win64 and coff checks passed")

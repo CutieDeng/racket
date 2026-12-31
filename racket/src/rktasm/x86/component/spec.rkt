@@ -7,6 +7,7 @@
 ;; (explicit operands, implicit operands, EFLAGS).
 (require "../util/spec.rkt")
 (require racket/list racket/string racket/match
+         "../util/data-file.rkt"
          "../../system/util/config.rkt")
 ;; match-form, spec-forms: forwarders of the interface (x86/util/spec.rkt)
 (provide make-x86-spec-implementation match-form spec-forms spec-category assembler-name-kind isa-set-class form-isa-set form-flags form-operands
@@ -15,10 +16,17 @@
 
 ;; 接口的实现 (docs/system-design.md §2.2; driver/wiring.rkt 组装)
 (define (make-x86-spec-implementation cfg)
+  ;; what is at the path of a committed data file when the file is not there; the components are
+  ;; the layer that may look at the disk (x86/util/data-file.rkt)
+  (define (found-at p) (if (directory-exists? p) 'directory 'nothing))
   ;; ---------------------------------------------------------------- table
   (define the-table #f)
   (define (load-spec [path (build-path (x86-spec-config-data-dir cfg) "xed-x86.rktd")])
     (unless the-table
+      ;; a missing table is an incomplete checkout, not a defect and not a bad input
+      ;; (x86/util/data-file.rkt); other read failures stay what they are
+      (unless (file-exists? path)
+        (raise-x86-data-missing "instruction table" path #:found (found-at path)))
       (define l (call-with-input-file path read))
       (define h (make-hasheq))
       (for ([e l]) (hash-set! h (car e) (cdr e)))
@@ -59,17 +67,26 @@
         f))
     (and (pair? cands) (argmin (lambda (f) (form-rank f u-ops)) cands)))
   ;; ---------------------------------------------------------------- data of the config directory
-  (define (read-all path) (call-with-input-file path (lambda (p) (let loop () (let ([d (read p)]) (if (eof-object? d) '() (cons d (loop))))))))
+  ;; These are read on first use, which is in the middle of a run; a missing one is the same kind
+  ;; of environment failure as a missing table (the config directory the caller pointed at with
+  ;; ASMP_X86_CONFIG does not hold it, or the checkout is incomplete), so it is reported as one
+  ;; and not as an input the driver could not read (x86/util/data-file.rkt).
+  (define (read-all path what)
+    (unless (file-exists? path)
+      (raise-x86-config-missing what path #:found (found-at path)))
+    (call-with-input-file path (lambda (p) (let loop () (let ([d (read p)]) (if (eof-object? d) '() (cons d (loop))))))))
   ;; names the assemblers do not read as symbols (config/x86-assembler-names.rktd)
   (define the-names #f)
   (define (assembler-name-kind name)
     (unless the-names
-      (set! the-names (datum->assembler-names (read-all (build-path (x86-spec-config-config-dir cfg) "x86-assembler-names.rktd")))))
+      (set! the-names (datum->assembler-names (read-all (build-path (x86-spec-config-config-dir cfg) "x86-assembler-names.rktd")
+                                                        "assembler-name table"))))
     (hash-ref the-names name #f))
   ;; instruction sets of the .simd levels and the extensions (config/x86-isa-levels.rktd)
   (define the-isa #f)
   (define (isa-set-class isa)
     (unless the-isa
-      (set! the-isa (datum->isa-classes (read-all (build-path (x86-spec-config-config-dir cfg) "x86-isa-levels.rktd")))))
+      (set! the-isa (datum->isa-classes (read-all (build-path (x86-spec-config-config-dir cfg) "x86-isa-levels.rktd")
+                                                  "instruction-set level table"))))
     (hash-ref the-isa isa #f))
   (x86-spec-impl match-form spec-forms spec-category assembler-name-kind isa-set-class))

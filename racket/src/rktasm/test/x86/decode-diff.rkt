@@ -27,7 +27,7 @@
                b))
 (define table-path (build-path here 'up 'up "x86" "data" "xed-decode.rktd"))
 (unless (file-exists? table-path)
-  (printf "SKIP: ~a missing (racket driver/x86-xed-decode-gen.rkt <xed-dir>)\n" (simplify-path table-path))
+  (printf "SKIP: ~a missing (committed; write it with: sh x86/data/prepare-xed.sh regen)\n" (simplify-path table-path))
   (exit 0))
 (define objdump
   (or (getenv "LLVM_OBJDUMP")

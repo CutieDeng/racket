@@ -8,10 +8,11 @@
 (require racket/string racket/list rackunit
          "../../x86/util/decode.rkt" "../../x86/util/disasm.rkt")
 
-;; The decoder table x86/data/xed-decode.rktd is generated from a checkout of Intel XED by
-;; driver/x86-xed-decode-gen.rkt and is not in the tree (.gitignore): without it, skip.
+;; The decoder table x86/data/xed-decode.rktd is generated from the pinned Intel XED release by
+;; driver/x86-xed-decode-gen.rkt and IS in the tree (x86/data/README.md): without it the checkout
+;; is incomplete, so skip and say how to write it.
 (unless (x86-decode-ready?)
-  (printf "SKIP (未运行): decode-tests: x86/data/xed-decode.rktd 不存在 (由 Intel XED 检出生成, 不入库)\n")
+  (printf "SKIP (未运行): decode-tests: x86/data/xed-decode.rktd 不存在 (生成表, 应已入库; 用 sh x86/data/prepare-xed.sh regen 再生成)\n")
   (when (getenv "ASMP_REQUIRE_NATIVE")
     (eprintf "ASMP_REQUIRE_NATIVE 已设, 但 decode-tests 跑不了\n")
     (exit 1))
@@ -22,6 +23,11 @@
 (define failures 0)
 (current-check-handler (let ([h (current-check-handler)]) (lambda (e) (set! failures (add1 failures)) (h e))))
 (define-syntax-rule (group name body ...) (let () body ... (void)))
+
+;; The table can be loaded on demand, without decoding anything: that is how a driver reports a
+;; missing one before it reads its input (driver/x86-disasm.rkt), and the only part of the
+;; interface that says whether the table could be *loaded* rather than whether it is there.
+(check-not-exn (lambda () (x86-decode-load!)))
 
 (define (hx s) (apply bytes (for/list ([h (string-split s)]) (string->number h 16))))
 (define (text-of s [addr #x1000])

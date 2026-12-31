@@ -23,8 +23,23 @@
          make-x86-system
          install-x86-system!)
 
-(define-runtime-path x86-data-dir "../x86/data")
-(define-runtime-path x86-config-dir "../config")
+(define-runtime-path default-x86-data-dir "../x86/data")
+(define-runtime-path default-x86-config-dir "../config")
+
+;; 环境变量 (与 wiring.rkt 的 ASMP_* 同地位, 在装配层读, §2.3):
+;;   ASMP_X86_DATA     生成表 (xed-x86.rktd、xed-decode.rktd) 所在目录; 默认 x86/data
+;;   ASMP_X86_CONFIG   配置数据 (x86-isa-levels.rktd、x86-abi.rktd 等) 所在目录; 默认 config
+;; 两者都不存在时不在这里报错: 表缺失由组件按 x86/util/data-file.rkt 报 (指出再生成命令),
+;; 配置缺失由读它的组件报。给的是空串时按未设处理。
+(define (dir-from-env name default)
+  (define text (getenv name))
+  (if (and text (not (string=? text ""))) (string->path text) default))
+(define x86-data-dir (dir-from-env "ASMP_X86_DATA" default-x86-data-dir))
+(define x86-config-dir (dir-from-env "ASMP_X86_CONFIG" default-x86-config-dir))
+;; 驱动也从这里取目录: 配置数据不只组件读 (驱动读 x86-abi.rktd、x86-object-formats.rktd、
+;; x86-diagnostics.rktd), 两边必须是同一个目录, 否则 ASMP_X86_CONFIG 只搬走一半。
+(provide x86-data-dir x86-config-dir)
+
 ;; 调度模型的目录: 名字解析为 <x86-sched-model-dir>/<名字>.rktd (sched-model-path, 规则在
 ;; pipeline/util/sched-model.rkt); 与 AArch64 侧同一个目录 (driver/wiring.rkt 的 sched-model-dir),
 ;; 同一个文件格式

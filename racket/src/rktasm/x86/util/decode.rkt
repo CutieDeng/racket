@@ -741,12 +741,16 @@
 ;; ------------------------------------------------------------
 ;; 接口 (docs/system-design.md §2): x86/component/decode.rkt 实现, driver/wiring-x86.rkt 装进系统
 ;;   (x86-decode-one bs start [end])  -> (values insn #f) | (values #f reason)
-;;   (x86-decode-ready?)              -> #t when the decoder table could be loaded
+;;   (x86-decode-ready?)              -> #t when the decoder table is where it is looked for
+;;   (x86-decode-load!)               loads it now, raising exn:fail:x86-data (x86/util/data-file.rkt)
+;;                                    when it is not there; the message names the path
 ;; ------------------------------------------------------------
 (require "../../system/util/interface.rkt")
 (provide (struct-out x86-decode-impl)
          x86-decode-one
-         x86-decode-ready?)
+         x86-decode-ready?
+         x86-decode-load!)
 (define-interface x86-decode
   (x86-decode-one bs start [end])
-  (x86-decode-ready?))
+  (x86-decode-ready?)
+  (x86-decode-load!))
