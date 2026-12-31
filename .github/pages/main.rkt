@@ -17,7 +17,7 @@
 (define out-path (make-parameter "index.html"))
 (define upstream-url (make-parameter "https://docs.racket-lang.org/"))
 (define new-chapters (make-parameter '()))
-(define page-title (make-parameter "Racket 9.4.1 自研特性"))
+(define page-title (make-parameter "Racket 9.4.2 自研特性"))
 
 ;; unescape-html : string -> string
 ;; Undoes what the renderer escaped, so that a title is escaped exactly once

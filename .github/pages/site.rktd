@@ -2,7 +2,7 @@
 ;; every choice the build makes is here.
 ((base . "4b7b4b263ce678bde0c1c124d0bac2cdd7a73bc9") ; the commit upstream v9.4 tags, where this branch starts
  (features . "v9.4-dev-features.md")
- (title . "Racket 9.4.1 自研特性")
+ (title . "Racket 9.4.2 自研特性")
  (upstream-url . "https://docs.racket-lang.org/")
  (roots "pkgs/racket-doc/scribblings/reference/reference.scrbl"
         "pkgs/net-doc/net/scribblings/net.scrbl")
