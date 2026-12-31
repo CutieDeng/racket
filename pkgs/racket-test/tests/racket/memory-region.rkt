@@ -5,6 +5,8 @@
 ;; reports it without a collection.
 
 (require racket/future
+         racket/set
+         racket/swisstable
          ffi/unsafe/vm)
 
 ;; The memory-region and pausing custodian primitives exist only in
@@ -289,11 +291,14 @@
 ;; ----------------------------------------
 ;; Host closures in an older generation that refer to a region's
 ;; objects through all of their free variables, and a region-local
-;; collection that moves the objects: every variable refers to the
-;; moved object afterward, when the closures' segments were marked in
-;; place by a major collection (a locked closure in each segment makes
-;; it so), and when the closures are locked themselves (locked young
-;; objects stay where they were allocated)
+;; collection of those objects: every variable refers to its object
+;; afterward, when the closures' segments were marked in place by a
+;; major collection (a locked closure in each segment makes it so), and
+;; when the closures are locked themselves (locked young objects stay
+;; where they were allocated). A region-local collection marks the
+;; region's older objects where they are, so the objects do not move
+;; (see `REGION_GC_KEEPS_WEAK` in "gc.c"); it moved them before that,
+;; and the closures' variables had to be updated
 
 (when regions?
 (for ([locked '(one-per-segment all)])
@@ -320,8 +325,8 @@
   (when (eq? locked 'one-per-segment)
     (for ([k (in-list ks)] [i (in-naturals)] #:when (locked? i)) (lock k)))
   (for ([i 2]) (collect-garbage))
-  (check "region-local collection of moved region objects" (collect-region r))
-  (check (format "every free variable refers to the moved object, ~a locked" locked)
+  (check "region-local collection of the region objects" (collect-region r))
+  (check (format "every free variable refers to its object, ~a locked" locked)
          (for/and ([k (in-list ks)] [i (in-naturals)])
            (for/and ([j 8]) (eq? (k j) (x (+ i j))))))
   (for ([k (in-list ks)] [i (in-naturals)] #:when (locked? i)) (unlock k))
@@ -329,6 +334,145 @@
   (check (format "the objects after a major collection, ~a locked" locked)
          (for/and ([k (in-list ks)] [i (in-naturals)])
            (for/and ([j 8]) (eqv? (vector-ref (k j) 0) (modulo (+ i j) n)))))
+  (custodian-shutdown-all c)))
+
+;; ----------------------------------------
+;; Structures that hash on an object's address, with the keys in a
+;; region and the structures outside it: a region-local collection
+;; must leave every one of them as a collection of generation 0 leaves
+;; it, since nothing repairs them afterward. The tlc of such a key (an
+;; `eq` hashtable's entry, see "gc.c") is an object that a
+;; region-local collection need not visit, so it cannot be registered
+;; for rehashing; the collection marks the region's older objects
+;; where they are instead, and keeps a weak referent of theirs (see
+;; `REGION_GC_KEEPS_WEAK` in "gc.c"). `eq-hash-code` is here because
+;; every other structure that hashes on an address goes through it:
+;; immutable `hasheq`, `seteq`, the swisstables, and `equal?`-based
+;; tables with opaque keys.
+
+(when regions?
+(let ()
+  (define collect-region (vm-eval '($primitive $collect-region)))
+  (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
+  (struct opaque (i))
+  (define n 20000)
+  ;; `trigger` asks for a region-local collection: `primitive` calls
+  ;; the collector, `ended` only shuts the custodian down, which asks
+  ;; for one through the collect-request handler
+  (define (run trigger)
+    (define c (make-memory-region-custodian))
+    ;; collections keep the remembered sets that a region-local
+    ;; collection needs only while a region has a limit
+    (custodian-limit-memory c (* 1024 MB))
+    (define r (call-with-memory-region c allocation-region))
+    (define keys (call-with-memory-region c (lambda () (for/vector ([i n]) (opaque i)))))
+    (define codes (for/vector ([k (in-vector keys)]) (eq-hash-code k)))
+    (define tables
+      (list (cons 'hasheq (make-hasheq))
+            (cons 'hasheqv (make-hasheqv))
+            (cons 'hash (make-hash))
+            (cons 'weak-hasheq (make-weak-hasheq))
+            (cons 'weak-hasheqv (make-weak-hasheqv))
+            (cons 'weak-hash (make-weak-hash))
+            (cons 'ephemeron-hasheq (make-ephemeron-hasheq))
+            (cons 'ephemeron-hash (make-ephemeron-hash))))
+    (for ([t (in-list tables)])
+      (for ([k (in-vector keys)] [i (in-naturals)]) (hash-set! (cdr t) k i)))
+    (define swisstables
+      (list (cons 'swisstable-eq (make-swisstable-eq))
+            (cons 'swisstable-weak-eq (make-swisstable-weak-eq))))
+    (for ([t (in-list swisstables)])
+      (for ([k (in-vector keys)] [i (in-naturals)]) (swisstable-set! (cdr t) k i)))
+    (define immutable (for/hasheq ([k (in-vector keys)] [i (in-naturals)]) (values k i)))
+    (define a-set (for/seteq ([k (in-vector keys)]) k))
+    (define (intact? what)
+      (for ([t (in-list tables)])
+        (define h (cdr t))
+        (check (format "~a found, ~a, ~a" (car t) trigger what)
+               (for/and ([k (in-vector keys)] [i (in-naturals)]) (eqv? (hash-ref h k #f) i)))
+        (check (format "~a count, ~a, ~a" (car t) trigger what) (= (hash-count h) n))
+        (check (format "~a iteration, ~a, ~a" (car t) trigger what)
+               (= n (for/sum ([(k v) (in-hash h)]) 1)))
+        (check (format "~a iteration agrees with lookup, ~a, ~a" (car t) trigger what)
+               (for/and ([(k v) (in-hash h)]) (eqv? (hash-ref h k #f) v))))
+      (for ([t (in-list swisstables)])
+        (define h (cdr t))
+        (check (format "~a found, ~a, ~a" (car t) trigger what)
+               (for/and ([k (in-vector keys)] [i (in-naturals)]) (eqv? (swisstable-ref h k #f) i)))
+        (check (format "~a count, ~a, ~a" (car t) trigger what) (= (swisstable-count h) n))
+        (check (format "~a iteration, ~a, ~a" (car t) trigger what)
+               (= n (length (swisstable-keys h)))))
+      (check (format "immutable hasheq found, ~a, ~a" trigger what)
+             (and (= (hash-count immutable) n)
+                  (for/and ([k (in-vector keys)] [i (in-naturals)]) (eqv? (hash-ref immutable k #f) i))))
+      (check (format "seteq found, ~a, ~a" trigger what)
+             (and (= (set-count a-set) n)
+                  (for/and ([k (in-vector keys)]) (set-member? a-set k))))
+      (check (format "eq-hash-code unchanged, ~a, ~a" trigger what)
+             (for/and ([k (in-vector keys)] [c (in-vector codes)]) (eqv? (eq-hash-code k) c))))
+    (gc!)
+    (intact? "before")
+    (case trigger
+      [(primitive) (check "region-local collection of the keys" (collect-region r))]
+      [(ended) (custodian-shutdown-all c)
+               ;; the shutdown asks for a collection; allocation serves it
+               (for ([i 1000]) (make-bytes 10000))])
+    (intact? "after a region-local collection")
+    ;; a write of a key that is there must not make a second entry
+    (let ([h (cdr (assq 'hasheq tables))])
+      (for ([k (in-vector keys)] [i (in-naturals)]) (hash-set! h k (- -1 i)))
+      (check (format "no second entry for a key written again, ~a" trigger) (= (hash-count h) n))
+      (check (format "the value written again is the value read back, ~a" trigger)
+             (for/and ([k (in-vector keys)] [i (in-naturals)]) (eqv? (hash-ref h k #f) (- -1 i))))
+      (for ([k (in-vector keys)] [i (in-naturals)]) (hash-set! h k i)))
+    ;; and a removed key must be gone
+    (let ([h (cdr (assq 'hasheqv tables))])
+      (for ([k (in-vector keys)]) (hash-remove! h k))
+      (check (format "keys removed after a region-local collection, ~a" trigger)
+             (and (zero? (hash-count h)) (for/and ([k (in-vector keys)]) (not (hash-ref h k #f)))))
+      (for ([k (in-vector keys)] [i (in-naturals)]) (hash-set! h k i)))
+    (gc!)
+    (intact? "after a major collection")
+    (unless (eq? trigger 'ended) (custodian-shutdown-all c)))
+  (run 'primitive)
+  (run 'ended)))
+
+;; ----------------------------------------
+;; A weak table whose keys in a region die: the region-local
+;; collection keeps them, since nothing would drop them from the table
+;; or take them off its count, and the next major collection drops
+;; them, with the count following
+
+(when regions?
+(let ()
+  (define collect-region (vm-eval '($primitive $collect-region)))
+  (define allocation-region (vm-eval '(foreign-procedure "(cs)allocation_region" () unsigned-32)))
+  (define n 20000)
+  (define c (make-memory-region-custodian))
+  (custodian-limit-memory c (* 1024 MB))
+  (define r (call-with-memory-region c allocation-region))
+  (define keys (call-with-memory-region c (lambda () (for/vector ([i n]) (box i)))))
+  (define tables (list (cons 'weak (make-weak-hasheq))
+                       (cons 'ephemeron (make-ephemeron-hasheq))))
+  (for ([t (in-list tables)])
+    (for ([k (in-vector keys)] [i (in-naturals)]) (hash-set! (cdr t) k i)))
+  (gc!)
+  (for ([i (in-range 0 n 2)]) (vector-set! keys i #f))
+  (check "region-local collection with dead keys" (collect-region r))
+  (define (consistent? what [live #f])
+    (for ([t (in-list tables)])
+      (define h (cdr t))
+      (check (format "a ~a table counts what it delivers, ~a" (car t) what)
+             (= (hash-count h) (for/sum ([(k v) (in-hash h)]) 1)))
+      (check (format "the live keys of a ~a table are found, ~a" (car t) what)
+             (for/and ([k (in-vector keys)] [i (in-naturals)])
+               (or (not k) (eqv? (hash-ref h k #f) i))))
+      (when live
+        (check (format "a ~a table has only the live keys, ~a" (car t) what)
+               (= (hash-count h) live)))))
+  (consistent? "after a region-local collection")
+  (gc!)
+  (consistent? "after a major collection" (/ n 2))
   (custodian-shutdown-all c)))
 
 ;; ----------------------------------------

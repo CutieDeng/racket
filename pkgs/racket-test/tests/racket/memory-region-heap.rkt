@@ -12,8 +12,10 @@
 ;;   collection moves that object (Chez record type and, after a dump
 ;;   with backreferences on, an ordinary struct)
 ;; - g2-rtd: the type of a record in `space_impure_record` must be
-;;   updated, too, when the record type is a region object that a
-;;   region-local collection moves; g2-rtd-wide is the same for a type
+;;   updated, too, when the record type is a region object; a
+;;   region-local collection marks the region's older objects where
+;;   they are, so these cases now check that the type stays put and the
+;;   records keep their fields; g2-rtd-wide is the same for a type
 ;;   with enough fields that its pointer mask is a bignum, which is a
 ;;   region object as well; g2-rtd-old is g2-rtd with instances old
 ;;   enough to be marked in place; g2-pm-held has such a mask forwarded
@@ -167,8 +169,12 @@
       (define before (address rtd))
       (collect-region r)
       ;; a type that stays in place would make the case pass without testing
-      (when (eqv? before (address rtd))
-        (error 'g2-rtd "record type did not move"))
+      ;; a region-local collection marks the region's older objects
+      ;; where they are, so that the structures that hash on their
+      ;; addresses stay usable (see `REGION_GC_KEEPS_WEAK` in "gc.c");
+      ;; this case checked a type that moved before that
+      (unless (eqv? before (address rtd))
+        (error 'g2-rtd "record type moved"))
       (begin0
         (for/sum ([h (in-list hs)])
           (if (eq? (record-rtd h) rtd) 0 1))
@@ -211,8 +217,12 @@
       (define before (address rtd))
       (collect-region r)
       ;; a type that stays in place would make the case pass without testing
-      (when (eqv? before (address rtd))
-        (error 'g2-rtd-old "record type did not move"))
+      ;; a region-local collection marks the region's older objects
+      ;; where they are, so that the structures that hash on their
+      ;; addresses stay usable (see `REGION_GC_KEEPS_WEAK` in "gc.c");
+      ;; this case checked a type that moved before that
+      (unless (eqv? before (address rtd))
+        (error 'g2-rtd-old "record type moved"))
       (begin0
         (for/sum ([h (in-list hs)])
           (if (eq? (record-rtd h) rtd) 0 1))
@@ -267,8 +277,9 @@
     (error 'g2-rtd-wide "host not in impure-record: ~a" (space-of (car hs))))
   (define before (address rtd))
   (collect-region r)
-  (when (eqv? before (address rtd))
-    (error 'g2-rtd-wide "record type did not move"))
+  ;; as in g2-rtd: the type stays where it is
+  (unless (eqv? before (address rtd))
+    (error 'g2-rtd-wide "record type moved"))
   (define stale
     (for/sum ([h (in-list hs)] [i (in-naturals)])
       (+ (if (eq? (record-rtd h) rtd) 0 1)
@@ -341,8 +352,9 @@
   (let ([pm (pm-of rtd)])
     (define before (address pm))
     (collect-region r)
-    (when (eqv? before (address pm))
-      (error 'g2-pm-held "pointer mask did not move"))
+    ;; as in g2-rtd: the mask stays where it is
+    (unless (eqv? before (address pm))
+      (error 'g2-pm-held "pointer mask moved"))
     (unless (eq? pm (pm-of rtd))
       (error 'g2-pm-held "type's pointer mask not updated")))
   (define stale

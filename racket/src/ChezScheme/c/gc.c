@@ -236,11 +236,32 @@ static void remsets_after_sweep(thread_gc *tgc);
     if (tgc->region_gc && ((tsi)->generation < (from_g)))               \
       S_record_new_dirty_card(tgc, ppp, (tsi)->generation);             \
   } while (0)
+/* A region-local collection leaves every object of an older generation
+   that it marks (see `collect_region_segments`) as a collection of
+   generation 0 leaves an older object: it does not move it, and a weak
+   reference to it from outside the collected segments keeps it. Both
+   hold for every such object, not for a list of kinds of objects,
+   because what depends on them cannot be repaired afterwards: an `eq`
+   or `eqv` hashtable hashes on an object's address and is rehashed
+   only when its tlc is copied or marked (see "mkgc.ss" and the
+   rehashing of `tlcs_to_rehash` below), and the tlc of a key in a
+   region can be an object that this collection never visits, so a key
+   that moved or became bwp would leave the table with a key that
+   cannot be found and a size that counts it. An object in a generation
+   that this collection does collect needs neither: the tlc of such a
+   key is in that generation too, since a tlc is allocated when its key
+   is already there, so the tlc is copied and rehashed as usual.
+   `region_gc_keeps_weak_slot` tells the two apart by the segment:
+   this collection marks the older segments of the region and copies
+   the ones of generation 0. */
+static IBOOL region_gc_keeps_weak_slot(thread_gc *tgc, ptr *pp);
+# define REGION_GC_KEEPS_WEAK(tgc, pp) (((tgc)->region_gc != 0) && region_gc_keeps_weak_slot(tgc, pp))
 static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **oldweak);
 static void region_gc_roots(thread_gc *tgc);
 static IBOOL guardian_involves_old_space(ptr ls);
 #else
 # define REGION_GC_KEPT_YOUNGER(ppp, tsi, from_g) do { } while (0)
+# define REGION_GC_KEEPS_WEAK(tgc, pp) 0
 #endif
 
 #ifdef ENABLE_REGION_TRANSFER
@@ -2263,6 +2284,7 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
         si->next = S_G.occupied_segments[tg][s];
         S_G.occupied_segments[tg][s] = si;
         S_G.bytes_of_space[tg][s] += si->marked_count;
+        S_G.bytes_of_generation[tg] += si->marked_count;
         si->trigger_guardians = 0;
 #ifdef PRESERVE_FLONUM_EQ
         si->forwarded_flonums = 0;
@@ -3209,6 +3231,12 @@ static uptr sweep_dirty_segments(thread_gc *tgc, seginfo **dirty_segments) {
                     if (!dirty_si->marked_mask || marked(dirty_si, TO_PTR(pp))) {
                       FLUSH_REMOTE_BLOCK
                       ptr *ppn = pp + 1;
+                      /* a region-local collection keeps the referent of a
+                         weak car that comes from outside its segments, so
+                         it handles the car field too (see
+                         `REGION_GC_KEEPS_WEAK`); the resweep then finds
+                         the car marked or forwarded */
+                      if (REGION_GC_KEEPS_WEAK(tgc, pp)) relocate_dirty(pp, youngest);
                       relocate_dirty(ppn, youngest);
                       FLUSH_REMOTE(tgc, TYPE(TO_PTR(pp), type_pair));
                       pp = ppn + 1;
@@ -3344,6 +3372,11 @@ static void resweep_dirty_weak_pairs(thread_gc *tgc) {
                       newpg = TARGET_GENERATION(si);
                       if (newpg < youngest) youngest = newpg;
                     } else {
+                      /* a region-local collection has kept this one
+                         already (see `REGION_GC_KEEPS_WEAK`), so it
+                         would be a collector bug to clear it here */
+                      if (REGION_GC_KEEPS_WEAK(tgc, pp))
+                        S_error_abort("gc: region-local collection clears a weak reference to an object that it marks");
                       *pp = Sbwp_object;
                     }
                   } else {
@@ -3523,6 +3556,13 @@ static IGEN check_dirty_ephemeron(thread_gc *tgc, ptr pe, IGEN youngest) {
           INITCAR(pe) = GET_FWDADDRESS(p);
           remset_record_slot(tgc, &INITCAR(pe));
           relocate_dirty(&INITCDR(pe), youngest);
+        } else if (REGION_GC_KEEPS_WEAK(tgc, &INITCAR(pe))) {
+          /* a region-local collection keeps the key of an ephemeron
+             that comes from outside its segments, as it keeps a weak
+             car (see `REGION_GC_KEEPS_WEAK`) */
+          relocate_dirty(&INITCAR(pe), youngest);
+          remset_record_slot(tgc, &INITCAR(pe));
+          relocate_dirty(&INITCDR(pe), youngest);
         } else {
           /* Not reached, so far; add to pending list */
           add_ephemeron_to_pending(tgc, pe);
@@ -3569,6 +3609,14 @@ static void finish_pending_ephemerons(thread_gc *tgc, seginfo *si) {
     if (si->trigger_ephemerons) {
       ptr pe, next_pe;
       for (pe = si->trigger_ephemerons; pe != 0; pe = next_pe) {
+        /* as for a weak car in `resweep_dirty_weak_pairs`: a
+           region-local collection has kept the key of an ephemeron
+           that it does not collect itself */
+        if (REGION_GC_KEEPS_WEAK(tgc, &INITCAR(pe))) {
+          seginfo *pesi = MaybeSegInfo(ptr_get_segment(pe));
+          if ((pesi == NULL) || !pesi->old_space)
+            S_error_abort("gc: region-local collection clears an ephemeron key that it marks");
+        }
         INITCAR(pe) = Sbwp_object;
         INITCDR(pe) = Sbwp_object;
         next_pe = EPHEMERONNEXT(pe);
@@ -4636,12 +4684,15 @@ static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **old
             *old = si;
           }
           si->old_space = 1;
-          /* the generation stays, which makes it the target generation */
-          if (si->must_mark) si->use_marks = 1;
+          /* the generation stays, which makes it the target generation,
+             so the segment's objects can be marked where they are */
+          si->use_marks = 1;
           si->marked_mask = NULL;
           si->marked_count = 0;
           si->min_dirty_byte = 0;
-          /* copies are counted again; a segment's exact use is not
+          /* what stays is counted again, as a copy or as the
+             `marked_count` of a segment that is kept (see where old
+             space segments are promoted); a segment's exact use is not
              known, so this undercounts what stays in a partly used one */
           S_G.bytes_of_space[g][s] -= ((S_G.bytes_of_space[g][s] > bytes_per_segment)
                                        ? bytes_per_segment : S_G.bytes_of_space[g][s]);
@@ -4656,6 +4707,25 @@ static void collect_region_segments(thread_gc *tgc, seginfo **old, seginfo **old
       S_G.occupied_segments[g][s] = keep;
     }
   }
+}
+
+/* Whether the object in slot `pp`, which is in a segment that this
+   region-local collection does not collect, is one that it keeps even
+   though the reference to it is weak (see `REGION_GC_KEEPS_WEAK`):
+   that is so for an object in a segment of the collected region and
+   an older generation, which this collection marks instead of copying,
+   because the structures that hash on its address are not repaired
+   after this collection. An object of generation 0 is copied, and
+   those structures are repaired, so a weak reference to it is cleared
+   as usual. */
+static IBOOL region_gc_keeps_weak_slot(thread_gc *tgc, ptr *pp) {
+  ptr p = *pp;
+  seginfo *si;
+  return (!FIXMEDIATE(p)
+          && ((si = MaybeSegInfo(ptr_get_segment(p))) != NULL)
+          && si->old_space
+          && si->use_marks
+          && S_region_in_subtree(si->region, tgc->region_gc));
 }
 
 /* Makes a remembered card one that the dirty sweep visits */

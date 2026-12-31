@@ -116,7 +116,12 @@
     (define (check e) (when e (unless (thing-ok? (cdr e) (car e)) (set! bad (add1 bad)))))
     (for ([v (in-vector containers)]) (for ([e (in-vector v)]) (check e)))
     (for ([e (in-vector host)]) (check e))
-    (for ([(k e) (in-hash host-table)]) (check e))
+    ;; the keys are objects allocated in a region, so a lookup here
+    ;; also checks that a collection left the table hashed on their
+    ;; addresses in a state where they can be found
+    (for ([k (in-list (hash-keys host-table))])
+      (unless (eqv? (hash-ref host-table k #f) (car k)) (set! bad (add1 bad)))
+      (check k))
     (for ([k (in-vector keepers)]) (when k (check (unbox (car k)))))
     (unless (zero? bad)
       (error 'memory-region-stress "~a: ~a damaged at ~a" (where) bad at)))
@@ -129,7 +134,8 @@
           (cons tag (make-thing tag will-ex))))
     (case (random 5)
       [(0) (vector-set! host (random N) thing)]
-      [(1) (hash-set! host-table (random 32) thing)]
+      [(1) (when (> (hash-count host-table) 64) (hash-clear! host-table))
+           (hash-set! host-table thing (car thing))]
       [(2)
        (define r (random K))
        (when (alive? r)
