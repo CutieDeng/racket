@@ -4,8 +4,9 @@
          racket/path
          racket/string)
 
-;; Checks the layering of the memory-region code (see
-;; "region-gc.architecture.md" at the top of the Racket tree):
+;; Checks the layering of the memory-region code. The layers are
+;; stated here in full because the design note this used to cite is not
+;; in the tree:
 ;;  - computation: functions of their arguments only;
 ;;  - components: keep their own state, reach other components only
 ;;    through their functions, and do not request collections;
