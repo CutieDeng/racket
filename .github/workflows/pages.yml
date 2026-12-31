@@ -137,6 +137,7 @@ jobs:
           set -euo pipefail
           "$FORK_RACKET" -l- compiler/commands/make .github/pages/build-site.rkt
           "$FORK_RACKET" -l- compiler/commands/make .github/pages/tests/util-test.rkt
+          "$FORK_RACKET" -l- compiler/commands/make .github/pages/tests/mirror-test.rkt
 
       - name: Check the page generator
         run: |
@@ -144,6 +145,8 @@ jobs:
           "$FORK_RACKET" .github/pages/tests/util-test.rkt \
             --features v9.4-dev-features.md \
             --report util-test.rktd
+          "$FORK_RACKET" .github/pages/tests/mirror-test.rkt \
+            --report mirror-test.rktd
 
       - name: Build the site
         run: |
@@ -174,6 +177,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             util-test.rktd
+            mirror-test.rktd
             _site/build-report.rktd
             _site/render.log
             _site/xref.rktd

@@ -14,7 +14,20 @@
          parse-blocks
          blocks->html
          anchor-table
-         heading-anchor)
+         heading-anchor
+         local-references)
+
+;; ------------------------------------------------------- support references
+
+;; local-references : string -> (listof string)
+;; The files a rendered page or style sheet asks the browser for from its own
+;; directory: href and src in a page, an import rule in a style sheet. A name
+;; that carries a slash, a scheme or a query points somewhere else and is not
+;; one of these, and neither is a link into another manual.
+(define (local-references text)
+  (remove-duplicates
+   (append (regexp-match* #px"(?:href|src)=\"([^\"/:?#]+[.](?:css|js))\"" text #:match-select cadr)
+           (regexp-match* #px"@import[ \t]+url[(]\"([^\"/:?#]+[.]css)\"[)]" text #:match-select cadr))))
 
 ;; ---------------------------------------------------------------- escaping
 

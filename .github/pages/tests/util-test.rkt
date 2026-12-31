@@ -98,6 +98,37 @@
          "<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>\n")
    (list 'manual-list-empty (lambda () (manual-list-html '())) "")
    (list 'toc-empty (lambda () (toc-html '((para "no headings")) (hash))) "")
+   ;; What a rendered manual asks for from its own directory. The renderer
+   ;; writes a shared support file beside one manual only, so the build copies
+   ;; the rest in and then checks that nothing is still asked for in vain.
+   (list 'ref-link
+         (lambda () (local-references "<link rel=\"stylesheet\" href=\"manual-style.css\" title=\"default\"/>"))
+         '("manual-style.css"))
+   (list 'ref-script
+         (lambda () (local-references "<script type=\"text/javascript\" src=\"scribble-common.js\"></script>"))
+         '("scribble-common.js"))
+   (list 'ref-import
+         (lambda () (local-references "@import url(\"manual-fonts.css\");"))
+         '("manual-fonts.css"))
+   (list 'ref-order
+         (lambda () (local-references "href=\"a.css\" src=\"b.js\" @import url(\"c.css\")"))
+         '("a.css" "b.js" "c.css"))
+   (list 'ref-dedup
+         (lambda () (local-references "href=\"a.css\" href=\"a.css\""))
+         '("a.css"))
+   ;; A link that leaves the directory is not a support file.
+   (list 'ref-not-upstream
+         (lambda () (local-references "href=\"https://docs.racket-lang.org/reference/x.css\""))
+         '())
+   (list 'ref-not-parent
+         (lambda () (local-references "href=\"../manual-style.css\""))
+         '())
+   (list 'ref-not-page
+         (lambda () (local-references "href=\"ssh-client.html\""))
+         '())
+   (list 'ref-not-fragment
+         (lambda () (local-references "href=\"a.css?v=2\" href=\"b.css#x\""))
+         '())
    ) ; end unit-cases
   ) ; end define
 

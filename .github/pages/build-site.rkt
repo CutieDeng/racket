@@ -13,7 +13,14 @@
          racket/path
          racket/port
          setup/dirs
+         (file "util.rkt")
          (file "manual-set.rkt"))
+
+;; The driver's own pieces, so that a test can run them over a real render.
+(provide dir-files
+         dangling-references
+         manual-style-sheets
+         mirror-support-files!)
 
 (define (conf data key [default 'none])
   (define hit (assq key data))
@@ -63,6 +70,78 @@
       ) ; end cond
     ) ; end loop
   ) ; end undefined-tag-count
+
+;; dir-files : path regexp -> (listof path)
+;; A rendered manual is one flat directory, so this is all of it.
+(define (dir-files dir rx)
+  (if (directory-exists? dir)
+      (for/list ([f (in-list (directory-list dir))]
+                 #:when (regexp-match? rx (path->string f)))
+        (build-path dir f))
+      '()))
+
+;; dangling-references : path -> (listof string)
+;; What a manual directory asks for and does not hold.
+(define (dangling-references dir)
+  (remove-duplicates
+   (for*/list ([f (in-list (append (dir-files dir #px"[.]html$") (dir-files dir #px"[.]css$")))]
+               [want (in-list (local-references (file->string f)))]
+               #:unless (file-exists? (build-path dir want)))
+     want)))
+
+;; manual-style-sheets : -> (listof path)
+;; The style sheets that the scribble/manual language attaches to a document on
+;; its own, in the order manual-defaults.rkt gives them. All but one of the
+;; manuals this site renders are written in scribble/doc, which attaches none,
+;; and the renderer then falls back to an empty style file without saying so:
+;; the pages come out carrying class names that no rule defines.
+;; manual-style.css pulls manual-fonts.css in with an import rule rather than a
+;; link, so that one is not passed to the renderer; it is copied in afterwards
+;; like any other file a page asks for.
+(define (manual-style-sheets)
+  (for/list ([name (in-list '("manual-style.css" "manual-fonts.css" "manual-racket.css"))])
+    (define p (collection-file-path name "scribble" #:fail (lambda (msg) #f)))
+    ;; collection-file-path reports a missing collection, not a missing file:
+    ;; asked for a file it does not have, it still answers where one would go.
+    (unless (and p (file-exists? p))
+      (raise-user-error 'build-site
+                        "the scribble collection has no ~a, so the manuals would render unstyled"
+                        name))
+    p))
+
+;; mirror-support-files! : path (listof string) (listof path) -> exact-nonnegative-integer
+;; scribble installs a support file once for a whole renderer, not once for
+;; each directory it writes: base-render.rkt keeps what it has copied in a hash
+;; keyed by the source path, and every manual here goes through one renderer,
+;; so a file they share is written beside whichever manual was rendered first
+;; and the rest link to a file that is not there. Copying is what is left. A
+;; copied style sheet can ask for a file of its own, so this runs until a pass
+;; finds nothing; the bound is there because a build should not be able to spin.
+(define (mirror-support-files! docs-dir names sheets)
+  (define dirs (for/list ([n (in-list names)]) (build-path docs-dir n)))
+  (define from-collection
+    (for/hash ([s (in-list sheets)]) (values (path->string (file-name-from-path s)) s)))
+  (define rendered
+    (for*/hash ([d (in-list dirs)]
+                [f (in-list (dir-files d #px"[.](?:css|js)$"))])
+      (values (path->string (file-name-from-path f)) f)))
+  (for/sum ([d (in-list dirs)] #:when (directory-exists? d))
+    (let loop ([round 0] [copied 0])
+      (define missing (dangling-references d))
+      (cond
+        [(null? missing) copied]
+        [(> round 8)
+         (raise-user-error 'build-site
+                           "~a still wants ~a after ~a rounds of copying"
+                           d (car missing) round)]
+        [else
+         (for ([want (in-list missing)])
+           (define from (or (hash-ref from-collection want #f) (hash-ref rendered want #f)))
+           (unless from
+             (raise-user-error 'build-site
+                               "~a asks for ~a and nothing the render produced has it" d want))
+           (copy-file from (build-path d want) #t))
+         (loop (add1 round) (+ copied (length missing)))]))))
 
 (module+ main
   (define config-path (make-parameter ".github/pages/site.rktd"))
@@ -189,6 +268,20 @@
                         "the renderer would look for documentation in ~a, not in ~a, so nothing would be redirected"
                         reported want))
     (printf "build-site: renderer doc directory is ~a\n" reported))
+  ;; manual-fonts.css is deliberately not on the command line: upstream pages
+  ;; do not link it either, and mirror-support-files! puts it where the import
+  ;; rule in manual-style.css looks for it.
+  ;; Two things the scribble/manual language also attaches cannot be had this
+  ;; way, because the command line reaches no style property: manual-racket.js,
+  ;; which gives a heading its link button and a code block its copy button,
+  ;; and an initial scale of 0.8, which is the zoom a phone opens the page at.
+  ;; Both are behaviour, not layout, so the pages still read as upstream's do.
+  (define style-sheets (manual-style-sheets))
+  (printf "build-site: manual style sheets from ~a\n"
+          (path->string (path-only (car style-sheets))))
+  (define style-args
+    (list "--style" (path->string (first style-sheets))
+          "++style" (path->string (third style-sheets))))
   (define render-log (build-path (out-dir) "render.log"))
   (define xref-report (build-path (out-dir) "xref.rktd"))
   (void (putenv "PAGES_XREF_DOC_DIR" xref))
@@ -204,14 +297,31 @@
           ;; is built by a setup pass, and an installation that linked the
           ;; documentation packages without one has no scribble command.
           (apply system* racket
-                 "-l-" "scribble/run"
-                 "--htmls" "--dest" (path->string docs-dir)
-                 "++xref-in" xref-module "load-doc-dir-xref"
-                 "--redirect-main" (conf data 'upstream-url)
-                 manual-paths)))))
+                 (append (list "-l-" "scribble/run"
+                               "--htmls" "--dest" (path->string docs-dir))
+                         style-args
+                         (list "++xref-in" xref-module "load-doc-dir-xref"
+                               "--redirect-main" (conf data 'upstream-url))
+                         manual-paths))))))
   (unless rendered?
     (eprintf "~a" (file->string render-log))
     (raise-user-error 'build-site "rendering failed; see ~a" render-log))
+
+  (define mirrored (mirror-support-files! docs-dir output-names style-sheets))
+  (printf "build-site: ~a support files copied into the manuals the renderer skipped\n"
+          mirrored)
+  ;; Judged further down, with the other gates, so that a failure still leaves
+  ;; the report behind. A page that lost its style sheets renders, links and
+  ;; reads as a whole document, so nothing else here would notice.
+  (define unstyled
+    (for/list ([n (in-list output-names)]
+               #:unless (for/and ([s (in-list style-sheets)])
+                          (file-exists? (build-path docs-dir n (file-name-from-path s)))))
+      n))
+  (define dangling
+    (for*/list ([n (in-list output-names)]
+                [want (in-list (dangling-references (build-path docs-dir n)))])
+      (string-append n "/" want)))
 
   ;; The cross references have to have come from somewhere: a tree whose files
   ;; all failed to deserialize renders without an error and without a link.
@@ -252,6 +362,10 @@
                        (cons 'covered covered)
                        (cons 'dropped-as-unloadable dropped)
                        (cons 'xref-documents xref-loaded)
+                       (cons 'style-sheets (map path->string style-sheets))
+                       (cons 'mirrored-support-files mirrored)
+                       (cons 'unstyled-manuals unstyled)
+                       (cons 'dangling-support-references dangling)
                        (cons 'upstream-links links)
                        (cons 'branch-only-links dead)
                        (cons 'undefined-tags undefined)
@@ -268,9 +382,17 @@
   (when (> undefined max-undefined)
     (raise-user-error 'build-site "~a unresolved cross references, over the ~a allowed"
                       undefined max-undefined))
+  (unless (null? unstyled)
+    (raise-user-error 'build-site
+                      "~a of ~a manuals carry no manual style sheet, among them ~a"
+                      (length unstyled) (length output-names) (car unstyled)))
+  (unless (null? dangling)
+    (raise-user-error 'build-site
+                      "~a support files are asked for and not there, among them ~a"
+                      (length dangling) (car dangling)))
   (define max-bytes (conf data 'max-site-bytes))
   (when (> bytes max-bytes)
     (raise-user-error 'build-site "site is ~a bytes, over the ~a byte limit" bytes max-bytes))
-  (printf "build-site: ~a bytes, ~a redirected cross references, ~a unresolved, no branch-only links\n"
+  (printf "build-site: ~a bytes, ~a redirected cross references, ~a unresolved, no branch-only links, every support file in place\n"
           bytes links undefined)
   ) ; end main
