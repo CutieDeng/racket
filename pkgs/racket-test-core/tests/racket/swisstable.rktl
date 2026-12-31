@@ -4181,8 +4181,8 @@
 
 ;; a count that is the first operation after a collection is right, also
 ;; after removals, growth, and `clear!`, whether the collector maintains
-;; the count (the default on the CS runtime) or a sweep produces it
-(test #t current-swisstable-collector-count
+;; the count or a sweep produces it (the default)
+(test #f current-swisstable-collector-count
 ) ; end test
 (test #f 'collector-count-guard (parameterize ([current-swisstable-collector-count #f
                                                 ] ; end current-swisstable-collector-count

@@ -238,10 +238,11 @@
 
 ;; Whether a weak or ephemeron table created from now on asks the
 ;; collector to maintain its count, where the runtime can do that (the
-;; core backend); read when a table is created.  The pure-Racket
-;; backend has no such count and ignores it.
+;; core backend); read when such a table is created, and not at all
+;; for a table with strong keys.  The pure-Racket backend has no such
+;; count and ignores it.
 (define current-swisstable-collector-count
-  (make-parameter #t
+  (make-parameter #f
                   (lambda (v
                           ) ; end lambda args
                     (and v #t
@@ -258,8 +259,18 @@
           (lambda (kind weakness [hint 0
                                  ] ; end hint
                   ) ; end lambda args
-            (core-make-swisstable kind weakness hint (current-swisstable-collector-count
-                                                     ) ; end current-swisstable-collector-count
+            (core-make-swisstable kind weakness hint
+                                  ;; a table with strong keys has no
+                                  ;; such count, so do not pay for
+                                  ;; reading the parameter for one
+                                  (and (or (eq? weakness 'weak
+                                           ) ; end eq?
+                                           (eq? weakness 'ephemeron
+                                           ) ; end eq?
+                                       ) ; end or
+                                       (current-swisstable-collector-count
+                                       ) ; end current-swisstable-collector-count
+                                  ) ; end and
             ) ; end core-make-swisstable
           ) ; end lambda
           (lambda (kind weakness [hint 0

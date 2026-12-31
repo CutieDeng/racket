@@ -146,7 +146,7 @@ only while its key is reachable, so key-to-value reference cycles do
 not prevent collection and values are released promptly when their
 keys die.}
 
-@defparam[current-swisstable-collector-count on? any/c #:value #t]{
+@defparam[current-swisstable-collector-count on? any/c #:value #f]{
 
 A @tech{parameter} that determines how a weak or @tech{ephemeron}
 swisstable that is created on the CS runtime counts its entries. The
@@ -157,18 +157,21 @@ other than @racket[#f] is converted to @racket[#t].
 
 @itemlist[
 
- @item{@racket[#t] (the default): the garbage collector maintains the
- count of the table, so @racket[swisstable-count] takes constant time
- when no entry has died since the table was last swept. The table has
- one more object per entry, of four words, which the collector visits:
- an insertion allocates more and takes longer, and a collection that
- covers the entries takes longer.}
+ @item{@racket[#f] (the default): the table has no extra object per
+ entry, and @racket[swisstable-count] sweeps the table after each
+ garbage collection to count its entries, as described there. This is
+ the better choice for a table that is filled and looked up but
+ seldom counted, which is why it is the default.}
 
- @item{@racket[#f]: the table has no such object, and
- @racket[swisstable-count] sweeps the table after each garbage
- collection to count its entries, as described there. This is the
- better choice for a table that is filled and looked up but seldom
- counted.}
+ @item{@racket[#t]: the garbage collector maintains the count of the
+ table, so @racket[swisstable-count] takes constant time when no
+ entry has died since the table was last swept. The table has one
+ more object per entry, of four words, which the collector visits:
+ the table uses 32 more bytes per entry, an insertion allocates more
+ and takes longer, and a garbage collection that covers the entries
+ takes longer. Choose it for a table that is counted, printed, or
+ asked whether it is empty often enough for a sweep per garbage
+ collection to cost more than that.}
 
 ]
 
@@ -208,8 +211,8 @@ on @racket[current-swisstable-collector-count]:
 @itemlist[
 
  @item{On the CS runtime, for a table that was created with
- @racket[current-swisstable-collector-count] as @racket[#t] (the
- default), the garbage collector maintains the count. The operation
+ @racket[current-swisstable-collector-count] as @racket[#t], the
+ garbage collector maintains the count. The operation
  sweeps once after a garbage collection that collected a key of the
  table, which also releases the values of those entries, and
  otherwise takes constant time, whether or not another OS thread
@@ -220,7 +223,7 @@ on @racket[current-swisstable-collector-count]:
  too.}
 
  @item{On the CS runtime, for a table that was created with the
- parameter as @racket[#f], the operation sweeps once after each
+ parameter as @racket[#f] (the default), the operation sweeps once after each
  garbage collection, except that a collection during the sweep of the
  table makes the next count sweep again, so while another OS thread
  allocates fast enough for a collection to happen during every sweep,
@@ -235,8 +238,8 @@ count have the same cost: @racket[swisstable-stats],
 @racket[dict-count], and printing the table.
 
 @history[#:changed "9.3.42" @elem{On the CS runtime, the garbage
-collector maintains the count of a weak or ephemeron table, unless
-@racket[current-swisstable-collector-count] is @racket[#f].}]}
+collector maintains the count of a weak or ephemeron table when
+@racket[current-swisstable-collector-count] is @racket[#t].}]}
 
 @defproc[(swisstable-empty? [st swisstable?]) boolean?]{
 
@@ -487,17 +490,20 @@ A weak or ephemeron swisstable stores one collector-managed pair per
 entry in the key slot --- a weak pair or an ephemeron pair carrying
 the value --- and the collector clears a dead entry by rewriting the
 pair contents, never the control bytes, so all probing machinery is
-unaffected. The value slot of such an entry holds a second
-collector-managed object that refers to the table's count of live
-entries; it is the kind of object that the built-in @racket[eq?]-based
-tables use for an entry, and after a collection the collector
-decrements the count for each one whose key it has reclaimed. Dead
+unaffected. When the table was created with
+@racket[current-swisstable-collector-count] as @racket[#t], the value
+slot of such an entry holds a second collector-managed object that
+refers to the table's count of entries whose keys have been
+reclaimed; it is the kind of object that the built-in
+@racket[eq?]-based tables use for an entry, and after a collection the
+collector adds to that count for each one whose key it has reclaimed,
+so an insertion here writes no count at all. Dead
 entries are reclaimed lazily: tables sweep when a counting,
 iteration-starting, or mutating operation first runs after
 a collection and the count says that an entry has died. A table that
-was created with @racket[current-swisstable-collector-count] as
-@racket[#f] and a table on a runtime other than CS have no such
-object; they sweep to count. Note that for keys that are not fixnums, symbols,
+was created with the parameter as @racket[#f] (the default) and a
+table on a runtime other than CS have no such object; they sweep to
+count. Note that for keys that are not fixnums, symbols,
 characters, or numbers, @racket[eq?]-based hashing consults a global
 registry, which can dominate lookup cost regardless of table
 representation.}

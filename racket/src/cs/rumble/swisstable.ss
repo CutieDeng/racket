@@ -24,7 +24,7 @@
 ;; weak pair (weak-cons key val) or an ephemeron pair
 ;; (ephemeron-cons key val) --- with the value in the cell's cdr, and
 ;; in the flat value slot a tlc that lets the collector keep the
-;; table's live count (see `swisstable-live-add!`), unless the table
+;; table's live count (see `swisstable-retire!`), unless the table
 ;; was created without one (`collector-count?` as #f), in which case
 ;; the flat value slot is unused.  The GC clears a
 ;; dead entry by rewriting the pair contents to #!bwp and never touches
@@ -184,13 +184,14 @@
           (mutable live-hint
           ) ; end mutable
           ;; #f for a table that holds its keys strongly; otherwise a
-          ;; box with the number of entries that are neither removed
-          ;; nor known to have a reclaimed key, which the collector
-          ;; maintains; see `swisstable-place-cell!`
-          (mutable live
+          ;; box with the number of entries that are still in the
+          ;; table and whose keys the collector has reclaimed, which
+          ;; the collector maintains; the number to report is `count`
+          ;; minus it; see `swisstable-place-cell!`
+          (mutable dead
           ) ; end mutable
   ] ; end fields
-  [nongenerative #{core-swisstable cutie-swisstable-runtime-5}
+  [nongenerative #{core-swisstable cutie-swisstable-runtime-6}
   ] ; end nongenerative
   [sealed #t
   ] ; end sealed
@@ -240,9 +241,9 @@
 ) ; end define
 (define swisstable-live-hint-set! set-core-swisstable-live-hint!
 ) ; end define
-(define swisstable-live core-swisstable-live
+(define swisstable-dead core-swisstable-dead
 ) ; end define
-(define swisstable-live-set! set-core-swisstable-live!
+(define swisstable-dead-set! set-core-swisstable-dead!
 ) ; end define
 
 ;; Kernel C probe loops (ChezScheme/c/prim5.c).  They do group
@@ -804,64 +805,66 @@
 ;;
 ;; Each entry has, next to its cell in the key slot, a tlc in the value
 ;; slot: the object that Chez Scheme's eq hashtables use for an entry,
-;; with the cell as its keyval, the table's live box in place of the
+;; with the cell as its keyval, the table's dead box in place of the
 ;; hashtable, and 0 as its next field.  When the collector copies or
 ;; marks a tlc whose next field is not #f and whose keyval is in the
 ;; generations being collected, it looks at the tlc again after the
 ;; collection; for a tlc with a box and a reclaimed key (see the loop
 ;; over `tlcs_to_rehash` in "ChezScheme/c/gc.c"), it sets the next
-;; field to #f and decrements the box.  The collector never looks for
+;; field to #f and increments the box.  The collector never looks for
 ;; the slot: the control byte stays full, and the entry goes away in
 ;; the next sweep or rebuild.
 ;;
-;; Invariant: the box holds the number of tlcs created for it whose
-;; next field is not #f.  The field is cleared, together with the
-;; decrement, by the collector for a reclaimed key and by
-;; `swisstable-retire!` here when an entry leaves the table, whichever
-;; comes first; interrupts are disabled around each update here, so no
+;; The box counts the dead rather than the live, so that an insert
+;; writes no count at all: it stores the cell and the tlc and adds to
+;; `count`, which only this side writes.  The number to report is
+;; `count` minus the box.  Reading the two is exact without a lock:
+;; `count` does not change while this thread reads, and the collector
+;; only ever adds to the box, so the difference is the count as of
+;; whichever of the two reads came last.
+;;
+;; Invariant: the box holds the number of tlcs created for it that
+;; are still in the table, whose next field the collector cleared.
+;; The field is cleared by the collector for a reclaimed key, with
+;; the increment, and by `swisstable-retire!` here when an entry
+;; leaves the table, whichever comes first; `swisstable-retire!`
+;; takes the increment back instead when the collector was first.
+;; Interrupts are disabled around that test-and-update, so no
 ;; collection happens in the middle of one.  A tlc refers to the box
 ;; and not to the table because `clear!` installs a new box: tlcs of
 ;; the old content that are still reachable (through arrays that a
-;; suspended operation holds) then cannot change the new count.
+;; suspended operation holds) then cannot change the new count.  That
+;; is still required, not just tidy: with the old box kept, such a
+;; tlc would add to a box whose `count` is 0 and make the reported
+;; count negative.
 ;;
 ;; The box is exact as of the last collection, with one exception: a
 ;; collection that sweeps a tlc in place without copying or marking it
 ;; (a region-local collection, for a tlc outside the region) clears the
-;; key without the decrement.  The collect handler reports those
+;; key without the increment.  The collect handler reports those
 ;; through `swisstable-note-miscounting-gc!`, and a sweep then repairs
-;; the box, because `swisstable-retire!` also runs for an entry that is
-;; dropped as dead.
-(define-syntax swisstable-live-add!
-  (syntax-rules ()
-    [(_ live-box n)
-     (let ([b live-box
-           ] ; end b
-          ) ; end let args
-       (disable-interrupts
-       ) ; end disable-interrupts
-       (#3%set-box! b (#3%fx+ (#3%unbox b
-                              ) ; end unbox
-                              n
-                      ) ; end fx+
-       ) ; end set-box!
-       (enable-interrupts
-       ) ; end enable-interrupts
-     ) ; end let
-    ] ; end clause
-  ) ; end syntax-rules
-) ; end define-syntax
+;; the count, because `swisstable-retire!` also runs for an entry that
+;; is dropped as dead.
 
-;; The number of entries to report; see above.
+;; The number of entries to report; see above.  `count` is read
+;; before the box so that a collection between the two reads can only
+;; make the answer older, never larger than the truth.
 (define-syntax swisstable-live-count
   (syntax-rules ()
     [(_ st)
-     (let ([b (swisstable-live st
-              ) ; end swisstable-live
+     (let ([b (swisstable-dead st
+              ) ; end swisstable-dead
            ] ; end b
           ) ; end let args
        (if b
-           (#3%unbox b
-           ) ; end unbox
+           (let ([full (swisstable-count st
+                       ) ; end swisstable-count
+                 ] ; end full
+                ) ; end let args
+             (#3%fx- full (#3%unbox b
+                          ) ; end unbox
+             ) ; end fx-
+           ) ; end let
            (swisstable-count st
            ) ; end swisstable-count
        ) ; end if
@@ -871,33 +874,34 @@
 ) ; end define-syntax
 
 ;; Store a fresh cell for `key` and `val` in the key slot of entry `i`
-;; and, for a weak or ephemeron table, its tlc in the value slot, and
-;; count the entry as live.  A collection between the steps is
-;; harmless: it can only decrement for this key before the increment.
+;; and, for a weak or ephemeron table, its tlc in the value slot.  The
+;; entry is counted by the caller's `count`; the box is not touched,
+;; so an insert needs no interrupts-disabled region of its own.  A
+;; collection between the two stores is harmless: the tlc it would
+;; have to look at does not exist yet, and the cell's key is still
+;; held by the caller.
 (define-syntax swisstable-place-cell!
   (syntax-rules ()
     [(_ st slots i weakness key val)
      (let ([cell (swisstable-make-cell weakness key val
                  ) ; end swisstable-make-cell
            ] ; end cell
-           [live (swisstable-live st
-                 ) ; end swisstable-live
-           ] ; end live
+           [dead (swisstable-dead st
+                 ) ; end swisstable-dead
+           ] ; end dead
           ) ; end let args
        (#3%vector-set! slots (fxsll i 1
                              ) ; end fxsll
                        cell
        ) ; end vector-set!
-       (when live
+       (when dead
          (#3%vector-set! slots (fx+ (fxsll i 1
                                     ) ; end fxsll
                                     1
                                ) ; end fx+
-                         (#3%$make-tlc live cell 0
+                         (#3%$make-tlc dead cell 0
                          ) ; end $make-tlc
          ) ; end vector-set!
-         (swisstable-live-add! live 1
-         ) ; end swisstable-live-add!
        ) ; end when
      ) ; end let
     ] ; end clause
@@ -905,10 +909,67 @@
 ) ; end define-syntax
 
 ;; Entry `i` of `slots` is about to leave its table, by removal or
-;; because its key is reclaimed: stop counting it as live, unless the
-;; collector already did.  The box is the one of the tlc, which is not
-;; the table's after a `clear!`.
+;; because its key is reclaimed, and the caller takes it out of
+;; `count`: if the collector has not counted it dead yet, keep the
+;; collector from counting it later by clearing the next field;
+;; otherwise take the collector's increment back, since `count` is
+;; losing the entry that it stands for.  Exactly one of the two
+;; happens, which is why the test and the update are one
+;; interrupts-disabled step.  The box is the one of the tlc, which is
+;; not the table's after a `clear!`.
+;;
+;; This runs exactly once per entry, and only where the entry really
+;; does leave `count`: the caller either subtracts 1 from `count`
+;; (`remove!`) or recomputes it without the entry (the sweep), and
+;; `swisstable-clear-slot!`, the only caller, writes the hole over
+;; both slots, so the tlc is out of reach of a second call.  It is not
+;; idempotent, unlike the form that counted the live: a second call
+;; for the same entry would take the collector's increment back twice.
+;; Where an entry may stay in the table, use `swisstable-note-dead!`.
 (define-syntax swisstable-retire!
+  (syntax-rules ()
+    [(_ slots i)
+     (let ([t (#3%vector-ref slots (fx+ (fxsll i 1
+                                        ) ; end fxsll
+                                        1
+                                   ) ; end fx+
+              ) ; end vector-ref
+           ] ; end t
+          ) ; end let args
+       (when (#3%$tlc? t
+             ) ; end $tlc?
+         (disable-interrupts
+         ) ; end disable-interrupts
+         (if (#3%$tlc-next t
+             ) ; end $tlc-next
+             (#3%$set-tlc-next! t #f
+             ) ; end $set-tlc-next!
+             (let ([b (#3%$tlc-ht t
+                      ) ; end $tlc-ht
+                   ] ; end b
+                  ) ; end let args
+               (#3%set-box! b (#3%fx- (#3%unbox b
+                                      ) ; end unbox
+                                      1
+                              ) ; end fx-
+               ) ; end set-box!
+             ) ; end let
+         ) ; end if
+         (enable-interrupts
+         ) ; end enable-interrupts
+       ) ; end when
+     ) ; end let
+    ] ; end clause
+  ) ; end syntax-rules
+) ; end define-syntax
+
+;; The collector's own step, for an entry whose key it cleared without
+;; counting it (a region-local collection does that for a tlc outside
+;; the region): count it dead now.  Unlike `swisstable-retire!` this
+;; is idempotent and leaves the reported count alone, so it is the one
+;; to use where the entry may or may not be leaving the table --- the
+;; rebuild loop, which gives up without undoing what it has done.
+(define-syntax swisstable-note-dead!
   (syntax-rules ()
     [(_ slots i)
      (let ([t (#3%vector-ref slots (fx+ (fxsll i 1
@@ -930,10 +991,10 @@
                     ) ; end $tlc-ht
                  ] ; end b
                 ) ; end let args
-             (#3%set-box! b (#3%fx- (#3%unbox b
+             (#3%set-box! b (#3%fx+ (#3%unbox b
                                     ) ; end unbox
                                     1
-                            ) ; end fx-
+                            ) ; end fx+
              ) ; end set-box!
            ) ; end let
          ) ; end when
@@ -945,8 +1006,8 @@
   ) ; end syntax-rules
 ) ; end define-syntax
 
-(define (swisstable-make-live weakness-code collector-count?
-        ) ; end swisstable-make-live
+(define (swisstable-make-dead weakness-code collector-count?
+        ) ; end swisstable-make-dead
   (and collector-count?
        (or (fx= weakness-code 1
            ) ; end fx=
@@ -966,8 +1027,8 @@
 (define-syntax swisstable-count-epoch
   (syntax-rules ()
     [(_ st)
-     (if (swisstable-live st
-         ) ; end swisstable-live
+     (if (swisstable-dead st
+         ) ; end swisstable-dead
          swisstable-miscount-epoch
          swisstable-gc-epoch
      ) ; end if
@@ -1085,7 +1146,8 @@
   (case-lambda
     [(kind weakness hint
      ) ; end args
-     (core-make-swisstable kind weakness hint #t
+     ;; the default matches `current-swisstable-collector-count`
+     (core-make-swisstable kind weakness hint #f
      ) ; end core-make-swisstable
     ] ; end clause
     [(kind weakness hint collector-count?
@@ -1097,7 +1159,7 @@
 ) ; end define
 
 ;; `collector-count?`: whether a weak or ephemeron table gets a live
-;; count that the collector maintains (see `swisstable-live-add!`);
+;; count that the collector maintains (see `swisstable-retire!`);
 ;; without one, it counts by sweeping.  No effect for a strong table.
 (define (do-core-make-swisstable kind weakness hint collector-count?
         ) ; end do-core-make-swisstable
@@ -1147,9 +1209,9 @@
     (let ([cap (swisstable-capacity-for-hint hint
                ) ; end swisstable-capacity-for-hint
           ] ; end cap
-          [live (swisstable-make-live weakness-code collector-count?
-                ) ; end swisstable-make-live
-          ] ; end live
+          [dead (swisstable-make-dead weakness-code collector-count?
+                ) ; end swisstable-make-dead
+          ] ; end dead
          ) ; end let args
       (make-core-swisstable (swisstable-make-ctrl cap
                             ) ; end swisstable-make-ctrl
@@ -1160,7 +1222,7 @@
                             cap
                             kind-code
                             weakness-code
-                            (if live
+                            (if dead
                                 swisstable-miscount-epoch
                                 swisstable-gc-epoch
                             ) ; end if
@@ -1168,7 +1230,7 @@
                             0
                             swisstable-gc-epoch
                             0
-                            live
+                            dead
       ) ; end make-core-swisstable
     ) ; end let
   ) ; end let
@@ -1795,8 +1857,8 @@
         ) ; end swisstable-rehash!
   ;; without a live count, `count` decides about growth, and it is
   ;; exact only after a sweep
-  (unless (swisstable-live st
-          ) ; end swisstable-live
+  (unless (swisstable-dead st
+          ) ; end swisstable-dead
     (swisstable-maybe-sweep! st
     ) ; end swisstable-maybe-sweep!
   ) ; end unless
@@ -2069,6 +2131,15 @@
                      ) ; end swisstable-make-slots
           ] ; end new-slots
          ) ; end let args
+      ;; `dropped` is the number of dead entries the loop leaves
+      ;; behind; each of them is counted in the dead box by then (see
+      ;; `swisstable-note-dead!`), and the commit takes all of them
+      ;; out of the box in one step, together with the new `count`.
+      ;; Giving up does neither, which is why the loop must not touch
+      ;; the box itself.
+      (let ([dropped 0
+            ] ; end dropped
+           ) ; end let args
       ;; the number of entries copied, or #f for giving up
       (let ([live
              (let loop ([i 0
@@ -2136,9 +2207,14 @@
                         (begin
                           ;; dropped; this is not a change that giving
                           ;; up would have to undo: the entry is dead
-                          ;; in the old arrays, too
-                          (swisstable-retire! old-slots i
-                          ) ; end swisstable-retire!
+                          ;; in the old arrays, too, and counting it
+                          ;; dead is what the collector would have
+                          ;; done anyway
+                          (swisstable-note-dead! old-slots i
+                          ) ; end swisstable-note-dead!
+                          (set! dropped (fx+ dropped 1
+                                        ) ; end fx+
+                          ) ; end set!
                           (loop (fx+ i 1
                                 ) ; end fx+
                                 live
@@ -2184,6 +2260,21 @@
                ) ; end swisstable-bump!
                (swisstable-count-set! st live
                ) ; end swisstable-count-set!
+               (let ([b (swisstable-dead st
+                        ) ; end swisstable-dead
+                     ] ; end b
+                    ) ; end let args
+                 (when (and b
+                            (fx> dropped 0
+                            ) ; end fx>
+                       ) ; end and
+                   (#3%set-box! b (#3%fx- (#3%unbox b
+                                          ) ; end unbox
+                                          dropped
+                                  ) ; end fx-
+                   ) ; end set-box!
+                 ) ; end when
+               ) ; end let
                (swisstable-ctrl-set! st new-ctrl
                ) ; end swisstable-ctrl-set!
                (swisstable-slots-set! st new-slots
@@ -2200,6 +2291,7 @@
              ) ; end swisstable-commit
         ) ; end and
       ) ; end let
+      ) ; end let
     ) ; end let
   ) ; end let*
 ) ; end define
@@ -2211,8 +2303,8 @@
         ) ; end swisstable-clear-slot!
   (swisstable-bump! st
   ) ; end swisstable-bump!
-  (when (swisstable-live st
-        ) ; end swisstable-live
+  (when (swisstable-dead st
+        ) ; end swisstable-dead
     (swisstable-retire! slots i
     ) ; end swisstable-retire!
   ) ; end when
@@ -2263,10 +2355,14 @@
 ) ; end define
 
 ;; Full sweep of a weak/ephemeron table: drop entries whose keys the
-;; GC has cleared, and recompute `count`.  The live count is not
+;; GC has cleared, and recompute `count`.  The dead count is not
 ;; recomputed: dropping an entry retires it (`swisstable-retire!`),
 ;; which is all the repair that the count can need, and a collection
-;; during the sweep updates the count itself.  Only a miscounting
+;; during the sweep updates the count itself.  `count` is written only
+;; at the end, so during the loop `count` minus the box is too high by
+;; the number of entries dropped so far; the loop neither allocates
+;; nor calls user code and thread swaps are deferred, so nothing in
+;; this place can read it then.  Only a miscounting
 ;; collection during the sweep can leave the count too high for
 ;; entries that were already examined, so `swept-epoch` is the
 ;; miscount epoch read before the first entry is examined, and the
@@ -2424,7 +2520,7 @@
 ;; entries of a weak table retain, though, so every operation that
 ;; reports the count, `set!`, `remove!`, and `iterate-first` sweep
 ;; when a collection has happened since the last sweep ended and the
-;; table has a dead entry: when `count` and the live count differ.
+;; table has a dead entry: when the dead box is not 0.
 ;; A collection during a sweep (started by another OS thread) does
 ;; not make the next of these operations sweep again; otherwise, with
 ;; frequent collections, each of them would sweep a large table.  An
@@ -2458,18 +2554,21 @@
       (let ([epoch swisstable-gc-epoch ; read before the counts
             ] ; end epoch
            ) ; end let args
-        (if (and (swisstable-live st
-                 ) ; end swisstable-live
-                 (fx= (swisstable-count st
-                      ) ; end swisstable-count
-                      (swisstable-live-count st
-                      ) ; end swisstable-live-count
-                 ) ; end fx=
-                 (fx= (swisstable-swept-epoch st
-                      ) ; end swisstable-swept-epoch
-                      swisstable-miscount-epoch
-                 ) ; end fx=
-            ) ; end and
+        (if (let ([b (swisstable-dead st
+                     ) ; end swisstable-dead
+                  ] ; end b
+                 ) ; end let args
+              (and b
+                   (fx= (#3%unbox b
+                        ) ; end unbox
+                        0
+                   ) ; end fx=
+                   (fx= (swisstable-swept-epoch st
+                        ) ; end swisstable-swept-epoch
+                        swisstable-miscount-epoch
+                   ) ; end fx=
+              ) ; end and
+            ) ; end let
             ;; every full slot is a live entry: nothing to release
             (swisstable-cleared-epoch-set! st epoch
             ) ; end swisstable-cleared-epoch-set!
@@ -3219,13 +3318,13 @@
                     ) ; end if
          ] ; end new-slots
          ;; a new box, not a reset of the old one: see
-         ;; `swisstable-live-add!`
-         [new-live (and (swisstable-live st
-                        ) ; end swisstable-live
+         ;; `swisstable-retire!`
+         [new-dead (and (swisstable-dead st
+                        ) ; end swisstable-dead
                         (box 0
                         ) ; end box
                    ) ; end and
-         ] ; end new-live
+         ] ; end new-dead
         ) ; end let* args
     ;; Emptying the arrays makes their tlcs unreachable, and then
     ;; nothing can correct the old live count, so the arrays and the
@@ -3235,9 +3334,9 @@
     ;; harmless, so the filling, which is O(capacity), stays out of
     ;; the interrupts-disabled region that the field writes need:
     ;; the only thing that a collection changes here is the old box,
-    ;; which it decrements for a tlc that is still in the part of
+    ;; which it increments for a tlc that is still in the part of
     ;; `slots` that the fill has not reached yet, and that box is
-    ;; replaced by `new-live` below and then referred to only by tlcs
+    ;; replaced by `new-dead` below and then referred to only by tlcs
     ;; that no longer belong to a table.  Nothing else reads a table
     ;; during a collection: the collector reaches a tlc only through
     ;; the box and the entry cell, never through the record or the
@@ -3264,8 +3363,8 @@
         ) ; end swisstable-capacity-set!
         (swisstable-count-set! st 0
         ) ; end swisstable-count-set!
-        (swisstable-live-set! st new-live
-        ) ; end swisstable-live-set!
+        (swisstable-dead-set! st new-dead
+        ) ; end swisstable-dead-set!
         (swisstable-deleted-set! st 0
         ) ; end swisstable-deleted-set!
         (swisstable-swept-epoch-set! st (swisstable-count-epoch st
@@ -3436,8 +3535,8 @@
   (core-check-swisstable 'swisstable-empty? st
   ) ; end core-check-swisstable
   (cond
-    [(swisstable-live st
-     ) ; end swisstable-live
+    [(swisstable-dead st
+     ) ; end swisstable-dead
      (swisstable-sweep-for-count! st
      ) ; end swisstable-sweep-for-count!
      (fx= (swisstable-live-count st
@@ -3692,14 +3791,15 @@
   (case-lambda
     [(kind-code weakness-code
      ) ; end args
-     (swisstable-make-hash-backend kind-code weakness-code #t
+     ;; the default matches `current-swisstable-collector-count`
+     (swisstable-make-hash-backend kind-code weakness-code #f
      ) ; end swisstable-make-hash-backend
     ] ; end clause
     [(kind-code weakness-code collector-count?
      ) ; end args
-     (let ([live (swisstable-make-live weakness-code collector-count?
-                 ) ; end swisstable-make-live
-           ] ; end live
+     (let ([dead (swisstable-make-dead weakness-code collector-count?
+                 ) ; end swisstable-make-dead
+           ] ; end dead
           ) ; end let args
        (make-core-swisstable (swisstable-make-ctrl swisstable-min-capacity
                              ) ; end swisstable-make-ctrl
@@ -3710,7 +3810,7 @@
                              swisstable-min-capacity
                              kind-code
                              weakness-code
-                             (if live
+                             (if dead
                                  swisstable-miscount-epoch
                                  swisstable-gc-epoch
                              ) ; end if
@@ -3718,7 +3818,7 @@
                              0
                              swisstable-gc-epoch
                              0
-                             live
+                             dead
        ) ; end make-core-swisstable
      ) ; end let
     ] ; end clause
@@ -3936,8 +4036,8 @@
                                               (swisstable-weakness-code st
                                               ) ; end swisstable-weakness-code
                                               ;; the same way to count
-                                              (and (swisstable-live st
-                                                   ) ; end swisstable-live
+                                              (and (swisstable-dead st
+                                                   ) ; end swisstable-dead
                                                    #t
                                               ) ; end and
                 ) ; end swisstable-make-hash-backend

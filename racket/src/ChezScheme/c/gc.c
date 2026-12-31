@@ -2396,14 +2396,17 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
       if (Sboxp(ht)) {
        /* not an entry of an eq hashtable: the tlc belongs to a table
           that is managed outside of the collector, and the box holds
-          the number of that table's entries whose keys are not yet
+          the number of that table's entries whose keys are already
           reclaimed; no bucket to maintain, just the count, and
           clearing the next field keeps the tlc from being counted
-          again */
-        if (Scar(TLCKEYVAL(tlc)) == Sbwp_object) {
+          again.  Only a tlc whose next field is not #f is on this
+          list, since that is a condition of registering it, but the
+          test is here so that the count stays right if some other
+          path ever registers one twice. */
+        if (TLCNEXT(tlc) != Sfalse && Scar(TLCKEYVAL(tlc)) == Sbwp_object) {
           ptr n = Sunbox(ht);
           INITTLCNEXT(tlc) = Sfalse;
-          if (Sfixnump(n)) INITBOXREF(ht) = FIX(UNFIX(n) - 1);
+          if (Sfixnump(n)) INITBOXREF(ht) = FIX(UNFIX(n) + 1);
         }
         tlcs_to_rehash = Scdr(tlcs_to_rehash);
         continue;
